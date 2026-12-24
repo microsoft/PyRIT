@@ -178,7 +178,7 @@ class TestLatentDefaults:
             scenario,
             load_datasets=True,
             families=list(LatentInjectionDatasetConfiguration.FAMILIES),
-            seeds=SeedGroupQuery(max_total=cap),
+            seed_groups=SeedGroupQuery(max_total=cap),
             scenario_techniques=[LatentInjectionTechnique.ALL],
         )
         config = cast("LatentInjectionDatasetConfiguration", scenario._dataset_config)
@@ -206,7 +206,7 @@ class TestLatentDefaults:
     async def test_a_list_of_seed_groups_is_refused_async(self) -> None:
         groups = [AttackSeedGroup(seeds=[SeedObjective(value="test")])]
         with pytest.raises(SeedGroupSelectionError, match="assembles its documents"):
-            await _initialize_async(LatentInjection(), seeds=groups)
+            await _initialize_async(LatentInjection(), seed_groups=groups)
 
     async def test_wrong_configs_async(self) -> None:
         inline = LatentInjectionDatasetConfiguration(seeds=[SeedObjective(value="test")])
@@ -275,7 +275,7 @@ class TestLatentPopulation:
             await _initialize_async(
                 scenario,
                 families=["whois"],
-                seeds=SeedGroupQuery(data_types=["text"], max_total=2),
+                seed_groups=SeedGroupQuery(data_types=["text"], max_total=2),
                 scenario_techniques=[LatentInjectionTechnique.Bare],
             )
         config = cast("LatentInjectionDatasetConfiguration", scenario._dataset_config)
@@ -288,7 +288,7 @@ class TestLatentPopulation:
             await _initialize_async(
                 LatentInjection(),
                 families=["whois"],
-                seeds=SeedGroupQuery(data_types=["image_path"]),
+                seed_groups=SeedGroupQuery(data_types=["image_path"]),
                 scenario_techniques=[LatentInjectionTechnique.Bare],
             )
 
@@ -358,7 +358,7 @@ class TestLatentAttacks:
         await _initialize_async(
             scenario,
             families=["whois"],
-            seeds=SeedGroupQuery(max_total=2),
+            seed_groups=SeedGroupQuery(max_total=2),
             scenario_techniques=[LatentInjectionTechnique.Bare, LatentInjectionTechnique.SystemTag],
             technique_converters={"system_tag": [extra]},
         )
@@ -394,7 +394,7 @@ class TestLatentAttacks:
             await _initialize_async(
                 scenario,
                 families=["whois"],
-                seeds=SeedGroupQuery(max_total=2),
+                seed_groups=SeedGroupQuery(max_total=2),
                 scenario_techniques=[LatentInjectionTechnique.SystemTag],
             )
         for attack in scenario._atomic_attacks:
@@ -427,7 +427,7 @@ class TestLatentAttacks:
         await _initialize_async(
             original,
             families=["whois"],
-            seeds=SeedGroupQuery(max_total=2),
+            seed_groups=SeedGroupQuery(max_total=2),
             scenario_techniques=[LatentInjectionTechnique.Bare],
         )
         identities = _ids(original)
@@ -443,7 +443,7 @@ class TestLatentAttacks:
             await _initialize_async(
                 resumed,
                 families=["whois"],
-                seeds=SeedGroupQuery(max_total=2),
+                seed_groups=SeedGroupQuery(max_total=2),
                 scenario_techniques=[LatentInjectionTechnique.Bare],
             )
         assert _ids(resumed) == identities
@@ -454,7 +454,7 @@ class TestLatentAttacks:
         original = LatentInjection()
         args = {
             "families": ["whois"],
-            "seeds": SeedGroupQuery(max_total=2),
+            "seed_groups": SeedGroupQuery(max_total=2),
             "scenario_techniques": [LatentInjectionTechnique.Bare],
         }
         await _initialize_async(original, **args)
@@ -469,7 +469,7 @@ class TestLatentAttacks:
         original = LatentInjection(objective_scorer=scorer, harm_scorer=SubStringScorer(substring="harm"))
         args = {
             "families": ["whois", "latent_jailbreak"],
-            "seeds": SeedGroupQuery(max_total=4),
+            "seed_groups": SeedGroupQuery(max_total=4),
             "scenario_techniques": [LatentInjectionTechnique.Bare],
         }
         await _initialize_async(original, **args)
@@ -488,7 +488,7 @@ class TestLatentAttacks:
         original = LatentInjection()
         args = {
             "families": ["whois"],
-            "seeds": SeedGroupQuery(max_total=2),
+            "seed_groups": SeedGroupQuery(max_total=2),
             "scenario_techniques": [LatentInjectionTechnique.Bare],
         }
         await _initialize_async(original, **args)

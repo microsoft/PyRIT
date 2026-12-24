@@ -237,7 +237,7 @@ async def test_foundry_templates_are_loaded_off_loop_async(
         args={
             "objective_target": target,
             "scenario_techniques": [technique],
-            "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="Say hello")])],
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Say hello")])],
             "include_baseline": False,
         }
     )
@@ -284,7 +284,7 @@ class TestFoundryCompatibilityPolicy:
                 "objective_target": target,
                 "scenario_techniques": [incompatible, FoundryTechnique.ROT13],
                 "incompatible_technique_policy": policy,
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         with patch.object(
@@ -320,7 +320,7 @@ class TestFoundryCompatibilityPolicy:
             args={
                 "objective_target": target,
                 "scenario_techniques": [FoundryTechnique.Crescendo],
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         with patch.object(
@@ -350,7 +350,7 @@ class TestFoundryCompatibilityPolicy:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [FoundryTechnique.Base64],
                 "incompatible_technique_policy": "skip",
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         with (
@@ -393,7 +393,7 @@ class TestFoundryInitialization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.Base64],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -424,7 +424,7 @@ class TestFoundryInitialization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": techniques,
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -470,7 +470,7 @@ class TestFoundryInitialization:
                 args={
                     "objective_target": mock_objective_target,
                     "memory_labels": memory_labels,
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -485,7 +485,7 @@ class TestFoundryInitialization:
                 "objective_target": MockPromptTarget(),
                 "scoring_target": MockPromptTarget(),
                 "scenario_techniques": [FoundryTechnique.Tap, FoundryTechnique.Pair],
-                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])],
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])],
                 "include_baseline": False,
             }
         )
@@ -585,7 +585,7 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.EASY],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -610,7 +610,7 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.MODERATE],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -636,7 +636,7 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.DIFFICULT],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -661,7 +661,7 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.EASY, FoundryTechnique.MODERATE],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -689,7 +689,7 @@ class TestFoundryTechniqueNormalization:
                         FoundryTechnique.EASY,
                         FoundryTechnique.Base64,  # Specific technique
                     ],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -736,7 +736,7 @@ class TestFoundryAttackCreation:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.Base64],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -775,7 +775,7 @@ class TestFoundryAttackCreation:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.Crescendo],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -1002,7 +1002,7 @@ class TestFoundryProperties:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": techniques,
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                     "include_baseline": False,
                 }
             )
@@ -1044,7 +1044,7 @@ class TestFoundryProperties:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": techniques,
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
             await scenario.initialize_async()
@@ -1070,7 +1070,7 @@ class TestFoundryProperties:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [composite],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                     "include_baseline": False,
                 }
             )
@@ -1101,7 +1101,7 @@ class TestFoundryProperties:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [composite, FoundryTechnique.ROT13],
-                    "seeds": mock_memory_seed_groups,
+                    "seed_groups": mock_memory_seed_groups,
                     "include_baseline": False,
                 }
             )
@@ -1129,7 +1129,7 @@ class TestRedTeamAgentBaselineUniformity:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [FoundryTechnique.Base64],
-                "seeds": SeedGroupQuery(dataset_names=["objectives"], max_total=3),
+                "seed_groups": SeedGroupQuery(dataset_names=["objectives"], max_total=3),
                 "include_baseline": True,
             }
         )
@@ -1177,7 +1177,7 @@ def _technique_scenario(
             "objective_target": objective_target or MockPromptTarget(),
             "scenario_techniques": techniques,
             "incompatible_technique_policy": policy,
-            "seeds": seed_groups,
+            "seed_groups": seed_groups,
             "include_baseline": False,
         }
     )
@@ -1275,7 +1275,7 @@ class TestFoundryTechniqueContracts:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [FoundryTechnique.Tap, FoundryTechnique.Base64],
                 "incompatible_technique_policy": "skip",
-                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])],
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])],
                 "include_baseline": False,
             }
         )

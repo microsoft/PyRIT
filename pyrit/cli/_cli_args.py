@@ -221,7 +221,7 @@ class RefuseRemovedDatasetFlag(argparse.Action):
 
 def build_seed_group_query_fields(args: dict[str, Any]) -> dict[str, Any]:
     """
-    Build the ``seeds`` field of a run request for scanner and shell.
+    Build the ``seed_groups`` field of a run request for scanner and shell.
 
     Returns:
         dict[str, Any]: The query, or nothing when no dataset flag was used.
@@ -234,7 +234,7 @@ def build_seed_group_query_fields(args: dict[str, Any]) -> dict[str, Any]:
         **(collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else {}),
     }
     query = SeedGroupQuery.model_validate({name: value for name, value in values.items() if value is not None})
-    return {"seeds": query} if query.model_fields_set else {}
+    return {"seed_groups": query} if query.model_fields_set else {}
 
 
 # ---------------------------------------------------------------------------

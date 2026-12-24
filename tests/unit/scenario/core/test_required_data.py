@@ -235,12 +235,12 @@ class _TemplatesAndRecordsScenario(Scenario):
 
 
 async def _initialize_async(
-    *, templates: SeedDataset, records: SeedDataset, seeds: SeedGroupQuery | None = None, compound: bool = False
+    *, templates: SeedDataset, records: SeedDataset, seed_groups: SeedGroupQuery | None = None, compound: bool = False
 ) -> None:
     scenario = _TemplatesAndRecordsScenario(
         templates=_provider(templates), records=_provider(records), compound=compound
     )
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": seeds})
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
     await scenario.load_datasets_async()
     await scenario.initialize_async()
 
@@ -272,7 +272,7 @@ async def test_selecting_only_required_data_does_not_restore_the_default_populat
         await _initialize_async(
             templates=_versioned("templates", "v1"),
             records=_versioned("records", "v1"),
-            seeds=SeedGroupQuery(dataset_names=["templates"]),
+            seed_groups=SeedGroupQuery(dataset_names=["templates"]),
         )
 
 

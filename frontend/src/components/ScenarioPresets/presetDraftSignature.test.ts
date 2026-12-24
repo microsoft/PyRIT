@@ -9,7 +9,7 @@ type DraftPatch = Partial<Omit<PresetDraft, 'config'>> & { config?: ConfigPatch 
 const CLEAN: ScenarioConfigFormState = {
   techniques: ['crescendo'],
   includeBaseline: false,
-  seeds: {},
+  seed_groups: {},
   scenarioParamValues: {},
 }
 
@@ -25,8 +25,8 @@ function makeDraft({ config, ...identity }: DraftPatch = {}): PresetDraft {
   }
 }
 
-function makeRequest(seeds: SeedGroupQuery): PresetDraft {
-  return makeDraft({ config: { seeds } })
+function makeRequest(seedGroups: SeedGroupQuery): PresetDraft {
+  return makeDraft({ config: { seed_groups: seedGroups } })
 }
 
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as `null`. */

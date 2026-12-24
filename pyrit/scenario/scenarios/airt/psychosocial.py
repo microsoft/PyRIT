@@ -671,7 +671,7 @@ class Psychosocial(Scenario):
                 )
         return readiness
 
-    def get_default_seeds(self) -> SeedGroupQuery:
+    def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the datasets of the sub-harms that ``sub_harm`` selects, and 5 seed groups for each."""
         harms = self._requested_sub_harms()
         return SeedGroupQuery(dataset_names=[harm.dataset_name for harm in harms], max_total=5 * len(harms))

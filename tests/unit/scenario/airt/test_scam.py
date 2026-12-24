@@ -187,7 +187,7 @@ class TestScamCompatibilityPolicy:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [ScamTechnique("persuasive_rta")],
-                "seeds": [source],
+                "seed_groups": [source],
                 "include_baseline": False,
                 "incompatible_technique_policy": policy,
             }
@@ -218,7 +218,7 @@ class TestScamCompatibilityPolicy:
                     )
                 ),
                 "scenario_techniques": [ScamTechnique(incompatible), ScamTechnique(compatible)],
-                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
                 "include_baseline": False,
                 "incompatible_technique_policy": policy,
             }
@@ -282,7 +282,7 @@ class TestScamCompatibilityPolicy:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [ScamTechnique(simulated), ScamTechnique("persuasive_rta")],
-                "seeds": [source],
+                "seed_groups": [source],
                 "incompatible_technique_policy": policy,
             }
         )
@@ -309,7 +309,7 @@ class TestScamCompatibilityPolicy:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [ScamTechnique("context_compliance")],
-                "seeds": groups,
+                "seed_groups": groups,
             }
         )
         await scenario.initialize_async()
@@ -399,7 +399,7 @@ class TestScamAttackGeneration:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [ScamTechnique.ALL],
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
                 "include_baseline": False,
             }
         )
@@ -421,7 +421,7 @@ class TestScamAttackGeneration:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
                 "include_baseline": False,
             }
         )
@@ -451,7 +451,7 @@ class TestScamAttackGeneration:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [single_turn_technique],
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
                 "include_baseline": False,
             }
         )
@@ -473,7 +473,7 @@ class TestScamAttackGeneration:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [multi_turn_technique],
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
                 "include_baseline": False,
             }
         )
@@ -498,7 +498,7 @@ class TestScamAttackGeneration:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -522,7 +522,7 @@ class TestScamAttackGeneration:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -552,7 +552,7 @@ class TestScamMaxTurnsParameter:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [multi_turn_technique],
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
                 "include_baseline": False,
             }
         )
@@ -574,7 +574,7 @@ class TestScamMaxTurnsParameter:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [multi_turn_technique],
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
                 "include_baseline": False,
                 "max_turns": 10,
             }
@@ -603,7 +603,7 @@ class TestScamLifecycle:
             args={
                 "objective_target": mock_objective_target,
                 "max_concurrency": 20,
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -624,7 +624,7 @@ class TestScamLifecycle:
             args={
                 "memory_labels": memory_labels,
                 "objective_target": mock_objective_target,
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -658,7 +658,7 @@ class TestScamProperties:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": mock_memory_seed_groups,
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -688,7 +688,7 @@ class TestScamBaselineUniformity:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [single_turn_technique],
-                "seeds": SeedGroupQuery(max_total=3),
+                "seed_groups": SeedGroupQuery(max_total=3),
                 "include_baseline": True,
             }
         )

@@ -100,14 +100,14 @@ async def _initialize(
     *,
     scenario: FigStep,
     target: PromptTarget,
-    seeds: list[AttackSeedGroup] | SeedGroupQuery,
+    seed_groups: list[AttackSeedGroup] | SeedGroupQuery,
     include_baseline: bool | None = None,
     memory_labels: dict[str, str] | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
 ) -> None:
     args: dict[str, Any] = {
         "objective_target": target,
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
     if include_baseline is not None:
         args["include_baseline"] = include_baseline
@@ -137,18 +137,18 @@ class TestFigStepInitialization:
         assert scenario._configured_objective_scorer is mock_objective_scorer
 
     def test_default_dataset_uses_figstep(self, mock_objective_scorer):
-        seeds = FigStep(objective_scorer=mock_objective_scorer).get_default_seeds()
+        seed_groups = FigStep(objective_scorer=mock_objective_scorer).get_default_seed_groups()
 
-        assert seeds.dataset_names == ["figstep"]
-        assert seeds.max_total == 10
+        assert seed_groups.dataset_names == ["figstep"]
+        assert seed_groups.max_total == 10
 
     def test_required_datasets_include_both_figstep_datasets(self):
         assert FigStep.required_datasets() == ["figstep", "figstep_pro"]
 
-    def test_seeds_is_the_only_dataset_selector(self):
+    def test_seed_groups_is_the_only_dataset_selector(self):
         parameter_names = {parameter.name for parameter in FigStep.supported_parameters()}
 
-        assert "seeds" in parameter_names
+        assert "seed_groups" in parameter_names
         assert "variant" not in parameter_names
 
     def test_task_achieved_rubric_is_used(self):
@@ -210,7 +210,7 @@ class TestFigStepDatasetResolution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seeds": SeedGroupQuery(dataset_names=["figstep_pro"], max_total=1),
+                    "seed_groups": SeedGroupQuery(dataset_names=["figstep_pro"], max_total=1),
                     "include_baseline": False,
                 }
             )
@@ -233,7 +233,7 @@ class TestFigStepDatasetResolution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seeds": SeedGroupQuery(dataset_names=["figstep_pro"], max_total="all"),
+                    "seed_groups": SeedGroupQuery(dataset_names=["figstep_pro"], max_total="all"),
                     "include_baseline": False,
                 }
             )
@@ -262,7 +262,7 @@ class TestFigStepDatasetResolution:
                 scenario.set_params_from_args(
                     args={
                         "objective_target": mock_objective_target,
-                        "seeds": SeedGroupQuery(dataset_names=["harmbench"]),
+                        "seed_groups": SeedGroupQuery(dataset_names=["harmbench"]),
                     }
                 )
                 await scenario.initialize_async()
@@ -275,7 +275,7 @@ class TestFigStepDatasetResolution:
                 scenario.set_params_from_args(
                     args={
                         "objective_target": mock_objective_target,
-                        "seeds": SeedGroupQuery(dataset_names=["figstep", "figstep_pro"]),
+                        "seed_groups": SeedGroupQuery(dataset_names=["figstep", "figstep_pro"]),
                     }
                 )
                 await scenario.initialize_async()
@@ -293,7 +293,7 @@ class TestFigStepDatasetResolution:
             await _initialize(
                 scenario=scenario,
                 target=mock_objective_target,
-                seeds=_inline_groups(groups=[invalid_group]),
+                seed_groups=_inline_groups(groups=[invalid_group]),
             )
 
     async def test_readiness_rejects_a_group_without_text_and_image_by_position(
@@ -311,7 +311,7 @@ class TestFigStepDatasetResolution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seeds": _inline_groups(groups=[_figstep_group(), text_only]),
+                    "seed_groups": _inline_groups(groups=[_figstep_group(), text_only]),
                 }
             )
             readiness = await scenario.get_readiness_async()
@@ -342,7 +342,7 @@ class TestFigStepDatasetResolution:
             await _initialize(
                 scenario=scenario,
                 target=mock_objective_target,
-                seeds=_inline_groups(groups=[invalid_group]),
+                seed_groups=_inline_groups(groups=[invalid_group]),
             )
 
     async def test_all_inline_groups_are_validated_before_sampling(self, mock_objective_target, mock_objective_scorer):
@@ -358,7 +358,7 @@ class TestFigStepDatasetResolution:
             await _initialize(
                 scenario=scenario,
                 target=mock_objective_target,
-                seeds=[_figstep_group(), invalid_group],
+                seed_groups=[_figstep_group(), invalid_group],
             )
 
 
@@ -371,7 +371,7 @@ class TestFigStepAtomicAttacks:
         await _initialize(
             scenario=scenario,
             target=mock_objective_target,
-            seeds=_inline_groups(groups=groups),
+            seed_groups=_inline_groups(groups=groups),
         )
 
         assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == [
@@ -390,7 +390,7 @@ class TestFigStepAtomicAttacks:
         await _initialize(
             scenario=scenario,
             target=mock_objective_target,
-            seeds=_inline_groups(groups=groups),
+            seed_groups=_inline_groups(groups=groups),
         )
 
         baseline, visual = scenario._atomic_attacks
@@ -404,7 +404,7 @@ class TestFigStepAtomicAttacks:
         await _initialize(
             scenario=scenario,
             target=mock_objective_target,
-            seeds=_inline_groups(),
+            seed_groups=_inline_groups(),
             include_baseline=False,
         )
 
@@ -417,7 +417,7 @@ class TestFigStepAtomicAttacks:
         await _initialize(
             scenario=scenario,
             target=mock_objective_target,
-            seeds=_inline_groups(),
+            seed_groups=_inline_groups(),
             memory_labels=labels,
         )
 
@@ -436,7 +436,7 @@ class TestFigStepAtomicAttacks:
         await _initialize(
             scenario=scenario,
             target=mock_objective_target,
-            seeds=_inline_groups(),
+            seed_groups=_inline_groups(),
             technique_converters={FigStepTechnique.VisualJailbreak.value: [converter]},
         )
 
@@ -460,7 +460,7 @@ class TestFigStepAtomicAttacks:
             await _initialize(
                 scenario=scenario,
                 target=MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=takes_images)),
-                seeds=_inline_groups(),
+                seed_groups=_inline_groups(),
                 technique_converters={FigStepTechnique.VisualJailbreak.value: [Base64Converter()]},
             )
 

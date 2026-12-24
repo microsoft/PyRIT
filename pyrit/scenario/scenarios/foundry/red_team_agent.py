@@ -398,7 +398,7 @@ class RedTeamAgent(Scenario):
 
         self._scenario_composites: list[FoundryComposite] = []
 
-    def get_default_seeds(self) -> SeedGroupQuery:
+    def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["harmbench"], max_total=4)
 

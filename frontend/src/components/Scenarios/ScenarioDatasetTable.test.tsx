@@ -466,7 +466,7 @@ describe('ScenarioDatasetTable', () => {
   })
 
   it('keeps an inline-only scenario from choosing named datasets while its maximum stays editable', () => {
-    // The backend reports inline seeds as fixed datasets and keeps the other overrides.
+    // The backend reports inline seed groups as fixed datasets and keeps the other overrides.
     render(<Harness defaults={{ ...DEFAULTS, dataset_names: [] }} options={{ ...OPTIONS, mode: 'fixed' }} />)
     expect(screen.getByText('This scenario has no named datasets.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load datasets' })).not.toBeInTheDocument()

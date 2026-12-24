@@ -125,7 +125,7 @@ class _DrawScenario(_RunScenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedGroupQuery:
+    def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["manual_load"], max_total=2)
 
     def get_requirements(self) -> ScenarioRequirements:
@@ -137,7 +137,7 @@ class _FixedRunScenario(_RunScenario):
 
     @classmethod
     def supported_parameters(cls) -> list[Parameter]:
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "seeds"]
+        return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
 
 
 def _provider() -> MagicMock:
@@ -219,7 +219,7 @@ async def test_load_action_uses_registry_and_returns_full_stored_metadata() -> N
     ):
         result = await ScenarioService().load_datasets_async(
             scenario_name="test.load",
-            request=ScenarioRunSizeEstimateRequest(seeds=SeedGroupQuery(max_total=1)),
+            request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_total=1)),
         )
     assert result is not None
     assert result.settings.max_total == 1
@@ -377,7 +377,7 @@ async def test_background_launch_rejects_a_missing_dataset_that_nothing_can_load
                 request=RunScenarioRequest(
                     scenario_name="test.rejected",
                     target_name="offline",
-                    seeds=SeedGroupQuery(dataset_names=["manual_load"]),
+                    seed_groups=SeedGroupQuery(dataset_names=["manual_load"]),
                     prepare_in_background=True,
                 )
             )
@@ -442,7 +442,7 @@ async def test_background_launch_uses_stored_data_without_calling_its_provider()
                 request=RunScenarioRequest(
                     scenario_name="test.stored",
                     target_name="offline",
-                    seeds=SeedGroupQuery(dataset_names=["manual_load"]),
+                    seed_groups=SeedGroupQuery(dataset_names=["manual_load"]),
                     include_baseline=False,
                     prepare_in_background=True,
                 )
@@ -483,7 +483,7 @@ async def test_launch_loads_a_scenarios_own_dataset_that_was_listed_before_it_wa
                 request=RunScenarioRequest(
                     scenario_name="test.divergence",
                     target_name="offline",
-                    seeds=SeedGroupQuery(dataset_names=["garak_divergence"]),
+                    seed_groups=SeedGroupQuery(dataset_names=["garak_divergence"]),
                     prepare_in_background=background,
                 )
             )
@@ -637,7 +637,7 @@ async def test_real_inline_execute_launch_is_not_deferred_after_estimate_failure
                 ),
             ):
                 metadata = registry.get_class_metadata(Execute)
-                assert "seeds" not in {parameter.name for parameter in metadata.supported_parameters}
+                assert "seed_groups" not in {parameter.name for parameter in metadata.supported_parameters}
                 assert metadata.default_datasets == () and metadata.dataset_defaults.dataset_names == []
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
@@ -812,7 +812,7 @@ async def test_a_run_shows_what_its_draw_kept_and_skipped(*, background: bool, c
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
             ) as client:
-                body = {"target_name": "offline", "include_baseline": False, "seeds": {"max_total": "all"}}
+                body = {"target_name": "offline", "include_baseline": False, "seed_groups": {"max_total": "all"}}
                 readiness = await client.post("/api/scenarios/catalog/test.draw/readiness", json=body)
                 assert readiness.json()["issues"] == []
                 assert readiness.json()["seed_group_draw"]["kept_count"] == 2
@@ -871,5 +871,6 @@ async def test_a_draw_that_keeps_nothing_blocks_readiness_and_launch_before_anyt
 async def test_the_load_action_refuses_a_list() -> None:
     with pytest.raises(SeedGroupSelectionError, match="conflicting_mode"):
         await ScenarioService().load_datasets_async(
-            scenario_name="test.load", request=ScenarioRunSizeEstimateRequest(seeds=[SeedGroupInput(objective="goal")])
+            scenario_name="test.load",
+            request=ScenarioRunSizeEstimateRequest(seed_groups=[SeedGroupInput(objective="goal")]),
         )

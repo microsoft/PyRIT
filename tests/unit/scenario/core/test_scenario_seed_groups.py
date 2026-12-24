@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""What a run's seeds do in Python and REST, without going online."""
+"""What a run's seed groups do in Python and REST, without going online."""
 
 import ast
 from pathlib import Path
@@ -109,7 +109,7 @@ class _DrawingScenario(_Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedGroupQuery | list[AttackSeedGroup]:
+    def get_default_seed_groups(self) -> SeedGroupQuery | list[AttackSeedGroup]:
         return SeedGroupQuery(dataset_names=["a", "b"], max_total=7)
 
 
@@ -215,12 +215,12 @@ async def test_parameter_resolved_selection_is_shared_by_load_and_launch() -> No
 @pytest.mark.usefixtures("patch_central_database")
 async def test_python_and_rest_resolve_identical_settings_without_fetching() -> None:
     python = SeedGroupQuery(dataset_names=["a", "b"], harm_categories=["cyber"], max_total=4)
-    request = RunScenarioRequest(scenario_name="test", target_name="test", seeds=python)
-    transported = RunScenarioRequest.model_validate_json(request.model_dump_json(exclude_none=True)).seeds
+    request = RunScenarioRequest(scenario_name="test", target_name="test", seed_groups=python)
+    transported = RunScenarioRequest.model_validate_json(request.model_dump_json(exclude_none=True)).seed_groups
     assert transported == python
     memory = CentralMemory.get_memory_instance()
     scenario = _Scenario()
-    scenario.set_params_from_args(args={"seeds": transported})
+    scenario.set_params_from_args(args={"seed_groups": transported})
     with (
         patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
         patch.object(memory, "get_seeds_async", side_effect=AssertionError("No seed reads")),
@@ -236,7 +236,9 @@ async def test_python_and_rest_resolve_identical_settings_without_fetching() -> 
 async def test_an_explicit_maximum_is_the_only_limit_left_async() -> None:
     await _store_async("a", "b", count=6)
     scenario = _Scenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": SeedGroupQuery(max_total=11)})
+    scenario.set_params_from_args(
+        args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(max_total=11)}
+    )
     await scenario.initialize_async()
     # The default takes two from "a" and five from "b"; one maximum for the run replaces both.
     assert len(scenario._atomic_attacks[0].seed_groups) == 11
@@ -277,7 +279,7 @@ async def test_resume_runs_the_saved_draw_without_drawing_again_async() -> None:
     target = MockPromptTarget()
     query = SeedGroupQuery(dataset_names=["a", "b"], max_total=4)
     scenario = _DrawingScenario()
-    scenario.set_params_from_args(args={"objective_target": target, "seeds": query})
+    scenario.set_params_from_args(args={"objective_target": target, "seed_groups": query})
     await scenario.initialize_async()
     selected = [group.logical_id for group in scenario._atomic_attacks[0].seed_groups]
     assert len(selected) == 4
@@ -285,14 +287,14 @@ async def test_resume_runs_the_saved_draw_without_drawing_again_async() -> None:
     # A changed maximum doesn't matter on resume: the stored seed groups are the run.
     memory = CentralMemory.get_memory_instance()
     resumed = _DrawingScenario(scenario_result_id=scenario._scenario_result_id)
-    resumed.set_params_from_args(args={"objective_target": target, "seeds": SeedGroupQuery(max_total=1)})
+    resumed.set_params_from_args(args={"objective_target": target, "seed_groups": SeedGroupQuery(max_total=1)})
     with patch.object(memory, "draw_seed_group_keys_async", side_effect=AssertionError("Resume drew again")):
         await resumed.initialize_async()
     assert [group.logical_id for group in resumed._atomic_attacks[0].seed_groups] == selected
 
     # A different dataset selection is an error, never a silent replacement.
     diverged = _DrawingScenario(scenario_result_id=scenario._scenario_result_id)
-    diverged.set_params_from_args(args={"objective_target": target, "seeds": SeedGroupQuery(dataset_names=["a"])})
+    diverged.set_params_from_args(args={"objective_target": target, "seed_groups": SeedGroupQuery(dataset_names=["a"])})
     with pytest.raises(ValueError, match="does not match the current '_DrawingScenario' configuration"):
         await diverged.initialize_async()
 
@@ -301,7 +303,9 @@ async def test_resume_runs_the_saved_draw_without_drawing_again_async() -> None:
 async def test_a_launch_saves_the_report_of_its_draw_async() -> None:
     await _store_async("a", "b", count=3)
     scenario = _DrawingScenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": SeedGroupQuery(max_total=2)})
+    scenario.set_params_from_args(
+        args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(max_total=2)}
+    )
     await scenario.initialize_async()
 
     memory = CentralMemory.get_memory_instance()
@@ -316,7 +320,9 @@ async def test_a_launch_saves_the_report_of_its_draw_async() -> None:
 async def test_readiness_draws_and_reports_without_storing_a_run_async() -> None:
     await _store_async("a", "b", count=3)
     scenario = _DrawingScenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": SeedGroupQuery(max_total=2)})
+    scenario.set_params_from_args(
+        args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(max_total=2)}
+    )
     readiness = await scenario.get_readiness_async()
     assert readiness.ready
     assert readiness.seed_group_draw is not None and readiness.seed_group_draw.kept_count == 2
@@ -326,7 +332,7 @@ async def test_readiness_draws_and_reports_without_storing_a_run_async() -> None
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_query_fills_what_it_leaves_out_from_the_default_async() -> None:
     scenario = _DrawingScenario()
-    scenario.set_params_from_args(args={"seeds": SeedGroupQuery(harm_categories=["cyber"])})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(harm_categories=["cyber"])})
     settings = (await scenario.get_run_size_estimate_async()).effective_datasets
     assert settings == ScenarioDatasetSettings(dataset_names=["a", "b"], harm_categories=["cyber"], max_total=7)
 
@@ -334,7 +340,7 @@ async def test_a_query_fills_what_it_leaves_out_from_the_default_async() -> None
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_default_without_datasets_asks_for_one_async() -> None:
     class _ChooseOne(_DrawingScenario):
-        def get_default_seeds(self) -> SeedGroupQuery:
+        def get_default_seed_groups(self) -> SeedGroupQuery:
             return SeedGroupQuery(max_total=5)
 
     scenario = _ChooseOne()
@@ -346,11 +352,11 @@ async def test_a_default_without_datasets_asks_for_one_async() -> None:
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_default_list_runs_whole_async() -> None:
-    class _OwnSeeds(_DrawingScenario):
-        def get_default_seeds(self) -> list[AttackSeedGroup]:
+    class _OwnSeedGroups(_DrawingScenario):
+        def get_default_seed_groups(self) -> list[AttackSeedGroup]:
             return [AttackSeedGroup(seeds=[SeedObjective(value=f"own {index}")]) for index in range(3)]
 
-    scenario = _OwnSeeds()
+    scenario = _OwnSeedGroups()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
     await scenario.initialize_async()
     assert [group.objective.value for group in scenario._atomic_attacks[0].seed_groups] == ["own 0", "own 1", "own 2"]
@@ -358,11 +364,11 @@ async def test_a_default_list_runs_whole_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_a_scenario_defines_its_default_seeds() -> None:
+def test_a_scenario_defines_its_default_seed_groups() -> None:
     class _Undefined(_DrawingScenario):
-        get_default_seeds = Scenario.get_default_seeds
+        get_default_seed_groups = Scenario.get_default_seed_groups
 
-    with pytest.raises(TypeError, match=r"_Undefined must override get_default_seeds\(\)"):
+    with pytest.raises(TypeError, match=r"_Undefined must override get_default_seed_groups\(\)"):
         _Undefined()
 
 
@@ -380,7 +386,7 @@ async def test_constrained_scenarios_reject_unsupported_queries_before_preparati
     *, scenario_class: type[Scenario], query: SeedGroupQuery, error: str
 ) -> None:
     scenario = scenario_class(objective_scorer=SubStringScorer(substring="yes"))
-    scenario.set_params_from_args(args={"seeds": query})
+    scenario.set_params_from_args(args={"seed_groups": query})
     with (
         patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
         pytest.raises(ValueError, match=error),
@@ -402,7 +408,7 @@ async def test_catalog_dataset_controls_do_not_depend_on_estimates() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_inline_default_seeds_fix_sources_but_keep_other_choices() -> None:
+async def test_inline_default_seed_groups_fix_sources_but_keep_other_choices() -> None:
     with patch.object(ScenarioRegistry, "_discover"):
         registry = ScenarioRegistry()
         registry.register_class(_InlineScenario, name="inline")
@@ -415,11 +421,11 @@ async def test_inline_default_seeds_fix_sources_but_keep_other_choices() -> None
     assert item.dataset_defaults.dataset_names == []
 
     limited = _InlineScenario()
-    limited.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=2)})
+    limited.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_total=2)})
     assert (await limited.get_run_size_estimate_async()).effective_datasets.max_total == 2
 
     replaced = _InlineScenario()
-    replaced.set_params_from_args(args={"seeds": SeedGroupQuery(dataset_names=["harmbench"])})
+    replaced.set_params_from_args(args={"seed_groups": SeedGroupQuery(dataset_names=["harmbench"])})
     with pytest.raises(ValueError, match="Cannot replace inline seeds"):
         await replaced.get_run_size_estimate_async()
 
@@ -435,7 +441,7 @@ def test_inline_seeds_drop_a_declared_minimum_selection() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("args", [{}, {"seeds": SeedGroupQuery(dataset_names=["a"])}])
+@pytest.mark.parametrize("args", [{}, {"seed_groups": SeedGroupQuery(dataset_names=["a"])}])
 async def test_declared_minimum_selection_applies_with_or_without_a_query(args: dict[str, object]) -> None:
     class _RequiredScenario(_Scenario):
         DATASET_OPTIONS = ScenarioDatasetOptions(min_selected=3)
@@ -488,7 +494,7 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
         "objective_target": target,
         "scenario_techniques": techniques,
         "include_baseline": False,
-        "seeds": SeedGroupQuery(harm_categories=["selected"]),
+        "seed_groups": SeedGroupQuery(harm_categories=["selected"]),
     }
     if kind == "prompt_inject":
         args["goal_texts"] = ["test goal"]
@@ -523,7 +529,7 @@ async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: 
         "objective_target": MockPromptTarget(),
         "scenario_techniques": techniques,
         "include_baseline": False,
-        "seeds": SeedGroupQuery(max_total=3),
+        "seed_groups": SeedGroupQuery(max_total=3),
     }
     scenario.set_params_from_args(args=args)
     memory = CentralMemory.get_memory_instance()
@@ -555,7 +561,7 @@ async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: 
     assert resumed._build_run_plan() == plan
 
     uncapped = type(scenario)(objective_scorer=scorer)
-    uncapped.set_params_from_args(args={**args, "seeds": SeedGroupQuery(max_total="all")})
+    uncapped.set_params_from_args(args={**args, "seed_groups": SeedGroupQuery(max_total="all")})
     await uncapped.initialize_async()
     assert sum(len(attack.seed_groups) for attack in uncapped._atomic_attacks) > 3
 
@@ -571,7 +577,7 @@ async def test_generated_limits_reject_missing_technique_coverage_before_loading
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class.ALL],
-            "seeds": SeedGroupQuery(max_total=1),
+            "seed_groups": SeedGroupQuery(max_total=1),
         }
     )
     with (

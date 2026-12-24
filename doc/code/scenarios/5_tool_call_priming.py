@@ -106,7 +106,7 @@ scenario.set_params_from_args(
             SweepTechnique.tool_priming_one_shot,
             SweepTechnique.tool_priming_simulated,
         ],
-        "seeds": [AttackSeedGroup(seeds=[SeedObjective(value=objective)])],
+        "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=objective)])],
     }
 )
 await scenario.initialize_async()  # type: ignore

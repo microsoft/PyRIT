@@ -39,7 +39,7 @@ def test_local_storage_round_trips_a_preset(tmp_path: Path) -> None:
     storage = ScenarioPresetStorage(source=str(tmp_path))
     preset = _make_preset(
         techniques=["crescendo"],
-        seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+        seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
         include_baseline=True,
         scenario_params={"max_turns": 3},
         description="Nightly smoke suite",
@@ -50,7 +50,7 @@ def test_local_storage_round_trips_a_preset(tmp_path: Path) -> None:
 
     assert loaded is not None
     assert loaded.preset.techniques == ["crescendo"]
-    assert loaded.preset.seeds == preset.seeds
+    assert loaded.preset.seed_groups == preset.seed_groups
     assert loaded.preset.include_baseline is True
     assert loaded.preset.scenario_params == {"max_turns": 3}
     assert loaded.preset.description == "Nightly smoke suite"
@@ -65,12 +65,12 @@ def test_unset_fields_round_trip_as_none_not_false(tmp_path: Path) -> None:
 
     assert loaded is not None
     assert loaded.preset.include_baseline is None
-    assert loaded.preset.seeds is None
+    assert loaded.preset.seed_groups is None
     assert loaded.preset.techniques is None
 
     stored = json.loads((tmp_path / "nightly.json").read_text(encoding="utf-8"))
     assert "include_baseline" not in stored
-    assert "seeds" not in stored
+    assert "seed_groups" not in stored
 
 
 def test_explicit_false_round_trips_as_false(tmp_path: Path) -> None:

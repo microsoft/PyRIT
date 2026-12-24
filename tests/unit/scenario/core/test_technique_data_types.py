@@ -433,13 +433,13 @@ def _target() -> MockPromptTarget:
 
 
 def _scenario(
-    name: str, *, seeds: list[AttackSeedGroup] | SeedGroupQuery, techniques: list[str], **args: Any
+    name: str, *, seed_groups: list[AttackSeedGroup] | SeedGroupQuery, techniques: list[str], **args: Any
 ) -> Scenario:
     scenario = ScenarioRegistry.get_registry_singleton().get_class(name)()
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
-            "seeds": seeds,
+            "seed_groups": seed_groups,
             "scenario_techniques": [scenario._technique_class(technique) for technique in techniques],
             **args,
         }
@@ -473,7 +473,7 @@ async def test_a_scenario_skips_the_groups_its_converters_refuse_and_finishes_as
         seed.dataset_name = "mixed"
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
     query = SeedGroupQuery(dataset_names=["mixed"], max_total="all")
-    scenario = _scenario(name, seeds=query, techniques=[technique], include_baseline=False)
+    scenario = _scenario(name, seed_groups=query, techniques=[technique], include_baseline=False)
 
     readiness = await scenario.get_readiness_async()
     assert readiness.issues == []
@@ -497,7 +497,7 @@ async def test_raise_blocks_the_launch_that_readiness_blocks_async(tmp_path: Pat
     text = AttackSeedGroup(seeds=[SeedObjective(value="text goal"), _prompt("text")])
     scenario = _scenario(
         "technique.sweep",
-        seeds=[text, _media_group(tmp_path, "audio_path")],
+        seed_groups=[text, _media_group(tmp_path, "audio_path")],
         techniques=["flip"],
         incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
     )
@@ -513,10 +513,10 @@ async def test_a_converter_the_user_picks_can_rule_out_a_group_async(tmp_path: P
     audio = _media_group(tmp_path, "audio_path")
     groups = [AttackSeedGroup(seeds=[SeedObjective(value="text goal"), _prompt("text")]), audio]
 
-    plain = _scenario("technique.sweep", seeds=groups, techniques=["prompt_sending"])
+    plain = _scenario("technique.sweep", seed_groups=groups, techniques=["prompt_sending"])
     converted = _scenario(
         "technique.sweep",
-        seeds=groups,
+        seed_groups=groups,
         techniques=["prompt_sending"],
         technique_converters={"prompt_sending": [_converter("text", "text")]},
     )

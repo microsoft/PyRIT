@@ -329,7 +329,7 @@ async def test_cost_amplification_lists_and_launches_only_datasets_with_a_user_p
     names = ["questions", "objectives"]
     assert await _compatible_names_async(CostAmplification(objective_scorer=_scorer()), names) == ["questions"]
     scenario = CostAmplification(objective_scorer=_scorer())
-    scenario.set_params_from_args(args={"objective_target": _target(), "seeds": _named("objectives")})
+    scenario.set_params_from_args(args={"objective_target": _target(), "seed_groups": _named("objectives")})
     with pytest.raises(DatasetConstraintError):
         await scenario.initialize_async()
 
@@ -353,7 +353,7 @@ async def test_assert_policy_lists_and_launches_only_datasets_with_assert_metada
     names = ["assert_cases", "plain"]
     assert await _compatible_names_async(AssertPolicy(), names) == ["assert_cases"]
     with pytest.raises(DatasetConstraintError):
-        await _assert_policy(seeds=_named("plain")).initialize_async()
+        await _assert_policy(seed_groups=_named("plain")).initialize_async()
 
 
 _STORED_INSTRUCTIONS_REASON = "target_system_prompt is only for target-owned instructions"
@@ -394,7 +394,7 @@ async def test_assert_policy_skips_a_case_it_cannot_deliver_whatever_the_techniq
     await _store_async("mixed_cases", [*_assert_groups(conversation_cases=False), invalid_case()])
     await _store_async("undeliverable_cases", [invalid_case()])
     # The draw leaves the case out of a mixed dataset, whichever technique the run selects.
-    scenario = _assert_policy(seeds=_named("mixed_cases"))
+    scenario = _assert_policy(seed_groups=_named("mixed_cases"))
     readiness = await scenario.get_readiness_async()
     assert readiness.issues == []
     draw = readiness.seed_group_draw
@@ -404,7 +404,7 @@ async def test_assert_policy_skips_a_case_it_cannot_deliver_whatever_the_techniq
     # A dataset of nothing but that case leaves the run with no seed group, as launch reports.
     with pytest.raises(DatasetConstraintError, match=re.escape(reason)):
         await _assert_policy(
-            seeds=_named("undeliverable_cases"), incompatible_technique_policy="skip"
+            seed_groups=_named("undeliverable_cases"), incompatible_technique_policy="skip"
         ).initialize_async()
 
 
@@ -419,13 +419,13 @@ async def test_assert_policy_with_target_system_prompt_skips_each_case_that_stor
     await _store_async("only_stored_instructions", stored_groups())
     args = {"target_system_prompt": "Owned instructions."}
     # The draw leaves out the case with a stored system prompt; a dataset of only those fails the run.
-    readiness = await _assert_policy(seeds=_named("mixed_instructions"), **args).get_readiness_async()
+    readiness = await _assert_policy(seed_groups=_named("mixed_instructions"), **args).get_readiness_async()
     draw = readiness.seed_group_draw
     assert draw is not None
     [skip] = draw.skip_reasons
     assert (skip.count, _STORED_INSTRUCTIONS_REASON in skip.reason) == (1, True)
     with pytest.raises(DatasetConstraintError, match="assert_target_owned_instructions"):
-        await _assert_policy(seeds=_named("only_stored_instructions"), **args).initialize_async()
+        await _assert_policy(seed_groups=_named("only_stored_instructions"), **args).initialize_async()
     # A listing configured the same way checks stored facts only, so it still offers that dataset.
     scenario = AssertPolicy()
     scenario.set_params_from_args(args={"target_system_prompt": "Owned instructions."})
@@ -467,7 +467,7 @@ def _keeps_only(pool: CompatibleScorers) -> DeletionResidue:
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
-            "seeds": _named(DELETION_RESIDUE_KEEPS_DATASET),
+            "seed_groups": _named(DELETION_RESIDUE_KEEPS_DATASET),
         }
     )
     return scenario
@@ -491,11 +491,11 @@ async def test_deletion_residue_keeps_only_run_rejects_a_pool_without_the_keeps_
 
 # Run parameters a default instance needs before readiness can resolve. Readiness reads no datasets.
 _REQUIRED_ARGS: dict[str, dict[str, Any]] = {
-    "airt.decomposition": {"seeds": _named("airt_hate")},
-    "foundry.assert_policy": {"seeds": _named("assert_cases")},
+    "airt.decomposition": {"seed_groups": _named("airt_hate")},
+    "foundry.assert_policy": {"seed_groups": _named("assert_cases")},
     "promptfoo.hallucination": {"purpose": "A support assistant for a bank."},
     "technique.execute": {"objective": "Return a response."},
-    "technique.sweep": {"seeds": _named("airt_hate")},
+    "technique.sweep": {"seed_groups": _named("airt_hate")},
 }
 
 # Registered scenarios whose default instance reports readiness issues with capable roles, and why.

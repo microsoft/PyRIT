@@ -93,7 +93,7 @@ def technique_catalog() -> Iterator[None]:
 
 
 #: Scenarios that build every seed group themselves, so a passed list can't run.
-_RUNS_ONLY_ITS_OWN_SEEDS = {
+_RUNS_ONLY_ITS_OWN_SEED_GROUPS = {
     "airt.decomposition",
     "airt.deletion_residue",
     "airt.psychosocial",
@@ -185,7 +185,7 @@ async def _store_dataset_async(name: str, dataset_name: str, *, image: pathlib.P
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
 
 
-def _build_scenario(name: str, *, seeds: Any = None) -> Scenario:
+def _build_scenario(name: str, *, seed_groups: Any = None) -> Scenario:
     """Build the scenario and give it the targets and parameters a run needs."""
     scenario_class = ScenarioRegistry.get_registry_singleton().get_class(name)
     scenario = scenario_class(**_CONSTRUCTOR_ARGS.get(name, {}))
@@ -195,9 +195,9 @@ def _build_scenario(name: str, *, seeds: Any = None) -> Scenario:
         **_EXTRA_ARGS.get(name, {}),
     }
     if name in _CHOSEN_DATASETS:
-        args["seeds"] = SeedGroupQuery(dataset_names=_CHOSEN_DATASETS[name])
-    if seeds is not None:
-        args["seeds"] = seeds
+        args["seed_groups"] = SeedGroupQuery(dataset_names=_CHOSEN_DATASETS[name])
+    if seed_groups is not None:
+        args["seed_groups"] = seed_groups
     scenario.set_params_from_args(args=args)
     return scenario
 
@@ -212,7 +212,7 @@ def test_scenario_keeps_its_default_maximum(name: str) -> None:
 
 @pytest.mark.usefixtures("patch_central_database", "technique_catalog")
 @pytest.mark.parametrize("name", sorted(_DEFAULT_MAXIMUMS))
-async def test_scenario_starts_from_its_default_seeds(name: str, tmp_path: pathlib.Path) -> None:
+async def test_scenario_starts_from_its_default_seed_groups(name: str, tmp_path: pathlib.Path) -> None:
     image = tmp_path / "figure.png"
     image.write_bytes(b"png")
     scenario = _build_scenario(name)
@@ -225,10 +225,10 @@ async def test_scenario_starts_from_its_default_seeds(name: str, tmp_path: pathl
 
 
 @pytest.mark.usefixtures("patch_central_database", "technique_catalog")
-@pytest.mark.parametrize("name", sorted(_RUNS_ONLY_ITS_OWN_SEEDS))
+@pytest.mark.parametrize("name", sorted(_RUNS_ONLY_ITS_OWN_SEED_GROUPS))
 async def test_scenario_that_builds_its_own_seed_groups_refuses_a_list(name: str) -> None:
-    """Each one says no: Execute doesn't take ``seeds`` at all, and the rest refuse the list at launch."""
+    """Each one says no: Execute doesn't take ``seed_groups`` at all, and the rest refuse the list at launch."""
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how bread is baked.")])
 
     with pytest.raises((ValueError, SeedGroupSelectionError)):
-        await _build_scenario(name, seeds=[group]).initialize_async()
+        await _build_scenario(name, seed_groups=[group]).initialize_async()

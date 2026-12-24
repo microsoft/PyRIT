@@ -111,7 +111,7 @@ class ScenarioPresetStorage(FileDocumentStorage):
 
         Args:
             dataset_defaults (Callable[[Mapping[str, Any]], ScenarioDatasetSettings]): Finds the default
-                settings of a stored preset's scenario. Called only for a preset saved before ``seeds``.
+                settings of a stored preset's scenario. Called only for a preset saved before ``seed_groups``.
                 Without it, a limit for each default dataset is dropped, which is enough to check the file.
 
         Returns:

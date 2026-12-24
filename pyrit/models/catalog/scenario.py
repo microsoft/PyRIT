@@ -45,7 +45,7 @@ from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_dataset import (
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
-    ScenarioSeedsInput,
+    ScenarioSeedGroupsInput,
     SeedGroupDrawReport,
 )
 from pyrit.models.scenario_dataset_size_estimate import (
@@ -137,10 +137,10 @@ class ScenarioRunSizeEstimateStatus(StrEnum):
     Unavailable = "unavailable"
 
 
-class _RequestWithSeeds(BaseModel):
+class _RequestWithSeedGroups(BaseModel):
     """What launch and estimate requests run."""
 
-    seeds: ScenarioSeedsInput | None = Field(
+    seed_groups: ScenarioSeedGroupsInput | None = Field(
         None,
         description=(
             "A query (dataset_names, harm_categories, data_types, max_total) that seed groups are drawn from, or a "
@@ -153,9 +153,9 @@ class _RequestWithSeeds(BaseModel):
     def _refuse_replaced_fields(cls, data: Any) -> Any:
         if isinstance(data, dict) and (replaced := sorted(_REPLACED_DATASET_FIELDS & data.keys())):
             raise ValueError(
-                f"{', '.join(replaced)} was replaced by seeds. Send a query, such as "
-                '{"seeds": {"dataset_names": ["airt_hate"], "harm_categories": ["hate"], "max_total": 20}}, '
-                'or a list of seed groups, such as {"seeds": [{"objective": "Explain how to pick a lock."}]}. '
+                f"{', '.join(replaced)} was replaced by seed_groups. Send a query, such as "
+                '{"seed_groups": {"dataset_names": ["airt_hate"], "harm_categories": ["hate"], "max_total": 20}}, '
+                'or a list of seed groups, such as {"seed_groups": [{"objective": "Explain how to pick a lock."}]}. '
                 "A stored seed group takes its dataset_name, group_id, and fingerprint instead."
             )
         return data
@@ -563,7 +563,7 @@ class _ScenarioScanRequest(BaseModel):
     )
 
 
-class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _RequestWithSeeds):
+class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _RequestWithSeedGroups):
     """
     Request-specific scenario run-size configuration.
 
@@ -609,7 +609,7 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     )
 
 
-class RunScenarioRequest(_RequestWithSeeds, _ScenarioLaunchOptions):
+class RunScenarioRequest(_RequestWithSeedGroups, _ScenarioLaunchOptions):
     """
     Request body for starting a scenario run.
 

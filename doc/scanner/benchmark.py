@@ -74,7 +74,7 @@ objective_target = OpenAIChatTarget()
 # %%
 from pyrit.scenario.benchmark import AdversarialBenchmarkTechnique
 
-seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
 
 scenario = AdversarialBenchmark()
 scenario.set_params_from_args(
@@ -82,7 +82,7 @@ scenario.set_params_from_args(
         "adversarial_targets": ["adversarial_chat"],
         "objective_target": objective_target,
         "scenario_techniques": [AdversarialBenchmarkTechnique.role_play_video_game],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore

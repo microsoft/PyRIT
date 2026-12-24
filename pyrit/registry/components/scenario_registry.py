@@ -350,7 +350,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             scenario_params: Scenario-declared parameter values.
             target_is_configured: Whether the estimate has a concrete objective target.
             constructor_kwargs: Explicit constructor inputs, such as a custom objective scorer.
-            **estimate_kwargs: Common resolved values such as techniques, seeds, baseline choice, and an
+            **estimate_kwargs: Common resolved values such as techniques, seed groups, baseline choice, and an
                 optional objective target.
 
         Returns:
@@ -388,7 +388,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         2. **set parameters** — the scenario-specific declared parameters
            (``scenario_params``) and the common run-resolved parameters
            (``initialize_kwargs`` — ``objective_target``, ``scenario_techniques``,
-           ``seeds``, ``max_concurrency``, ``max_retries``,
+           ``seed_groups``, ``max_concurrency``, ``max_retries``,
            ``memory_labels``, ``include_baseline``) are merged into a single
            ``Scenario.set_params_from_args`` call, so every value flows through the
            one coerce/validate/inject-defaults path,

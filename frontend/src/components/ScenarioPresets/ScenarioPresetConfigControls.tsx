@@ -201,7 +201,7 @@ export default function ScenarioPresetConfigControls({
             </MessageBar>
           )}
           <ScenarioDatasetTable
-            request={config.seeds}
+            request={config.seed_groups}
             defaults={datasetBaseline.defaults}
             options={datasetBaseline.options}
             datasets={datasetMetadata.items}
@@ -211,7 +211,7 @@ export default function ScenarioPresetConfigControls({
             compatibleOnly={usesCompatibleDatasetPicker(scenario)}
             incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
             onReload={datasetMetadata.reload}
-            onChange={(seeds) => onChange({ seeds })}
+            onChange={(seedGroups) => onChange({ seed_groups: seedGroups })}
             onValidationChange={reportDatasetProblems}
           />
           <DatasetActions

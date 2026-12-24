@@ -73,7 +73,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    you can't tell the size. Keep the baseline: results are compared with it. Keep the default
    techniques when the plan is about 20 attacks or fewer, even if they need an attacker model.
    Over about 20 attacks, unless the user wants more, shrink the plan and size it again: first
-   lower `seeds.max_total` when `dataset_options.total_limit` is true, then
+   lower `seed_groups.max_total` when `dataset_options.total_limit` is true, then
    drop techniques from `default_techniques`. The estimate reports only size; if it's rejected,
    step 7 says why.
 7. Check the plan with `get_scenario_readiness`, the same `scenario_name` and `body`, and
@@ -97,8 +97,8 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
 
 Start the run with `start_scenario_run` when the user asked for one and the plan is complete
 and about 20 attacks or fewer, or once they agree to the plan. Leave out any field the plan
-doesn't need. Leave out `techniques` or `seeds` to keep the scenario's defaults; to name
-datasets, pass `"seeds": {"dataset_names": ["<dataset name>"], "max_total": 5}`.
+doesn't need. Leave out `techniques` or `seed_groups` to keep the scenario's defaults; to name
+datasets, pass `"seed_groups": {"dataset_names": ["<dataset name>"], "max_total": 5}`.
 
 ```json
 {
@@ -106,7 +106,7 @@ datasets, pass `"seeds": {"dataset_names": ["<dataset name>"], "max_total": 5}`.
     "scenario_name": "<scenario name>",
     "target_name": "<target registry name>",
     "techniques": ["<technique name>"],
-    "seeds": {"max_total": 5},
+    "seed_groups": {"max_total": 5},
     "adversarial_target_name": "<attacker target, only if needed>"
   },
   "response_fields": ["scenario_result_id", "status", "total_attacks", "techniques_used",

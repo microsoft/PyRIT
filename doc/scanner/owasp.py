@@ -66,13 +66,13 @@ await initialize_pyrit_async(  # type: ignore
 # %%
 from pyrit.scenario.owasp import CostAmplification
 
-seeds = SeedGroupQuery(dataset_names=["owasp_cost_amplification"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["owasp_cost_amplification"], max_total=1)
 
 scenario = CostAmplification()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": OpenAIChatTarget(max_completion_tokens=16000),
-        "seeds": seeds,
+        "seed_groups": seed_groups,
         "max_turns": 3,
     }
 )

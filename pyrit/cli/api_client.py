@@ -408,9 +408,9 @@ class PyRITApiClient:
 
         client = self._get_client()
         payload = request.model_dump(mode="json", exclude_none=True)
-        if isinstance(request.seeds, list):
+        if isinstance(request.seed_groups, list):
             # Sent whole: a seed group stored without a dataset name needs its explicit null dataset_name.
-            payload["seeds"] = [entry.model_dump(mode="json") for entry in request.seeds]
+            payload["seed_groups"] = [entry.model_dump(mode="json") for entry in request.seed_groups]
         resp = await client.post("/api/scenarios/runs", json=payload)
         self._raise_for_status(resp)
         return ScenarioRunSummary.model_validate(resp.json())

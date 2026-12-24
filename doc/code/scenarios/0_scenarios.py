@@ -66,11 +66,11 @@
 #    - Implement `_build_atomic_attacks_async(context)` — the single abstract extension point.
 #      Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line.
 #
-# 3. **Default Seeds**: Override `get_default_seeds()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
+# 3. **Default Seed Groups**: Override `get_default_seed_groups()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
 #    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_total=4)`
 #    - It is an instance method, called after the run's parameters are set, so it can read `self.params`
 #    - A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
-#    - A run passes its own `seeds`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
+#    - A run passes its own `seed_groups`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
 #
 # 4. **Constructor**: Use `@apply_defaults` decorator and call `super().__init__()` with scenario metadata:
 #    - `name`: Descriptive name for your scenario
@@ -89,8 +89,8 @@
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
-#    - `seeds`: The datasets and maximum to draw from, or the exact seed groups to run (optional,
-#      uses `get_default_seeds()`)
+#    - `seed_groups`: The datasets and maximum to draw from, or the exact seed groups to run (optional,
+#      uses `get_default_seed_groups()`)
 #
 # A scan in Python never downloads a dataset. Call `await scenario.load_datasets_async()` after you set
 # the run's parameters and before you initialize it, or the run raises `MissingDatasetError` naming that call.
@@ -119,7 +119,7 @@
 #
 # ### Example Structure
 #
-# The construction path: define your technique, your default seeds, and your constructor, then
+# The construction path: define your technique, your default seed groups, and your constructor, then
 # implement `_build_atomic_attacks_async(context)`. Matrix-shaped scenarios delegate to the
 # `build_matrix_atomic_attacks` helper, which builds atomic attacks automatically from the
 # registered attack techniques.
@@ -179,7 +179,7 @@ class MyScenario(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedGroupQuery:
+    def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["dataset_name"], max_total=4)
 

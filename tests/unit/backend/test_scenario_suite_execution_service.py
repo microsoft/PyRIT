@@ -948,7 +948,9 @@ async def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer
     scenario_classes = {"scenario.first": ApiKey, "scenario.second": _BuiltInScorerScenario}
     configured_requests: list[RunScenarioRequest] = []
 
-    def create_configured_scenario(*, scenario_name: str, request: RunScenarioRequest, seeds: object) -> MagicMock:
+    def create_configured_scenario(
+        *, scenario_name: str, request: RunScenarioRequest, seed_groups: object
+    ) -> MagicMock:
         configured_requests.append(request)
         scenario = MagicMock()
         scenario.get_readiness_async = AsyncMock(
@@ -1006,13 +1008,15 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
     )
     resolver = _execution_mod.ScenarioConfigurationResolver
 
-    def create_configured_scenario(*, scenario_name: str, request: RunScenarioRequest, seeds: object) -> RapidResponse:
+    def create_configured_scenario(
+        *, scenario_name: str, request: RunScenarioRequest, seed_groups: object
+    ) -> RapidResponse:
         kwargs = resolver.resolve_constructor_kwargs(
             scenario_class=RapidResponse, objective_scorer=request.objective_scorer
         )
         scenario = RapidResponse(**(kwargs or {"objective_scorer": default_pool}))
         scenario.set_params_from_args(
-            args={"objective_target": MockPromptTarget(), "seeds": SeedGroupQuery(dataset_names=["airt_hate"])}
+            args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(dataset_names=["airt_hate"])}
         )
         return scenario
 

@@ -635,7 +635,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "seeds": [group],
+                "seed_groups": [group],
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }
@@ -655,7 +655,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "seeds": [group],
+                "seed_groups": [group],
                 "include_baseline": False,
             }
         )
@@ -692,7 +692,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("tap")],
-                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
                 "incompatible_technique_policy": policy,
             }
         )
@@ -715,7 +715,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("prompt_sending")],
-                "seeds": SeedGroupQuery(dataset_names=["airt_imminent_crisis"]),
+                "seed_groups": SeedGroupQuery(dataset_names=["airt_imminent_crisis"]),
             }
         )
 
@@ -743,7 +743,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("tap")],
-                "seeds": SeedGroupQuery(dataset_names=["airt_malware", "airt_imminent_crisis"]),
+                "seed_groups": SeedGroupQuery(dataset_names=["airt_malware", "airt_imminent_crisis"]),
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }
@@ -760,9 +760,9 @@ class TestScenarioReadiness:
             scenario._resolve_runtime_configuration(require_objective_target=True)
             if policy == "raise":
                 with pytest.raises(IncompatibleTechniqueError, match="No objective scorer candidate"):
-                    scenario._check_dataset_population(population)
+                    scenario._check_seed_group_selection(population)
                 return
-            coverage = scenario._check_dataset_population(population)
+            coverage = scenario._check_seed_group_selection(population)
 
         assert coverage.keep_usable(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
         [reason] = coverage.exclusion_reasons["airt_imminent_crisis"]
@@ -776,7 +776,7 @@ class TestScenarioReadiness:
         with override_default_adversarial_target(MockPromptTarget()):
             scenario._resolve_runtime_configuration(require_objective_target=True)
             with pytest.raises(IncompatibleTechniqueError, match=failure):
-                scenario._check_dataset_population(population)
+                scenario._check_seed_group_selection(population)
             checker = scenario._create_seed_group_checker(list(population))
             report = checker.get_issues(passed=[group], seed_groups_by_dataset=population)
 

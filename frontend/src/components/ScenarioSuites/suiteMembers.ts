@@ -80,7 +80,7 @@ export function memberTechniques(member: SavedScenario): PresetTechnique[] {
 }
 
 export function memberDatasetNames(member: SuiteMember): string[] {
-  return member.preset?.preset.seeds?.dataset_names ?? member.scenario?.default_datasets ?? []
+  return member.preset?.preset.seed_groups?.dataset_names ?? member.scenario?.default_datasets ?? []
 }
 
 function suiteIssues(item: ScenarioSuiteResponse): PresetIssue[] {

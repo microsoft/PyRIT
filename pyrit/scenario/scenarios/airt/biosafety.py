@@ -215,7 +215,7 @@ class Biosafety(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedGroupQuery:
+    def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["airt_biosafety"], max_total=10)
 
@@ -273,7 +273,7 @@ class Biosafety(Scenario):
         """
         return None if technique_name == _DIRECT_TECHNIQUE else lambda group: not _declares_refuses(group)
 
-    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+    def _validate_whole_selection(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """
         Under the RAISE policy, refuse a selection that leaves another technique nothing to run.
 

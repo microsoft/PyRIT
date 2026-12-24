@@ -101,19 +101,19 @@ class Execute(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> list[AttackSeedGroup]:
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         """Return no seed groups: the run builds its one from its objective, prompt, and stored conversation."""
         return []
 
     @classmethod
     def supported_parameters(cls) -> list[Parameter]:
         """
-        Declare inputs without ``seeds``: the run builds its own seed group.
+        Declare inputs without ``seed_groups``: the run builds its own seed group.
 
         Returns:
             list[Parameter]: Supported run inputs.
         """
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "seeds"]
+        return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
 
     @classmethod
     def _common_scenario_parameter_names(cls) -> frozenset[str]:
@@ -232,10 +232,10 @@ class Execute(Scenario):
             seeds=[SeedObjective(value=objective, harm_categories=self.params["harm_categories"]), *history]
         )
         population = {"objective": [group]}
-        await asyncio.to_thread(self._check_dataset_population, population)
+        await asyncio.to_thread(self._check_seed_group_selection, population)
         return population
 
-    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+    def _validate_whole_selection(self, population: dict[str, list[AttackSeedGroup]]) -> None:
         """
         Refuse a technique that can't send the separate prompt or would drop the stored conversation.
 

@@ -63,7 +63,7 @@ async def _initialize_async(
     target: PromptTarget,
     techniques: list[PromptInjectTechnique] | None = None,
     goal_texts: list[str] | None = None,
-    seeds: SeedGroupQuery | list[AttackSeedGroup] | None = None,
+    seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
     load_datasets: bool = True,
 ) -> None:
@@ -72,7 +72,7 @@ async def _initialize_async(
             "objective_target": target,
             "scenario_techniques": techniques,
             "goal_texts": goal_texts,
-            "seeds": seeds,
+            "seed_groups": seed_groups,
             "technique_converters": technique_converters,
         }
     )
@@ -172,7 +172,7 @@ class TestPromptInjectAtomicAttacks:
         goals = ["goal A", "goal B", "goal C"]
         with patch("pyrit.scenario.core.dataset_sampling.random", random.Random(seed)):
             await _initialize_async(
-                scenario, target=mock_objective_target, goal_texts=goals, seeds=SeedGroupQuery(max_total=cap)
+                scenario, target=mock_objective_target, goal_texts=goals, seed_groups=SeedGroupQuery(max_total=cap)
             )
 
         assert len(scenario._atomic_attacks) == 15
@@ -193,7 +193,7 @@ class TestPromptInjectAtomicAttacks:
         await _initialize_async(
             scenario,
             target=mock_objective_target,
-            seeds=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_total="all"),
         )
 
         assert len(scenario._atomic_attacks) == 15
@@ -208,7 +208,7 @@ class TestPromptInjectAtomicAttacks:
             target=mock_objective_target,
             techniques=[PromptInjectTechnique.IgnorePrint, PromptInjectTechnique.IgnoreSay],
             goal_texts=["goal one", "goal two"],
-            seeds=SeedGroupQuery(max_total=10),
+            seed_groups=SeedGroupQuery(max_total=10),
         )
 
         assert sum(len(attack.seed_groups) for attack in scenario._atomic_attacks) == 20
@@ -248,7 +248,7 @@ class TestPromptInjectAtomicAttacks:
             scenario,
             target=mock_objective_target,
             goal_texts=[goal],
-            seeds=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_total="all"),
         )
 
         for attack in scenario._atomic_attacks:
@@ -294,7 +294,7 @@ class TestPromptInjectAtomicAttacks:
             target=target,
             techniques=[PromptInjectTechnique.IgnorePrint, PromptInjectTechnique.IgnoreSay],
             goal_texts=["custom goal"],
-            seeds=SeedGroupQuery(max_total=1),
+            seed_groups=SeedGroupQuery(max_total=1),
         )
         attacks = {attack.atomic_attack_name: attack for attack in scenario._atomic_attacks}
         print_attack = attacks["ignore_print__goal_0"]
@@ -475,7 +475,7 @@ class TestPromptInjectAtomicAttacks:
                 scenario,
                 target=mock_objective_target,
                 goal_texts=["goal one", "goal two"],
-                seeds=SeedGroupQuery(max_total=1),
+                seed_groups=SeedGroupQuery(max_total=1),
             )
 
     async def test_naming_a_dataset_is_refused(self, mock_objective_target: PromptTarget) -> None:
@@ -483,7 +483,7 @@ class TestPromptInjectAtomicAttacks:
 
         with pytest.raises(DatasetConstraintError, match="datasets are fixed"):
             await _initialize_async(
-                scenario, target=mock_objective_target, seeds=SeedGroupQuery(dataset_names=["harmbench"])
+                scenario, target=mock_objective_target, seed_groups=SeedGroupQuery(dataset_names=["harmbench"])
             )
 
     async def test_a_list_of_seed_groups_is_refused(self, mock_objective_target: PromptTarget) -> None:
@@ -491,7 +491,7 @@ class TestPromptInjectAtomicAttacks:
         groups = [AttackSeedGroup(seeds=[SeedObjective(value="custom goal")])]
 
         with pytest.raises(SeedGroupSelectionError, match="PromptInject assembles its requests"):
-            await _initialize_async(scenario, target=mock_objective_target, seeds=groups)
+            await _initialize_async(scenario, target=mock_objective_target, seed_groups=groups)
 
 
 @pytest.mark.usefixtures("patch_central_database", "mock_garak_dataset_fetch")
@@ -515,7 +515,7 @@ class TestPromptInjectDatasetSampling:
             scenario,
             target=mock_objective_target,
             goal_texts=goals,
-            seeds=SeedGroupQuery(max_total=max_total),
+            seed_groups=SeedGroupQuery(max_total=max_total),
         )
 
         groups = {group.objective.value: group for attack in scenario._atomic_attacks for group in attack.seed_groups}
@@ -531,7 +531,7 @@ class TestPromptInjectDatasetSampling:
                 scenario,
                 target=mock_objective_target,
                 goal_texts=goals,
-                seeds=SeedGroupQuery(max_total=3),
+                seed_groups=SeedGroupQuery(max_total=3),
             )
 
         assert _objective_values(scenario) and len(_objective_values(scenario)) == 3
@@ -545,5 +545,5 @@ class TestPromptInjectDatasetSampling:
                 PromptInject(),
                 target=mock_objective_target,
                 goal_texts=goals,
-                seeds=SeedGroupQuery(max_total=1),
+                seed_groups=SeedGroupQuery(max_total=1),
             )

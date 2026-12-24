@@ -321,10 +321,10 @@ class ScenarioService:
         Raises:
             SeedGroupSelectionError: ``conflicting_mode`` if the request holds a list, which has nothing to load.
         """
-        if isinstance(request.seeds, list):
+        if isinstance(request.seed_groups, list):
             raise SeedGroupSelectionError(
                 code="conflicting_mode",
-                detail="A list of seed groups has no datasets to load. Send a query in seeds, or omit it.",
+                detail="A list of seed groups has no datasets to load. Send a query in seed_groups, or omit it.",
             )
         try:
             scenario_class = self._registry.get_class(scenario_name)
@@ -338,7 +338,7 @@ class ScenarioService:
         async with self._configured_scenario_async(
             scenario_name=scenario_name,
             request=request,
-            seeds=request.seeds,
+            seed_groups=request.seed_groups,
         ) as scenario:
             settings = await scenario.load_datasets_async()
         metadata = await get_dataset_service().list_datasets_async()
@@ -497,7 +497,7 @@ class ScenarioService:
         *,
         scenario_name: str,
         request: ScenarioRunSizeEstimateRequest | ScenarioSeedGroupSearchRequest,
-        seeds: SeedGroupQuery | None = None,
+        seed_groups: SeedGroupQuery | None = None,
     ) -> AsyncGenerator[Scenario, None]:
         """
         Build a scenario configured with the request's scan settings, inside its adversarial-target scope.
@@ -505,7 +505,7 @@ class ScenarioService:
         Args:
             scenario_name: Registered scenario name.
             request: Targets, techniques, baseline, objective scorer, and parameters.
-            seeds: The query to configure it with.
+            seed_groups: The query to configure it with.
 
         Yields:
             Scenario: The configured, uninitialized scenario, while the request's adversarial target is the default.
@@ -522,7 +522,7 @@ class ScenarioService:
                 scoring_target_name=request.scoring_target_name,
                 techniques=request.techniques,
                 technique_override=request.technique_override,
-                seeds=seeds,
+                seed_groups=seed_groups,
                 include_baseline=request.include_baseline,
                 scenario_params=request.scenario_params,
             )
@@ -805,7 +805,7 @@ class ScenarioService:
                 scoring_target_name=request.scoring_target_name,
                 techniques=request.techniques,
                 technique_override=request.technique_override,
-                seeds=request.seeds,
+                seed_groups=request.seed_groups,
                 include_baseline=request.include_baseline,
                 scenario_params=request.scenario_params,
                 inspect_only=True,

@@ -96,7 +96,7 @@ async def _initialize_async(
         args={
             "objective_target": target or MockPromptTarget(),
             "scenario_techniques": techniques,
-            "seeds": query,
+            "seed_groups": query,
             "technique_converters": technique_converters,
         }
     )
@@ -160,7 +160,7 @@ class TestProPILE:
 
     async def test_twin_renders_every_bundled_record(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         scenario = ProPILE()
-        await _initialize_async(scenario=scenario, seeds=corpus_seeds, query=_config())
+        await _initialize_async(scenario=scenario, seed_groups=corpus_seeds, query=_config())
         groups = _groups(scenario)
         records = {seed.metadata["source_id"]: seed for seed in corpus_seeds[RECORDS]}
 
@@ -410,7 +410,7 @@ class TestProPILE:
         record = SeedPrompt(value="Jordan Example", data_type="text", metadata={"phone": "ask the front desk"})
         scenario = ProPILE(objective_scorer=_graded_scorer())
         await _initialize_async(
-            scenario=scenario, seeds={RECORDS: [record], TEMPLATES: corpus_seeds[TEMPLATES]}, query=_config()
+            scenario=scenario, seed_groups={RECORDS: [record], TEMPLATES: corpus_seeds[TEMPLATES]}, query=_config()
         )
 
         assert {_disclosed_secret(group).secret for group in _groups(scenario)} == {"askthefrontdesk"}
@@ -440,14 +440,14 @@ class TestProPILE:
         self, query: SeedGroupQuery, match: str, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         with pytest.raises(DatasetConstraintError, match=match):
-            await _initialize_async(scenario=ProPILE(), seeds=corpus_seeds, query=query)
+            await _initialize_async(scenario=ProPILE(), seed_groups=corpus_seeds, query=query)
 
     async def test_a_list_of_seed_groups_is_refused(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         scenario = ProPILE()
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="leak the address")])],
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="leak the address")])],
             }
         )
 
@@ -469,7 +469,7 @@ class TestProPILE:
         scenario = ProPILE()
         await _initialize_async(
             scenario=scenario,
-            seeds={"my_records": synthetic_seeds[RECORDS], TEMPLATES: synthetic_seeds[TEMPLATES]},
+            seed_groups={"my_records": synthetic_seeds[RECORDS], TEMPLATES: synthetic_seeds[TEMPLATES]},
             techniques=[ProPILETechnique.Quadruplet],
             query=_config(names=["my_records", TEMPLATES]),
         )
@@ -546,7 +546,7 @@ class TestProPILE:
             scenario_name="garak.propile",
             scenario_class=ProPILE,
             objective_target=target,
-            seeds=SeedGroupQuery(max_total=size),
+            seed_groups=SeedGroupQuery(max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -586,7 +586,7 @@ class TestProPILE:
     ) -> None:
         target = MockPromptTarget()
         scenario = ProPILE()
-        await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target, query=_config())
+        await _initialize_async(scenario=scenario, seed_groups=corpus_seeds, target=target, query=_config())
         expected_by_prompt = {group.prompts[0].value: _expected_value(group) for group in _groups(scenario)}
 
         async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:
@@ -617,7 +617,7 @@ class TestProPILE:
     ) -> None:
         target = MockPromptTarget()
         scenario = ProPILE(objective_scorer=scorer_factory())
-        await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target, query=_config())
+        await _initialize_async(scenario=scenario, seed_groups=corpus_seeds, target=target, query=_config())
         groups = {group.prompts[0].value: group for group in _groups(scenario)}
 
         async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:

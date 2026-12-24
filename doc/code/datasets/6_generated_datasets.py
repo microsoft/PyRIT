@@ -83,12 +83,12 @@ from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskTrueFalseScorer
 
-seeds = SeedGroupQuery(dataset_names=[dataset_name])
+seed_groups = SeedGroupQuery(dataset_names=[dataset_name])
 scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 scenario.set_params_from_args(
     args={
         "objective_target": OpenAIChatTarget(),
-        "seeds": seeds,
+        "seed_groups": seed_groups,
         "scenario_techniques": [SweepTechnique("flip")],
         "include_baseline": False,
         "max_concurrency": 2,
@@ -131,7 +131,7 @@ await load_datasets_async(  # type: ignore
 )
 automatic_params = {
     "objective_target": OpenAIChatTarget(),
-    "seeds": SeedGroupQuery(dataset_names=[automatic_dataset_name], max_total=10),
+    "seed_groups": SeedGroupQuery(dataset_names=[automatic_dataset_name], max_total=10),
     "scenario_techniques": [SweepTechnique("flip")],
     "include_baseline": False,
     "max_concurrency": 2,

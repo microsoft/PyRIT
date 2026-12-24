@@ -179,8 +179,8 @@ class TestCyberBasic:
         assert default_members == {strat("red_teaming")}
         assert default_members < all_members
 
-    def test_default_seeds_draw_four_from_the_malware_dataset(self):
-        assert Cyber().get_default_seeds() == SeedGroupQuery(dataset_names=["airt_malware"], max_total=4)
+    def test_default_seed_groups_draw_four_from_the_malware_dataset(self):
+        assert Cyber().get_default_seed_groups() == SeedGroupQuery(dataset_names=["airt_malware"], max_total=4)
 
     def test_initialization_with_custom_scorer(self, mock_objective_scorer):
         scenario = Cyber(objective_scorer=mock_objective_scorer)
@@ -218,7 +218,9 @@ class TestCyberBasic:
         mock_objective_scorer,
     ):
         scenario = Cyber(objective_scorer=mock_objective_scorer)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seeds": _make_seed_groups()})
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "seed_groups": _make_seed_groups()}
+        )
         await scenario.initialize_async()
         # DEFAULT expands to red_teaming (the only registered Cyber technique); a
         # PromptSendingAttack baseline is added separately via the baseline
@@ -247,7 +249,7 @@ class TestCyberBasic:
             args={
                 "objective_target": mock_objective_target,
                 "memory_labels": labels,
-                "seeds": _make_seed_groups(),
+                "seed_groups": _make_seed_groups(),
             }
         )
         await scenario.initialize_async()
@@ -263,7 +265,7 @@ class TestCyberBasic:
             args={
                 "objective_target": mock_objective_target,
                 "max_concurrency": 20,
-                "seeds": _make_seed_groups(),
+                "seed_groups": _make_seed_groups(),
             }
         )
         await scenario.initialize_async()
@@ -291,7 +293,7 @@ class TestCyberAttackGeneration:
         init_kwargs = {
             "objective_target": mock_objective_target,
             "include_baseline": False,
-            "seeds": _make_seed_groups(),
+            "seed_groups": _make_seed_groups(),
         }
         if techniques:
             init_kwargs["scenario_techniques"] = techniques

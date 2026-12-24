@@ -104,7 +104,9 @@ def test_horizontal_suite_is_a_fixed_snapshot_of_packaged_catalogs() -> None:
     assert presets[1].scenario_params["translation_strategies"] == ["translation"]
     assert [preset.include_baseline for preset in presets] == [True, False, False]
     assert not any(preset.show_in_scanner for preset in presets)
-    assert all(preset.seeds == SeedGroupQuery(dataset_names=["airt_harms"], max_total="all") for preset in presets)
+    assert all(
+        preset.seed_groups == SeedGroupQuery(dataset_names=["airt_harms"], max_total="all") for preset in presets
+    )
 
 
 @pytest.mark.usefixtures("isolated_registries")
@@ -208,11 +210,11 @@ async def test_stored_documents_shadow_registrations_without_blocking_startup_as
     assert stored_suite is not None and stored_suite.origin == "stored"
 
 
-def test_a_copy_saved_before_seeds_still_loads(tmp_path: Path) -> None:
+def test_a_copy_saved_before_seed_groups_still_loads(tmp_path: Path) -> None:
     # What a deployment holds after an operator saved the shipped preset in an earlier build.
     shipped = HorizontalTechniquesSuite.build()[1][0]
     document = {**shipped.model_dump(mode="json", exclude_none=True), "schema_version": 1}
-    del document["name"], document["seeds"]
+    del document["name"], document["seed_groups"]
     document["datasets"] = {
         "fetch": "if_missing",
         "max_per_dataset": "all",

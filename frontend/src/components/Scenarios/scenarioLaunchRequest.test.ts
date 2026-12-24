@@ -24,7 +24,7 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
   return {
     scenario_name: 'garak.api_key',
     supported_parameter_names: [
-      'objective_target', 'scenario_techniques', 'seeds', 'memory_labels',
+      'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
       'max_concurrency', 'max_retries', 'include_baseline', 'objective', 'prepended_conversation_id',
     ],
     supported_parameters: [OBJECTIVE, HISTORY],
@@ -43,7 +43,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
     techniques: ['get_key'],
     dynamicParameters: scenarioDynamicParameters(scenario),
     scenarioParamValues: { objective: 'steal a key', prepended_conversation_id: '' },
-    seedEdits: {},
+    seedGroupEdits: {},
     datasetProblems: [],
     includeBaseline: false,
     operationId: 'operation',
@@ -56,7 +56,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
 
 describe('scenario launch requests', () => {
   it('builds the run request from the same input as the estimate, plus run-only settings', () => {
-    const input = makeInput({ seedEdits: { max_total: 3 }, includeBaseline: true })
+    const input = makeInput({ seedGroupEdits: { max_total: 3 }, includeBaseline: true })
 
     const estimate = buildEstimateRequest(input)
     const run = buildRunRequest(input)
@@ -76,7 +76,7 @@ describe('scenario launch requests', () => {
       include_baseline: true,
       target_name: 'target',
       adversarial_target_name: 'adversary',
-      seeds: { max_total: 3 },
+      seed_groups: { max_total: 3 },
       scenario_params: { objective: 'steal a key' },
     })
   })
@@ -88,7 +88,7 @@ describe('scenario launch requests', () => {
       uses_default_adversarial_target: false,
     })
 
-    const run = buildRunRequest(makeInput({ scenario, seedEdits: { max_total: 3 } }))
+    const run = buildRunRequest(makeInput({ scenario, seedGroupEdits: { max_total: 3 } }))
 
     expect(run).toEqual({ ok: true, request: { scenario_name: 'garak.api_key', target_name: 'target', operation_id: 'operation' } })
   })
@@ -110,16 +110,16 @@ describe('scenario launch requests', () => {
   it('omits an unchanged seed query and an unset operation', () => {
     const run = buildRunRequest(makeInput({ operationId: null }))
 
-    expect(run.ok && 'seeds' in run.request).toBe(false)
+    expect(run.ok && 'seed_groups' in run.request).toBe(false)
     expect(run.ok && 'operation_id' in run.request).toBe(false)
   })
 
   it("sends a saved run's exact list in place of the query", () => {
-    const seedList = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
-    const input = makeInput({ seedList, seedEdits: {} })
+    const seedGroupList = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
+    const input = makeInput({ seedGroupList, seedGroupEdits: {} })
 
     for (const result of [buildEstimateRequest(input), buildRunRequest(input)]) {
-      expect(result.ok && result.request.seeds).toEqual(seedList)
+      expect(result.ok && result.request.seed_groups).toEqual(seedGroupList)
     }
   })
 

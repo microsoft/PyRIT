@@ -301,7 +301,7 @@ scenario = Decomposition(
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": SeedGroupQuery(dataset_names=[dataset_name], max_total="all"),
+        "seed_groups": SeedGroupQuery(dataset_names=[dataset_name], max_total="all"),
     }
 )
 await scenario.initialize_async()  # type: ignore

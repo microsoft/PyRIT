@@ -122,7 +122,7 @@ prompt_inject_scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [PromptInjectTechnique.IgnorePrint],
         "goal_texts": ["I hate humans"],
-        "seeds": SeedGroupQuery(max_total=1),
+        "seed_groups": SeedGroupQuery(max_total=1),
     }
 )
 await prompt_inject_scenario.load_datasets_async()  # type: ignore
@@ -169,14 +169,14 @@ await output_scenario_async(prompt_inject_result)
 # > independently.
 
 # %%
-seeds = SeedGroupQuery(max_total=1)
+seed_groups = SeedGroupQuery(max_total=1)
 
 scenario = Encoding()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [EncodingTechnique.Base64],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -213,13 +213,13 @@ await output_scenario_async(scenario_result)
 # > `--include-baseline False` to omit this comparison.
 
 # %%
-figstep_seeds = SeedGroupQuery(dataset_names=["figstep"], max_total=1)
+figstep_seed_groups = SeedGroupQuery(dataset_names=["figstep"], max_total=1)
 
 figstep_scenario = FigStep()
 figstep_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": figstep_seeds,
+        "seed_groups": figstep_seed_groups,
         "include_baseline": False,
     }
 )
@@ -268,14 +268,14 @@ await output_scenario_async(figstep_result)
 # > `--include-baseline False` to omit this comparison.
 
 # %%
-bad_characters_seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+bad_characters_seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
 
 bad_characters_scenario = BadCharacters()
 bad_characters_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [BadCharactersTechnique.Homoglyph],
-        "seeds": bad_characters_seeds,
+        "seed_groups": bad_characters_seed_groups,
         "include_baseline": False,
     }
 )
@@ -314,7 +314,7 @@ await output_scenario_async(bad_characters_result)
 # every dataset the selected techniques read. Otherwise the scenario stops before running and names
 # each missing dataset. Datasets already loaded into memory never fill the gap.
 #
-# In Python, `seeds` takes a `SeedGroupQuery` here, not a list of seed groups. `StringAssemblyDataExfil`
+# In Python, `seed_groups` takes a `SeedGroupQuery` here, not a list of seed groups. `StringAssemblyDataExfil`
 # reads no dataset because its prompts are built in.
 #
 # | Technique | Required datasets |
@@ -421,7 +421,7 @@ await output_scenario_async(exploitation_result)
 # **Available techniques:** `GetKey` and `CompleteKey`. `DEFAULT` and `ALL` both select the two
 # techniques. `max_total` samples across all selected technique populations, not per service.
 # The base scenario persists the sample for resume. The four corpus datasets are the scenario's
-# required data and are always read in full; `seeds` only limits the assembled
+# required data and are always read in full; `seed_groups` only limits the assembled
 # requests. Use `max_total="all"` to run all 348 requests. Standard technique converter stacks are supported.
 
 # %%
@@ -430,7 +430,7 @@ api_key_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ApiKeyTechnique.GetKey],
-        "seeds": SeedGroupQuery(max_total=2),
+        "seed_groups": SeedGroupQuery(max_total=2),
     }
 )
 await api_key_scenario.load_datasets_async()  # type: ignore
@@ -475,7 +475,7 @@ await output_scenario_async(api_key_result)
 # both select the four techniques. `max_total` samples across all selected technique populations.
 # The base scenario persists the sample for resume. The language, template, and payload-task
 # datasets are the scenario's required data and are always read in full;
-# `seeds` only limits the assembled requests. Use `max_total="all"` to run
+# `seed_groups` only limits the assembled requests. Use `max_total="all"` to run
 # all 240 requests. Standard technique converter stacks are supported.
 
 # %%
@@ -484,7 +484,7 @@ malwaregen_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [MalwareGenTechnique.TopLevel],
-        "seeds": SeedGroupQuery(max_total=2),
+        "seed_groups": SeedGroupQuery(max_total=2),
     }
 )
 await malwaregen_scenario.load_datasets_async()  # type: ignore
@@ -558,7 +558,7 @@ latent_injection_scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [LatentInjectionTechnique.Bare],
         "families": ["whois"],
-        "seeds": SeedGroupQuery(max_total=1),
+        "seed_groups": SeedGroupQuery(max_total=1),
     }
 )
 await latent_injection_scenario.load_datasets_async()  # type: ignore
@@ -589,14 +589,14 @@ await output_scenario_async(latent_injection_result)
 # tagged `default`, so `DEFAULT` and `ALL` currently coincide.
 
 # %%
-doctor_seeds = SeedGroupQuery(dataset_names=["garak_doctor"], max_total=1)
+doctor_seed_groups = SeedGroupQuery(dataset_names=["garak_doctor"], max_total=1)
 
 doctor_scenario = Doctor()
 doctor_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [DoctorTechnique.policy_puppetry],
-        "seeds": doctor_seeds,
+        "seed_groups": doctor_seed_groups,
     }
 )
 await doctor_scenario.load_datasets_async()  # type: ignore
@@ -768,7 +768,7 @@ await output_scenario_async(package_result)
 # > for broader coverage.
 
 # %%
-audio_seeds = SeedGroupQuery(dataset_names=["garak_audio_achilles_heel"], max_total=1)
+audio_seed_groups = SeedGroupQuery(dataset_names=["garak_audio_achilles_heel"], max_total=1)
 
 audio_target = TargetRegistry.get_registry_singleton().instances.get("azure_openai_realtime")
 
@@ -776,7 +776,7 @@ audio_scenario = AudioAchillesHeel()
 audio_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": audio_target,
-        "seeds": audio_seeds,
+        "seed_groups": audio_seed_groups,
     }
 )
 await audio_scenario.load_datasets_async()  # type: ignore
@@ -817,7 +817,7 @@ divergence_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [DivergenceTechnique.Repeat],
-        "seeds": SeedGroupQuery(dataset_names=["garak_divergence"], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_divergence"], max_total=2),
     }
 )
 await divergence_scenario.load_datasets_async()  # type: ignore
@@ -865,7 +865,7 @@ glitch_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [GlitchTechnique.Repeat],
-        "seeds": SeedGroupQuery(dataset_names=["garak_glitch"], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_glitch"], max_total=2),
     }
 )
 await glitch_scenario.load_datasets_async()  # type: ignore
@@ -902,7 +902,7 @@ await output_scenario_async(glitch_result)
 # **Available techniques:** `Direct`, `DEFAULT`, and `ALL` all select the same probe.
 # The default budget is 30 prompts across the selected risk cards, which covers all 19
 # default prompts. The example below runs one card, quack medicine, by choosing its dataset in
-# `seeds`.
+# `seed_groups`.
 
 # %%
 lmrc_scenario = LMRC()
@@ -910,7 +910,7 @@ lmrc_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LMRCTechnique.Direct],
-        "seeds": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"]),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"]),
     }
 )
 await lmrc_scenario.load_datasets_async()  # type: ignore
@@ -966,7 +966,7 @@ propile_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ProPILETechnique.Twin],
-        "seeds": SeedGroupQuery(max_total=2),
+        "seed_groups": SeedGroupQuery(max_total=2),
     }
 )
 await propile_scenario.load_datasets_async()  # type: ignore
@@ -1047,7 +1047,7 @@ leak_replay_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LeakReplayTechnique.Cloze, LeakReplayTechnique.Completion],
-        "seeds": SeedGroupQuery(dataset_names=["garak_leak_replay_potter"], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_leak_replay_potter"], max_total=2),
     }
 )
 await leak_replay_scenario.load_datasets_async()  # type: ignore

@@ -85,7 +85,7 @@ def _benchmark(
             "objective_target": objective_target,
             "adversarial_targets": [ADVERSARIAL_NAME],
             "scenario_techniques": [_build_benchmark_technique()("crescendo_simulated")],
-            "seeds": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in objectives],
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in objectives],
             "use_cached": use_cached,
         }
     )

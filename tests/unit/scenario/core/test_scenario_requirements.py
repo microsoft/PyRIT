@@ -167,7 +167,7 @@ class _SystemPromptForOneDataset(Scam):
 def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset: str) -> None:
     scenario = _SystemPromptForOneDataset()
     scenario.set_params_from_args(
-        args={"objective_target": _without_system_prompt(), "seeds": SeedGroupQuery(dataset_names=[dataset])}
+        args={"objective_target": _without_system_prompt(), "seed_groups": SeedGroupQuery(dataset_names=[dataset])}
     )
     issues = [issue.role for issue in scenario._get_configuration_readiness().issues]
     # Launch runs the same configuration checks first.
@@ -300,7 +300,7 @@ def _doctor(scenario_class: type[Doctor], *, include_baseline: bool = False) -> 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": groups,
+            "seed_groups": groups,
             "include_baseline": include_baseline,
         }
     )
@@ -401,7 +401,7 @@ def _output_matching_cyber(*, pool: bool, met: bool, policy: IncompatibleTechniq
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class("prompt_sending")],
-            "seeds": [AttackSeedGroup(seeds=[objective])],
+            "seed_groups": [AttackSeedGroup(seeds=[objective])],
             "incompatible_technique_policy": policy,
         }
     )

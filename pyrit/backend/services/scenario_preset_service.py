@@ -278,7 +278,7 @@ class ScenarioPresetService:
         """
         request = ScenarioRunSizeEstimateRequest(
             techniques=preset.techniques,
-            seeds=preset.seeds,
+            seed_groups=preset.seed_groups,
             include_baseline=preset.include_baseline,
             scenario_params=preset.scenario_params,
         )

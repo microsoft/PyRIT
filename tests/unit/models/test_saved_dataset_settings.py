@@ -57,11 +57,11 @@ def _source(name: str, max_size: int | str = "default") -> dict[str, Any]:
 )
 def test_saved_datasets_become_a_query(datasets: dict[str, Any], expected: dict[str, Any] | None) -> None:
     converted = convert_saved_dataset_settings({"scenario_name": "s", "datasets": datasets}, defaults=DEFAULTS)
-    assert converted.keys() == {"scenario_name", "seeds"}
+    assert converted.keys() == {"scenario_name", "seed_groups"}
     if expected is None:
-        assert converted["seeds"] is None
+        assert converted["seed_groups"] is None
     else:
-        assert {name: converted["seeds"][name] for name in expected} == expected
+        assert {name: converted["seed_groups"][name] for name in expected} == expected
 
 
 @pytest.mark.parametrize(
@@ -86,7 +86,7 @@ def test_datasets_saved_without_a_limit_keep_the_scenarios_old_one(
     *, scenario_name: str, old_limit: int, fields: dict[str, Any]
 ) -> None:
     document = {"scenario_name": scenario_name, **fields}
-    assert convert_saved_dataset_settings(document, defaults=DEFAULTS)["seeds"] == {
+    assert convert_saved_dataset_settings(document, defaults=DEFAULTS)["seed_groups"] == {
         "dataset_names": ["one", "two"],
         "max_total": 2 * old_limit,
     }
@@ -110,7 +110,7 @@ def test_limits_for_each_dataset_add_up_when_the_scenario_had_no_total(
     datasets: dict[str, Any], expected: int | str
 ) -> None:
     document = {"scenario_name": "airt.rapid_response", "datasets": datasets}
-    assert convert_saved_dataset_settings(document, defaults=DEFAULTS)["seeds"]["max_total"] == expected
+    assert convert_saved_dataset_settings(document, defaults=DEFAULTS)["seed_groups"]["max_total"] == expected
 
 
 @pytest.mark.parametrize(
@@ -130,7 +130,7 @@ def test_a_saved_benchmark_keeps_its_old_default_dataset(
 ) -> None:
     document = {"scenario_name": "benchmark.adversarial", "datasets": datasets}
     defaults = ScenarioDatasetSettings(dataset_names=["adversarial_benchmark_default"], max_total=8)
-    assert convert_saved_dataset_settings(document, defaults=defaults)["seeds"] == expected
+    assert convert_saved_dataset_settings(document, defaults=defaults)["seed_groups"] == expected
 
 
 @pytest.mark.parametrize(
@@ -148,31 +148,33 @@ def test_a_saved_benchmark_keeps_its_old_default_dataset(
 )
 def test_the_separate_dataset_fields_become_a_query(fields: dict[str, Any], expected: dict[str, Any] | None) -> None:
     document = {"datasets": None, "dataset_names": None, "dataset_filters": None, **fields}
-    assert convert_saved_dataset_settings(document, defaults=DEFAULTS) == {"seeds": expected}
+    assert convert_saved_dataset_settings(document, defaults=DEFAULTS) == {"seed_groups": expected}
 
 
 @pytest.mark.parametrize("datasets", [{}, {"filters": {"data_types": ["text"]}}])
 def test_a_document_without_datasets_or_limits_keeps_the_scenarios_default(datasets: dict[str, Any]) -> None:
     document = {"scenario_name": "airt.rapid_response", "datasets": datasets}
-    assert "max_total" not in (convert_saved_dataset_settings(document, defaults=DEFAULTS)["seeds"] or {})
+    assert "max_total" not in (convert_saved_dataset_settings(document, defaults=DEFAULTS)["seed_groups"] or {})
 
 
 @pytest.mark.parametrize("scenario_name", ["technique.sweep", "gone"])
 def test_a_limit_for_each_dataset_without_any_dataset_is_left_out(scenario_name: str) -> None:
     document = {"scenario_name": scenario_name, "datasets": {"max_per_dataset": 3}}
-    assert convert_saved_dataset_settings(document, defaults=ScenarioDatasetSettings(max_total=5))["seeds"] is None
+    assert (
+        convert_saved_dataset_settings(document, defaults=ScenarioDatasetSettings(max_total=5))["seed_groups"] is None
+    )
 
 
 def test_a_saved_selection_becomes_a_list_and_the_document_stays_as_it_was() -> None:
     entries = [{"objective": "typed"}, {"dataset_name": "one", "group_id": "id", "fingerprint": "f"}]
     document = {"seed_group_selection": {"seed_groups": entries}, "datasets": None, "max_dataset_size": "default"}
     before = deepcopy(document)
-    assert convert_saved_dataset_settings(document, defaults=DEFAULTS) == {"seeds": entries}
+    assert convert_saved_dataset_settings(document, defaults=DEFAULTS) == {"seed_groups": entries}
     assert document == before
 
 
-def test_a_document_saved_with_seeds_is_not_converted() -> None:
-    document = {"scenario_name": "s", "seeds": {"max_total": 3}}
+def test_a_document_saved_with_seed_groups_is_not_converted() -> None:
+    document = {"scenario_name": "s", "seed_groups": {"max_total": 3}}
     assert not has_saved_dataset_fields(document)
     assert not has_saved_dataset_fields({"datasets": None, "dataset_names": None})
     assert convert_saved_dataset_settings(document, defaults=DEFAULTS) == document

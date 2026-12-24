@@ -226,7 +226,7 @@ def harness() -> _Harness:
 
 
 def _datasets(*names: str, max_total: int | str | None = None) -> dict[str, Any]:
-    return {"seeds": SeedGroupQuery(dataset_names=list(names), max_total=max_total)}
+    return {"seed_groups": SeedGroupQuery(dataset_names=list(names), max_total=max_total)}
 
 
 def _reference(system: str) -> dict[str, Any]:
@@ -264,7 +264,7 @@ def test_registry_name_and_argument_free_construction() -> None:
     }
 
 
-@pytest.mark.parametrize("args", [{}, {"seeds": SeedGroupQuery(max_total=3)}])
+@pytest.mark.parametrize("args", [{}, {"seed_groups": SeedGroupQuery(max_total=3)}])
 async def test_estimate_without_datasets_asks_for_one_async(args: dict[str, Any]) -> None:
     scenario = AssertPolicy()
     assert scenario.get_dataset_options().min_selected == 1
@@ -322,7 +322,7 @@ async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(
     request = ScenarioRunSizeEstimateRequest(
         techniques=["prompt_sending"],
         include_baseline=False,
-        seeds=selection,
+        seed_groups=selection,
         objective_scorer=RegisteredComponentReference(
             registry_name="exact_assert", identifier_hash=scorer.get_identifier().hash
         ),

@@ -134,7 +134,7 @@ SeedGroupSelectionErrorCode = Literal[
 class SeedGroupSelectionProblem(BaseModel):
     """One entry of an exact selection that can't be used as given."""
 
-    index: int = Field(ge=0, description="Position of the entry in the seeds list")
+    index: int = Field(ge=0, description="Position of the entry in the seed_groups list")
     code: SeedGroupSelectionErrorCode
     dataset_name: str | None = None
     group_id: UUID | None = None
@@ -329,7 +329,7 @@ SeedGroupSelectionEntry = Annotated[
 """One entry of an exact selection: a stored seed group or a typed seed group."""
 
 
-ScenarioSeedsInput = (
+ScenarioSeedGroupsInput = (
     SeedGroupQuery | Annotated[list[SeedGroupSelectionEntry], Field(min_length=1, max_length=MAX_ITEMS)]
 )
 """
@@ -377,7 +377,7 @@ class SeedGroupDrawReport(BaseModel):
 
     @property
     def text(self) -> str:
-        """The report as lines of text, for the command line, logs, and errors."""
+        """The report as lines of text, for the command line and logs."""
         lines = [f"Checked {self.checked_count:,} seed groups and kept {self.kept_count:,}."]
         width = max((len(dataset.name) for dataset in self.datasets), default=0)
         for dataset in self.datasets:

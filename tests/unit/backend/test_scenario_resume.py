@@ -508,7 +508,7 @@ async def test_cancelled_provenance_preserves_mixed_outcome_denominators_and_res
                 include_baseline=False,
                 max_concurrency=1,
                 max_retries=0,
-                seeds=SeedGroupQuery(dataset_names=["l6-metric-regression"], max_total="all"),
+                seed_groups=SeedGroupQuery(dataset_names=["l6-metric-regression"], max_total="all"),
             )
         )
         run_id = response.scenario_result_id
@@ -877,7 +877,7 @@ async def _create_failed_run_async(*, target: MockPromptTarget, legacy: bool) ->
         max_retries=0,
         memory_labels=_LABELS,
         operation_id=_OPERATION_ID,
-        seeds=SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=2),
+        seed_groups=SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=2),
         initial_metadata={}
         if legacy
         else {
@@ -1690,7 +1690,7 @@ async def test_run_saved_without_an_exact_list_under_the_earlier_field_name_stil
 
 
 @pytest.mark.parametrize(
-    "seeds",
+    "seed_groups",
     [
         None,
         SeedGroupQuery(),
@@ -1700,22 +1700,22 @@ async def test_run_saved_without_an_exact_list_under_the_earlier_field_name_stil
     ],
     ids=["omitted", "empty", "all", "query", "list"],
 )
-async def test_saved_seeds_round_trip_async(
+async def test_saved_seed_groups_round_trip_async(
     *,
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
-    seeds: SeedGroupQuery | list[SeedGroupInput] | None,
+    seed_groups: SeedGroupQuery | list[SeedGroupInput] | None,
 ) -> None:
     service, _ = resume_environment
-    request = RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, seeds=seeds)
+    request = RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, seed_groups=seed_groups)
     prepared = await service._prepare_run_async(request=request)
     run_id = prepared.scenario._scenario_result_id
     assert run_id is not None
 
     configuration = await service.get_launch_configuration_async(run_id)
 
-    assert configuration is not None and configuration.seeds == seeds
+    assert configuration is not None and configuration.seed_groups == seed_groups
     validated = RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
-    assert validated.seeds == seeds
+    assert validated.seed_groups == seed_groups
 
 
 # The launch record v1.2.1 stored for a run with dataset settings, with this fixture's names. Main added one key.
@@ -1751,7 +1751,7 @@ _QUERY = SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=2)
 
 @pytest.mark.parametrize("saved", [_SAVED_REQUEST_V1_2_1, _SAVED_REQUEST_MAIN], ids=["v1.2.1", "main"])
 @pytest.mark.parametrize(
-    ("fields", "seeds"),
+    ("fields", "seed_groups"),
     [
         ({}, _QUERY),
         ({"datasets": _FETCH_DATASETS}, _QUERY),
@@ -1766,12 +1766,12 @@ _QUERY = SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=2)
     ids=["datasets", "fetch", "defaults", "per_dataset", "separate_fields", "filters"],
 )
 @pytest.mark.parametrize("launch", ["resume", "rerun"])
-async def test_a_run_saved_before_seeds_resumes_and_reruns_async(
+async def test_a_run_saved_before_seed_groups_resumes_and_reruns_async(
     *,
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
     saved: dict[str, Any],
     fields: dict[str, Any],
-    seeds: SeedGroupQuery | None,
+    seed_groups: SeedGroupQuery | None,
     launch: str,
 ) -> None:
     service, target = resume_environment
@@ -1783,7 +1783,7 @@ async def test_a_run_saved_before_seeds_resumes_and_reruns_async(
     target.prompt_sent.clear()
 
     configuration = await service.get_launch_configuration_async(str(stored.id))
-    assert configuration is not None and configuration.seeds == seeds
+    assert configuration is not None and configuration.seed_groups == seed_groups
     if launch == "resume":
         run = await service.resume_run_async(scenario_result_id=str(stored.id))
     else:
@@ -1815,7 +1815,7 @@ async def test_a_run_saved_without_a_limit_reruns_with_its_scenarios_old_one_asy
 
     configuration = await service.get_launch_configuration_async(str(stored.id))
     assert configuration is not None
-    assert configuration.seeds == SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=1)
+    assert configuration.seed_groups == SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=1)
     run = await service.start_run_async(
         request=RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
     )
@@ -1843,7 +1843,7 @@ async def test_a_run_saved_with_a_selection_resumes_and_reruns_its_list_async(
             "target_name": _TARGET_NAME,
             "include_baseline": False,
             "max_concurrency": 1,
-            "seeds": seed_groups,
+            "seed_groups": seed_groups,
         }
     )
     with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_second_async):
@@ -1852,7 +1852,9 @@ async def test_a_run_saved_with_a_selection_resumes_and_reruns_its_list_async(
     stored = await service._memory.get_scenario_result_header_async(scenario_result_id=first.scenario_result_id)
     assert stored is not None and stored.scenario_run_state is ScenarioRunState.FAILED
     # Main's shape, which v1.2.1 didn't have.
-    document = {name: value for name, value in stored.metadata[_LAUNCH_REQUEST_METADATA_KEY].items() if name != "seeds"}
+    document = {
+        name: value for name, value in stored.metadata[_LAUNCH_REQUEST_METADATA_KEY].items() if name != "seed_groups"
+    }
     document.update(
         datasets=None,
         dataset_names=None,
@@ -1869,7 +1871,7 @@ async def test_a_run_saved_with_a_selection_resumes_and_reruns_its_list_async(
         run = await service.resume_run_async(scenario_result_id=first.scenario_result_id)
     else:
         configuration = await service.get_launch_configuration_async(first.scenario_result_id)
-        assert configuration is not None and isinstance(configuration.seeds, list)
+        assert configuration is not None and isinstance(configuration.seed_groups, list)
         run = await service.start_run_async(
             request=RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
         )
@@ -1901,7 +1903,7 @@ async def test_a_run_without_dataset_names_resumes_its_datasets_and_reruns_today
             run = await service.resume_run_async(scenario_result_id=str(stored.id))
         else:
             configuration = await service.get_launch_configuration_async(str(stored.id))
-            assert configuration is not None and configuration.seeds == SeedGroupQuery(max_total=2)
+            assert configuration is not None and configuration.seed_groups == SeedGroupQuery(max_total=2)
             run = await service.start_run_async(request=configuration)
         await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
 
@@ -1968,8 +1970,8 @@ async def test_resume_restores_selected_adversarial_target_async(
         ("max_dataset_size", 0),
         ("dataset_filters", {"unsupported": ["value"]}),
         ("seed_group_selection", {"seed_groups": [{"unsupported": "value"}]}),
-        ("seeds", {"max_total": 0}),
-        ("seeds", [{"unsupported": "value"}]),
+        ("seed_groups", {"max_total": 0}),
+        ("seed_groups", [{"unsupported": "value"}]),
     ],
 )
 async def test_resume_invalid_saved_configuration_is_rejected_before_initialization_async(
@@ -2027,8 +2029,8 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
 
     request = service._restore_launch_request(stored=stored)
 
-    assert request.seeds == SeedGroupQuery(dataset_names=["saved-dataset"], max_total=7, harm_categories=["test"])
-    fields = [name for name in _LAUNCH_REQUEST_FIELDS if name != "seeds"]
+    assert request.seed_groups == SeedGroupQuery(dataset_names=["saved-dataset"], max_total=7, harm_categories=["test"])
+    fields = [name for name in _LAUNCH_REQUEST_FIELDS if name != "seed_groups"]
     assert {name: getattr(request, name) for name in fields} == {name: saved[name] for name in fields}
     assert request.operation_id == _OPERATION_ID
     assert request.scenario_result_id == str(stored.id)

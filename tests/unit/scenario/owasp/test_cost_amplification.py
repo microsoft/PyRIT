@@ -167,7 +167,7 @@ def _scenario_with_params(
     scenario = CostAmplification(adversarial_chat=_FollowUpAdversarialTarget())
     args: dict[str, object] = {
         "objective_target": objective_target,
-        "seeds": seed_groups or _seed_groups(),
+        "seed_groups": seed_groups or _seed_groups(),
         "max_turns": max_turns,
     }
     if max_concurrency is not None:
@@ -229,8 +229,8 @@ class TestCostAmplificationInitialization:
 
         assert scenario.VERSION == 1
         assert CostAmplification.required_datasets() == ["owasp_cost_amplification"]
-        assert scenario.get_default_seeds().dataset_names == ["owasp_cost_amplification"]
-        assert scenario.get_default_seeds().max_total == 4
+        assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
+        assert scenario.get_default_seed_groups().max_total == 4
 
     def test_init_default_scorer_thresholds_token_amplification(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())

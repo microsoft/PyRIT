@@ -127,7 +127,7 @@ def _register_components(sent: list[str]) -> None:
                 scenario_result_id=scenario_result_id,
             )
 
-        def get_default_seeds(self) -> SeedGroupQuery:
+        def get_default_seed_groups(self) -> SeedGroupQuery:
             return SeedGroupQuery(dataset_names=["acceptance_primary", "acceptance_secondary"], max_total=5)
 
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -152,7 +152,7 @@ def _register_components(sent: list[str]) -> None:
         def __init__(self, *, scenario_result_id: str | None = None) -> None:
             super().__init__(scenario_result_id=scenario_result_id)
 
-        def get_default_seeds(self) -> SeedGroupQuery:
+        def get_default_seed_groups(self) -> SeedGroupQuery:
             return SeedGroupQuery(dataset_names=["acceptance_background"], max_total=1)
 
     class FixedBackgroundDatasetScenario(BackgroundDatasetScenario):
@@ -162,7 +162,7 @@ def _register_components(sent: list[str]) -> None:
 
         @classmethod
         def supported_parameters(cls) -> list[Parameter]:
-            return [parameter for parameter in super().supported_parameters() if parameter.name != "seeds"]
+            return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
 
     class InlineCaptureScenario(Execute):
         """Real Execute lifecycle with only a local scorer and inline objective."""

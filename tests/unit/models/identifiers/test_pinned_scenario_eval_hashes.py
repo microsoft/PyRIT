@@ -224,14 +224,14 @@ def _with_default_scorer(scenario: Scenario) -> Scenario:
 _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "foundry.assert_policy": lambda: _resolve(
         AssertPolicy(objective_scorer=_scorer()),
-        seeds=SeedGroupQuery(dataset_names=["assert_cases"]),
+        seed_groups=SeedGroupQuery(dataset_names=["assert_cases"]),
     ),
     "owasp.cost_amplification": lambda: _resolve(CostAmplification(objective_scorer=_scorer())),
     # DeletionResidue's default pool is deterministic: it matches each record's reference code.
     "airt.deletion_residue": lambda: _resolve(DeletionResidue()),
     "airt.deletion_residue.keeps_only": lambda: _resolve(
         DeletionResidue(),
-        seeds=SeedGroupQuery(dataset_names=[DELETION_RESIDUE_KEEPS_DATASET]),
+        seed_groups=SeedGroupQuery(dataset_names=[DELETION_RESIDUE_KEEPS_DATASET]),
     ),
     "airt.biosafety": lambda: _resolve(Biosafety(objective_scorer=_scorer())),
     "garak.figstep": lambda: _resolve(FigStep(objective_scorer=_scorer())),
@@ -262,7 +262,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     ),
     "airt.decomposition": lambda: _resolve(
         Decomposition(objective_scorer=_scorer()),
-        seeds=SeedGroupQuery(dataset_names=["pinned_objectives"]),
+        seed_groups=SeedGroupQuery(dataset_names=["pinned_objectives"]),
     ),
     "airt.jailbreak": lambda: _resolve(Jailbreak(objective_scorer=_scorer())),
     "garak.doctor": lambda: _resolve(Doctor(objective_scorer=_scorer())),
@@ -270,7 +270,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "benchmark.adversarial": lambda: _resolve(AdversarialBenchmark(objective_scorer=_scorer())),
     "technique.sweep": lambda: _resolve(
         Sweep(objective_scorer=_scorer()),
-        seeds=SeedGroupQuery(dataset_names=["pinned_objectives"]),
+        seed_groups=SeedGroupQuery(dataset_names=["pinned_objectives"]),
     ),
 }
 
@@ -298,7 +298,7 @@ async def test_assert_policy_units_match_pinned_values_async(monkeypatch: pytest
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
-            "seeds": groups,
+            "seed_groups": groups,
         }
     )
     await scenario.initialize_async()
@@ -311,7 +311,7 @@ async def test_cost_amplification_units_match_pinned_values_async() -> None:
         for index in range(2)
     ]
     scenario = CostAmplification(objective_scorer=_scorer())
-    scenario.set_params_from_args(args={"objective_target": _target(), "seeds": groups})
+    scenario.set_params_from_args(args={"objective_target": _target(), "seed_groups": groups})
     await scenario.initialize_async()
     assert _units(scenario) == PINNED_ATOMIC_ATTACKS["owasp.cost_amplification"]
 
@@ -324,7 +324,7 @@ def _inline(scenario: Scenario, **args: Any) -> Scenario:
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
-            "seeds": _objective_groups(),
+            "seed_groups": _objective_groups(),
             **args,
         }
     )

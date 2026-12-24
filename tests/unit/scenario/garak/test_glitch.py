@@ -86,7 +86,7 @@ async def _initialize_async(
     scenario: Glitch,
     corpus: list[Seed[Any]],
     target: MockPromptTarget | None = None,
-    seeds: SeedGroupQuery | None = None,
+    seed_groups: SeedGroupQuery | None = None,
     techniques: list[GlitchTechnique] | None = None,
     technique_converters: dict[str, list[Any]] | None = None,
     memory_labels: dict[str, str] | None = None,
@@ -94,7 +94,7 @@ async def _initialize_async(
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
-            "seeds": seeds,
+            "seed_groups": seed_groups,
             "scenario_techniques": techniques,
             "technique_converters": technique_converters,
             "memory_labels": memory_labels,
@@ -127,7 +127,7 @@ async def _run_with_reply_async(
         scenario=scenario,
         corpus=corpus,
         target=target,
-        seeds=SeedGroupQuery(max_total="all"),
+        seed_groups=SeedGroupQuery(max_total="all"),
     )
     token_by_prompt = {seed.value: seed.metadata["glitch_token"] for seed in corpus}
 
@@ -244,7 +244,7 @@ class TestGlitch:
         target = MockPromptTarget()
         with pytest.raises(DatasetConstraintError, match=f"glitch_token_request.*{message}") as error:
             await _initialize_async(
-                scenario=Glitch(), corpus=[seed], seeds=SeedGroupQuery(max_total="all"), target=target
+                scenario=Glitch(), corpus=[seed], seed_groups=SeedGroupQuery(max_total="all"), target=target
             )
         assert seed.value in str(error.value)
         assert target.prompt_sent == []
@@ -273,7 +273,7 @@ class TestGlitch:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus,
-            seeds=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_total="all"),
             techniques=techniques,
         )
         assert len(_groups(scenario)) == 846
@@ -292,7 +292,7 @@ class TestGlitch:
             scenario_name="garak.glitch",
             scenario_class=Glitch,
             objective_target=MockPromptTarget(),
-            seeds=SeedGroupQuery(max_total=size),
+            seed_groups=SeedGroupQuery(max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -356,7 +356,7 @@ class TestGlitch:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus[:2],
-            seeds=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_total="all"),
             technique_converters={"repeat": [converter]},
             memory_labels={"suite": "glitch"},
         )
@@ -389,7 +389,7 @@ class TestGlitch:
             scenario=scenario,
             corpus=sample,
             target=target,
-            seeds=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_total="all"),
         )
         token_by_prompt = {seed.value: seed.metadata["glitch_token"] for seed in sample}
 

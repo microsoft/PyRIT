@@ -229,7 +229,7 @@ class AssertPolicy(Scenario):
             adversarial_target=adversarial_chat,
         )
 
-    def get_default_seeds(self) -> SeedGroupQuery:
+    def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""
         return SeedGroupQuery(max_total="all")
 

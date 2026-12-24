@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""How a scenario applies the ``seeds`` a run asks for, and how it describes its dataset settings."""
+"""How a scenario applies the ``seed_groups`` a run asks for, and how it describes its dataset settings."""
 
 from dataclasses import replace
 from typing import Any

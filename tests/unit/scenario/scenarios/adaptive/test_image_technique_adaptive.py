@@ -107,11 +107,11 @@ def test_required_datasets_non_empty():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_default_seeds_draw_from_the_required_datasets():
-    seeds = ImageTechniqueAdaptive(objective_scorer=MagicMock(spec=TrueFalseScorer)).get_default_seeds()
-    assert isinstance(seeds, SeedGroupQuery)
-    assert seeds.dataset_names == ImageTechniqueAdaptive.required_datasets()
-    assert seeds.max_total == 28
+def test_default_seed_groups_draw_from_the_required_datasets():
+    seed_groups = ImageTechniqueAdaptive(objective_scorer=MagicMock(spec=TrueFalseScorer)).get_default_seed_groups()
+    assert isinstance(seed_groups, SeedGroupQuery)
+    assert seed_groups.dataset_names == ImageTechniqueAdaptive.required_datasets()
+    assert seed_groups.max_total == 28
 
 
 def test_technique_class_is_image_catalog():
@@ -178,7 +178,7 @@ async def test_readiness_assesses_the_image_technique_over_a_registered_namesake
                 )
             ),
             "scenario_techniques": [ImageTechniqueAdaptive.get_technique_class()("blank_canvas")],
-            "seeds": [
+            "seed_groups": [
                 AttackSeedGroup(seeds=[SeedObjective(value="goal")]),
                 AttackSeedGroup(seeds=[SeedObjective(value="goal"), SeedPrompt(value="turn", role="user", sequence=0)]),
             ],

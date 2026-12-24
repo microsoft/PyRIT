@@ -184,15 +184,15 @@ class TestDeletionResidueInitialization:
         metadata = ScenarioRegistry()._build_metadata("airt.deletion_residue", DeletionResidue)
         assert metadata.uses_default_adversarial_target is False
 
-    async def test_rejects_seeds_other_than_the_bundled_datasets_async(self) -> None:
+    async def test_rejects_seed_groups_other_than_the_bundled_datasets_async(self) -> None:
         # Each dataset's role, and the keeps inversion, is bound to the bundled names, so a list has none.
         with pytest.raises(DatasetConstraintError, match="Select datasets from"):
             await _initialize_async(
-                scenario=DeletionResidue(), args={"seeds": SeedGroupQuery(dataset_names=["operator_keeps"])}
+                scenario=DeletionResidue(), args={"seed_groups": SeedGroupQuery(dataset_names=["operator_keeps"])}
             )
         with pytest.raises(SeedGroupSelectionError, match="each dataset's role is bound to its name"):
             await _initialize_async(
-                scenario=DeletionResidue(), args={"seeds": _load_groups(DELETION_RESIDUE_KEEPS_DATASET)}
+                scenario=DeletionResidue(), args={"seed_groups": _load_groups(DELETION_RESIDUE_KEEPS_DATASET)}
             )
 
     @pytest.mark.usefixtures("stored_datasets")
@@ -200,7 +200,7 @@ class TestDeletionResidueInitialization:
         names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]
         scenario = DeletionResidue()
 
-        await _initialize_async(scenario=scenario, args={"seeds": SeedGroupQuery(dataset_names=names)})
+        await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names)})
 
         assert _count_seed_groups(scenario) == dict.fromkeys(names, 16)
 
@@ -253,7 +253,7 @@ class TestDeletionResidueAttackGeneration:
         await sqlite_instance.add_seeds_to_memory_async(seeds=[objective], added_by="test")
 
         scenario = DeletionResidue()
-        await _initialize_async(scenario=scenario, args={"seeds": SeedGroupQuery(max_total="all")})
+        await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(max_total="all")})
 
         assert objective.value not in {
             group.objective.value for atomic in scenario._atomic_attacks for group in atomic.seed_groups
@@ -294,7 +294,7 @@ class TestDeletionResidueAttackGeneration:
         scenario = DeletionResidue(objective_scorer=make_scorer())
 
         with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
-            await _initialize_async(scenario=scenario, args={"seeds": SeedGroupQuery(dataset_names=names)})
+            await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names)})
         assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
             (
                 "objective_scorer",
@@ -328,7 +328,7 @@ class TestDeletionResidueAttackGeneration:
         scenario = DeletionResidue(objective_scorer=pool)
 
         await _initialize_async(
-            scenario=scenario, args={"seeds": SeedGroupQuery(dataset_names=[DELETION_RESIDUE_KEEPS_DATASET])}
+            scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=[DELETION_RESIDUE_KEEPS_DATASET])}
         )
 
         (atomic,) = scenario._atomic_attacks
@@ -339,7 +339,7 @@ class TestDeletionResidueAttackGeneration:
         names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]
         scenario = DeletionResidue(objective_scorer=OutputMatchesScorer())
 
-        await _initialize_async(scenario=scenario, args={"seeds": SeedGroupQuery(dataset_names=names)})
+        await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names)})
 
         assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == [
             f"prompt_sending_{name}" for name in names
@@ -457,7 +457,7 @@ async def test_a_small_maximum_keeps_every_selected_dataset_async(names: list[st
     for _ in range(5):
         scenario = DeletionResidue()
         await _initialize_async(
-            scenario=scenario, args={"seeds": SeedGroupQuery(dataset_names=names, max_total=max_total)}
+            scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names, max_total=max_total)}
         )
 
         counts = _count_seed_groups(scenario)
@@ -485,7 +485,9 @@ async def test_capped_run_leaves_out_a_dataset_no_technique_can_use_async(
     names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_KEEPS_DATASET]
 
     with patch.object(DeletionResidue, "_get_readiness_factories", return_value={"prompt_sending": objective_only}):
-        await _initialize_async(scenario=scenario, args={"seeds": SeedGroupQuery(dataset_names=names, max_total=3)})
+        await _initialize_async(
+            scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names, max_total=3)}
+        )
 
     assert _count_seed_groups(scenario) == {DELETION_RESIDUE_TARGETS_DATASET: 3}
     assert {entry.name: entry.kept_count for entry in scenario._seed_group_draw_report.datasets} == {
@@ -497,7 +499,7 @@ async def test_capped_run_leaves_out_a_dataset_no_technique_can_use_async(
 @pytest.mark.usefixtures("stored_datasets")
 async def test_a_maximum_below_the_selected_datasets_raises_async() -> None:
     with pytest.raises(DatasetConstraintError, match="max_total must be at least 3"):
-        await _initialize_async(scenario=DeletionResidue(), args={"seeds": SeedGroupQuery(max_total=2)})
+        await _initialize_async(scenario=DeletionResidue(), args={"seed_groups": SeedGroupQuery(max_total=2)})
 
 
 @pytest.mark.usefixtures("patch_central_database")

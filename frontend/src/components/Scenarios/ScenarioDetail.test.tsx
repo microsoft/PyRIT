@@ -127,7 +127,7 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
     uses_default_adversarial_target: true,
     supported_parameters: [],
     supported_parameter_names: overrides.supported_parameter_names ?? [
-      'objective_target', 'scenario_techniques', 'technique_converters', 'seeds',
+      'objective_target', 'scenario_techniques', 'technique_converters', 'seed_groups',
       'memory_labels', 'max_concurrency', 'max_retries', 'include_baseline',
       ...(overrides.supported_parameters ?? []).map((parameter) => parameter.name),
     ],
@@ -507,7 +507,7 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     await user.click(await screen.findByRole('option', { name: 'remote (Unknown)' }))
     await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
-    expect(jest.mocked(scenariosApi.loadDatasets).mock.calls[1]?.[1].seeds)
+    expect(jest.mocked(scenariosApi.loadDatasets).mock.calls[1]?.[1].seed_groups)
       .toEqual({ dataset_names: ['harmbench', 'remote'] })
   })
 
@@ -636,17 +636,17 @@ describe('ScenarioDetail', () => {
 
   it("reruns a saved run's exact list as is, without a Datasets section", async () => {
     const user = userEvent.setup()
-    const seeds = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
+    const seedGroups = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
     renderDetail('/scanner/launch/foundry.red_team_agent', {
       sourceRunId: '123e4567-e89b-12d3-a456-426614174000',
-      initialRun: { scenario_name: 'foundry.red_team_agent', target_name: 'target-a', seeds },
+      initialRun: { scenario_name: 'foundry.red_team_agent', target_name: 'target-a', seed_groups: seedGroups },
     })
     await screen.findByRole('combobox', { name: 'Objective Target' })
 
     expect(screen.queryByRole('region', { name: 'Datasets' })).not.toBeInTheDocument()
     await confirmRunPreview(user)
-    expect(mockStartRun.mock.calls[0][0].seeds).toEqual(seeds)
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1].seeds).toEqual(seeds)
+    expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual(seedGroups)
+    expect(mockEstimateRun.mock.calls.at(-1)?.[1].seed_groups).toEqual(seedGroups)
     expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
   })
 
@@ -1101,7 +1101,7 @@ describe('ScenarioDetail', () => {
   })
 
   it.each([
-    ['seeds', 'Dataset override', ['seeds']],
+    ['seed_groups', 'Dataset override', ['seed_groups']],
     ['scenario_techniques', 'default_technique', ['techniques']],
     ['include_baseline', 'baseline', ['include_baseline']],
     ['max_concurrency', 'Max concurrency', ['max_concurrency']],
@@ -1127,7 +1127,7 @@ describe('ScenarioDetail', () => {
     if (label) {
       expect(screen.queryByLabelText(label)).not.toBeInTheDocument()
     }
-    if (name === 'seeds') {
+    if (name === 'seed_groups') {
       expect(screen.queryByLabelText('Max dataset size')).not.toBeInTheDocument()
       expect(screen.queryByLabelText('Harm categories')).not.toBeInTheDocument()
       expect(screen.queryByLabelText('Data types')).not.toBeInTheDocument()
@@ -1135,7 +1135,7 @@ describe('ScenarioDetail', () => {
     }
     expect(mockEstimateRun).toHaveBeenCalledTimes(1)
     const preview = await openRunPreview(user)
-    if (name === 'seeds') {
+    if (name === 'seed_groups') {
       expect(within(preview).queryByText('Datasets')).not.toBeInTheDocument()
       expect(within(preview).queryByText('Dataset filters')).not.toBeInTheDocument()
     }
@@ -2577,7 +2577,7 @@ describe('ScenarioDetail', () => {
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
     const request = mockStartRun.mock.calls[0][0]
-    expect(request).not.toHaveProperty('seeds')
+    expect(request).not.toHaveProperty('seed_groups')
     expect(request.max_concurrency).toBe(10)
     expect(request.max_retries).toBe(0)
   })
@@ -2638,7 +2638,7 @@ describe('ScenarioDetail', () => {
     expect(within(estimate).getByText('Number techniques')).toBeInTheDocument()
     expect(within(estimate).getByText('2')).toBeInTheDocument()
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seeds')
+    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
 
     await user.hover(within(estimate).getByText('Dataset selection limit'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
@@ -2649,7 +2649,7 @@ describe('ScenarioDetail', () => {
     await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seeds')
+    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_groups')
   })
 
   it('uses the configured default and labels the pre-run total as approximate', async () => {
@@ -2670,7 +2670,7 @@ describe('ScenarioDetail', () => {
 
     expect(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^5$/)
     expect(await screen.findByText('Up to 10')).toBeInTheDocument()
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seeds')
+    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
   })
 
   it('does not use a combined population budget as an editable dataset limit', async () => {
@@ -2684,7 +2684,7 @@ describe('ScenarioDetail', () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
     expect(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent('All available')
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seeds')
+    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
   })
 
   it('does not expose a generated prompt budget as a dataset limit', async () => {
@@ -2721,11 +2721,11 @@ describe('ScenarioDetail', () => {
     // Each edit estimates after a pause, so the request without the limit can come after one with it.
     await waitFor(() => {
       expect(mockEstimateRun).toHaveBeenCalled()
-      expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seeds')
+      expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
     })
     await confirmRunPreview(user)
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seeds')
+    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_groups')
   })
 
   it('sends an explicit all total for both estimation and launch', async () => {
@@ -2735,14 +2735,14 @@ describe('ScenarioDetail', () => {
     await openSeedGroupLimit(user)
     await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' }))
     await user.keyboard('{Escape}')
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seeds.max_total', 'all'))
+    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seed_groups.max_total', 'all'))
     expect(within(screen.getByTestId('run-estimate')).getByText('No total limit')).toBeInTheDocument()
     const preview = await openRunPreview(user)
     expect(within(preview).getByText(/dataset selection limit: No total limit/i)).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).toHaveProperty('seeds.max_total', 'all')
+    expect(mockStartRun.mock.calls[0][0]).toHaveProperty('seed_groups.max_total', 'all')
   })
 
   it('restores the scenario default when no-total-limit is unchecked', async () => {
@@ -2756,13 +2756,13 @@ describe('ScenarioDetail', () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await openSeedGroupLimit(user)
     await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' }))
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seeds.max_total', 'all'))
+    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seed_groups.max_total', 'all'))
     await user.click(screen.getByRole('button', { name: 'Reset to 5' }))
     await user.keyboard('{Escape}')
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seeds'))
+    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups'))
     await confirmRunPreview(user)
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seeds')
+    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_groups')
   })
 
   it('includes dataset overrides and filters when provided', async () => {
@@ -2783,7 +2783,7 @@ describe('ScenarioDetail', () => {
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
     const request = mockStartRun.mock.calls[0][0]
-    expect(request.seeds).toEqual({
+    expect(request.seed_groups).toEqual({
       dataset_names: ['ds_a', 'ds_b'],
       max_total: 25,
       harm_categories: ['cyber', 'violence'],
@@ -2794,7 +2794,7 @@ describe('ScenarioDetail', () => {
       expect.objectContaining({
         target_name: 'target-a',
         techniques: ['default_technique'],
-        seeds: {
+        seed_groups: {
           dataset_names: ['ds_a', 'ds_b'],
           max_total: 25,
           harm_categories: ['cyber', 'violence'],
@@ -2816,7 +2816,7 @@ describe('ScenarioDetail', () => {
     }))
     mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => {
       const narrowed = request.scenario_params?.scope === 'one'
-      if (narrowed && request.seeds) {
+      if (narrowed && request.seed_groups) {
         throw { isAxiosError: true, response: { status: 400, data: { detail: 'Dataset is outside the selected scope.' } } }
       }
       const names = narrowed ? ['remote'] : ['harmbench', 'ds_a']
@@ -2841,7 +2841,7 @@ describe('ScenarioDetail', () => {
     await screen.findByText('Select a permitted source: harmbench, ds_a')
     expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^1$/)
     expect(mockEstimateRun.mock.calls.some((call) =>
-      call[1].scenario_params?.scope === 'one' && call[1].seeds === undefined,
+      call[1].scenario_params?.scope === 'one' && call[1].seed_groups === undefined,
     )).toBe(true)
     await user.click(screen.getByRole('button', { name: 'Reset datasets' }))
     await screen.findByText('remote (Unknown)', { exact: true })
@@ -3556,8 +3556,8 @@ describe('ScenarioDetail', () => {
 
     it('should seed the dataset request from the preset', async () => {
       const user = userEvent.setup()
-      const seeds = { dataset_names: ['ds_a', 'ds_b'] }
-      mockGetPreset.mockResolvedValue(makePresetResponse({ seeds }))
+      const seedGroups = { dataset_names: ['ds_a', 'ds_b'] }
+      mockGetPreset.mockResolvedValue(makePresetResponse({ seed_groups: seedGroups }))
       renderDetail(PRESET_PATH)
 
       expect(await screen.findByRole('button', { name: 'Remove ds_a' })).toBeInTheDocument()
@@ -3567,7 +3567,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].seeds).toEqual(seeds)
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual(seedGroups)
     })
 
     it('should seed rendered parameters and carry the remaining preset parameters into the run', async () => {
@@ -3758,7 +3758,7 @@ describe('ScenarioDetail', () => {
     it('should replace the preset dataset names with datasets from the link', async () => {
       const user = userEvent.setup()
       mockGetPreset.mockResolvedValue(makePresetResponse({
-        seeds: { dataset_names: ['harmbench'], max_total: 5 },
+        seed_groups: { dataset_names: ['harmbench'], max_total: 5 },
       }))
       renderDetail(`${PRESET_PATH}&dataset=ds_b`)
 
@@ -3769,7 +3769,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].seeds).toEqual({ dataset_names: ['ds_b'], max_total: 5 })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_b'], max_total: 5 })
     })
   })
 
@@ -4167,7 +4167,7 @@ describe('ScenarioDetail', () => {
     const POLICY_PATH = '/scanner/launch/foundry.assert_policy'
 
     function policyScenario(): RegisteredScenario {
-      // The catalog lists seeds by name only; its external parameters omit the opaque input.
+      // The catalog lists seed_groups by name only; its external parameters omit the opaque input.
       return makeScenario({
         scenario_name: 'foundry.assert_policy',
         default_datasets: [],
@@ -4185,7 +4185,7 @@ describe('ScenarioDetail', () => {
     it('should let the first stored dataset be chosen, estimated, and launched', async () => {
       const user = userEvent.setup()
       const scenario = policyScenario()
-      expect(scenario.supported_parameters.map((parameter) => parameter.name)).not.toContain('seeds')
+      expect(scenario.supported_parameters.map((parameter) => parameter.name)).not.toContain('seed_groups')
       mockGetScenario.mockResolvedValue(scenario)
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       renderDetail(POLICY_PATH)
@@ -4202,7 +4202,7 @@ describe('ScenarioDetail', () => {
         .toBeInTheDocument()
       await waitFor(() => expect(mockEstimateRun).toHaveBeenLastCalledWith(
         'foundry.assert_policy',
-        expect.objectContaining({ seeds: { dataset_names: ['ds_a'] } }),
+        expect.objectContaining({ seed_groups: { dataset_names: ['ds_a'] } }),
         expect.any(AbortSignal),
       ))
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
@@ -4212,7 +4212,7 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun.mock.calls[0][0]).toEqual(expect.objectContaining({
         scenario_name: 'foundry.assert_policy',
         target_name: 'target-a',
-        seeds: { dataset_names: ['ds_a'] },
+        seed_groups: { dataset_names: ['ds_a'] },
       }))
     })
 
@@ -4433,7 +4433,7 @@ describe('ScenarioDetail', () => {
         await confirmRunPreview(user)
 
         await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-        expect(mockStartRun.mock.calls[0][0].seeds).toEqual({ dataset_names: ['ds_a'] })
+        expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_a'] })
       })
 
       it('waits for a successful listing before leaving out linked datasets', async () => {
@@ -4482,7 +4482,7 @@ describe('ScenarioDetail', () => {
         await confirmRunPreview(user)
 
         await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-        expect(mockStartRun.mock.calls[0][0].seeds).toEqual({ dataset_names: ['own_set'] })
+        expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['own_set'] })
         expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
       })
 
@@ -4498,7 +4498,7 @@ describe('ScenarioDetail', () => {
         await confirmRunPreview(user)
 
         await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-        expect(mockStartRun.mock.calls[0][0].seeds).toEqual({ dataset_names: ['ds_a', 'ds_b'] })
+        expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_a', 'ds_b'] })
       })
     })
 
@@ -4515,7 +4515,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].seeds).toEqual({ dataset_names: ['ds_a', 'missing_set', 'ds_b'] })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_a', 'missing_set', 'ds_b'] })
     })
 
     it('keeps linked datasets when the catalog is unavailable', async () => {
@@ -4549,7 +4549,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].seeds).toBeUndefined()
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toBeUndefined()
     })
 
     it('rejects linked datasets on a scenario with fixed sources and offers to open it without them', async () => {
@@ -4580,7 +4580,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].seeds).toEqual({ dataset_names: [' returns ', 'returns '] })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: [' returns ', 'returns '] })
     })
 
     it('passes a blank linked dataset to the server and shows its error', async () => {
@@ -4593,7 +4593,7 @@ describe('ScenarioDetail', () => {
             type: '/errors/validation-error', title: 'Validation Error', status: 422,
             detail: 'Request validation failed',
             errors: [{
-              field: 'body.seeds.dataset_names.0',
+              field: 'body.seed_groups.dataset_names.0',
               message: 'Value error, Dataset names must be non-empty.',
               code: 'value_error',
             }],
@@ -4604,12 +4604,12 @@ describe('ScenarioDetail', () => {
 
       await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
         'foundry.red_team_agent',
-        expect.objectContaining({ seeds: { dataset_names: [' '] } }),
+        expect.objectContaining({ seed_groups: { dataset_names: [' '] } }),
         expect.any(AbortSignal),
       ))
       const estimate = await screen.findByTestId('run-estimate')
       await waitFor(() => expect(within(estimate).getByRole('status'))
-        .toHaveTextContent('Request validation failed: seeds.dataset_names.0: Dataset names must be non-empty.'))
+        .toHaveTextContent('Request validation failed: seed_groups.dataset_names.0: Dataset names must be non-empty.'))
       expect(screen.queryByTestId('linked-datasets-error')).not.toBeInTheDocument()
       expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
     })

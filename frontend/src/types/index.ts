@@ -2019,7 +2019,7 @@ export type SeedGroupSelectionEntry =
   | { objective: string; harm_categories?: string[]; turns?: unknown[] }
 
 /** A query that seed groups are drawn from, or a list of seed groups that all run. */
-export type ScenarioSeeds = SeedGroupQuery | SeedGroupSelectionEntry[]
+export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
 
 export interface SeedGroupDrawDatasetReport {
   name: string
@@ -2167,7 +2167,7 @@ export interface ScenarioPreset {
   show_in_scanner?: boolean
   techniques?: string[] | null
   /** Which datasets to draw from, and how many seed groups. Omit to use the scenario's default. */
-  seeds?: SeedGroupQuery | null
+  seed_groups?: SeedGroupQuery | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
   /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
@@ -2407,7 +2407,7 @@ export interface RunScenarioRequest {
   initializers?: string[] | null
   techniques?: string[] | null
   technique_override?: TechniqueOverride | null
-  seeds?: ScenarioSeeds | null
+  seed_groups?: ScenarioSeedGroups | null
   max_concurrency?: number
   max_retries?: number
   include_baseline?: boolean | null
@@ -2473,7 +2473,7 @@ export interface ScenarioRunSizeEstimateRequest {
   adversarial_target_name?: string | null
   techniques?: string[] | null
   technique_override?: TechniqueOverride | null
-  seeds?: ScenarioSeeds | null
+  seed_groups?: ScenarioSeedGroups | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
 }

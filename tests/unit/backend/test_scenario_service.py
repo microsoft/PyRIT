@@ -189,7 +189,7 @@ def test_catalog_lists_only_external_scenario_parameters() -> None:
     metadata = replace(
         _make_scenario_metadata(),
         supported_parameters=(
-            Parameter(name="seeds", description="Which seed groups to run.", opaque=True),
+            Parameter(name="seed_groups", description="Which seed groups to run.", opaque=True),
             Parameter(name="max_concurrency", description="Maximum concurrency.", param_type=int, default=4),
         ),
     )
@@ -197,7 +197,7 @@ def test_catalog_lists_only_external_scenario_parameters() -> None:
     summary = _metadata_to_registered_scenario(metadata=metadata)
 
     assert [parameter.name for parameter in summary.supported_parameters] == ["max_concurrency"]
-    assert summary.supported_parameter_names == ["seeds", "max_concurrency"]
+    assert summary.supported_parameter_names == ["seed_groups", "max_concurrency"]
 
 
 def test_catalog_names_each_scenario_package() -> None:
@@ -252,8 +252,8 @@ def test_catalog_support_names_match_real_scenario_declarations(scenario_class: 
     assert metadata is not None
     summary = _metadata_to_registered_scenario(metadata=metadata)
     assert summary.supported_parameter_names == [parameter.name for parameter in scenario_class.supported_parameters()]
-    assert ("seeds" in summary.supported_parameter_names) is (scenario_class is Scam)
-    assert "seeds" not in [parameter.name for parameter in summary.supported_parameters]
+    assert ("seed_groups" in summary.supported_parameter_names) is (scenario_class is Scam)
+    assert "seed_groups" not in [parameter.name for parameter in summary.supported_parameters]
     assert "scenario_techniques" in summary.supported_parameter_names
     assert "memory_labels" in summary.supported_parameter_names
 
@@ -473,7 +473,7 @@ def test_catalog_describes_scenario_parameters_in_the_form_callers_send() -> Non
 @pytest.mark.parametrize(
     ("scenario_params", "message"),
     [
-        ({"seeds": "x"}, "'seeds' of 'airt.scam' cannot be set through the API"),
+        ({"seed_groups": "x"}, "'seed_groups' of 'airt.scam' cannot be set through the API"),
         ({"objective_target": {"name": "x"}}, "airt.scam.objective_target: expected a registry name"),
         ({"unknown": None}, "Unknown parameter 'unknown' for 'airt.scam'"),
     ],
@@ -514,7 +514,7 @@ class TestAdversarialEstimateScope:
         [
             (
                 "garak.prompt_inject",
-                ScenarioRunSizeEstimateRequest(seeds=SeedGroupQuery(max_total=1)),
+                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_total=1)),
                 "must be at least the number of goal_texts",
             ),
             (
@@ -558,7 +558,7 @@ class TestAdversarialEstimateScope:
                 )
             configured = await service.estimate_scenario_run_size_async(
                 scenario_name="garak.api_key",
-                request=ScenarioRunSizeEstimateRequest(seeds=SeedGroupQuery(max_total=7)),
+                request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_total=7)),
             )
         assert default.estimated_attack_count == 20
         assert configured is not None
@@ -603,7 +603,7 @@ class TestAdversarialEstimateScope:
                 request=ScenarioRunSizeEstimateRequest(
                     target_name="objective",
                     adversarial_target_name="selected",
-                    seeds=SeedGroupQuery(max_total=1),
+                    seed_groups=SeedGroupQuery(max_total=1),
                 ),
             )
             assert result is not None
@@ -705,7 +705,7 @@ class TestAdversarialEstimateScope:
                     service.estimate_scenario_run_size_async(
                         scenario_name=metadata.registry_name,
                         request=ScenarioRunSizeEstimateRequest(
-                            adversarial_target_name=name, seeds=SeedGroupQuery(max_total=1)
+                            adversarial_target_name=name, seed_groups=SeedGroupQuery(max_total=1)
                         ),
                     )
                     for name in ("first", "second")
@@ -2116,9 +2116,9 @@ class TestScenarioServiceGetScenario:
             )
             for args in (
                 {},
-                {"seeds": None},
-                {"seeds": {"max_total": "all"}},
-                {"seeds": {"max_total": 7}},
+                {"seed_groups": None},
+                {"seed_groups": {"max_total": "all"}},
+                {"seed_groups": {"max_total": 7}},
             )
         }
         assert len(keys) == 3
@@ -2161,7 +2161,7 @@ class TestScenarioServiceGetScenario:
                 request=ScenarioRunSizeEstimateRequest(
                     target_name="preview_target",
                     techniques=["prompt_sending"],
-                    seeds=query,
+                    seed_groups=query,
                     include_baseline=True,
                     scenario_params={
                         "num_jailbreaks": 2,
@@ -2182,7 +2182,7 @@ class TestScenarioServiceGetScenario:
         assert call.kwargs["scenario_techniques"] == [_EstimateTechnique.PROMPT_SENDING]
         assert call.kwargs["include_baseline"] is True
         assert call.kwargs["objective_target"] is objective_target
-        assert call.kwargs["seeds"] == query
+        assert call.kwargs["seed_groups"] == query
 
     async def test_configured_estimate_rejects_incompatible_v4_jailbreak_technique(self) -> None:
         """Request previews reject techniques omitted by Jailbreak's v4 compatibility policy."""

@@ -897,7 +897,7 @@ class TestDoRun:
         assert sent.max_concurrency == 2
         assert sent.max_retries == 3
         assert sent.labels == {"k": "v"}
-        assert sent.seeds == SeedGroupQuery(
+        assert sent.seed_groups == SeedGroupQuery(
             dataset_names=["d1"], max_total=5, harm_categories=["cyber"], data_types=["text"]
         )
 

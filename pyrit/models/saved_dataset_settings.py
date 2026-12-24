@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Read the dataset settings of runs and presets saved before requests had ``seeds``."""
+"""Read the dataset settings of runs and presets saved before requests had ``seed_groups``."""
 
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
@@ -60,7 +60,7 @@ class _SavedSeedGroupSelection(BaseModel):
 
 def has_saved_dataset_fields(document: Mapping[str, Any]) -> bool:
     """
-    Report whether a stored run request or preset sets a field that ``seeds`` replaced.
+    Report whether a stored run request or preset sets a field that ``seed_groups`` replaced.
 
     Args:
         document (Mapping[str, Any]): The stored JSON.
@@ -73,7 +73,7 @@ def has_saved_dataset_fields(document: Mapping[str, Any]) -> bool:
 
 def convert_saved_dataset_settings(document: Mapping[str, Any], *, defaults: ScenarioDatasetSettings) -> dict[str, Any]:
     """
-    Turn a stored run request or preset into today's shape, with its dataset settings under ``seeds``.
+    Turn a stored run request or preset into today's shape, with its dataset settings under ``seed_groups``.
 
     Call this only on a stored document. A new request in an old shape is refused.
 
@@ -83,16 +83,16 @@ def convert_saved_dataset_settings(document: Mapping[str, Any], *, defaults: Sce
             default datasets when the document names none.
 
     Returns:
-        dict[str, Any]: A copy with ``seeds`` in place of the fields it replaced.
+        dict[str, Any]: A copy with ``seed_groups`` in place of the fields it replaced.
 
     Raises:
         ValueError: If the stored dataset settings are invalid.
     """
     result = {key: value for key, value in document.items() if key not in _SAVED_DATASET_FIELDS}
     if (selection := document.get("seed_group_selection")) is not None:
-        result["seeds"] = _SavedSeedGroupSelection.model_validate(selection).seed_groups
+        result["seed_groups"] = _SavedSeedGroupSelection.model_validate(selection).seed_groups
     elif saved := _read_saved_datasets(document):
-        result["seeds"] = _to_seed_group_query(
+        result["seed_groups"] = _to_seed_group_query(
             saved=saved, defaults=defaults, scenario_name=document.get("scenario_name")
         )
     return result

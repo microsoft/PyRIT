@@ -115,7 +115,7 @@ class ScenarioPreset(BaseModel, Identifiable):
         ),
     )
     techniques: _RequestTechniques | None = Field(None, description="Technique names; None uses the scenario default")
-    seeds: SeedGroupQuery | None = Field(
+    seed_groups: SeedGroupQuery | None = Field(
         None, description="Which datasets to draw from, and how many seed groups. Omit to use the scenario's default."
     )
     include_baseline: bool | None = Field(None, description="Override the scenario baseline default")

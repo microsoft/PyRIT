@@ -45,7 +45,7 @@ const SCENARIO: RegisteredScenario = {
     { name: 'temperature', type_name: 'float', required: false, default: '0.5', choices: null, is_list: false },
   ],
   supported_parameter_names: [
-    'objective_target', 'scenario_techniques', 'seeds', 'memory_labels',
+    'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
     'max_concurrency', 'max_retries', 'include_baseline', 'iterations', 'temperature',
   ],
   default_run_size: {
@@ -106,7 +106,7 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/readiness`]: { bindings: [], issues: [] },
     }
     if (path.endsWith('/datasets/load')) {
-      const query: SeedGroupQuery = route.request().postDataJSON()?.seeds ?? {}
+      const query: SeedGroupQuery = route.request().postDataJSON()?.seed_groups ?? {}
       const names = query.dataset_names ?? DATASET_DEFAULTS.dataset_names
       datasetItems = datasetItems.map((item) => names.includes(item.name)
         ? { ...item, loaded: true, seed_group_count: 200, modalities: ['text'], harm_categories: ['malware'] }
@@ -358,7 +358,7 @@ test('a dataset load keeps Launch usable while it runs and a failed load offers 
 test('each missing dataset is loaded once, without asking for a fresh copy', async ({ page }) => {
   const loads: unknown[] = []
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname.endsWith('/datasets/load')) loads.push(request.postDataJSON().seeds ?? {})
+    if (new URL(request.url()).pathname.endsWith('/datasets/load')) loads.push(request.postDataJSON().seed_groups ?? {})
   })
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })

@@ -59,14 +59,14 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # | **Aggregates** | ALL, EASY, MODERATE, DIFFICULT |
 
 # %%
-seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
 
 scenario = RedTeamAgent()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [FoundryTechnique.Base64],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -203,7 +203,7 @@ assert_scenario = AssertPolicy()
 assert_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": SeedGroupQuery(dataset_names=[assert_dataset_name]),
+        "seed_groups": SeedGroupQuery(dataset_names=[assert_dataset_name]),
         "max_turns": 2,
     }
 )

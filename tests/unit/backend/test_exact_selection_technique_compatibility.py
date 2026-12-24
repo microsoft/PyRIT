@@ -100,7 +100,7 @@ async def _resolve(memory: MemoryInterface, *, technique: str, group_ids: list[U
         scenario_name="airt.rapid_response",
         scenario_class=RapidResponse,
         techniques=[technique],
-        seeds=await _selection(memory, group_ids=group_ids),
+        seed_groups=await _selection(memory, group_ids=group_ids),
         include_baseline=False,
         memory=memory,
     )
@@ -178,7 +178,7 @@ async def test_raise_policy_rejects_a_selected_seed_group_the_technique_cannot_r
 async def test_objective_only_selection_still_runs(sqlite_instance: MemoryInterface, technique: str) -> None:
     _, lone = await _conversation_and_objective(sqlite_instance)
     resolved = await _resolve(sqlite_instance, technique=technique, group_ids=[lone])
-    groups = resolved["seeds"]
+    groups = resolved["seed_groups"]
     assert [seed_group.objective.value for seed_group in groups] == ["separate goal"]
 
 
@@ -186,7 +186,7 @@ async def test_objective_only_selection_still_runs(sqlite_instance: MemoryInterf
 async def test_compatible_technique_keeps_the_conversation(sqlite_instance: MemoryInterface) -> None:
     group, lone = await _conversation_and_objective(sqlite_instance)
     resolved = await _resolve(sqlite_instance, technique="crescendo", group_ids=[group, lone])
-    groups = resolved["seeds"]
+    groups = resolved["seed_groups"]
     assert [len(seed_group.prompts) for seed_group in groups] == [2, 0]
 
 
@@ -228,7 +228,7 @@ async def test_configured_estimate_counts_the_selection_without_loading_legacy_t
     scorers.instances.register(scorer, name="explicit")
     request = ScenarioRunSizeEstimateRequest(
         techniques=[technique],
-        seeds=selection,
+        seed_groups=selection,
         include_baseline=False,
         objective_scorer=RegisteredComponentReference(
             registry_name="explicit", identifier_hash=scorer.get_identifier().hash
@@ -253,6 +253,6 @@ async def test_configured_estimate_counts_the_selection_without_loading_legacy_t
     assert template.call_count == 0
 
     resolved = await _resolve(sqlite_instance, technique=technique, group_ids=[group])
-    groups = resolved["seeds"]
+    groups = resolved["seed_groups"]
     assert groups[0].has_simulated_conversation
     assert groups[0].simulated_conversation_config.adversarial_chat_system_prompt is not None

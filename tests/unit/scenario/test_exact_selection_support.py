@@ -62,7 +62,7 @@ def _required_parameters(scenario_class: type[Scenario]) -> dict[str, str]:
 async def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenario_class: type[Scenario]) -> None:
     scenario = scenario_class()
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
-    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seeds": [group]})
+    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": [group]})
 
     estimate = await scenario.get_run_size_estimate_async()
 

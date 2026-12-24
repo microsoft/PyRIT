@@ -10,7 +10,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
-    ScenarioSeedsInput,
+    ScenarioSeedGroupsInput,
     SeedGroupInput,
     SeedGroupSelectionError,
     SeedGroupSelectionProblem,
@@ -116,27 +116,27 @@ def test_media_rejects_unc_and_device_paths(value: str) -> None:
         SeedGroupInput.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
 
 
-_SEEDS: TypeAdapter[ScenarioSeedsInput] = TypeAdapter(ScenarioSeedsInput)
+_SEED_GROUPS: TypeAdapter[ScenarioSeedGroupsInput] = TypeAdapter(ScenarioSeedGroupsInput)
 
 
 def test_selection_keeps_stored_and_typed_entries_in_order() -> None:
     """Entries are told apart by their fields and keep the order they were given."""
     reference = {"dataset_name": "key", "group_id": str(uuid4()), "fingerprint": "a" * 64}
 
-    selection = _SEEDS.validate_python([_group(), reference, _group(objective="Second")])
+    selection = _SEED_GROUPS.validate_python([_group(), reference, _group(objective="Second")])
 
     assert [type(entry) for entry in selection] == [
         SeedGroupInput,
         StoredSeedGroupReference,
         SeedGroupInput,
     ]
-    assert _SEEDS.validate_json(_SEEDS.dump_json(selection)) == selection
+    assert _SEED_GROUPS.validate_json(_SEED_GROUPS.dump_json(selection)) == selection
 
 
 def test_selection_rejects_an_entry_mixing_both_shapes() -> None:
     """An entry with an objective is a typed group, so stored-reference fields are unknown on it."""
     with pytest.raises(ValidationError):
-        _SEEDS.validate_python([_group(dataset_name="key", group_id=str(uuid4()), fingerprint="a" * 64)])
+        _SEED_GROUPS.validate_python([_group(dataset_name="key", group_id=str(uuid4()), fingerprint="a" * 64)])
 
 
 def test_selection_error_lists_every_problem_and_describes_the_first() -> None:

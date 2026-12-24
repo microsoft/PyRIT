@@ -239,11 +239,11 @@ class TestTextAdaptiveBasics:
     def test_baseline_enabled(self):
         assert TextAdaptive.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Enabled
 
-    def test_default_seeds_draw_from_the_required_datasets(self, mock_objective_scorer):
-        seeds = TextAdaptive(objective_scorer=mock_objective_scorer).get_default_seeds()
-        assert isinstance(seeds, SeedGroupQuery)
-        assert seeds.dataset_names == TextAdaptive.required_datasets()
-        assert seeds.max_total == 28
+    def test_default_seed_groups_draw_from_the_required_datasets(self, mock_objective_scorer):
+        seed_groups = TextAdaptive(objective_scorer=mock_objective_scorer).get_default_seed_groups()
+        assert isinstance(seed_groups, SeedGroupQuery)
+        assert seed_groups.dataset_names == TextAdaptive.required_datasets()
+        assert seed_groups.max_total == 28
 
     @pytest.mark.parametrize("base", [TextAdaptive, ImageTechniqueAdaptive, AdaptiveScenario])
     def test_a_subclass_with_the_replaced_dataset_hook_is_refused(
@@ -265,7 +265,7 @@ class TestTextAdaptiveBasics:
                 return DatasetAttackConfiguration(sources=[DatasetSource(name="mine")])
 
         with pytest.raises(
-            TypeError, match=r"CustomAdaptive defines default_dataset_config\(\).*get_default_seeds\(\)"
+            TypeError, match=r"CustomAdaptive defines default_dataset_config\(\).*get_default_seed_groups\(\)"
         ):
             CustomAdaptive(objective_scorer=mock_objective_scorer)
 
@@ -285,7 +285,7 @@ class TestTextAdaptiveBasics:
         ):
             estimate = await scenario.get_run_size_estimate_async(target_is_configured=False)
 
-        assert estimate.estimated_attack_count == scenario.get_default_seeds().max_total * 2
+        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_total * 2
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count is None
 
@@ -313,7 +313,7 @@ class TestTextAdaptiveBasics:
             estimate = await scenario.get_run_size_estimate_async()
             mock_dispatcher_class.assert_not_called()
 
-        assert estimate.estimated_attack_count == scenario.get_default_seeds().max_total * 2
+        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_total * 2
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count is None
 
@@ -374,7 +374,7 @@ class TestTextAdaptiveAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": target,
-                    "seeds": groups,
+                    "seed_groups": groups,
                     "scenario_techniques": [scenario.get_technique_class()(name) for name in factories],
                     "include_baseline": include_baseline,
                 }
@@ -441,7 +441,7 @@ class TestTextAdaptiveAtomicAttacks:
                 "objective_target": mock_objective_target,
                 "include_baseline": False,
                 "scenario_techniques": [technique_class("many_shot")],
-                "seeds": [source],
+                "seed_groups": [source],
             }
         )
         with patch.object(scenario, "_get_attack_technique_factories", return_value={"many_shot": factory}):
@@ -482,7 +482,7 @@ class TestTextAdaptiveAtomicAttacks:
                 "include_baseline": False,
                 "incompatible_technique_policy": policy,
                 "scenario_techniques": [technique_class("many_shot"), technique_class("role_play_movie_script")],
-                "seeds": _listed({"dataset": [source]}),
+                "seed_groups": _listed({"dataset": [source]}),
             }
         )
         with (
@@ -515,7 +515,7 @@ class TestTextAdaptiveAtomicAttacks:
             args={
                 "objective_target": mock_objective_target,
                 "include_baseline": False,
-                "seeds": _listed(seed_groups),
+                "seed_groups": _listed(seed_groups),
             }
         )
         await scenario.initialize_async()
@@ -564,7 +564,7 @@ class TestTextAdaptiveAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             await scenario.initialize_async()
@@ -609,7 +609,7 @@ class TestTextAdaptiveAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             if pending and scenario_result_id is None:
@@ -694,7 +694,7 @@ class TestTextAdaptiveAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             with pytest.raises(ValueError, match="no usable techniques"):
@@ -722,7 +722,7 @@ class TestTextAdaptiveAtomicAttacks:
                         technique_class("role_play_movie_script"),
                         technique_class("many_shot"),
                     ],
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             await scenario.initialize_async()
@@ -771,7 +771,7 @@ class TestTextAdaptiveAtomicAttacks:
                         technique_class("role_play_movie_script"),
                         technique_class("many_shot"),
                     ],
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             await scenario.initialize_async()
@@ -822,7 +822,7 @@ class TestTextAdaptiveAtomicAttacks:
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
                     "scenario_techniques": [technique_class("role_play_movie_script")],
-                    "seeds": SeedGroupQuery(dataset_names=["violence", "hate"], max_total="all"),
+                    "seed_groups": SeedGroupQuery(dataset_names=["violence", "hate"], max_total="all"),
                 }
             )
             await scenario.initialize_async()
@@ -858,7 +858,7 @@ class TestTextAdaptiveAtomicAttacks:
                         "objective_target": mock_objective_target,
                         "include_baseline": False,
                         "scenario_techniques": [technique_class("role_play_movie_script"), technique_class("tap")],
-                        "seeds": _listed(groups),
+                        "seed_groups": _listed(groups),
                     }
                 )
                 await scenario.initialize_async()
@@ -895,7 +895,7 @@ class TestTextAdaptiveAtomicAttacks:
                         technique_class("role_play_movie_script"),
                         technique_class("many_shot"),
                     ],
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             await scenario.initialize_async()
@@ -922,7 +922,7 @@ class TestTextAdaptiveAtomicAttacks:
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
                     "scenario_techniques": [technique_class("role_play_movie_script"), technique_class("tap")],
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             with pytest.raises(ValueError, match="requires FloatScaleThresholdScorer"):
@@ -948,7 +948,7 @@ class TestTextAdaptiveAtomicAttacks:
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
                     "scenario_techniques": [technique_class("tap")],
-                    "seeds": _listed(groups),
+                    "seed_groups": _listed(groups),
                 }
             )
             with pytest.raises(ValueError, match="requires FloatScaleThresholdScorer"):
@@ -965,7 +965,7 @@ class TestTextAdaptiveBaselinePolicy:
             args={
                 "objective_target": mock_objective_target,
                 "include_baseline": True,
-                "seeds": _listed(groups),
+                "seed_groups": _listed(groups),
             }
         )
         await scenario.initialize_async()
@@ -979,7 +979,9 @@ class TestTextAdaptiveBaselinePolicy:
         scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
         with warnings.catch_warnings():
             warnings.simplefilter("error", DeprecationWarning)
-            scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seeds": _listed(groups)})
+            scenario.set_params_from_args(
+                args={"objective_target": mock_objective_target, "seed_groups": _listed(groups)}
+            )
             await scenario.initialize_async()
 
         assert scenario._atomic_attacks, "expected at least one atomic attack"
@@ -997,7 +999,7 @@ class TestTextAdaptiveBaselinePolicy:
             ]
         }
         scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seeds": _listed(groups)})
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seed_groups": _listed(groups)})
         await scenario.initialize_async()
 
         kinds = [group.kind for group in scenario._build_run_plan().atomic_groups]
@@ -1036,7 +1038,7 @@ class TestTextAdaptiveResume:
                 args={
                     "objective_target": target,
                     "scenario_techniques": [scenario.get_technique_class()("red_teaming")],
-                    "seeds": groups if sources is None else sources,
+                    "seed_groups": groups if sources is None else sources,
                     "include_baseline": include_baseline,
                 }
             )
@@ -1100,7 +1102,7 @@ class TestTextAdaptiveResume:
                     "objective_target": target,
                     "scenario_techniques": [scenario.get_technique_class()("many_shot")],
                     "include_baseline": False,
-                    "seeds": [source],
+                    "seed_groups": [source],
                 }
             )
             with patch.object(scenario, "_get_attack_technique_factories", return_value={"many_shot": factory}):
@@ -1142,7 +1144,7 @@ class TestTextAdaptiveResume:
                 "max_attempts_per_objective": max_attempts,
                 "include_baseline": include_baseline,
                 "incompatible_technique_policy": policy,
-                "seeds": _listed(groups),
+                "seed_groups": _listed(groups),
             }
         )
         with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
@@ -1409,7 +1411,7 @@ class TestTextAdaptiveAttemptStatistics:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "seeds": groups,
+                "seed_groups": groups,
                 "scenario_techniques": [scenario.get_technique_class()(name) for name in factories],
                 "include_baseline": False,
                 "max_attempts_per_objective": 2,

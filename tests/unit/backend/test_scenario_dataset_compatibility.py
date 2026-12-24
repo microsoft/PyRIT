@@ -80,7 +80,7 @@ def _request(*names: str) -> ScenarioRunSizeEstimateRequest:
         target_name="offline",
         scoring_target_name="offline",
         adversarial_target_name="offline",
-        seeds=SeedGroupQuery(dataset_names=list(names)) if names else None,
+        seed_groups=SeedGroupQuery(dataset_names=list(names)) if names else None,
     )
 
 

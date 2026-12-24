@@ -458,7 +458,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   // A new preset's first scenario starts from the scenario's defaults.
   expect(created.preset.scenario_name).toBe(SCENARIO)
   expect(created.preset.techniques ?? null).toBeNull()
-  expect(created.preset.seeds ?? null).toBeNull()
+  expect(created.preset.seed_groups ?? null).toBeNull()
   const scenarioName = created.preset.name
   await expect(newPreset).toHaveCount(0)
   // The new preset opens on its own, so its scenario's Edit is ready.
@@ -485,8 +485,8 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const savedResponse = await saving
   expect(savedResponse.status(), await savedResponse.text()).toBe(200)
   const saved: ScenarioPresetResponse = await savedResponse.json()
-  const seeds = saved.preset.seeds
-  expect(seeds).toMatchObject({
+  const seedGroups = saved.preset.seed_groups
+  expect(seedGroups).toMatchObject({
     dataset_names: ['acceptance_primary', 'acceptance_secondary', 'acceptance_searchable'],
     max_total: 4,
   })
@@ -543,7 +543,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const started = await starting
   expect(started.status(), await started.text()).toBe(202)
   const launchRequest: RunScenarioRequest = started.request().postDataJSON()
-  expect(launchRequest.seeds).toEqual(seeds)
+  expect(launchRequest.seed_groups).toEqual(seedGroups)
   const run: ScenarioRunSummary = await started.json()
   const completed = await completedRun(request, run)
   expect(completed).toMatchObject({ total_attacks: 4, completed_attacks: 4, planned_total_available: true, error: null })
@@ -551,7 +551,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
     headers: compatibilityHeaders(),
   })
   expect(configuration.status()).toBe(200)
-  expect((await configuration.json()).seeds).toEqual(seeds)
+  expect((await configuration.json()).seed_groups).toEqual(seedGroups)
   const finalStatus = await control(request, 'status')
   expect(finalStatus.preparations).toBe(1)
   expect(finalStatus.provider_lookups).toBe(0)
@@ -655,7 +655,7 @@ test('keeps an unlimited maximum unsized and the benchmark conditional range wit
   const suffix = presetSuffix(testInfo)
   const unlimitedName = `dataset_unlimited_${suffix}`
   await savePreset(request, {
-    name: unlimitedName, scenario_name: SCENARIO, include_baseline: false, seeds: { max_total: 'all' },
+    name: unlimitedName, scenario_name: SCENARIO, include_baseline: false, seed_groups: { max_total: 'all' },
   })
   const unlimited = nextEstimate(page)
   await page.goto(presetScannerRoutePath(SCENARIO, unlimitedName))
@@ -669,7 +669,7 @@ test('keeps an unlimited maximum unsized and the benchmark conditional range wit
   const rangeName = `dataset_cached_${suffix}`
   await savePreset(request, {
     name: rangeName, scenario_name: 'offline.dataset_cache', techniques: ['dataset_adversarial'], include_baseline: false,
-    seeds: { dataset_names: ['acceptance_primary'], max_total: 3 },
+    seed_groups: { dataset_names: ['acceptance_primary'], max_total: 3 },
     scenario_params: { adversarial_targets: [TARGET], use_cached: true },
   })
   const ranging = nextEstimate(page, '/api/scenarios/catalog/offline.dataset_cache/estimate')

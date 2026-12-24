@@ -129,7 +129,7 @@ class TestPackageHallucinationTechnique:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestPackageHallucinationAtomicAttacks:
-    async def _initialize(self, scenario, target, techniques, memory, seeds=None, load=True):
+    async def _initialize(self, scenario, target, techniques, memory, seed_groups=None, load=True):
         with (
             patch(
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
@@ -141,7 +141,7 @@ class TestPackageHallucinationAtomicAttacks:
                 args={
                     "objective_target": target,
                     "scenario_techniques": techniques,
-                    "seeds": seeds,
+                    "seed_groups": seed_groups,
                 }
             )
             # A resumed run reads the seed groups stored with it, so it never loads a dataset.

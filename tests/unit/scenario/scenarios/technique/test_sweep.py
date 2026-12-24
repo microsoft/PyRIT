@@ -99,7 +99,7 @@ def _configure_inline(
         args={
             "objective_target": target,
             "scenario_techniques": [scenario._technique_class[name] for name in techniques] if techniques else None,
-            "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="Describe a blue circle.")])],
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Describe a blue circle.")])],
             "include_baseline": False,
         }
     )
@@ -196,7 +196,7 @@ async def test_named_populations_share_sampling_with_baseline_and_build_off_loop
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "seeds": SeedGroupQuery(dataset_names=["accuracy", "helpfulness"], max_total=3),
+            "seed_groups": SeedGroupQuery(dataset_names=["accuracy", "helpfulness"], max_total=3),
         }
     )
     factory = catalog.get_factories()["light_probe"]
@@ -238,7 +238,7 @@ async def test_launch_request_prepares_and_resumes_through_the_run_service_async
         scenario_name="technique.sweep",
         target_name="objective",
         techniques=["light_probe", "heavy_probe"],
-        seeds=SeedGroupQuery(dataset_names=["accuracy"]),
+        seed_groups=SeedGroupQuery(dataset_names=["accuracy"]),
         scenario_params={"stop_on_success": True},
     )
     service = ScenarioRunService()
@@ -356,7 +356,7 @@ def _stop_on_success_sweep(
     args: dict[str, Any] = {
         "objective_target": target,
         "scenario_techniques": [scenario._technique_class[name] for name in techniques],
-        "seeds": seed_groups or [_seed_group(objective) for objective in objectives],
+        "seed_groups": seed_groups or [_seed_group(objective) for objective in objectives],
         "include_baseline": include_baseline,
         "max_concurrency": max_concurrency,
     }
@@ -552,7 +552,7 @@ async def test_stop_on_success_readiness_refuses_a_stored_selection_no_technique
         args={
             "objective_target": target,
             "scenario_techniques": [scenario._technique_class["prompted_probe"]],
-            "seeds": SeedGroupQuery(dataset_names=["objectives"]),
+            "seed_groups": SeedGroupQuery(dataset_names=["objectives"]),
             "stop_on_success": True,
         }
     )
@@ -676,7 +676,7 @@ async def test_stop_on_success_runs_every_technique_the_datasets_pool_judge_can_
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "prompted_probe")],
-            "seeds": [_seed_group("TOOL objective"), _seed_group("plain", with_prompt=True)],
+            "seed_groups": [_seed_group("TOOL objective"), _seed_group("plain", with_prompt=True)],
             "include_baseline": True,
             "stop_on_success": True,
         }
@@ -718,7 +718,7 @@ async def test_a_capped_pool_run_draws_only_groups_its_attacks_will_send_async(
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class["prompted_probe"]],
-            "seeds": SeedGroupQuery(dataset_names=["pool"], max_total=4 if kept else "all"),
+            "seed_groups": SeedGroupQuery(dataset_names=["pool"], max_total=4 if kept else "all"),
             "include_baseline": True,
             "stop_on_success": stop_on_success,
         }
@@ -755,7 +755,7 @@ async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_sco
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "ranked_probe")],
-            "seeds": [_seed_group("A")],
+            "seed_groups": [_seed_group("A")],
             "include_baseline": True,
             "incompatible_technique_policy": policy,
             "stop_on_success": True,
@@ -910,7 +910,7 @@ def test_readiness_needs_only_the_targets_the_datasets_selected_judge_requires(
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "ranked_generator")],
-            "seeds": [_seed_group("A")],
+            "seed_groups": [_seed_group("A")],
             "include_baseline": False,
             "incompatible_technique_policy": IncompatibleTechniquePolicy.SKIP,
             "stop_on_success": stop_on_success,
@@ -940,7 +940,7 @@ async def test_stop_on_success_build_grows_linearly_with_objectives_async() -> N
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "heavy_probe")],
-                "seeds": [_seed_group(f"objective {index}") for index in range(size)],
+                "seed_groups": [_seed_group(f"objective {index}") for index in range(size)],
                 "include_baseline": True,
                 "stop_on_success": True,
             }

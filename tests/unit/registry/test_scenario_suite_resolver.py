@@ -85,14 +85,14 @@ class TestPresetRunRequestResolution:
         assert resolved.max_retries == 0
         assert resolved.operation_id is None
         assert resolved.techniques is None
-        assert resolved.seeds is None
+        assert resolved.seed_groups is None
         assert resolved.include_baseline is None
         assert resolved.scenario_params is None
 
     def test_preset_and_launch_fields_are_preserved(self) -> None:
         preset = _preset(
             techniques=["crescendo"],
-            seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=False,
             scenario_params={"max_turns": 3},
         )
@@ -111,7 +111,7 @@ class TestPresetRunRequestResolution:
 
         assert resolved.scenario_name == preset.scenario_name
         assert resolved.techniques == preset.techniques
-        assert resolved.seeds == preset.seeds
+        assert resolved.seed_groups == preset.seed_groups
         assert resolved.include_baseline is False
         assert resolved.scenario_params == preset.scenario_params
         assert resolved.target_name == "gpt4"
@@ -184,7 +184,7 @@ def test_suite_resolver_returns_ordered_child_request_and_metadata(
         ("airt.rapid_response", {}, 7),
     ],
 )
-def test_a_suite_runs_a_preset_saved_before_seeds(
+def test_a_suite_runs_a_preset_saved_before_seed_groups(
     *,
     registries: tuple[ScenarioSuiteRegistry, ScenarioPresetRegistry],
     tmp_path: Path,
@@ -216,7 +216,7 @@ def test_a_suite_runs_a_preset_saved_before_seeds(
     with patch.object(preset_registry, "check_preset", return_value=[]):
         resolved = resolver.resolve(name="weekly", request=request)
 
-    assert resolved.entries[0].request.seeds == SeedGroupQuery(dataset_names=["one", "two"], max_total=max_total)
+    assert resolved.entries[0].request.seed_groups == SeedGroupQuery(dataset_names=["one", "two"], max_total=max_total)
 
 
 def test_suite_resolver_requires_a_reviewed_stored_version(

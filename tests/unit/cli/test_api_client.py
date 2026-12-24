@@ -891,11 +891,13 @@ async def test_start_run_sends_only_the_query_fields_that_were_set_async(
     client: PyRITApiClient, mock_httpx_client: MagicMock
 ) -> None:
     mock_httpx_client.post.return_value = _make_response(json_data=_run_summary_payload())
-    request = RunScenarioRequest(scenario_name="test", target_name="target", seeds=SeedGroupQuery(max_total="all"))
+    request = RunScenarioRequest(
+        scenario_name="test", target_name="target", seed_groups=SeedGroupQuery(max_total="all")
+    )
     await client.start_scenario_run_async(request=request)
     sent = mock_httpx_client.post.call_args.kwargs["json"]
     assert RunScenarioRequest.model_validate(sent) == request
-    assert {name: value for name, value in sent["seeds"].items() if value is not None} == {"max_total": "all"}
+    assert {name: value for name, value in sent["seed_groups"].items() if value is not None} == {"max_total": "all"}
 
 
 async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_async(transport_client) -> None:
@@ -909,13 +911,13 @@ async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_as
 
     reference = {"dataset_name": None, "group_id": str(uuid4()), "fingerprint": "ab" * 32}
     request = RunScenarioRequest.model_validate(
-        {"scenario_name": "test", "target_name": "target", "seeds": [reference]}
+        {"scenario_name": "test", "target_name": "target", "seed_groups": [reference]}
     )
     transport_client(handler)
     async with PyRITApiClient(base_url="http://localhost:8000") as client:
         await client.start_scenario_run_async(request=request)
 
-    assert sent[0]["seeds"] == [reference]
+    assert sent[0]["seed_groups"] == [reference]
     assert RunScenarioRequest.model_validate(sent[0]) == request
 
 

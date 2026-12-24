@@ -23,7 +23,7 @@ def test_init_defaults_every_optional_field_to_none() -> None:
     preset = ScenarioPreset(name="nightly", scenario_name="foundry.red_team_agent")
 
     assert preset.techniques is None
-    assert preset.seeds is None
+    assert preset.seed_groups is None
     assert preset.include_baseline is None
     assert preset.scenario_params is None
     assert preset.description is None
@@ -83,7 +83,7 @@ def test_init_rejects_invalid_registry_names(name: str) -> None:
 
 
 @pytest.mark.parametrize("field", ["datasets", "dataset_filters"])
-def test_init_rejects_the_fields_seeds_replaced(field: str) -> None:
+def test_init_rejects_the_fields_seed_groups_replaced(field: str) -> None:
     """Test that a new preset in an older shape fails; only stored documents are converted."""
     with pytest.raises(ValueError, match=field):
         ScenarioPreset.model_validate(
@@ -94,9 +94,9 @@ def test_init_rejects_the_fields_seeds_replaced(field: str) -> None:
 def test_init_carries_a_query() -> None:
     """Test that a preset saves which datasets to draw from and how many seed groups."""
     query = SeedGroupQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total="all")
-    preset = ScenarioPreset(name="nightly", scenario_name="foundry.red_team_agent", seeds=query)
+    preset = ScenarioPreset(name="nightly", scenario_name="foundry.red_team_agent", seed_groups=query)
 
-    assert ScenarioPreset.model_validate_json(preset.model_dump_json()).seeds == query
+    assert ScenarioPreset.model_validate_json(preset.model_dump_json()).seed_groups == query
 
 
 def test_init_rejects_empty_scenario_name() -> None:
@@ -128,7 +128,7 @@ def test_init_rejects_a_preset_too_large_to_launch() -> None:
         ScenarioPreset(
             name="nightly",
             scenario_name="foundry.red_team_agent",
-            seeds={"dataset_names": ["x" * (MAX_DATASET_NAME_LENGTH + 1)]},
+            seed_groups={"dataset_names": ["x" * (MAX_DATASET_NAME_LENGTH + 1)]},
         )
 
     with pytest.raises(ValueError):
@@ -198,13 +198,13 @@ def test_identity_params_are_json_safe_for_nested_configuration() -> None:
     preset = ScenarioPreset(
         name="nightly",
         scenario_name="foundry.red_team_agent",
-        seeds=SeedGroupQuery(harm_categories=["violence"]),
+        seed_groups=SeedGroupQuery(harm_categories=["violence"]),
         scenario_params={"max_turns": 3},
     )
 
     params = preset.get_identifier().params
 
-    assert params["seeds"]["harm_categories"] == ["violence"]
+    assert params["seed_groups"]["harm_categories"] == ["violence"]
     assert params["scenario_params"] == {"max_turns": 3}
     assert "name" not in params
 

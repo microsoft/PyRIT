@@ -142,7 +142,7 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "seeds": SeedGroupQuery(dataset_names=["fixture_combined"]),
+            "seed_groups": SeedGroupQuery(dataset_names=["fixture_combined"]),
         }
     )
     groups = _mixed_groups("fixture_combined")
@@ -247,7 +247,7 @@ async def test_a_small_maximum_keeps_both_kinds_of_objective_async(scarce_allow:
     scarce = AttackSeedGroup(seeds=[_objective("scarce", dataset_name="airt_biosafety", allow=scarce_allow)])
     await _store_async({"airt_biosafety": [*common, scarce]})
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=2)})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_total=2)})
     scenario._resolve_runtime_configuration(require_objective_target=False)
     # The draw is random, so one lucky draw proves little.
     for _ in range(5):
@@ -265,7 +265,7 @@ async def test_inline_seed_groups_run_with_their_conditions_async() -> None:
         args={
             "objective_target": MockPromptTarget(),
             "scoring_target": MockPromptTarget(id="judge"),
-            "seeds": [*allow, refuse],
+            "seed_groups": [*allow, refuse],
             "trials_per_objective": 1,
         }
     )
@@ -296,7 +296,7 @@ async def test_a_list_with_a_group_no_selected_technique_can_use_is_refused_asyn
         args={
             "objective_target": MockPromptTarget(),
             "scoring_target": MockPromptTarget(id="judge"),
-            "seeds": [*plain, framed],
+            "seed_groups": [*plain, framed],
             "trials_per_objective": 1,
         }
     )
@@ -332,7 +332,7 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
             "objective_target": target,
             "scoring_target": judge,
             "trials_per_objective": 2,
-            "seeds": SeedGroupQuery(dataset_names=list(kinds), max_total=max_total),
+            "seed_groups": SeedGroupQuery(dataset_names=list(kinds), max_total=max_total),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -371,7 +371,7 @@ async def test_pending_run_respects_the_maximum_async(
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "seeds": SeedGroupQuery(dataset_names=list(names), max_total=max_total),
+            "seed_groups": SeedGroupQuery(dataset_names=list(names), max_total=max_total),
         }
     )
     await scenario.create_pending_run_async()
@@ -393,7 +393,7 @@ async def test_pending_run_respects_the_maximum_async(
 async def test_a_maximum_below_the_kinds_found_is_refused_async() -> None:
     await _store_async(_mixed_groups())
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=1)})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_total=1)})
     scenario._resolve_runtime_configuration(require_objective_target=False)
     with pytest.raises(DatasetConstraintError, match="max_total must be at least 2.*ALLOW, REFUSE"):
         await scenario._resolve_seed_groups_by_dataset_async()
@@ -418,7 +418,7 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
         "objective_target": target,
         "scoring_target": judge,
         "trials_per_objective": 2,
-        "seeds": SeedGroupQuery(dataset_names=list(dataset_names), max_total=1),
+        "seed_groups": SeedGroupQuery(dataset_names=list(dataset_names), max_total=1),
     }
     scenario = Biosafety()
     scenario.set_params_from_args(args=params)
@@ -472,7 +472,7 @@ async def test_readiness_assesses_other_techniques_only_on_objectives_without_re
             ],
             "incompatible_technique_policy": "raise",
             "trials_per_objective": 1,
-            "seeds": [AttackSeedGroup(seeds=[_objective("refuse", allow=False)]), allow],
+            "seed_groups": [AttackSeedGroup(seeds=[_objective("refuse", allow=False)]), allow],
         }
     )
 
@@ -511,7 +511,9 @@ async def test_readiness_lists_a_technique_the_target_cannot_run_only_on_objecti
                 scenario._technique_class["prompt_sending"],
                 scenario._technique_class["audio_attack"],
             ],
-            "seeds": [AttackSeedGroup(seeds=[_objective(role, allow=role == "allow")]) for role in ("refuse", "allow")],
+            "seed_groups": [
+                AttackSeedGroup(seeds=[_objective(role, allow=role == "allow")]) for role in ("refuse", "allow")
+            ],
         }
     )
 
@@ -533,7 +535,7 @@ def _exact_list(techniques: list[str], *, allows: list[bool], policy: str = "ski
             "scenario_techniques": [scenario._technique_class[name] for name in techniques],
             "incompatible_technique_policy": policy,
             "trials_per_objective": 1,
-            "seeds": [
+            "seed_groups": [
                 AttackSeedGroup(seeds=[_objective(f"row-{index}", allow=allow)]) for index, allow in enumerate(allows)
             ],
         }
@@ -1050,7 +1052,7 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
         "trials_per_objective": 3,
         "max_concurrency": 1,
         "max_retries": 0,
-        "seeds": SeedGroupQuery(dataset_names=[dataset]),
+        "seed_groups": SeedGroupQuery(dataset_names=[dataset]),
     }
     original = Biosafety(objective_scorer=scorer)
     original.set_params_from_args(args=params)

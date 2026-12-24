@@ -82,7 +82,7 @@ describe('checkPresets', () => {
 
     const result = await checkPresets([makeItem({
       name: 'nightly_probe',
-      seeds: { dataset_names: ['harmbench'], max_total: 12 },
+      seed_groups: { dataset_names: ['harmbench'], max_total: 12 },
       include_baseline: false,
       scenario_params: { max_turns: 4 },
     })], controller.signal)
@@ -92,7 +92,7 @@ describe('checkPresets', () => {
     expect(scenarioName).toBe('foundry.red_team_agent')
     expect(request).toEqual({
       techniques: ['crescendo'],
-      seeds: { dataset_names: ['harmbench'], max_total: 12 },
+      seed_groups: { dataset_names: ['harmbench'], max_total: 12 },
       include_baseline: false,
       scenario_params: { max_turns: 4 },
     })
@@ -100,20 +100,20 @@ describe('checkPresets', () => {
     // Readiness gets the same fields and nothing else: the server refuses a field its request doesn't declare.
     expect(mockGetReadiness).toHaveBeenCalledWith('foundry.red_team_agent', request, controller.signal)
     expect(Object.keys(mockGetReadiness.mock.calls[0][1]).sort())
-      .toEqual(['include_baseline', 'scenario_params', 'seeds', 'techniques'])
+      .toEqual(['include_baseline', 'scenario_params', 'seed_groups', 'techniques'])
     expect(result.runSizes.get('nightly_probe')).toBe(estimate)
     expect(result.problems).toEqual([])
   })
 
-  it('omits null seeds so the scenario defaults apply', async () => {
+  it('omits null seed groups so the scenario defaults apply', async () => {
     mockEstimateRun.mockResolvedValueOnce(makeRunSize(12))
 
     await checkPresets(
-      [makeItem({ name: 'nightly_probe', seeds: null })],
+      [makeItem({ name: 'nightly_probe', seed_groups: null })],
       new AbortController().signal,
     )
 
-    expect(mockEstimateRun.mock.calls[0][1].seeds).toBeUndefined()
+    expect(mockEstimateRun.mock.calls[0][1].seed_groups).toBeUndefined()
   })
 
   it('skips presets with advisory issues without requesting an estimate', async () => {

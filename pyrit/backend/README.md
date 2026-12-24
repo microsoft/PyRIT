@@ -267,7 +267,7 @@ PUT /api/targets/my-claude/credentials
 
 ### What a scan runs
 
-`seeds` says what a scan runs. Send it to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
+`seed_groups` says what a scan runs. Send it to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
 `POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. It's a query or
 a list, and without it the scan uses the scenario's default.
 
@@ -276,7 +276,7 @@ of the matching seed groups the run can use, up to the maximum. Anything left ou
 scenario's default:
 
 ```json
-{"seeds": {"dataset_names": ["airt_hate", "airt_violence"], "harm_categories": ["violence"], "max_total": 20}}
+{"seed_groups": {"dataset_names": ["airt_hate", "airt_violence"], "harm_categories": ["violence"], "max_total": 20}}
 ```
 
 A seed group matches with any listed `harm_categories` value, as a whole category, and with a seed of any
@@ -285,7 +285,7 @@ Readiness returns `seed_group_draw`: what a draw keeps from each dataset now, an
 draws again, so it can keep other seed groups, and `GET /api/scenarios/runs/{id}` returns its `seed_group_draw`. A draw that keeps nothing can't start. The server loads the datasets readiness lists in
 `missing_datasets` when the run starts, and the run fails, naming the dataset, if one can't load.
 
-A run or preset saved before `seeds` opens with its datasets, filters, and total as a query, and with the
+A run or preset saved before `seed_groups` opens with its datasets, filters, and total as a query, and with the
 sum of its dataset limits as the maximum when that's smaller. Nothing stored changes. A new request that
 sends `datasets`, `seed_group_selection`, `dataset_names`, `max_dataset_size`, or `dataset_filters` at the
 top level returns 422 with the new shape.
@@ -334,12 +334,12 @@ detail route return the same 500 only for a stored seed that can't be read, and 
 `editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
 dataset name (sent as an empty `dataset_name=`) has a null `dataset_name`.
 
-Send the list as `seeds`. Each entry is a stored row or a seed group typed in place, told apart by its fields. A stored row's entry
+Send the list as `seed_groups`. Each entry is a stored row or a seed group typed in place, told apart by its fields. A stored row's entry
 takes the row's `dataset_name` (null for the seeds stored without a dataset name), `group_id`,
 and `fingerprint`:
 
 ```json
-{"seeds":[
+{"seed_groups":[
   {"dataset_name":"my_dataset",
    "group_id":"00000000-0000-0000-0000-000000000001",
    "fingerprint":"<64-character lowercase SHA-256 from the search or browse response>"},
@@ -392,7 +392,7 @@ upload, a stored file that is gone, or media outside results storage) as a field
 clients branch on `code` instead of parsing `detail`. `problems` lists every entry at fault
 by its `index`, with a stored row's `dataset_name` (left out for the seeds stored without a
 dataset name) and `group_id`, so a 409 names all the changed and deleted rows at once.
-Resume keeps the saved list: to continue a run, omit `seeds` or send the
+Resume keeps the saved list: to continue a run, omit `seed_groups` or send the
 saved list; anything else returns 400 `conflicting_mode`. It runs the seed groups stored
 with the run without reading the selected rows again, so editing or deleting a selected
 row after launch doesn't stop it. A run saved with an exact list before this change

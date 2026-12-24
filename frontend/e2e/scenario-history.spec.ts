@@ -113,7 +113,7 @@ const catalogScenario = {
   include_baseline_by_default: false,
   uses_default_adversarial_target: false,
   supported_parameter_names: [
-    "objective_target", "scenario_techniques", "seeds", "memory_labels",
+    "objective_target", "scenario_techniques", "seed_groups", "memory_labels",
     "max_concurrency", "max_retries", "include_baseline", "num_jailbreaks",
     "trials_per_objective", "jailbreak_names",
   ],

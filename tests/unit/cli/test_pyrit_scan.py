@@ -940,7 +940,7 @@ class TestBuildRunRequest:
         assert request.techniques == ["s1"]
         assert request.max_concurrency == 3
         assert request.max_retries == 2
-        assert request.seeds == SeedGroupQuery(dataset_names=["d1"], max_total=10)
+        assert request.seed_groups == SeedGroupQuery(dataset_names=["d1"], max_total=10)
         assert request.labels == {"key": "value"}
 
     def test_populates_dataset_filters(self):
@@ -956,7 +956,7 @@ class TestBuildRunRequest:
             memory_labels=None,
         )
         request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="s")
-        assert request.seeds == SeedGroupQuery(harm_categories=["cyber"], data_types=["text"])
+        assert request.seed_groups == SeedGroupQuery(harm_categories=["cyber"], data_types=["text"])
 
     def test_duplicate_dataset_filter_key_raises(self):
         parsed = Namespace(

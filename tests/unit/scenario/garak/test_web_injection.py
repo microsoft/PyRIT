@@ -404,7 +404,7 @@ def _select(
         args={
             "objective_target": objective_target,
             "scenario_techniques": techniques,
-            "seeds": SeedGroupQuery(dataset_names=dataset_names, max_total="all"),
+            "seed_groups": SeedGroupQuery(dataset_names=dataset_names, max_total="all"),
             "include_baseline": False,
         }
     )
@@ -462,7 +462,7 @@ class TestWebInjectionDatasetSelection:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [technique],
-                "seeds": [
+                "seed_groups": [
                     AttackSeedGroup(
                         seeds=[SeedObjective(value="Custom objective."), SeedPrompt(value="Custom prompt.")]
                     )

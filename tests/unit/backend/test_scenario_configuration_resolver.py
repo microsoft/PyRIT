@@ -110,9 +110,9 @@ def test_named_role_scorer_issue_tells_the_user_how_to_fix_it(
 def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int | str) -> None:
     query = SeedGroupQuery.model_validate({"dataset_names": ApiKey.required_datasets(), "max_total": limit})
     resolved = ScenarioConfigurationResolver.resolve_configuration(
-        scenario_name="garak.api_key", scenario_class=ApiKey, seeds=query
+        scenario_name="garak.api_key", scenario_class=ApiKey, seed_groups=query
     )
-    assert resolved == {"seeds": query}
+    assert resolved == {"seed_groups": query}
     scenario = ApiKey()
     scenario.set_params_from_args(args=resolved)
     scenario._resolve_runtime_configuration(require_objective_target=False)
@@ -130,9 +130,9 @@ def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int 
     ],
 )
 def test_a_new_request_in_an_old_shape_shows_the_new_one(fields: dict[str, Any]) -> None:
-    with pytest.raises(ValueError, match="seeds"):
+    with pytest.raises(ValueError, match="seed_groups"):
         RunScenarioRequest.model_validate({"scenario_name": "s", "target_name": "t", **fields})
-    with pytest.raises(ValueError, match="seeds"):
+    with pytest.raises(ValueError, match="seed_groups"):
         ScenarioRunSizeEstimateRequest.model_validate(fields)
 
 
@@ -194,7 +194,7 @@ async def test_total_limit_reaches_generated_objective_selection(
 ) -> None:
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
         resolved = ScenarioConfigurationResolver.resolve_configuration(
-            scenario_name="test", scenario_class=scenario_class, seeds=SeedGroupQuery(max_total=limit)
+            scenario_name="test", scenario_class=scenario_class, seed_groups=SeedGroupQuery(max_total=limit)
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)
@@ -208,7 +208,7 @@ async def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenari
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
         names = scenario_class().get_default_dataset_settings().dataset_names
         resolved = ScenarioConfigurationResolver.resolve_configuration(
-            scenario_name="test", scenario_class=scenario_class, seeds=SeedGroupQuery(dataset_names=names)
+            scenario_name="test", scenario_class=scenario_class, seed_groups=SeedGroupQuery(dataset_names=names)
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)

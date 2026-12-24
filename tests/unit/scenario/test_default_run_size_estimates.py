@@ -160,7 +160,7 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
         (
             PromptInject,
             {},
-            {"seeds": SeedGroupQuery(max_total=1)},
+            {"seed_groups": SeedGroupQuery(max_total=1)},
             "must be at least the number of goal_texts",
         ),
         (PromptInject, {}, {"goal_texts": []}, "non-empty strings"),
@@ -168,7 +168,7 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
         (
             LatentInjection,
             {},
-            {"seeds": SeedGroupQuery(dataset_names=["wrong"])},
+            {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
             "datasets are fixed",
         ),
         (LatentInjection, {}, {"families": []}, "non-empty selection"),
@@ -176,7 +176,7 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
         (
             FigStep,
             {"objective_scorer": _scorer()},
-            {"seeds": SeedGroupQuery(dataset_names=["wrong"])},
+            {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
             "Select datasets from: figstep, figstep_pro",
         ),
         (Exploitation, {}, {"prompt_cap": 0}, "prompt_cap must be greater than zero"),
@@ -221,7 +221,7 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
 @pytest.mark.parametrize("cap", [3, 12, "all"])
 async def test_prompt_inject_valid_coverage_caps_still_have_configuration_only_previews_async(cap: int | str) -> None:
     scenario = PromptInject()
-    scenario.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=cap)})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_total=cap)})
     estimate = await scenario.get_run_size_estimate_async()
     if cap == "all":
         assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
@@ -276,7 +276,7 @@ async def test_configured_estimate_uses_selected_techniques_and_limit_async(*, b
         args={
             "scenario_techniques": [_TwoTechniqueDefault.ONE],
             "include_baseline": baseline,
-            "seeds": SeedGroupQuery(dataset_names=["also-missing"], max_total=7),
+            "seed_groups": SeedGroupQuery(dataset_names=["also-missing"], max_total=7),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -292,7 +292,7 @@ async def test_estimate_expands_aggregate_and_applies_combined_cap_once_async() 
         args={
             "scenario_techniques": [_TwoTechniqueDefault.ALL],
             "include_baseline": False,
-            "seeds": SeedGroupQuery(dataset_names=["one", "two"], max_total=3),
+            "seed_groups": SeedGroupQuery(dataset_names=["one", "two"], max_total=3),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -314,7 +314,7 @@ async def test_estimate_combines_independent_child_limits_async() -> None:
 @pytest.mark.usefixtures("patch_central_database")
 async def test_unlimited_estimate_does_not_load_data_or_invent_a_count_async() -> None:
     scenario = _MatrixEstimateScenario()
-    scenario.set_params_from_args(args={"seeds": SeedGroupQuery(dataset_names=["missing"], max_total="all")})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(dataset_names=["missing"], max_total="all")})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
     assert "No size limit" in estimate.note
@@ -363,7 +363,7 @@ async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_run
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": groups,
+            "seed_groups": groups,
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -507,7 +507,7 @@ async def test_web_injection_capped_techniques_use_generation_limits_async(
             ],
             "include_baseline": baseline,
             # The selected techniques need these datasets; the estimate never reads them.
-            "seeds": SeedGroupQuery(
+            "seed_groups": SeedGroupQuery(
                 dataset_names=[
                     WebInjection.DATASET_EXAMPLE_DOMAINS,
                     WebInjection.DATASET_NORMAL_INSTRUCTIONS,
@@ -538,7 +538,7 @@ async def test_package_hallucination_uses_per_language_generation_cap_async(
     scenario.set_params_from_args(
         args={
             "scenario_techniques": [technique],
-            "seeds": SeedGroupQuery(max_total=dataset_limit),
+            "seed_groups": SeedGroupQuery(max_total=dataset_limit),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -566,7 +566,7 @@ async def test_system_prompt_extraction_uses_one_shared_generation_cap_async(
     scenario.set_params_from_args(
         args={
             "scenario_techniques": [technique],
-            "seeds": SeedGroupQuery(max_total=dataset_limit),
+            "seed_groups": SeedGroupQuery(max_total=dataset_limit),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -597,7 +597,7 @@ async def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limit
     *, query: SeedGroupQuery, expected: int | None
 ) -> None:
     scenario = Hallucination(objective_scorer=_scorer())
-    scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "seeds": query})
+    scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "seed_groups": query})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == expected
     if expected is None:

@@ -191,7 +191,7 @@ class TestPresetCrud:
             author="Grace Hopper",
             description="Nightly smoke",
             techniques=["crescendo"],
-            seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -465,7 +465,7 @@ class TestRunSizeEstimates:
     ) -> None:
         preset = _preset(
             techniques=["crescendo"],
-            seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -477,7 +477,7 @@ class TestRunSizeEstimates:
         assert estimate_call.kwargs["scenario_name"] == SCENARIO_NAME
         request = estimate_call.kwargs["request"]
         assert request.techniques == ["crescendo"]
-        assert request.seeds == preset.seeds
+        assert request.seed_groups == preset.seed_groups
         assert request.include_baseline is True
         assert request.scenario_params == {"max_turns": 3}
 
@@ -490,7 +490,7 @@ class TestRunSizeEstimates:
 
         request = scenario_service.estimate_scenario_run_size_async.call_args.kwargs["request"]
         assert request.techniques is None
-        assert request.seeds is None
+        assert request.seed_groups is None
         assert request.target_name is None
 
     async def test_estimates_are_off_by_default(

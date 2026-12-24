@@ -161,7 +161,7 @@ async def test_a_capped_draw_keeps_only_groups_a_selected_technique_can_use_asyn
             "adversarial_targets": ["mixed_adversarial"],
             # Takes only an objective, so it skips every group with a user prompt.
             "scenario_techniques": [bench._technique_class("role_play_video_game")],
-            "seeds": SeedGroupQuery(dataset_names=["mixed"], max_total=8),
+            "seed_groups": SeedGroupQuery(dataset_names=["mixed"], max_total=8),
         }
     )
 
@@ -264,7 +264,7 @@ def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark
             "objective_target": MockPromptTarget(),
             "adversarial_targets": ["trials_adversarial"],
             "scenario_techniques": [bench._technique_class("red_teaming")],
-            "seeds": [AttackSeedGroup(seeds=[SeedObjective(value=f"objective {index}")]) for index in range(2)],
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=f"objective {index}")]) for index in range(2)],
             "trials_per_objective": trials,
             "use_cached": use_cached,
         }

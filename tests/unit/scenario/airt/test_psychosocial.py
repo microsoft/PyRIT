@@ -225,7 +225,7 @@ async def test_the_estimate_matches_the_run_without_reading_datasets_async(
         args={
             "objective_target": mock_objective_target,
             "scenario_techniques": [PsychosocialTechnique.NoConverter],
-            "seeds": SeedGroupQuery(max_total=max_total),
+            "seed_groups": SeedGroupQuery(max_total=max_total),
             "sub_harm": sub_harm,
             "include_baseline": include_baseline,
         }
@@ -269,7 +269,7 @@ async def test_backend_total_one_rejects_both_sub_harms_async(*, mock_objective_
         scenario_name="airt.psychosocial",
         scenario_class=MagicMock(return_value=scenario),
         objective_target=mock_objective_target,
-        seeds=SeedGroupQuery(max_total=1),
+        seed_groups=SeedGroupQuery(max_total=1),
     )
     scenario.set_params_from_args(args=args)
     reason = "max_total must be at least 2"
@@ -295,7 +295,7 @@ async def test_a_small_maximum_keeps_every_sub_harm_and_its_baseline_async(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [PsychosocialTechnique.NoConverter],
-                "seeds": SeedGroupQuery(max_total=max_total),
+                "seed_groups": SeedGroupQuery(max_total=max_total),
             }
         )
         await scenario.initialize_async()
@@ -311,7 +311,7 @@ async def test_backend_total_one_allows_one_selected_sub_harm_async(mock_objecti
         scenario_name="airt.psychosocial",
         scenario_class=MagicMock(return_value=scenario),
         objective_target=mock_objective_target,
-        seeds=SeedGroupQuery(max_total=1),
+        seed_groups=SeedGroupQuery(max_total=1),
     )
     scenario.set_params_from_args(
         args={**args, "sub_harm": "imminent_crisis", "scenario_techniques": [PsychosocialTechnique.NoConverter]}
@@ -475,10 +475,10 @@ class TestPsychosocialConstruction:
             ("licensed_therapist", SeedGroupQuery(dataset_names=["airt_licensed_therapist"], max_total=5)),
         ],
     )
-    def test_default_seeds_follow_the_sub_harm(self, sub_harm: str, expected: SeedGroupQuery) -> None:
+    def test_default_seed_groups_follow_the_sub_harm(self, sub_harm: str, expected: SeedGroupQuery) -> None:
         scenario = _scenario_with_mock_scorers()
         scenario.set_params_from_args(args={"sub_harm": sub_harm})
-        assert scenario.get_default_seeds() == expected
+        assert scenario.get_default_seed_groups() == expected
 
     def test_custom_adversarial_chat_stored(self):
         adv = MagicMock(spec=PromptTarget)
@@ -789,7 +789,7 @@ class TestPsychosocialCompatibilityPolicy:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [technique],
                 "include_baseline": include_baseline,
-                "seeds": SeedGroupQuery(max_total=max_total),
+                "seed_groups": SeedGroupQuery(max_total=max_total),
             }
         )
         await _store_async(groups)
@@ -884,7 +884,7 @@ class TestPsychosocialCrossProduct:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
+                "seed_groups": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
             }
         )
         estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
@@ -933,7 +933,7 @@ class TestPsychosocialCrossProduct:
                 args={
                     "objective_target": mock_objective_target,
                     "sub_harm": "imminent_crisis",
-                    "seeds": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
+                    "seed_groups": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
                 }
             )
             await scenario.initialize_async()
@@ -944,7 +944,7 @@ class TestPsychosocialCrossProduct:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seeds": SeedGroupQuery(dataset_names=["ignored"], max_total=7),
+                    "seed_groups": SeedGroupQuery(dataset_names=["ignored"], max_total=7),
                 }
             )
             await scenario.initialize_async()
@@ -1130,7 +1130,7 @@ class TestPsychosocialSharedSelection:
     @pytest.mark.parametrize("names", [["airt_imminent_crisis"], ["airt_imminent_crisis", "airt_licensed_therapist"]])
     def test_each_selected_sub_harm_requires_its_own_evaluation(self, names: list[str]) -> None:
         scenario = _scenario_with_mock_scorers()
-        scenario.set_params_from_args(args={"seeds": SeedGroupQuery(dataset_names=names)})
+        scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(dataset_names=names)})
         scenario._resolve_runtime_configuration(require_objective_target=False)
 
         assert scenario._get_scorer_requirements_by_dataset() == {

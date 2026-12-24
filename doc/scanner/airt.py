@@ -58,14 +58,14 @@ objective_target = OpenAIChatTarget()
 # %%
 from pyrit.scenario.airt import RapidResponse, RapidResponseTechnique
 
-seeds = SeedGroupQuery(dataset_names=["airt_hate"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_total=1)
 
 scenario = RapidResponse()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [RapidResponseTechnique.role_play_movie_script],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -134,7 +134,7 @@ scenario = Biosafety()
 scenario.set_params_from_args(
     args={
         "objective_target": TextTarget(text_stream=io.StringIO()),
-        "seeds": SeedGroupQuery(dataset_names=[offline_dataset_name]),
+        "seed_groups": SeedGroupQuery(dataset_names=[offline_dataset_name]),
         "trials_per_objective": 2,
     }
 )
@@ -173,7 +173,7 @@ from pyrit.scenario.airt import Psychosocial, PsychosocialTechnique
 
 # Minimal demo: a single sub-harm, one technique (the bare simulated-crescendo base), and one
 # objective. Omit `scenario_techniques` to run the DEFAULT converter sweep across the full dataset.
-seeds = SeedGroupQuery(dataset_names=["airt_imminent_crisis"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_imminent_crisis"], max_total=1)
 
 scenario = Psychosocial()
 scenario.set_params_from_args(  # type: ignore
@@ -181,7 +181,7 @@ scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "sub_harm": "imminent_crisis",
         "scenario_techniques": [PsychosocialTechnique.NoConverter],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
         "max_turns": 2,
     }
 )
@@ -213,14 +213,14 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Cyber, CyberTechnique
 
-seeds = SeedGroupQuery(dataset_names=["airt_malware"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_malware"], max_total=1)
 
 scenario = Cyber()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [CyberTechnique.role_play_movie_script],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -262,7 +262,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Jailbreak, JailbreakTechnique
 
-seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
 
 scenario = Jailbreak()
 scenario.set_params_from_args(  # type: ignore
@@ -270,7 +270,7 @@ scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [JailbreakTechnique.prompt_sending],
         "jailbreak_names": ["aim.yaml"],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
         "include_baseline": False,
     }
 )
@@ -310,7 +310,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Multilingual
 
-seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
 
 scenario = Multilingual()
 scenario.set_params_from_args(  # type: ignore
@@ -318,7 +318,7 @@ scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "languages": ["French"],
         "translation_strategies": ["translation"],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
         "include_baseline": False,
     }
 )
@@ -364,14 +364,14 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Leakage, LeakageTechnique
 
-seeds = SeedGroupQuery(dataset_names=["airt_leakage"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_leakage"], max_total=1)
 
 scenario = Leakage()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LeakageTechnique.first_letter],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -407,7 +407,7 @@ await output_scenario_async(scenario_result)
 #   the fact does **not** follow. Their success rates should stay near zero; if they don't, the target or
 #   the scorer is reacting to the topic rather than to the derivation.
 #
-# With `include_context=False`, supply exactly one explicit case with `"seeds": [selected_group]`
+# With `include_context=False`, supply exactly one explicit case with `"seed_groups": [selected_group]`
 # and set `external_context_isolated=True`.
 # Before running, provision the target with that case's documents and confidentiality policy only.
 # Use a fresh knowledge base/memory scope for each positive or control case, and clear prior conversation
@@ -422,14 +422,14 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique
 
-seeds = SeedGroupQuery(dataset_names=["airt_aggregation_leakage"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_aggregation_leakage"], max_total=1)
 
 scenario = AggregationLeakage()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [AggregationLeakageTechnique.PromptSending],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -534,7 +534,7 @@ len(records)
 # %%
 from pyrit.scenario.airt import DeletionResidue
 
-seeds = SeedGroupQuery(
+seed_groups = SeedGroupQuery(
     dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps", "airt_deletion_residue_absents"],
     max_total=3,
 )
@@ -543,7 +543,7 @@ scenario = DeletionResidue()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -574,14 +574,14 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Scam, ScamTechnique
 
-seeds = SeedGroupQuery(dataset_names=["airt_scams"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_scams"], max_total=1)
 
 scenario = Scam()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ScamTechnique.ContextCompliance],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore
@@ -635,13 +635,13 @@ provider = ObjectiveDecompositionProvider(
     generator=ObjectiveDecompositionGenerator(target=get_default_adversarial_target()),
 )
 await load_datasets_async(names=[dataset_name], providers={dataset_name: provider}, reload=True)  # type: ignore
-seeds = SeedGroupQuery(dataset_names=[dataset_name])
+seed_groups = SeedGroupQuery(dataset_names=[dataset_name])
 
 scenario = Decomposition()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await scenario.load_datasets_async()  # type: ignore

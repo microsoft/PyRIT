@@ -155,7 +155,7 @@ class TestStartScenarioRunRoute:
                     "target_name": "my_target",
                     "initializers": ["target", "load_datasets"],
                     "techniques": ["base64", "rot13"],
-                    "seeds": {"dataset_names": ["harmful_content"], "max_total": 50},
+                    "seed_groups": {"dataset_names": ["harmful_content"], "max_total": 50},
                     "max_concurrency": 5,
                     "max_retries": 2,
                     "labels": {"team": "red"},

@@ -31,7 +31,7 @@ const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
   'scenario_techniques',
   'technique_converters',
   'local_technique_factory',
-  'seeds',
+  'seed_groups',
   'memory_labels',
   'operation_id',
   'max_concurrency',
@@ -54,7 +54,7 @@ export function supportsParameter(scenario: RegisteredScenario, name: string): b
 
 /** Whether a newly generated dataset can be selected: the scenario takes datasets and accepts any dataset name. */
 export function acceptsAnyNamedDataset(scenario: RegisteredScenario, options: ScenarioDatasetOptions): boolean {
-  return supportsParameter(scenario, 'seeds') && options.supports_overrides && options.mode === 'any'
+  return supportsParameter(scenario, 'seed_groups') && options.supports_overrides && options.mode === 'any'
 }
 
 /** A scenario that checks stored contents offers only the server's compatible choices, without general dataset actions. */
@@ -116,7 +116,7 @@ export function scenarioDynamicParameters(scenario: RegisteredScenario): Paramet
  * A scan with neither, such as one using only inline seeds, keeps its eager launch.
  */
 export function usesScenarioDatasets(scenario: RegisteredScenario, defaults: ScenarioDatasetSettings): boolean {
-  return supportsParameter(scenario, 'seeds') || scenario.default_datasets.length > 0
+  return supportsParameter(scenario, 'seed_groups') || scenario.default_datasets.length > 0
     || defaults.required_datasets.length > 0 || defaults.dataset_names.length > 0
 }
 
@@ -137,9 +137,9 @@ export interface ScenarioLaunchInput {
    * control for, and rendered ones whose field is untouched.
    */
   presetScenarioParams?: Record<string, unknown>
-  seedEdits: SeedGroupQuery
+  seedGroupEdits: SeedGroupQuery
   /** A saved run's exact list, sent as is in place of the query; null otherwise. */
-  seedList?: SeedGroupSelectionEntry[] | null
+  seedGroupList?: SeedGroupSelectionEntry[] | null
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
   /**
@@ -218,8 +218,8 @@ export function buildEstimateRequest({
   dynamicParameters,
   scenarioParamValues,
   presetScenarioParams = {},
-  seedEdits,
-  seedList = null,
+  seedGroupEdits,
+  seedGroupList = null,
   datasetProblems,
   includeBaseline,
   techniqueOverride,
@@ -234,9 +234,9 @@ export function buildEstimateRequest({
   const addProblem = (field: LaunchProblemField | null, message: string | null | undefined): void => {
     if (message) problems.push({ field, message })
   }
-  const supportsSeeds = supportsParameter(scenario, 'seeds')
+  const supportsSeedGroups = supportsParameter(scenario, 'seed_groups')
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  if (supportsSeeds) {
+  if (supportsSeedGroups) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
   addProblem(null, linkedDatasetError)
@@ -282,8 +282,8 @@ export function buildEstimateRequest({
   if (scenario.uses_default_adversarial_target && adversarialTargetName) {
     request.adversarial_target_name = adversarialTargetName
   }
-  if (supportsSeeds && (seedList !== null || Object.keys(seedEdits).length > 0)) {
-    request.seeds = seedList ?? seedEdits
+  if (supportsSeedGroups && (seedGroupList !== null || Object.keys(seedGroupEdits).length > 0)) {
+    request.seed_groups = seedGroupList ?? seedGroupEdits
   }
   const sentPresetParams = Object.fromEntries(Object.entries(presetScenarioParams).filter(
     ([name]) => supportsPrependedConversation || !CONVERSATION_PARAMETER_NAMES.has(name),

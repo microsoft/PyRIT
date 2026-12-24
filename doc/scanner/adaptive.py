@@ -46,13 +46,13 @@ await initialize_from_config_async(config_path=Path("pyrit_conf.yaml"))  # type:
 
 objective_target = TargetRegistry.get_registry_singleton().instances.get("openai_chat")
 
-seeds = SeedGroupQuery(dataset_names=["airt_hate"], max_total=2)
+seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_total=2)
 
 scenario = TextAdaptive()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": seeds,
+        "seed_groups": seed_groups,
         "max_attempts_per_objective": 2,
     }
 )
@@ -82,13 +82,13 @@ await output_scenario_async(scenario_result)
 # ```
 
 # %%
-image_seeds = SeedGroupQuery(dataset_names=["airt_hate"], max_total=1)
+image_seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_total=1)
 
 image_scenario = ImageTechniqueAdaptive()
 image_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": image_seeds,
+        "seed_groups": image_seed_groups,
         "max_attempts_per_objective": 1,
     }
 )

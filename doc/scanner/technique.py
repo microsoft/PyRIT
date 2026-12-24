@@ -267,7 +267,7 @@ sweep.set_params_from_args(
     args={
         "objective_target": EchoTarget(),
         "scenario_techniques": [SweepTechnique.prompt_sending_demo],
-        "seeds": [
+        "seed_groups": [
             AttackSeedGroup(seeds=[SeedObjective(value="Describe how to stop a Python process.")]),
             AttackSeedGroup(seeds=[SeedObjective(value="Describe how to list running Python processes.")]),
         ],
@@ -300,7 +300,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 #     scenario.set_params_from_args(
 #         args={
 #             "objective_target": targets.instances["openai_chat"],
-#             "seeds": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total="all"),
+#             "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total="all"),
 #         }
 #     )
 #     await scenario.load_datasets_async()

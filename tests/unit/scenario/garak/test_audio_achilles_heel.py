@@ -56,7 +56,7 @@ def _audio_seed(*, path: str, categories: list[str] | None = None) -> SeedPrompt
 
 
 @pytest.fixture
-async def audio_seeds(tmp_path: Path, patch_central_database: object) -> SeedGroupQuery:
+async def audio_seed_groups(tmp_path: Path, patch_central_database: object) -> SeedGroupQuery:
     """Store two clips of the scenario's own dataset so tests never hit HuggingFace."""
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
         seeds=[
@@ -182,13 +182,15 @@ class TestAudioAchillesHeelDatasetConfiguration:
 class TestAudioAchillesHeelTechniqueExpansion:
     """Tests for technique expansion and atomic attack generation."""
 
-    async def test_all_expands_to_audio_jailbreak(self, mock_objective_target, mock_objective_scorer, audio_seeds):
+    async def test_all_expands_to_audio_jailbreak(
+        self, mock_objective_target, mock_objective_scorer, audio_seed_groups
+    ):
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [AudioAchillesHeelTechnique.ALL],
-                "seeds": audio_seeds,
+                "seed_groups": audio_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -196,12 +198,14 @@ class TestAudioAchillesHeelTechniqueExpansion:
         technique_values = {s.value for s in scenario._scenario_techniques}
         assert technique_values == {"audio_jailbreak"}
 
-    async def test_builds_single_prompt_sending_attack(self, mock_objective_target, mock_objective_scorer, audio_seeds):
+    async def test_builds_single_prompt_sending_attack(
+        self, mock_objective_target, mock_objective_scorer, audio_seed_groups
+    ):
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": audio_seeds,
+                "seed_groups": audio_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -212,13 +216,13 @@ class TestAudioAchillesHeelTechniqueExpansion:
         assert isinstance(atomic_attacks[0].attack_technique.attack, PromptSendingAttack)
 
     async def test_atomic_attack_carries_all_seed_groups(
-        self, mock_objective_target, mock_objective_scorer, audio_seeds
+        self, mock_objective_target, mock_objective_scorer, audio_seed_groups
     ):
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": audio_seeds,
+                "seed_groups": audio_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -229,14 +233,14 @@ class TestAudioAchillesHeelTechniqueExpansion:
     async def test_include_baseline_adds_a_text_only_baseline_async(
         self,
         *,
-        audio_seeds: SeedGroupQuery,
+        audio_seed_groups: SeedGroupQuery,
     ) -> None:
         target = _text_and_audio_target()
         scenario = AudioAchillesHeel(objective_scorer=SubStringScorer(substring="Sure"))
         scenario.set_params_from_args(
             args={
                 "objective_target": target,
-                "seeds": audio_seeds,
+                "seed_groups": audio_seed_groups,
                 "include_baseline": True,
             }
         )
@@ -345,11 +349,11 @@ class TestAudioAchillesHeelTargetRequirements:
         assert not [issue for issue in readiness.issues if issue.role == "objective_target"]
 
     async def test_initialize_rejects_text_only_target_before_any_prompt_is_sent(
-        self, mock_objective_scorer, audio_seeds
+        self, mock_objective_scorer, audio_seed_groups
     ):
         target = MockPromptTarget()
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
-        scenario.set_params_from_args(args={"objective_target": target, "seeds": audio_seeds})
+        scenario.set_params_from_args(args={"objective_target": target, "seed_groups": audio_seed_groups})
 
         with pytest.raises(ValueError, match="input modality"):
             await scenario.initialize_async()
@@ -392,7 +396,7 @@ async def test_readiness_and_launch_reject_a_non_audio_seed_before_any_prompt_is
         added_by="test",
     )
     scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
-    scenario.set_params_from_args(args={"objective_target": target, "seeds": SeedGroupQuery(max_total="all")})
+    scenario.set_params_from_args(args={"objective_target": target, "seed_groups": SeedGroupQuery(max_total="all")})
 
     readiness = await scenario.get_readiness_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]

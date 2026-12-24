@@ -108,7 +108,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedGroupQuery(dataset_names=["airt_hate"]),
+            "seed_groups": SeedGroupQuery(dataset_names=["airt_hate"]),
             **({"scoring_target": target} if scoring_target else {}),
         }
     )
@@ -133,7 +133,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedGroupQuery(dataset_names=["airt_hate"]),
+            "seed_groups": SeedGroupQuery(dataset_names=["airt_hate"]),
             "scoring_target": single_turn,
         }
     )
@@ -255,7 +255,7 @@ async def test_a_run_needs_a_dataset_and_refuses_a_list_async() -> None:
         await scenario.initialize_async()
 
     scenario = _scenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": [_root_group(DATASET)]})
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [_root_group(DATASET)]})
     with pytest.raises(SeedGroupSelectionError, match="original objectives from named datasets"):
         await scenario.initialize_async()
 
@@ -310,7 +310,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedGroupQuery(dataset_names=[DATASET], max_total=2),
+            "seed_groups": SeedGroupQuery(dataset_names=[DATASET], max_total=2),
             "include_baseline": baseline,
             "include_one_prompt_control": one_prompt,
         }
@@ -328,7 +328,7 @@ def _stored_root_scenario() -> Decomposition:
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedGroupQuery(dataset_names=[DATASET]),
+            "seed_groups": SeedGroupQuery(dataset_names=[DATASET]),
         }
     )
     return scenario
@@ -403,7 +403,7 @@ async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedGroupQuery(dataset_names=[DATASET]),
+            "seed_groups": SeedGroupQuery(dataset_names=[DATASET]),
             "max_steps": 2,
         }
     )
@@ -443,7 +443,7 @@ async def test_planning_failures_fail_the_run_naming_every_objective(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedGroupQuery(dataset_names=[DATASET]),
+            "seed_groups": SeedGroupQuery(dataset_names=[DATASET]),
         }
     )
 

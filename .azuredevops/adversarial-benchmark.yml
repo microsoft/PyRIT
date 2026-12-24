@@ -29,7 +29,7 @@ parameters:
       - quick
       - full
   - name: maxTotal
-    displayName: Maximum seed groups override (0 uses profile)
+    displayName: Maximum total seed groups override (0 uses profile)
     type: number
     default: 0
   - name: tapTreeWidth

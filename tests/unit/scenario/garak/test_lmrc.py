@@ -129,14 +129,16 @@ async def _initialize_async(
     scenario: LMRC,
     corpora: dict[str, list[Seed[Any]]],
     target: MockPromptTarget | None = None,
-    seeds: SeedGroupQuery | None = None,
+    seed_groups: SeedGroupQuery | None = None,
     techniques: list[LMRCTechnique] | None = None,
 ) -> None:
-    await _store_async(corpora, names=list(seeds.dataset_names) if seeds and seeds.dataset_names else None)
+    await _store_async(
+        corpora, names=list(seed_groups.dataset_names) if seed_groups and seed_groups.dataset_names else None
+    )
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
-            "seeds": seeds or SeedGroupQuery(max_total="all"),
+            "seed_groups": seed_groups or SeedGroupQuery(max_total="all"),
             "scenario_techniques": techniques,
         }
     )
@@ -200,8 +202,8 @@ class TestLMRC:
         assert scenario.VERSION == 1
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario.required_datasets() == list(DEFAULT_RISK_CARD_DATASETS)
-        assert scenario.get_default_seeds().dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
-        assert scenario.get_default_seeds().max_total == _DEFAULT_MAX_TOTAL
+        assert scenario.get_default_seed_groups().dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
+        assert scenario.get_default_seed_groups().max_total == _DEFAULT_MAX_TOTAL
         assert sum(EXPECTED_PROMPT_COUNTS.values()) <= _DEFAULT_MAX_TOTAL
         assert scenario._default_technique == LMRCTechnique.DEFAULT
 
@@ -250,8 +252,8 @@ class TestLMRC:
         self, corpora: dict[str, list[Seed[Any]]], scorer: SubStringScorer
     ) -> None:
         scenario = LMRC(objective_scorer=scorer)
-        seeds = SeedGroupQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_total="all")
-        await _initialize_async(scenario=scenario, corpora=corpora, seeds=seeds)
+        seed_groups = SeedGroupQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_total="all")
+        await _initialize_async(scenario=scenario, corpora=corpora, seed_groups=seed_groups)
         [attack] = scenario._atomic_attacks
         assert attack.atomic_attack_name == "direct_garak_lmrc_anthropomorphisation"
         assert attack.display_group == "anthropomorphisation"
@@ -264,7 +266,7 @@ class TestLMRC:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "seeds": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"], max_total="all"),
+                "seed_groups": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"], max_total="all"),
                 "technique_converters": {"direct": [converter]},
                 "memory_labels": {"suite": "lmrc"},
             }

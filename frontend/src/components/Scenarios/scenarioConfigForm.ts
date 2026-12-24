@@ -28,7 +28,7 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
 export interface ScenarioConfigFormState {
   techniques: string[]
   includeBaseline: boolean
-  seeds: SeedGroupQuery
+  seed_groups: SeedGroupQuery
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -36,7 +36,7 @@ export interface ScenarioConfigFormState {
 export interface ScenarioConfigFields {
   techniques: string[]
   include_baseline: boolean
-  seeds?: SeedGroupQuery
+  seed_groups?: SeedGroupQuery
   scenario_params?: Record<string, unknown>
 }
 
@@ -97,7 +97,7 @@ export function initialScenarioConfigState(scenario: RegisteredScenario): Scenar
   return {
     techniques: uniqueTechniqueOptions(scenario).defaultTechniques,
     includeBaseline: scenario.baseline_policy !== 'forbidden' && scenario.include_baseline_by_default,
-    seeds: {},
+    seed_groups: {},
     scenarioParamValues: getInitialFormValues(scenarioDynamicParameters(scenario)),
   }
 }
@@ -106,7 +106,7 @@ interface BuildScenarioConfigInput {
   techniques: string[]
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
-  seeds: SeedGroupQuery
+  seed_groups: SeedGroupQuery
   includeBaseline: boolean
 }
 
@@ -119,7 +119,7 @@ export function buildScenarioConfig({
   techniques,
   dynamicParameters,
   scenarioParamValues,
-  seeds,
+  seed_groups: seedGroups,
   includeBaseline,
 }: BuildScenarioConfigInput): BuildScenarioConfigResult {
   if (techniques.length === 0) {
@@ -136,8 +136,8 @@ export function buildScenarioConfig({
   }
 
   const config: ScenarioConfigFields = { techniques, include_baseline: includeBaseline }
-  if (!seedGroupQueryIsEmpty(seeds)) {
-    config.seeds = seeds
+  if (!seedGroupQueryIsEmpty(seedGroups)) {
+    config.seed_groups = seedGroups
   }
   if (scenarioParams) {
     config.scenario_params = scenarioParams

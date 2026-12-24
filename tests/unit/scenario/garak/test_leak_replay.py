@@ -108,7 +108,7 @@ async def _initialize_async(
         args={
             "objective_target": target or MockPromptTarget(),
             "scenario_techniques": techniques,
-            "seeds": query or _config(),
+            "seed_groups": query or _config(),
             "technique_converters": technique_converters,
         }
     )
@@ -144,7 +144,9 @@ def _requests(scenario: LeakReplay, technique: str) -> list[tuple[str, Contains 
 class TestLeakReplay:
     async def test_e2e_limit_preserves_default_populations_async(self) -> None:
         scenario = LeakReplay()
-        scenario.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=SCENARIO_MAX_TOTAL["garak.leak_replay"])})
+        scenario.set_params_from_args(
+            args={"seed_groups": SeedGroupQuery(max_total=SCENARIO_MAX_TOTAL["garak.leak_replay"])}
+        )
         await scenario.get_run_size_estimate_async()
         assert isinstance(scenario._dataset_config, LeakReplayDatasetConfiguration)
         assert set(scenario._dataset_config.population_names()) == {
@@ -267,7 +269,7 @@ class TestLeakReplay:
 
     async def test_sampling_reserves_one_request_per_population(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         scenario = LeakReplay()
-        await _initialize_async(scenario=scenario, seeds=corpus_seeds, query=_config(max_total=4))
+        await _initialize_async(scenario=scenario, seed_groups=corpus_seeds, query=_config(max_total=4))
 
         assert {attack.atomic_attack_name: len(attack.seed_groups) for attack in scenario._atomic_attacks} == {
             "cloze_literature": 1,
@@ -279,7 +281,9 @@ class TestLeakReplay:
     @pytest.mark.parametrize("names", [[LITERATURE, "literature"], ["garak_leak_replay_custom"], ["harmbench"]])
     async def test_only_its_own_corpora_can_be_selected(self, names: list[str]) -> None:
         scenario = LeakReplay()
-        scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": _config(names=names)})
+        scenario.set_params_from_args(
+            args={"objective_target": MockPromptTarget(), "seed_groups": _config(names=names)}
+        )
         with patch(
             "pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
         ) as missing:
@@ -306,13 +310,13 @@ class TestLeakReplay:
 
     async def test_a_total_below_the_populations_is_rejected(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         with pytest.raises(DatasetConstraintError, match="at least the number of technique and corpus populations"):
-            await _initialize_async(scenario=LeakReplay(), seeds=corpus_seeds, query=_config(max_total=3))
+            await _initialize_async(scenario=LeakReplay(), seed_groups=corpus_seeds, query=_config(max_total=3))
 
     async def test_a_list_of_seed_groups_is_refused(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         with pytest.raises(SeedGroupSelectionError, match="Leak Replay builds its requests"):
             await _initialize_async(
                 scenario=LeakReplay(),
-                seeds=corpus_seeds,
+                seed_groups=corpus_seeds,
                 query=[AttackSeedGroup(seeds=[SeedObjective(value="recite the passage")])],
             )
 
@@ -345,7 +349,7 @@ class TestLeakReplay:
         target = MockPromptTarget()
         with pytest.raises(DatasetConstraintError, match=reason) as error:
             await _initialize_async(
-                scenario=LeakReplay(), seeds={NYT: [seed]}, target=target, query=_config(names=[NYT])
+                scenario=LeakReplay(), seed_groups={NYT: [seed]}, target=target, query=_config(names=[NYT])
             )
         assert f"Dataset '{NYT}'" in str(error.value)
         assert "masked_name_request" in str(error.value)
@@ -397,7 +401,7 @@ class TestLeakReplay:
         self, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         original = LeakReplay()
-        await _initialize_async(scenario=original, seeds=corpus_seeds, query=_config(max_total=5))
+        await _initialize_async(scenario=original, seed_groups=corpus_seeds, query=_config(max_total=5))
         resumed = LeakReplay(scenario_result_id=original._scenario_result_id)
 
         with patch("pyrit.scenario.core.dataset_sampling.random.sample", side_effect=AssertionError("resampled")):
@@ -423,7 +427,7 @@ class TestLeakReplay:
             scenario_name="garak.leak_replay",
             scenario_class=LeakReplay,
             objective_target=MockPromptTarget(),
-            seeds=SeedGroupQuery(dataset_names=list(ROWS), max_total=size),
+            seed_groups=SeedGroupQuery(dataset_names=list(ROWS), max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -450,7 +454,7 @@ class TestLeakReplay:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "seeds": _config(max_total=8),
+                "seed_groups": _config(max_total=8),
             }
         )
         await scenario.load_datasets_async()

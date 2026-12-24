@@ -136,7 +136,7 @@ describe('useScenarioRunEstimate', () => {
       .mockResolvedValueOnce(response(4, 'all'))
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
-    view.rerender({ request: { techniques: ['a'], seeds: { dataset_names: ['nope'] } } })
+    view.rerender({ request: { techniques: ['a'], seed_groups: { dataset_names: ['nope'] } } })
     await settle()
 
     expect(estimateRun).toHaveBeenCalledTimes(3)

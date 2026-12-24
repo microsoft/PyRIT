@@ -30,8 +30,8 @@ def test_scanner_and_shell_build_the_same_query(flags: str, expected: SeedGroupQ
     parsed = parse_args(["run", "test", "--target", "target", *flags.split()])
     request = _build_run_request(parsed_args=parsed, scenario_name="test")
     shell = build_seed_group_query_fields(parse_run_arguments(args_string=f"test {flags}"))
-    assert request.seeds == shell.get("seeds") == expected
-    assert ("seeds" in request.model_fields_set) == bool(flags)
+    assert request.seed_groups == shell.get("seed_groups") == expected
+    assert ("seed_groups" in request.model_fields_set) == bool(flags)
 
 
 @pytest.mark.parametrize(

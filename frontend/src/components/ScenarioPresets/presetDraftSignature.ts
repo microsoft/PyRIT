@@ -29,7 +29,7 @@ export function presetDraftSignature(draft: PresetDraft): string {
     config: config && {
       ...config,
       techniques: [...config.techniques].sort(),
-      seeds: canonicalSeedGroupQuery(config.seeds),
+      seed_groups: canonicalSeedGroupQuery(config.seed_groups),
     },
   }))
 }

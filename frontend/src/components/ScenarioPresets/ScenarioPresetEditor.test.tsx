@@ -79,7 +79,7 @@ const STORED_PRESET: ScenarioPreset = {
 
 
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as `null`. */
-const API_SEEDS: SeedGroupQuery = {
+const API_SEED_GROUPS: SeedGroupQuery = {
   dataset_names: ['harmbench', 'xstest'],
   harm_categories: null,
   data_types: null,
@@ -653,7 +653,7 @@ describe('ScenarioPresetEditor edit mode', () => {
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
     const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
-    expect(saved.seeds).toEqual({ dataset_names: ['harmbench', 'xstest'], max_total: 25 })
+    expect(saved.seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_total: 25 })
   })
 
   it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
@@ -962,7 +962,7 @@ describe('ScenarioPresetEditor leave guard', () => {
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
     mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, seeds: API_SEEDS },
+      preset: { ...STORED_PRESET, seed_groups: API_SEED_GROUPS },
       version: 'v1',
       issues: [],
     })
@@ -999,7 +999,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     mockGet.mockResolvedValue({
       preset: {
         ...STORED_PRESET,
-        seeds: { ...API_SEEDS, harm_categories: ['hate', 'violence'] },
+        seed_groups: { ...API_SEED_GROUPS, harm_categories: ['hate', 'violence'] },
       },
       version: 'v1',
       issues: [],
@@ -1043,7 +1043,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     mockGet.mockResolvedValue({
       preset: {
         ...STORED_PRESET,
-        seeds: { ...API_SEEDS, harm_categories: ['hate', 'violence'], data_types: ['text'] },
+        seed_groups: { ...API_SEED_GROUPS, harm_categories: ['hate', 'violence'], data_types: ['text'] },
       },
       version: 'v1',
       issues: [],
@@ -1079,7 +1079,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     const restoreListing = await listThreeHarmCategories()
     // The API returns null for a preset that stored no filters, and the table drops the
     // key again once every value is selected, so the request ends without it.
-    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seeds: API_SEEDS }, version: 'v1', issues: [] })
+    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: API_SEED_GROUPS }, version: 'v1', issues: [] })
     try {
       renderEdit()
 
@@ -1102,7 +1102,7 @@ describe('ScenarioPresetEditor leave guard', () => {
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
     mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, seeds: { ...API_SEEDS, max_total: 20 } },
+      preset: { ...STORED_PRESET, seed_groups: { ...API_SEED_GROUPS, max_total: 20 } },
       version: 'v1',
       issues: [],
     })
@@ -1123,7 +1123,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     mockUseNavigate.mockImplementation(
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
-    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seeds: API_SEEDS }, version: 'v1', issues: [] })
+    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: API_SEED_GROUPS }, version: 'v1', issues: [] })
     renderEdit()
 
     // The API spells an unset total out as null, and the table writes nothing instead.
@@ -1188,8 +1188,8 @@ describe('ScenarioPresetEditor dataset projection', () => {
   })
 
   it('shows the stored seed query and estimates with it', async () => {
-    const seeds: SeedGroupQuery = { dataset_names: ['xstest'], max_total: 2 }
-    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seeds }, version: 'v1', issues: [] })
+    const seedGroups: SeedGroupQuery = { dataset_names: ['xstest'], max_total: 2 }
+    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: seedGroups }, version: 'v1', issues: [] })
 
     renderEdit()
 
@@ -1198,7 +1198,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
     expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^2$/)
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
       STORED_PRESET.scenario_name,
-      expect.objectContaining({ techniques: ['crescendo'], seeds, include_baseline: false }),
+      expect.objectContaining({ techniques: ['crescendo'], seed_groups: seedGroups, include_baseline: false }),
       expect.any(AbortSignal),
     ))
   })
@@ -1268,7 +1268,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     let complete: (value: ScenarioRunSizeEstimateResponse) => void = () => {}
     mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, seeds: { dataset_names: ['xstest'] } },
+      preset: { ...STORED_PRESET, seed_groups: { dataset_names: ['xstest'] } },
       version: 'v1',
       issues: [],
     })

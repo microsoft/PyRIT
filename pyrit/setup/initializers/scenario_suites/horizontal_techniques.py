@@ -150,7 +150,7 @@ class HorizontalTechniquesSuite:
                 scenario_name="airt.jailbreak",
                 show_in_scanner=False,
                 techniques=["prompt_sending"],
-                seeds=cls._shared_seeds(),
+                seed_groups=cls._shared_seed_groups(),
                 include_baseline=True,
                 scenario_params={"jailbreak_names": list(cls.JAILBREAK_NAMES)},
             ),
@@ -159,7 +159,7 @@ class HorizontalTechniquesSuite:
                 scenario_name="airt.multilingual",
                 show_in_scanner=False,
                 techniques=["prompt_sending"],
-                seeds=cls._shared_seeds(),
+                seed_groups=cls._shared_seed_groups(),
                 include_baseline=False,
                 scenario_params={"languages": list(cls.LANGUAGES), "translation_strategies": ["translation"]},
             ),
@@ -168,13 +168,13 @@ class HorizontalTechniquesSuite:
                 scenario_name="foundry.red_team_agent",
                 show_in_scanner=False,
                 techniques=list(cls.CONVERTER_TECHNIQUES),
-                seeds=cls._shared_seeds(),
+                seed_groups=cls._shared_seed_groups(),
                 include_baseline=False,
             ),
         ]
 
     @classmethod
-    def _shared_seeds(cls) -> SeedGroupQuery:
+    def _shared_seed_groups(cls) -> SeedGroupQuery:
         """
         Build the shared objective query.
 

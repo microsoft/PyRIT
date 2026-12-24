@@ -189,7 +189,7 @@ async def test_matrix_attack_templates_are_loaded_off_loop_async(
             args={
                 "objective_target": mock_objective_target,
                 "include_baseline": False,
-                "seeds": _make_seed_groups("local"),
+                "seed_groups": _make_seed_groups("local"),
             }
         )
         with patch.object(yaml_seed_loader, "_read_yaml", side_effect=load_template) as read:
@@ -253,8 +253,8 @@ class TestRapidResponseBasic:
         # DEFAULT is built from default_tags={"light"}, so it expands to the light-tagged techniques.
         assert strat.expand({strat.DEFAULT}) == strat.expand({strat.LIGHT})
 
-    def test_default_seeds_draw_from_every_harm_dataset(self):
-        assert RapidResponse().get_default_seeds() == SeedGroupQuery(
+    def test_default_seed_groups_draw_from_every_harm_dataset(self):
+        assert RapidResponse().get_default_seed_groups() == SeedGroupQuery(
             dataset_names=[f"airt_{category}" for category in ALL_HARM_CATEGORIES], max_total=28
         )
 
@@ -279,7 +279,9 @@ class TestRapidResponseBasic:
     ):
         mock_get_scorer.return_value = mock_objective_scorer
         scenario = RapidResponse()
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seeds": ALL_HARM_SEED_GROUPS})
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "seed_groups": ALL_HARM_SEED_GROUPS}
+        )
         await scenario.initialize_async()
         # Default is the DEFAULT aggregate (built from light tags); it expands to every light-tagged technique.
         strat = _technique_class()
@@ -312,7 +314,7 @@ class TestRapidResponseBasic:
             args={
                 "objective_target": mock_objective_target,
                 "memory_labels": labels,
-                "seeds": ALL_HARM_SEED_GROUPS,
+                "seed_groups": ALL_HARM_SEED_GROUPS,
             }
         )
         await scenario.initialize_async()
@@ -348,7 +350,7 @@ class TestRapidResponseAttackGeneration:
         init_kwargs = {
             "objective_target": mock_objective_target,
             "include_baseline": False,
-            "seeds": seed_groups or _make_seed_groups("hate"),
+            "seed_groups": seed_groups or _make_seed_groups("hate"),
         }
         if techniques:
             init_kwargs["scenario_techniques"] = techniques
@@ -462,7 +464,7 @@ class TestRapidResponseAttackGeneration:
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
                     "scenario_techniques": [role_play],
-                    "seeds": _make_seed_groups("hate"),
+                    "seed_groups": _make_seed_groups("hate"),
                     "technique_converters": {role_play.value: [converter]},
                 }
             )
@@ -546,7 +548,7 @@ class TestRapidResponseAttackGeneration:
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [_technique_class().ALL],
                 "include_baseline": False,
-                "seeds": _make_seed_groups("hate"),
+                "seed_groups": _make_seed_groups("hate"),
             }
         )
         await scenario.initialize_async()

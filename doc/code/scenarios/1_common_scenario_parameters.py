@@ -41,7 +41,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # %% [markdown]
 # ## Dataset Configuration
 #
-# The `seeds` run parameter controls which prompts (objectives) are sent to the target. A `SeedGroupQuery`
+# The `seed_groups` run parameter controls which prompts (objectives) are sent to the target. A `SeedGroupQuery`
 # names the stored datasets to draw from, optional filters, and one maximum.
 # By default, `RedTeamAgent` draws four random objectives from HarmBench [@mazeika2024harmbench].
 #
@@ -53,7 +53,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # %%
 from pyrit.scenario import SeedGroupQuery
 
-seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=2)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=2)
 
 # %% [markdown]
 # For more control, use `SeedDatasetProvider` to fetch a dataset and pass an explicit list of seed
@@ -120,7 +120,7 @@ inline_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [FoundryTechnique.Base64],
-        "seeds": typed_groups,
+        "seed_groups": typed_groups,
     }
 )
 await inline_scenario.initialize_async()  # type: ignore
@@ -154,7 +154,7 @@ conflict_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [SweepTechnique("role_play_movie_script"), SweepTechnique("many_shot")],
-        "seeds": [typed_groups[0], conversation],
+        "seed_groups": [typed_groups[0], conversation],
         "include_baseline": False,
     }
 )
@@ -225,7 +225,7 @@ baseline_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": selected_techniques,  # Baseline is prepended automatically
-        "seeds": seed_groups,
+        "seed_groups": seed_groups,
     }
 )
 await baseline_scenario.initialize_async()  # type: ignore
@@ -345,7 +345,7 @@ custom_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [FoundryTechnique.Base64],
-        "seeds": seeds,
+        "seed_groups": seed_groups,
     }
 )
 await custom_scenario.load_datasets_async()  # type: ignore
@@ -366,7 +366,7 @@ await output_scenario_async(custom_result)
 # from pyrit.score import CompatibleScorers
 #
 # pool_scenario = Sweep(objective_scorer=CompatibleScorers(candidates=[text_judge, tool_call_judge]))
-# pool_scenario.set_params_from_args(args={"objective_target": objective_target, "seeds": seeds})
+# pool_scenario.set_params_from_args(args={"objective_target": objective_target, "seed_groups": seed_groups})
 # ```
 
 # %% [markdown]

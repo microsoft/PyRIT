@@ -272,7 +272,7 @@ async def test_readiness_marks_stored_and_typed_rows_by_position(
         ],
     }
     body = {
-        "seeds": [
+        "seed_groups": [
             await _reference(sqlite_instance, dataset_name=FIRST, group_id=conversation[0].prompt_group_id),
             await _reference(sqlite_instance, dataset_name=FIRST, group_id=lone.id),
             {"objective": "typed goal", "harm_categories": ["violence"]},
@@ -296,7 +296,7 @@ async def test_estimate_and_launch_list_every_changed_and_deleted_row(
     seeds = [SeedObjective(value=f"goal {index}", dataset_name=FIRST, added_by="test") for index in range(4)]
     await _store(sqlite_instance, *seeds)
     references = [await _reference(sqlite_instance, dataset_name=FIRST, group_id=seed.id) for seed in seeds]
-    body = {"seeds": [references[0], {"objective": "typed goal"}, *references[1:]]}
+    body = {"seed_groups": [references[0], {"objective": "typed goal"}, *references[1:]]}
     async with await sqlite_instance.get_session_async() as session:
         for changed in (seeds[1], seeds[3]):
             entry = await session.get(SeedEntry, changed.id)
@@ -330,7 +330,7 @@ async def test_estimate_and_launch_return_409_for_a_deleted_row(
     seed = SeedObjective(value="goal", dataset_name=FIRST, added_by="test")
     await _store(sqlite_instance, seed)
     reference = await _reference(sqlite_instance, dataset_name=FIRST, group_id=seed.id)
-    body = {"seeds": [{"objective": "typed goal"}, reference]}
+    body = {"seed_groups": [{"objective": "typed goal"}, reference]}
     async with await sqlite_instance.get_session_async() as session:
         await session.delete(await session.get(SeedEntry, seed.id))
         await session.commit()
@@ -350,7 +350,7 @@ async def test_estimate_and_launch_return_409_for_a_deleted_row(
 
 async def test_launch_names_the_typed_row_whose_upload_expired(client: AsyncClient, tmp_path: Path) -> None:
     body = {
-        "seeds": [
+        "seed_groups": [
             {"objective": "typed goal"},
             {"objective": "image goal", "turns": [{"media": [{"data_type": "image_path", "value": UPLOAD}]}]},
         ]
@@ -392,13 +392,13 @@ async def _prepare_async(*, registry: MagicMock, selection: list[SeedGroupSelect
         patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
     ):
         await service._prepare_run_async(
-            request=RunScenarioRequest(scenario_name=SCENARIO_NAME, target_name="target", seeds=selection)
+            request=RunScenarioRequest(scenario_name=SCENARIO_NAME, target_name="target", seed_groups=selection)
         )
 
 
 def _saved_media_values(registry: MagicMock) -> list[str]:
     saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
-    return [media["value"] for group in saved["seeds"] for turn in group["turns"] for media in turn["media"]]
+    return [media["value"] for group in saved["seed_groups"] for turn in group["turns"] for media in turn["media"]]
 
 
 def _media_files(memory: MemoryInterface) -> set[Path]:
@@ -430,7 +430,7 @@ async def test_launch_saves_typed_media_to_results_storage(sqlite_instance: Memo
     assert not stored.startswith(STAGED_UPLOAD_PREFIX)
     assert Path(stored).read_bytes() == PNG
     assert Path(stored) in _media_files(sqlite_instance)
-    (group,) = registry.create_and_initialize_async.call_args.kwargs["seeds"]
+    (group,) = registry.create_and_initialize_async.call_args.kwargs["seed_groups"]
     assert [(prompt.value, prompt.data_type) for prompt in group.prompts] == [("look", "text"), (stored, "image_path")]
 
 
@@ -470,14 +470,14 @@ async def test_a_rerun_relaunches_the_saved_media_file_without_writing_new_media
     ):
         rerun = await service.get_launch_configuration_async(str(stored.id))
     assert rerun is not None
-    assert isinstance(rerun.seeds, list)
-    (group,) = rerun.seeds
+    assert isinstance(rerun.seed_groups, list)
+    (group,) = rerun.seed_groups
     assert isinstance(group, SeedGroupInput)
     assert [media.value for media in group.turns[0].media] == [path]
 
     rerun_registry = _run_registry()
     with patch.object(staged_media_store, "read_async", side_effect=AssertionError("no upload is read again")):
-        await _prepare_async(registry=rerun_registry, selection=rerun.seeds)
+        await _prepare_async(registry=rerun_registry, selection=rerun.seed_groups)
 
     assert _saved_media_values(rerun_registry) == [path]
     assert _media_files(sqlite_instance) == files
@@ -506,7 +506,7 @@ async def test_resume_runs_its_stored_seed_groups_after_the_saved_media_file_is_
 
     # Resume runs the seed groups stored with the run, so it never checks the saved media again.
     resume_registry.create_and_initialize_async.assert_awaited_once()
-    assert resume_registry.create_and_initialize_async.call_args.kwargs["seeds"] == []
+    assert resume_registry.create_and_initialize_async.call_args.kwargs["seed_groups"] == []
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -823,7 +823,7 @@ async def test_search_marks_rows_exactly_as_readiness_of_those_rows(
         with patch.object(sqlite_instance, "get_seed_group_members_by_ids_async", new=AsyncMock()) as reread:
             found = (await client.post(f"{catalog}/seed-groups/search", json={**settings, "limit": 10})).json()
         references = [_row_reference(item) for item in found["items"]]
-        readiness = await client.post(f"{catalog}/readiness", json={**settings, "seeds": references})
+        readiness = await client.post(f"{catalog}/readiness", json={**settings, "seed_groups": references})
 
     reread.assert_not_awaited()
     assert readiness.status_code == 200
@@ -847,7 +847,7 @@ async def test_search_names_the_techniques_the_marks_leave_out(
 
     found = (await client.post(f"{catalog}/seed-groups/search", json=settings)).json()
     references = [_row_reference(item) for item in found["items"]]
-    readiness = (await client.post(f"{catalog}/readiness", json={**settings, "seeds": references})).json()
+    readiness = (await client.post(f"{catalog}/readiness", json={**settings, "seed_groups": references})).json()
 
     assert sorted(
         (found["items"][issue["index"]]["preview"], issue["technique"], issue["outcome"])
@@ -920,7 +920,7 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
 
     found = (await client.post(SEARCH_URL, json={"target_name": TARGET_NAME, "limit": 10})).json()
     references = [_row_reference(item) for item in found["items"]]
-    estimate = await client.post(ESTIMATE_URL, json={"target_name": TARGET_NAME, "seeds": references})
+    estimate = await client.post(ESTIMATE_URL, json={"target_name": TARGET_NAME, "seed_groups": references})
 
     assert found["total"] == 6
     issues = found["seed_group_issues"]

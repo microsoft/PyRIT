@@ -34,7 +34,7 @@ _REFERENCE = {"dataset_name": "airt_hate", "group_id": "00000000-0000-0000-0000-
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 @pytest.mark.parametrize(
-    ("seeds", "kind"),
+    ("seed_groups", "kind"),
     [
         ({"dataset_names": ["airt_hate"], "data_types": ["text"], "max_total": 12}, SeedGroupQuery),
         ({}, SeedGroupQuery),
@@ -42,12 +42,12 @@ _REFERENCE = {"dataset_name": "airt_hate", "group_id": "00000000-0000-0000-0000-
     ],
     ids=["query", "empty query", "list"],
 )
-def test_seeds_are_a_query_or_a_list(*, model: type, seeds: object, kind: type) -> None:
-    request = model.model_validate(_body(model, seeds=seeds))
-    assert isinstance(request.seeds, kind)
+def test_seed_groups_are_a_query_or_a_list(*, model: type, seed_groups: object, kind: type) -> None:
+    request = model.model_validate(_body(model, seed_groups=seed_groups))
+    assert isinstance(request.seed_groups, kind)
     assert model.model_validate(request.model_dump(mode="json", exclude_none=True)) == request
     assert model.model_validate_json(request.model_dump_json()) == request
-    assert model.model_validate(_body(model)).seeds is None
+    assert model.model_validate(_body(model)).seed_groups is None
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
@@ -64,7 +64,9 @@ def test_seeds_are_a_query_or_a_list(*, model: type, seeds: object, kind: type) 
 )
 def test_replaced_fields_name_the_new_one(*, model: type, replaced: dict[str, object]) -> None:
     name = next(iter(replaced))
-    with pytest.raises(ValidationError, match=rf'{name} was replaced by seeds. .*"dataset_names": \["airt_hate"\]'):
+    with pytest.raises(
+        ValidationError, match=rf'{name} was replaced by seed_groups. .*"dataset_names": \["airt_hate"\]'
+    ):
         model.model_validate(_body(model, **replaced))
 
 
@@ -74,19 +76,22 @@ def test_the_requests_the_replaced_fields_suggest_are_valid(model: type) -> None
         model.model_validate(_body(model, dataset_names=["a"]))
     message = raised.value.errors()[0]["msg"]
     suggested = [
-        json.JSONDecoder().raw_decode(message, match.start())[0] for match in re.finditer(r'{"seeds"', message)
+        json.JSONDecoder().raw_decode(message, match.start())[0] for match in re.finditer(r'{"seed_groups"', message)
     ]
 
-    assert [type(model.model_validate(_body(model, **fields)).seeds) for fields in suggested] == [SeedGroupQuery, list]
+    assert [type(model.model_validate(_body(model, **fields)).seed_groups) for fields in suggested] == [
+        SeedGroupQuery,
+        list,
+    ]
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 @pytest.mark.parametrize(
-    "seeds", [[], [_REFERENCE] * 101, {"dataset_names": []}, {"filters": {}}, "airt_hate"], ids=str
+    "seed_groups", [[], [_REFERENCE] * 101, {"dataset_names": []}, {"filters": {}}, "airt_hate"], ids=str
 )
-def test_invalid_seeds_fail(*, model: type, seeds: object) -> None:
+def test_invalid_seed_groups_fail(*, model: type, seed_groups: object) -> None:
     with pytest.raises(ValidationError):
-        model.model_validate(_body(model, seeds=seeds))
+        model.model_validate(_body(model, seed_groups=seed_groups))
 
 
 @pytest.mark.parametrize(
@@ -96,8 +101,8 @@ def test_invalid_seeds_fail(*, model: type, seeds: object) -> None:
         {"scenario_result_id": "r" * 257},
         {"techniques": ["technique"] * 101},
         {"initializers": ["i" * 257]},
-        {"seeds": {"harm_categories": ["cyber"] * 101}},
-        {"seeds": {"dataset_names": [f"dataset{i}" for i in range(101)]}},
+        {"seed_groups": {"harm_categories": ["cyber"] * 101}},
+        {"seed_groups": {"dataset_names": [f"dataset{i}" for i in range(101)]}},
         {"labels": {f"key{i}": "value" for i in range(101)}},
         {"labels": {"k" * 129: "value"}},
         {"labels": {"key": "v" * 1_025}},

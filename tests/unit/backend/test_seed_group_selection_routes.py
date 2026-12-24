@@ -125,7 +125,7 @@ async def _selection_body(memory: MemoryInterface, seeds: list[SeedObjective]) -
 async def _selection_body_for(memory: MemoryInterface, group_ids: list[UUID]) -> dict[str, object]:
     found = await memory.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=group_ids)
     return {
-        "seeds": [
+        "seed_groups": [
             {
                 "dataset_name": DATASET,
                 "group_id": str(group_id),
@@ -198,7 +198,7 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
     await _store(sqlite_instance, *seeds)
     found = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=[group])
     body = {
-        "seeds": [
+        "seed_groups": [
             {
                 "dataset_name": DATASET,
                 "group_id": str(group),
@@ -289,7 +289,7 @@ async def test_readiness_previews_the_population_the_run_would_use(
 
     old_shape = await client.post(readiness_url, json={**body, "datasets": {"sources": [{"name": "other"}]}})
     assert old_shape.status_code == 422
-    assert "seeds" in old_shape.text
+    assert "seed_groups" in old_shape.text
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -302,7 +302,7 @@ async def test_oversized_selection_is_rejected_before_resolution(client: AsyncCl
     ):
         response = await client.post(
             f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate",
-            json={"seeds": seed_groups},
+            json={"seed_groups": seed_groups},
         )
     assert response.status_code == 422
 

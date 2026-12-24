@@ -322,7 +322,7 @@ class TestJailbreakInitialization:
             "scenario_techniques": [_technique_class()("default")],
             "include_baseline": False,
             "num_jailbreaks": 1,
-            "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="one objective")])],
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="one objective")])],
         }
         scenario.set_params_from_args(args=args)
         estimate = await scenario.get_run_size_estimate_async()
@@ -421,7 +421,7 @@ class TestJailbreakInitialization:
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(
             args=_default_args(
-                mock_objective_target, seeds=seed_groups, jailbreak_names=["aim.yaml"], include_baseline=True
+                mock_objective_target, seed_groups=seed_groups, jailbreak_names=["aim.yaml"], include_baseline=True
             )
         )
         await scenario.initialize_async()

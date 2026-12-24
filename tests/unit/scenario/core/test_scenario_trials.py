@@ -78,7 +78,7 @@ def _make_scenario(
     scenario = _MatrixScenario(scenario_result_id=scenario_result_id)
     args = {
         "objective_target": target,
-        "seeds": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in _OBJECTIVES],
+        "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in _OBJECTIVES],
         "scenario_techniques": [_Technique("test")],
         "include_baseline": True,
     }

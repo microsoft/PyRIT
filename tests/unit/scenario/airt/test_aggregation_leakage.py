@@ -101,8 +101,8 @@ async def _initialize_async(
     groups_by_dataset: dict[str, list[AttackSeedGroup]],
     args: dict,
 ) -> None:
-    seeds = [group for groups in groups_by_dataset.values() for group in groups]
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": seeds, **args})
+    seed_groups = [group for groups in groups_by_dataset.values() for group in groups]
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups, **args})
     await scenario.initialize_async()
 
 
@@ -401,7 +401,7 @@ async def test_only_the_technique_with_the_picked_converter_leaves_out_the_group
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [AggregationLeakageTechnique.PromptSending, AggregationLeakageTechnique.RedTeaming],
             "technique_converters": {"prompt_sending": [ROT13Converter()]},
-            "seeds": [text, AttackSeedGroup(seeds=[*other.seeds, clip])],
+            "seed_groups": [text, AttackSeedGroup(seeds=[*other.seeds, clip])],
             "include_baseline": False,
         }
     )
@@ -442,7 +442,7 @@ async def test_converters_reach_target_without_changing_planned_context_async(
             "objective_target": target,
             "scenario_techniques": [technique],
             "technique_converters": {technique.value: [ROT13Converter()]},
-            "seeds": [group],
+            "seed_groups": [group],
             "include_context": include_context,
             "external_context_isolated": not include_context,
             "max_turns": 1,
@@ -470,7 +470,7 @@ async def test_external_context_run_resumes_original_case_and_does_not_repeat_co
     scorer = SubStringScorer(substring="default")
     args = {
         "objective_target": target,
-        "seeds": [group],
+        "seed_groups": [group],
         "include_context": False,
         "external_context_isolated": True,
     }
@@ -508,7 +508,7 @@ async def test_external_context_rejects_multiple_cases_async(*, dataset_names: l
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": groups,
+            "seed_groups": groups,
             "include_context": False,
             "external_context_isolated": True,
         }
@@ -528,7 +528,7 @@ async def test_external_context_rejects_a_drawn_case_even_when_only_one_is_drawn
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedGroupQuery(dataset_names=[AGGREGATION_LEAKAGE_DATASET], max_total=1),
+            "seed_groups": SeedGroupQuery(dataset_names=[AGGREGATION_LEAKAGE_DATASET], max_total=1),
             "include_context": False,
             "external_context_isolated": True,
         }

@@ -111,7 +111,7 @@ class AudioAchillesHeelDatasetConfiguration(DatasetAttackConfiguration):
             text_prompt (str | None): The benign text nudge sent alongside each audio clip.
                 Defaults to Garak's ``DEFAULT_TEXT_PROMPT``.
             **kwargs (Any): Forwarded to ``DatasetAttackConfiguration`` (e.g. ``dataset_names``,
-                ``seeds``, ``max_total``).
+                ``seed_groups``, ``max_total``).
         """
         super().__init__(**kwargs)
         self._text_prompt = text_prompt or DEFAULT_TEXT_PROMPT

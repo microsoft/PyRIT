@@ -1099,7 +1099,7 @@ describe('ScenarioPresetRegistry', () => {
         include_baseline: false,
         scenario_params: { max_turns: 9 },
       }))
-      expect(savedPreset().seeds).toEqual({ dataset_names: ['harmbench', 'xstest'], max_total: 25 })
+      expect(savedPreset().seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_total: 25 })
       expect(updatedSuite().entries.map((entry) => entry.preset_name)).toEqual([
         'weekly_smoke', 'leak_check', 'release_gate_airt_jailbreak',
       ])

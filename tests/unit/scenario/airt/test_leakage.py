@@ -157,7 +157,7 @@ class TestLeakageCompatibilityPolicy:
             args={
                 "objective_target": target,
                 "scenario_techniques": [techniques("image"), techniques("first_letter")],
-                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
                 "incompatible_technique_policy": policy,
             }
         )
@@ -182,7 +182,7 @@ class TestLeakageAttackGeneration:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": leakage_seed_groups,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -199,7 +199,7 @@ class TestLeakageAttackGeneration:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": leakage_seed_groups,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -214,7 +214,7 @@ class TestLeakageAttackGeneration:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": leakage_seed_groups,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -235,7 +235,7 @@ class TestLeakageLifecycle:
             args={
                 "objective_target": mock_objective_target,
                 "max_concurrency": 20,
-                "seeds": leakage_seed_groups,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -251,7 +251,7 @@ class TestLeakageLifecycle:
             args={
                 "memory_labels": memory_labels,
                 "objective_target": mock_objective_target,
-                "seeds": leakage_seed_groups,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()

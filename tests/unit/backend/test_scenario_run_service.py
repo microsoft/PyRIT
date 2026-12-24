@@ -624,7 +624,7 @@ def _make_request(
     initializers: list[str] | None = None,
     techniques: list[str] | None = None,
     scenario_result_id: str | None = None,
-    seeds: SeedGroupQuery | None = None,
+    seed_groups: SeedGroupQuery | None = None,
     include_baseline: bool | None = None,
     scenario_params: dict[str, Any] | None = None,
 ) -> RunScenarioRequest:
@@ -635,7 +635,7 @@ def _make_request(
         initializers=initializers,
         techniques=techniques,
         scenario_result_id=scenario_result_id,
-        seeds=seeds,
+        seed_groups=seed_groups,
         include_baseline=include_baseline,
         scenario_params=scenario_params,
     )
@@ -778,11 +778,11 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
         patch.object(service._configuration_resolver, "resolve_role_bindings", return_value=bindings) as resolve,
     ):
         if current_hash == "launch-scorer":
-            service._validate_rerun_references(stored=stored, request=request, seeds=None)
+            service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
         else:
             with pytest.raises(ScenarioRunConflictError, match="dependencies changed"):
-                service._validate_rerun_references(stored=stored, request=request, seeds=None)
-    resolve.assert_called_once_with(scenario_name="test", request=request, seeds=None)
+                service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
+    resolve.assert_called_once_with(scenario_name="test", request=request, seed_groups=None)
     registry.create_and_initialize_async.assert_not_called()
 
 
@@ -822,7 +822,7 @@ def test_rerun_validation_uses_saved_launch_scorer_not_effective_scorer() -> Non
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service, "_launch_uses_default_adversarial_target", return_value=False),
     ):
-        service._validate_rerun_references(stored=stored, request=request, seeds=None)
+        service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
 
     scenario_class.assert_not_called()
     registry.create_and_initialize_async.assert_not_called()
@@ -858,7 +858,7 @@ def test_rerun_validation_uses_explicit_scorer_hash_without_resolving_provider()
             return_value={"objective_scorer": scorer},
         ) as resolve_scorer,
     ):
-        service._validate_rerun_references(stored=stored, request=request, seeds=None)
+        service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
 
     resolve_scorer.assert_called_once_with(scenario_class=scenario_class, objective_scorer=request.objective_scorer)
     scorer.score_async.assert_not_called()
@@ -896,7 +896,7 @@ def test_rerun_validation_rejects_changed_explicit_scorer_source() -> None:
         ),
         pytest.raises(ScenarioRunConflictError, match="objective scorer changed"),
     ):
-        service._validate_rerun_references(stored=stored, request=request, seeds=None)
+        service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
 
     scorer.score_async.assert_not_called()
 
@@ -925,7 +925,7 @@ def test_rerun_validation_rejects_changed_launch_scorer() -> None:
         patch.object(service, "_launch_uses_default_adversarial_target", return_value=False),
         pytest.raises(ScenarioRunConflictError, match="objective scorer changed"),
     ):
-        service._validate_rerun_references(stored=stored, request=request, seeds=None)
+        service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
 
 
 @pytest.mark.parametrize("supports_common_inputs", [True, False])
@@ -973,7 +973,7 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
             assert restored.max_retries is None
             assert restored.include_baseline is None
             assert restored.techniques is None
-            assert restored.seeds is None
+            assert restored.seed_groups is None
             assert restored.labels is None
             registry.create_and_initialize_async.reset_mock()
             await service._prepare_run_async(request=restored)
@@ -1090,7 +1090,7 @@ async def test_prepare_requires_target_for_scenarios_that_declare_it_async(
 @pytest.mark.parametrize(
     ("scenario_params", "rejected"),
     [
-        ({"seeds": "x"}, "'seeds' of 'airt.scam' cannot be set through the API"),
+        ({"seed_groups": "x"}, "'seed_groups' of 'airt.scam' cannot be set through the API"),
         ({"objective_target": {"name": "x"}}, "airt.scam.objective_target: expected a registry name"),
         ({"unknown": None}, "Unknown parameter 'unknown' for 'airt.scam'"),
         ({"max_concurrency": 2}, None),
@@ -1380,7 +1380,7 @@ class TestAdversarialRunScope:
         memory.update_scenario_run_state_and_metadata_fields_async = AsyncMock(side_effect=update_state)
         try:
             for name in ("first", "second", None, "second"):
-                request = _make_request(seeds=SeedGroupQuery(max_total=1))
+                request = _make_request(seed_groups=SeedGroupQuery(max_total=1))
                 request.adversarial_target_name = name
                 await service.start_run_async(request=request)
                 assert get_default_adversarial_target() is fallback
@@ -1870,20 +1870,20 @@ class TestScenarioRunServiceStartRun:
         assert init_call.kwargs["include_baseline"] is False
 
     @pytest.mark.parametrize(
-        "seeds",
+        "seed_groups",
         [None, SeedGroupQuery(), SeedGroupQuery(dataset_names=["custom"], max_total=7, harm_categories=["cyber"])],
         ids=["omitted", "empty", "query"],
     )
     async def test_start_run_passes_and_saves_the_query_as_given_async(
-        self, *, mock_all_registries: dict[str, Any], seeds: SeedGroupQuery | None
+        self, *, mock_all_registries: dict[str, Any], seed_groups: SeedGroupQuery | None
     ) -> None:
         service = ScenarioRunService()
-        await service.start_run_async(request=_make_request(seeds=seeds))
+        await service.start_run_async(request=_make_request(seed_groups=seed_groups))
 
         call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args.kwargs
-        assert call.get("seeds") == seeds
-        saved = call["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]["seeds"]
-        assert saved == (None if seeds is None else seeds.model_dump(mode="json"))
+        assert call.get("seed_groups") == seed_groups
+        saved = call["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]["seed_groups"]
+        assert saved == (None if seed_groups is None else seed_groups.model_dump(mode="json"))
 
     @pytest.mark.parametrize(
         "watchdog_expires",
