@@ -86,6 +86,7 @@ When a test needs a database file, for example to open several connections or to
 memory = SQLiteMemory.__new__(SQLiteMemory)
 with patch.object(memory, "cleanup"):  # Do not register a process-exit hook.
     memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
+memory.results_path = str(migrated_db_path.parent)  # The default is the shared dbdata/ directory.
 try:
     ...
 finally:

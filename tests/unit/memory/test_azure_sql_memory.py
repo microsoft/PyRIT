@@ -258,7 +258,7 @@ def test_default_embedding_raises(memory_interface: AzureSQLMemory):
 async def test_reset_database_recreates_versioned_schema_async(memory_interface: AzureSQLMemory):
     with memory_interface.engine.begin() as connection:
         connection.execute(text('DROP TABLE "ScoreEntries"'))
-        connection.execute(text("DELETE FROM pyrit_memory_alembic_version"))
+        connection.execute(text("DROP TABLE pyrit_memory_alembic_version"))
 
     await memory_interface.reset_database_async()
 

@@ -1007,7 +1007,7 @@ async def test_metadata_replacement_sync_entry_rejects_invalid_root_async(sqlite
     assert pieces[0].prompt_metadata == {"owner": "original"}
 
 
-async def test_metadata_replacement_rejection_survives_reopen_async(tmp_path: Path) -> None:
+async def test_metadata_replacement_rejection_survives_reopen_async(migrated_db_path: Path) -> None:
     script = """
 import asyncio
 import sys
@@ -1046,7 +1046,7 @@ asyncio.run(main_async())
             sys.executable,
             "-c",
             script,
-            str(tmp_path / "metadata.db"),
+            str(migrated_db_path),
             mode,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -1568,13 +1568,12 @@ def test_legacy_in_memory_session_discarded_without_close_frees_the_lock(isolate
         assert session.execute(text("SELECT 1")).scalar() == 1
 
 
-async def test_file_backed_database_is_not_serialized_async(isolated_memory_factory):
+def test_file_backed_database_is_not_serialized(
+    isolated_memory_factory: Callable[..., SQLiteMemory], tmp_path: Path
+) -> None:
     """File-backed databases get a connection per checkout, so they must not pay for the lock."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        memory = isolated_memory_factory(db_path=os.path.join(temp_dir, "locking.db"), skip_schema_migration=True)
-        assert memory._connection_lock is None
-        # Windows cannot remove the temp directory while the engine still holds the file open.
-        await memory.dispose_engine_async()
+    memory = isolated_memory_factory(db_path=tmp_path / "locking.db", skip_schema_migration=True)
+    assert memory._connection_lock is None
 
 
 async def test_file_backed_sessions_use_30_second_busy_timeout_async(

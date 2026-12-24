@@ -378,7 +378,6 @@ async def _foreign_key_memory_async(db_path: Path) -> AsyncGenerator[SQLiteMemor
         memory.__init__(db_path=db_path, skip_schema_migration=True)
     for engine in (memory.engine, memory._get_async_engine().sync_engine):
         event.listen(engine, "connect", _enforce_foreign_keys)
-    memory.engine.dispose()
     try:
         yield memory
     finally:

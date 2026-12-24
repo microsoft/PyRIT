@@ -30,6 +30,7 @@ Most tests should be unit tests. Integration and end-to-end tests are for testin
 - Key memory fixtures from `tests/unit/conftest.py`:
   - Use `patch_central_database` for tests that access `CentralMemory` or construct targets, scorers, or attacks. Declare it explicitly even in constructor, validation, or identifier tests that do not directly query memory.
   - Use `sqlite_instance` when the test needs to interact with the real isolated SQLite backend.
+  - Use `migrated_db_path` when the test needs a database file, for example to open several connections or to reopen it, and is not about migrations.
   - Do not rely on memory or singleton state left behind by another test. Each test must declare its own memory dependency.
 - When changing shared memory fixtures, install all optional dependencies with `uv sync --extra all` and run `make unit-test`. Optional component tests must also exercise fixture isolation.
 - No network calls should ever happen in unit tests, but file access is okay
