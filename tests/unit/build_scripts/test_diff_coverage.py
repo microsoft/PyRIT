@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def _workflow() -> dict:
     return yaml.load(
-        (REPO_ROOT / ".github" / "workflows" / "diff_cover.yml").read_text(encoding="utf-8"),
+        (REPO_ROOT / ".github" / "workflows" / "build_and_test.yml").read_text(encoding="utf-8"),
         Loader=yaml.BaseLoader,
     )
 
@@ -188,16 +188,17 @@ def test_workflow_preserves_checkout_scope_and_overall_coverage() -> None:
     steps = workflow["jobs"]["coverage"]["steps"]
     checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"] == {"fetch-depth": "0"}
-    assert workflow["on"]["pull_request"]["branches"] == ["main"]
+    assert "main" in workflow["on"]["pull_request"]["branches"]
     assert workflow["on"]["push"]["branches"] == ["main", "releases/v*"]
     assert "merge_group" in workflow["on"]
     assert "workflow_dispatch" in workflow["on"]
-    assert _diff_step()["if"] == "github.event_name == 'pull_request'"
+    assert _diff_step()["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
     assert _diff_step()["run"] == "make unit-test-diff-cover"
     assert _diff_step()["env"] == {"DIFF_COVER_BASE": "HEAD^1"}
-    coverage = next(step for step in steps if step.get("run") == "make unit-test-cov-xml")
-    assert "if" not in coverage
-    assert coverage["env"] == {"COVERAGE_CORE": "sysmon"}
+    combine = next(step for step in steps if step.get("run") == "make unit-test-cov-combine")
+    assert "if" not in combine
+    measure = next(step for step in workflow["jobs"]["main-job"]["steps"] if step.get("name") == "Run unit tests")
+    assert measure["env"]["COVERAGE_CORE"] == "sysmon"
     makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
     recipe = makefile.split("\nunit-test-cov-xml:\n", 1)[1].split("\n\n", 1)[0]
     assert "--cov-fail-under=78" in recipe

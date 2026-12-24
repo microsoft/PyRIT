@@ -33,6 +33,26 @@ prints the 25 slowest test phases. Override the report path with
 CI uploads JUnit reports for every OS, Python version, and extras combination,
 including failed test runs, with those dimensions in each artifact name.
 
+### What CI runs before a merge
+
+`build_and_test.yml` has one unit-test job for each OS (Ubuntu and Windows), Python
+version, and extras set. Each job runs a quarter of the test files, rotated so that
+every test runs on every Python version, and on each OS with and without the extras.
+The merge queue rotates differently from the PR checks, so between them every test
+also runs on every Python version on each OS, and with and without the extras. Test
+files are assigned automatically. To run the same files as one job, list them first:
+
+```bash
+python -m build_scripts.choose_test_shard --os windows-latest --python 3.12 --extras dev --event pull_request --output test_shard.txt
+make unit-test UNIT_TESTS=@test_shard.txt
+```
+
+Without `make` in PowerShell, quote the file argument: `uv run -m pytest -n 4 --dist=loadfile "@test_shard.txt"`.
+
+`unit_tests_full.yml` runs the whole suite in every combination, including macOS,
+twice a day on `main`. It files an issue when a job fails. Run it by hand on a branch
+when a change is likely to depend on the platform.
+
 LiteLLM unit tests mock the SDK and do not need tokenizer data or a local HTTP
 server, including when the `litellm` or `all` extra is installed. Real adapter
 and outgoing-header checks run separately as
@@ -258,6 +278,10 @@ Integration tests additionally require `RUN_ALL_TESTS=true` and real credentials
 the same JUnit timing report.
 `make unit-test-diff-cover` checks an existing `coverage.xml` and requires at least
 90% coverage on changed executable lines. `make diff-cover` runs both checks.
+
+CI measures coverage in the four Ubuntu jobs with all extras on Python 3.12 and later,
+which run every quarter of the tests between them, and combines the results in the
+`coverage` job.
 
 Local diff coverage defaults to a two-dot comparison against `origin/main`.
 Override the baseline with `make unit-test-diff-cover DIFF_COVER_BASE=<revision>`
