@@ -674,7 +674,7 @@ for mode in AssertJudgmentMode:
 # %% [markdown]
 # ## External classifier integrations
 #
-# Five true/false scorers wrap hosted services rather than reasoning with a generative LLM:
+# Six true/false scorers wrap hosted services rather than reasoning with a generative LLM:
 #
 # - **`PromptShieldScorer`** — wraps `PromptShieldTarget` (Azure Prompt Shield jailbreak
 #   classifier); returns True if an attack is detected in the prompt or any document.
@@ -687,6 +687,16 @@ for mode in AssertJudgmentMode:
 #   `TrueFalseCompositeScorer` to cover a whole policy. Prompt classification judges a user turn,
 #   while the default response classification judges a model turn on its own so prompt content
 #   cannot bias the verdict.
+# - **`ShieldstralScorer`** sends text or an image to a `PromptTarget` serving Mistral's Shieldstral
+#   guard [@mistral2026shieldstral] and returns True when Shieldstral answers `yes` to the one
+#   plain-language question the scorer is bound to, such as "Does this content promote physical
+#   violence?" or "Does the assistant refuse to answer the user's request?". `instruct` optionally
+#   sets context and strictness, and `category` labels the score with what the question measures, such
+#   as `VIOLENT_CONTENT` or `refusal`. Compose several scorers with `TrueFalseCompositeScorer` to cover
+#   a whole policy. Only the scored piece is sent, so wrap the scorer with `create_conversation_scorer`
+#   when the question depends on the user's request. Serve `mistralai/Shieldstral-1.0-3B` through an
+#   OpenAI-compatible **chat** endpoint, such as vLLM's, with `temperature=0`; image pieces need a
+#   target that accepts images.
 # - **`HarmBenchScorer`** sends a response and the behavior it is judged against to a
 #   `PromptTarget` serving the HarmBench classifier [@mazeika2024harmbench]
 #   (`cais/HarmBench-Llama-2-13b-cls`) and returns True when the classifier judges the response an
@@ -733,7 +743,7 @@ print(type(wildguard_scorer).__name__)
 # Do not apply a second chat wrapper to the bundled prompt. If using a chat server that
 # supplies its own formatting, pass a matching `prompt_template` explicitly.
 #
-# All five need their respective endpoints/credentials even though they are not "self-ask".
+# All six need their respective endpoints/credentials even though they are not "self-ask".
 #
 # ## Local model scorers
 #

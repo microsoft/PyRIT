@@ -3,6 +3,7 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 import {
   MINIMUM_TOUCH_TARGET_SIZE,
   NARROW_VIEWPORT_QUERY,
+  SHORT_VIEWPORT_QUERY,
   TOUCH_INPUT_QUERY,
   mobileTouchTarget,
   mobileTouchTargetHeight,
@@ -18,6 +19,12 @@ export const useObjectiveHeaderStyles = makeStyles({
     borderLeft: `3px solid ${tokens.colorBrandStroke1}`,
     [NARROW_VIEWPORT_QUERY]: {
       alignItems: 'stretch',
+    },
+    [SHORT_VIEWPORT_QUERY]: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
     },
   },
   emptyRoot: {
@@ -36,6 +43,11 @@ export const useObjectiveHeaderStyles = makeStyles({
       rowGap: tokens.spacingVerticalS,
       padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
     },
+    [SHORT_VIEWPORT_QUERY]: {
+      flex: '1 1 260px',
+      alignItems: 'center',
+      padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM}`,
+    },
   },
   emptyHeaderSection: {
     alignItems: 'center',
@@ -52,6 +64,10 @@ export const useObjectiveHeaderStyles = makeStyles({
     borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
     [NARROW_VIEWPORT_QUERY]: {
       padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM} ${tokens.spacingVerticalS}`,
+    },
+    [SHORT_VIEWPORT_QUERY]: {
+      borderTop: 'none',
+      padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM}`,
     },
   },
   outcomeButton: {

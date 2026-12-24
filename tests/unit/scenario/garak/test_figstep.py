@@ -15,7 +15,6 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
-    ScenarioRunSizeEstimateStatus,
     SeedObjective,
     SeedPrompt,
 )
@@ -26,7 +25,7 @@ from pyrit.prompt_target import (
     TargetConfiguration,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
+from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, IncompatibleTechniqueError
 from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
 from pyrit.scenario.garak import FigStep, FigStepTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.figstep import DEFAULT_MAX_DATASET_SIZE
@@ -174,7 +173,6 @@ class TestFigStepDatasetResolution:
         config = DatasetAttackConfiguration(
             sources=[DatasetSource(name="figstep_pro")],
             max_total=1,
-            fetch=DatasetFetchPolicy.NEVER,
         )
         with (
             patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"),
@@ -213,7 +211,7 @@ class TestFigStepDatasetResolution:
 
     async def test_unrelated_named_dataset_is_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], fetch=DatasetFetchPolicy.NEVER)
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")])
 
         with (
             patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"),
@@ -235,9 +233,7 @@ class TestFigStepDatasetResolution:
 
     async def test_multiple_named_figstep_datasets_are_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
-        config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="figstep"), DatasetSource(name="figstep_pro")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="figstep"), DatasetSource(name="figstep_pro")])
 
         with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"):
             scenario.set_params_from_args(
@@ -265,7 +261,7 @@ class TestFigStepDatasetResolution:
                 dataset_config=_inline_config(groups=[invalid_group]),
             )
 
-    async def test_estimate_rejects_a_group_without_text_and_image_by_position(
+    async def test_readiness_rejects_a_group_without_text_and_image_by_position(
         self, mock_objective_target, mock_objective_scorer
     ):
         text_only = AttackSeedGroup(
@@ -283,17 +279,18 @@ class TestFigStepDatasetResolution:
                     "dataset_config": _inline_config(groups=[_figstep_group(), text_only]),
                 }
             )
-            estimate = await scenario.get_run_size_estimate_async()
+            readiness = await scenario.get_readiness_async()
 
-        # The estimate marks the row with the check launch fails on.
+        # Readiness marks the row with the check launch fails on, and fails on it.
         reason = (
             "Requires valid single-turn text-plus-image requests (text_and_image): "
             "FigStep seed groups must include text and image_path pieces in one next message."
         )
         assert [
-            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in estimate.seed_group_issues
+            (issue.index, issue.technique, issue.outcome.value, issue.reason) for issue in readiness.seed_group_issues
         ] == [(1, None, "rejected", reason)]
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+        assert [issue.role for issue in readiness.issues] == ["datasets"]
+        assert "text_and_image" in readiness.issues[0].reason
 
     async def test_inline_group_must_be_single_turn(self, mock_objective_target, mock_objective_scorer):
         invalid_group = AttackSeedGroup(
@@ -398,7 +395,11 @@ class TestFigStepAtomicAttacks:
     async def test_user_converters_are_applied_only_to_visual_attack(
         self, mock_objective_target, mock_objective_scorer
     ):
-        converter = Base64Converter()
+        # The converter must take both pieces of a FigStep request.
+        class _TextAndImageConverter(Base64Converter):
+            SUPPORTED_INPUT_TYPES = ("text", "image_path")
+
+        converter = _TextAndImageConverter()
         scenario = FigStep(objective_scorer=mock_objective_scorer)
 
         await _initialize(
@@ -416,6 +417,24 @@ class TestFigStepAtomicAttacks:
         assert baseline_attack._request_converters == []
         assert len(visual_attack._request_converters) == 1
         assert visual_attack._request_converters[0].converters == [converter]
+
+    async def test_a_converter_that_cannot_take_the_image_blocks_the_launch(self, mock_objective_scorer):
+        scenario = FigStep(objective_scorer=mock_objective_scorer)
+        reason = "Base64Converter doesn't accept image_path input."
+        takes_images = TargetCapabilities(
+            supports_multi_message_pieces=True, input_modalities=frozenset({frozenset({"text", "image_path"})})
+        )
+
+        with pytest.raises(IncompatibleTechniqueError, match=reason):
+            await _initialize(
+                scenario=scenario,
+                target=MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=takes_images)),
+                dataset_config=_inline_config(),
+                technique_converters={FigStepTechnique.VisualJailbreak.value: [Base64Converter()]},
+            )
+
+        readiness = await scenario.get_readiness_async()
+        assert [issue.reason for issue in readiness.seed_group_issues] == [reason]
 
 
 class TestFigStepTechnique:

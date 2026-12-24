@@ -59,6 +59,8 @@ interface SeedGroupBrowserProps {
 /** Row editing on a dataset that can change; the unnamed seeds have none. */
 export interface RowEditing {
   readonly changes: RowChanges
+  /** True while a reload replaces the rows, which would lose an edit or delete. */
+  readonly disabled: boolean
   readonly onEdit: (groupId: string, label: string) => void
   readonly onDelete: (groupId: string, label: string) => void
 }
@@ -501,7 +503,13 @@ export function SeedGroupBrowserView({
           onRefreshPreviewMedia={pageState.refreshPreviewMedia}
           registerMenuButton={registerMenuButton}
           {...(editing && changes
-            ? { onEdit: editing.onEdit, onDelete: editing.onDelete, highlightedGroupId: changes.added, rowRevisions: changes.rows }
+            ? {
+                onEdit: editing.onEdit,
+                onDelete: editing.onDelete,
+                editingDisabled: editing.disabled,
+                highlightedGroupId: changes.added,
+                rowRevisions: changes.rows,
+              }
             : {})}
         />
       </div>

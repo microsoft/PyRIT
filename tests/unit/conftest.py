@@ -107,7 +107,7 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
     """Block live dataset lookup and discovery unless a test explicitly supplies fake providers."""
     message = (
         "Unit tests must not resolve live dataset providers. "
-        "Use inline seeds, mock prepare_async, or patch lookup with fake providers in preparation tests."
+        "Use inline seeds, mock load_datasets_async, or patch lookup with fake providers in preparation tests."
     )
     with (
         patch.object(
@@ -124,10 +124,10 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
 @pytest.fixture
 def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
     """Set when a caller waits for a dataset writer another caller holds."""
-    from pyrit.scenario.core import dataset_configuration
+    from pyrit.datasets import dataset_loading
 
     waiting = asyncio.Event()
-    writer_class = dataset_configuration._DatasetWriter
+    writer_class = dataset_loading._DatasetWriter
 
     class _ObservedLock(asyncio.Lock):
         async def acquire(self) -> Literal[True]:
@@ -135,17 +135,17 @@ def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
                 waiting.set()
             return await super().acquire()
 
-    with patch.object(dataset_configuration, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
+    with patch.object(dataset_loading, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
         yield waiting
 
 
 if sys.platform == "win32":
-    from test_support.event_loop import abortive_wakeup_sockets
+    from test_support.event_loop import private_wakeup_pipes
 
     @pytest.fixture(scope="session", autouse=True)
-    def _abortive_event_loop_wakeup_sockets() -> Generator[None, None, None]:
+    def _private_event_loop_wakeup_pipes() -> Generator[None, None, None]:
         # Covers pytest-asyncio runners, asyncio.run, TestClient and anyio portals, and loops in product code.
-        with abortive_wakeup_sockets():
+        with private_wakeup_pipes():
             yield
 
 

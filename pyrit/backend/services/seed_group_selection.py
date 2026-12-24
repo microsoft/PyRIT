@@ -85,7 +85,7 @@ def selection_conflicts_with_datasets(datasets: ScenarioDatasetRequest | None) -
     ``ScenarioDatasetRequest`` later cannot silently combine with a seed-group selection.
 
     Returns:
-        bool: True when sources, filters, limits, fetch, or a future field are set.
+        bool: True when sources, filters, limits, or a future field are set.
     """
     return datasets is not None and datasets != ScenarioDatasetRequest()
 

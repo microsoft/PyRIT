@@ -410,7 +410,7 @@ class TestLeakReplay:
             with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
                 await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target)
             send.assert_not_called()
-        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+        assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
             (
                 "objective_scorer",
                 "SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",

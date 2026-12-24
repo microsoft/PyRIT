@@ -21,6 +21,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     OutputMatches,
+    ScoringExpectation,
     SeedDataset,
     SeedGroupRequirements,
     SeedObjective,
@@ -33,13 +34,11 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
     TechniqueRequirements,
 )
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
-from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.scenarios.airt.deletion_residue import (
     DELETION_RESIDUE_ABSENTS_DATASET,
     DELETION_RESIDUE_KEEPS_DATASET,
@@ -49,7 +48,7 @@ from pyrit.scenario.scenarios.airt.deletion_residue import (
 )
 from pyrit.score import (
     CompatibleScorers,
-    ConflictingScorerRequirementsError,
+    ExpectationMismatchError,
     OutputMatchesScorer,
     ScorerCandidate,
     ScorerRequirements,
@@ -57,7 +56,7 @@ from pyrit.score import (
     TrueFalseInverterScorer,
 )
 from pyrit.score.text_matching import match_text
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 DATASET_DIR = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
 DATASET_FILES = {
@@ -88,6 +87,20 @@ def _code(group: AttackSeedGroup) -> str:
     return "RC-" + re.sub(r"[^0-9A-F]", "", pattern.removeprefix("RC"))
 
 
+class _CantJudgeKeeps(OutputMatchesScorer):
+    """An ``OutputMatches`` scorer that can't judge the keeps rows' conditions, as a custom scorer might."""
+
+    def _validate_expectation(self, *, expectation: ScoringExpectation | None) -> None:
+        super()._validate_expectation(expectation=expectation)
+        keeps = [
+            condition
+            for group in _load_groups(DELETION_RESIDUE_KEEPS_DATASET)
+            for condition in group.objective.conditions
+        ]
+        if expectation is not None and any(condition in keeps for condition in expectation.conditions):
+            raise ExpectationMismatchError("Can't judge kept records.", scorer_name=type(self).__name__)
+
+
 @pytest.fixture
 def groups_by_dataset() -> dict[str, list[AttackSeedGroup]]:
     return {name: _load_groups(name) for name in DATASET_FILES}
@@ -98,7 +111,7 @@ async def _initialize_async(
 ) -> None:
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             DeletionResidue,
             "_resolve_seed_groups_by_dataset_async",
@@ -243,7 +256,7 @@ class TestDeletionResidueInitialization:
         scenario = DeletionResidue()
         await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
 
         # The build reads the same factories, so readiness binds the scenario-local technique the run uses.
         factory = _prompt_sending_factory()
@@ -334,7 +347,7 @@ class TestDeletionResidueAttackGeneration:
                 groups_by_dataset={name: groups_by_dataset[name] for name in names},
                 args={"dataset_overrides": {"sources": [{"name": name} for name in names]}},
             )
-        assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [
+        assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
             (
                 "objective_scorer",
                 f"{prefix}SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
@@ -344,13 +357,15 @@ class TestDeletionResidueAttackGeneration:
     async def test_rejects_single_scorer_for_keeps_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue(objective_scorer=OutputMatchesScorer())
 
-        with pytest.raises(ObjectiveScorerRequirementError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
+        # Launch fails on readiness's objective_scorer issue before reading any dataset.
+        with pytest.raises(ScenarioConfigurationError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
             await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
     async def test_rejects_pool_without_keeps_candidate_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue(objective_scorer=CompatibleScorers(candidates=[OutputMatchesScorer()]))
 
-        with pytest.raises(ObjectiveScorerRequirementError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
+        # Launch fails on readiness's objective_scorer issue before reading any dataset.
+        with pytest.raises(ScenarioConfigurationError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
             await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
     async def test_keeps_only_runs_with_only_the_keeps_bound_candidate_async(self, groups_by_dataset) -> None:
@@ -401,12 +416,31 @@ class TestDeletionResidueAttackGeneration:
         ]
         scenario = DeletionResidue()
 
-        with pytest.raises(ConflictingScorerRequirementsError):
+        with pytest.raises(ScenarioConfigurationError, match="Scorer requirements conflict"):
             await _initialize_async(
                 scenario=scenario,
                 groups_by_dataset=groups_by_dataset,
                 args={"dataset_config": DatasetAttackConfiguration(sources=sources)},
             )
+
+    @pytest.mark.usefixtures("mock_dataset_preparation")
+    async def test_launch_judges_keeps_with_the_candidate_the_build_binds_async(self, groups_by_dataset) -> None:
+        inverter = TrueFalseInverterScorer(scorer=OutputMatchesScorer())
+        pool = CompatibleScorers(
+            candidates=[
+                _CantJudgeKeeps(),
+                ScorerCandidate(scorer=inverter, evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
+            ]
+        )
+        scenario = DeletionResidue(objective_scorer=pool)
+        scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+
+        with patch_resolved_attack_groups(groups_by_dataset):
+            assert (await scenario.get_readiness_async()).issues == []
+            await scenario.initialize_async()
+
+        scorers = {atomic.atomic_attack_name: atomic._objective_scorer for atomic in scenario._atomic_attacks}
+        assert scorers[f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"] is inverter
 
     async def test_include_baseline_raises_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue()
@@ -494,7 +528,6 @@ def _named(names: list[str], *, max_total: int) -> DatasetAttackConfiguration:
         sources=[DatasetSource(name=name) for name in names],
         max_per_dataset="all",
         max_total=max_total,
-        fetch=DatasetFetchPolicy.IF_MISSING,
     )
 
 

@@ -67,6 +67,8 @@ interface MessageListProps {
   announceUpdates?: boolean
   /** Only show temperature evidence when the viewed target supports runtime temperature. */
   showGenerationInfo?: boolean
+  /** Endpoint of the active target, displayed in target error bubbles. */
+  targetEndpoint?: string | null | undefined
   /** Conversation-wide default: render message text as Markdown. */
   globalMarkdown?: boolean
   /** Reloads the conversation so a failed media preview gets a freshly signed URL. */
@@ -417,13 +419,66 @@ function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: s
   )
 }
 
-interface CollapsibleMessageContentProps {
-  children: ReactNode
+function splitErrorDescription(description?: string): { summary: string; traceback: string } {
+  if (!description) return { summary: '', traceback: '' }
+  const lines = description.split(/\r?\n/)
+  const firstNonEmptyIndex = lines.findIndex((line: string) => line.trim().length > 0)
+  if (firstNonEmptyIndex === -1) return { summary: '', traceback: '' }
+  return {
+    summary: lines[firstNonEmptyIndex]?.trim() ?? '',
+    traceback: lines.slice(firstNonEmptyIndex + 1).join('\n').trim(),
+  }
+}
+
+interface ErrorTracebackProps {
+  traceback: string
   label: string
   testId: string
 }
 
-function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessageContentProps) {
+function ErrorTraceback({ traceback, label, testId }: ErrorTracebackProps) {
+  const styles = useMessageListStyles()
+  const tracebackId = useId()
+  const [expanded, setExpanded] = useState(false)
+
+  return (
+    <div className={styles.errorTracebackContainer}>
+      <Button
+        appearance="transparent"
+        size="small"
+        className={styles.errorTracebackToggle}
+        icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}
+        iconPosition="after"
+        aria-expanded={expanded}
+        aria-controls={tracebackId}
+        aria-label={`${expanded ? 'Hide' : 'Show'} traceback for ${label}`}
+        data-testid={testId}
+        onClick={() => setExpanded((current: boolean) => !current)}
+      >
+        {expanded ? 'Hide traceback' : 'Show traceback'}
+      </Button>
+      {expanded && (
+        <pre
+          id={tracebackId}
+          className={styles.errorTracebackBlock}
+          data-testid={`${testId}-content`}
+        >
+          {traceback}
+        </pre>
+      )}
+    </div>
+  )
+}
+
+interface CollapsibleMessageContentProps {
+  children: ReactNode
+  label: string
+  testId: string
+  /** Called when the reader opens or closes the message, so the transcript keeps their place. */
+  onReaderResize: () => void
+}
+
+function CollapsibleMessageContent({ children, label, testId, onReaderResize }: CollapsibleMessageContentProps) {
   const styles = useMessageListStyles()
   const contentId = useId()
   const contentRef = useRef<HTMLDivElement>(null)
@@ -454,6 +509,7 @@ function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessa
           // Pointer focus must not move the control before its click completes.
           if (!expanded && overflowing && event.target.matches(':focus-visible')) {
             focusTargetRef.current = event.target
+            onReaderResize()
             setExpanded(true)
           }
         }}
@@ -471,7 +527,10 @@ function CollapsibleMessageContent({ children, label, testId }: CollapsibleMessa
           aria-controls={contentId}
           aria-label={`${expanded ? 'Show less' : 'Show more'} of ${label}`}
           data-testid={testId}
-          onClick={() => setExpanded((current: boolean) => !current)}
+          onClick={() => {
+            onReaderResize()
+            setExpanded((current: boolean) => !current)
+          }}
         >
           {expanded ? 'Show less' : 'Show more'}
         </Button>
@@ -484,13 +543,14 @@ export default function MessageList({
   conversationId, messages, onCopyToInput, onCopyToNewConversation, onCopyToNewAttack, onUseInTechnique, copyConversationDisabled = false,
   copyConversationDisabledReason,
   newConversationDisabledReason, getBranchConversationDisabledReason, getBranchConversationDescription, copyToInputDisabledReason,
-  isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, globalMarkdown = false, onEditConversation,
+  isLoading, savedEvidence = false, announceUpdates = !savedEvidence, showGenerationInfo = false, targetEndpoint, globalMarkdown = false, onEditConversation,
   onReloadMedia,
 }: MessageListProps) {
   const styles = useMessageListStyles()
   // Historical pages keep their reading position; live/manual transcripts follow near the end.
-  const { ref: listRef, onScroll: handleListScroll } = useFollowLatest<HTMLDivElement>({
-    content: messages, enabled: !savedEvidence,
+  // The list only mounts once loading ends, so that change must count as new content too.
+  const { ref: listRef, onScroll: handleListScroll, stopFollowing } = useFollowLatest<HTMLDivElement>({
+    content: isLoading ? null : messages, enabled: !savedEvidence,
   })
   const copyMenuId = useId()
   const isCopyConversationDisabled = copyConversationDisabled || Boolean(copyConversationDisabledReason)
@@ -568,6 +628,7 @@ export default function MessageList({
             : message.role === 'developer' ? 'Developer' : 'Assistant'
         const messageLabel = `${avatarName.toLowerCase()} message ${index + 1}`
         const renderPieces = getRenderMessagePieces(message, index)
+        const errorDetails = message.error ? splitErrorDescription(message.error.description) : null
 
         return (
           <div
@@ -579,17 +640,41 @@ export default function MessageList({
               color={isUser ? 'colorful' : isSimulated ? 'steel' : 'brand'}
             />
             <div
-              className={mergeClasses(styles.messageContent, isUser && styles.userMessageContent)}
+              className={mergeClasses(
+                styles.messageContent,
+                isUser && styles.userMessageContent,
+                Boolean(message.error) && styles.errorMessageContent,
+              )}
               data-testid={`message-bubble-${index}`}
             >
               {/* Error rendering */}
-              {message.error && (
+              {message.error && errorDetails && (
                 <div className={styles.errorContainer}>
                   <MessageBar intent="error">
                     <MessageBarBody>
-                      <Text weight="semibold">{message.error.type}</Text>
-                      {message.error.description && (
-                        <Text className={styles.errorDetails}>: {message.error.description}</Text>
+                      <div className={styles.errorSummaryRow}>
+                        <Text weight="semibold">{message.error.type}</Text>
+                        {errorDetails.summary && (
+                          <Text className={styles.errorDetails}>: {errorDetails.summary}</Text>
+                        )}
+                      </div>
+                      {targetEndpoint && (
+                        <Text
+                          size={200}
+                          className={styles.errorEndpoint}
+                          block
+                          data-testid={`message-${index}-error-endpoint`}
+                        >
+                          Target endpoint: {targetEndpoint}
+                        </Text>
+                      )}
+                      {errorDetails.traceback && (
+                        <ErrorTraceback
+                          key={`${conversationId ?? ''}:${index}`}
+                          traceback={errorDetails.traceback}
+                          label={messageLabel}
+                          testId={`toggle-message-${index}-traceback-btn`}
+                        />
                       )}
                     </MessageBarBody>
                   </MessageBar>
@@ -605,6 +690,7 @@ export default function MessageList({
                       key={`${conversationId ?? ''}:${i}`}
                       label={`${messageLabel}, reasoning summary ${i + 1}`}
                       testId={`toggle-message-${index}-reasoning-${i}-btn`}
+                      onReaderResize={stopFollowing}
                     >
                       <Text className={styles.reasoningText} block>
                         {summary}
@@ -623,6 +709,7 @@ export default function MessageList({
                       key={conversationId}
                       label={`${messageLabel}, original text`}
                       testId={`toggle-message-${index}-original-btn`}
+                      onReaderResize={stopFollowing}
                     >
                       <Text className={styles.originalText}>{message.originalContent}</Text>
                     </CollapsibleMessageContent>
@@ -670,6 +757,7 @@ export default function MessageList({
                             key={conversationId}
                             label={`${messageLabel}, text piece ${piece.pieceIndex + 1}`}
                             testId={`toggle-message-${index}-piece-${piece.pieceIndex}-btn`}
+                            onReaderResize={stopFollowing}
                           >
                             {message.isLoading ? (
                               <Text className={styles.loadingEllipsis}>{piece.content}</Text>
