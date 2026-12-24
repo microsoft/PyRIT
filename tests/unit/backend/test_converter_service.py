@@ -2551,6 +2551,13 @@ class TestBuildInstanceFromObjectWithRealConverters:
     Uses dynamic discovery to test ALL converters in the codebase.
     """
 
+    @pytest.fixture(autouse=True, scope="class")
+    def reset_registry(self) -> Iterator[None]:
+        """Reset the registry once for the class: building it takes most of each test, and these tests only read it."""
+        ConverterRegistry.reset_registry_singleton()
+        yield
+        ConverterRegistry.reset_registry_singleton()
+
     @pytest.mark.parametrize("converter_name", ALL_CONVERTERS)
     def test_build_instance_from_converter(self, converter_name: str) -> None:
         """
