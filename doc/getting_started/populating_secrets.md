@@ -27,7 +27,7 @@ cp .env_example ~/.pyrit/.env
 ```bash
 OPENAI_CHAT_ENDPOINT="https://api.openai.com/v1"
 OPENAI_CHAT_KEY="sk-your-key-here"
-OPENAI_CHAT_MODEL="gpt-4o"
+OPENAI_CHAT_MODEL="gpt-6-luna"
 ```
 
 Get your API key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
