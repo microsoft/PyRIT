@@ -1198,7 +1198,7 @@ describe('ScenarioRunPage', () => {
   it('shows what the run kept and skipped, also with a single atomic attack', async () => {
     const seedDraw = {
       checked: 3, kept: 2, max_total: 'all' as const, stopped_early: false, datasets: [],
-      skipped: [{ reason: 'no audio', count: 1 }], techniques_without_seed_groups: [],
+      skipped: [{ reason: 'no audio', count: 1 }], techniques_without_seed_groups: [], techniques_left_out: [],
       text: 'Kept 2 of 3 seed groups.\nSkipped 1: no audio.',
     }
     state = makeState({ plan: SINGLE_PLAN, run: { ...RUN, seed_draw: seedDraw }, results: [ATTEMPT] })

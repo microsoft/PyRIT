@@ -172,6 +172,19 @@ class TestPresetCrud:
         scenario_registry.get_dataset_defaults.assert_called_with(SCENARIO_NAME, scenario_params={"max_turns": 3})
         assert (tmp_path / "old.json").read_text(encoding="utf-8") == content
 
+    def test_a_preset_saved_without_a_limit_keeps_its_scenarios_old_one(
+        self, *, registry: ScenarioPresetRegistry, scenario_registry: MagicMock, tmp_path: Path
+    ) -> None:
+        document = {"scenario_name": "airt.rapid_response", "datasets": {"sources": [{"name": "airt_hate"}]}}
+        (tmp_path / "old.json").write_text(json.dumps(document), encoding="utf-8")
+        scenario_registry.get_dataset_defaults.return_value = ScenarioDatasetSettings(
+            dataset_names=["airt_hate", "airt_violence"], max_total=28
+        )
+
+        loaded = registry.get_preset(name="old")
+
+        assert loaded is not None and loaded.preset.seeds == SeedQuery(dataset_names=["airt_hate"], max_total=4)
+
     def test_a_preset_saved_before_seeds_opens_when_its_scenario_is_gone(
         self,
         *,

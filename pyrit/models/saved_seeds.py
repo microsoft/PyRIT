@@ -15,19 +15,17 @@ _SavedLimit = Annotated[
     Annotated[int, Field(ge=1, strict=True)] | Literal["all", "default"], BeforeValidator(normalize_dataset_limit)
 ]
 _SAVED_NAMES = TypeAdapter(list[str])
-# These limited each dataset but had no total, so a saved limit for each dataset was the only one.
-_HAD_NO_TOTAL = frozenset(
-    {
-        "adaptive.image_technique_adaptive",
-        "adaptive.text_adaptive",
-        "airt.biosafety",
-        "airt.psychosocial",
-        "airt.rapid_response",
-        "garak.doctor",
-        "garak.suffix",
-        "technique.sweep",
-    }
-)
+# These limited each dataset but had no total. The number is the limit when the request set none.
+_OLD_LIMITS_WITHOUT_TOTAL = {
+    "adaptive.image_technique_adaptive": 4,
+    "adaptive.text_adaptive": 4,
+    "airt.biosafety": 10,
+    "airt.psychosocial": 5,
+    "airt.rapid_response": 4,
+    "garak.doctor": 5,
+    "garak.suffix": 5,
+    "technique.sweep": 5,
+}
 # The default datasets of scenarios whose default has changed since.
 _OLD_DEFAULT_DATASETS = {"benchmark.adversarial": ["harmbench"]}
 _SAVED_FIELDS = ("datasets", "dataset_names", "max_dataset_size", "dataset_filters", "seed_group_selection")
@@ -122,46 +120,26 @@ def _to_query(
     query: dict[str, Any] = {**(saved.filters or {})}
     if sources:
         query["dataset_names"] = [source.name for source in sources]
-    limits = [
-        saved.max_per_dataset if source.max_size == "default" else source.max_size
-        for source in sources or [_SavedSource(name=name) for name in defaults.dataset_names]
-    ]
-    total = _sum_limits(limits=limits, default=defaults.max_total)
-    if saved.max_total != "default":
-        total = _smaller(saved.max_total, second=total)
-    elif total != "default" and scenario_name not in _HAD_NO_TOTAL:
-        # A saved limit for each dataset left the scenario's own total in place.
-        total = _smaller(defaults.max_total, second=total)
-    if total != "default":
-        query["max_total"] = total
+    # A dataset's own limit came first, then the request's limit for each dataset, then the scenario's.
+    old_limit = _OLD_LIMITS_WITHOUT_TOTAL.get(scenario_name or "")
+    fallback = saved.max_per_dataset if saved.max_per_dataset != "default" else old_limit or "all"
+    names = query.get("dataset_names", defaults.dataset_names)
+    sizes = {source.name: source.max_size for source in sources if source.max_size != "default"}
+    limited = saved.max_per_dataset != "default" or sizes or (sources and old_limit)
+    if saved.max_total != "default" or (names and limited):
+        # An unset total meant the scenario's, if it had one.
+        old_total = "all" if old_limit else defaults.max_total
+        total = old_total if saved.max_total == "default" else saved.max_total
+        query["max_total"] = _smallest(total, _add_up([sizes.get(name, fallback) for name in names]))
     if query and not sources and scenario_name in _OLD_DEFAULT_DATASETS:
         query["dataset_names"] = _OLD_DEFAULT_DATASETS[scenario_name]
     return query or None
 
 
-def _sum_limits(*, limits: list[int | Literal["all", "default"]], default: int | Literal["all"]) -> _SavedLimit:
-    """
-    Add up the limits of each dataset.
-
-    A dataset saved without a limit had the scenario's old one, which is gone, so the scenario's new maximum
-    stands in for the whole sum when it's larger.
-
-    Returns:
-        int | Literal["all", "default"]: The sum, ``all`` if any dataset had no limit, or ``default`` if none was set.
-    """
-    known = [limit for limit in limits if limit != "default"]
-    if not known:
-        return "default"
-    if "all" in known:
-        return "all"
-    total = sum(limit for limit in known if limit != "all")
-    if len(known) == len(limits):
-        return total
-    return "all" if default == "all" else max(total, default)
+def _add_up(limits: list[_SavedLimit]) -> _SavedLimit:
+    numbers = [limit for limit in limits if isinstance(limit, int)]
+    return sum(numbers) if numbers and len(numbers) == len(limits) else "all"
 
 
-def _smaller(first: _SavedLimit, *, second: _SavedLimit) -> _SavedLimit:
-    numbers = [limit for limit in (first, second) if isinstance(limit, int)]
-    if numbers:
-        return min(numbers)
-    return "all" if "all" in (first, second) else "default"
+def _smallest(*limits: _SavedLimit) -> _SavedLimit:
+    return min((limit for limit in limits if isinstance(limit, int)), default="all")

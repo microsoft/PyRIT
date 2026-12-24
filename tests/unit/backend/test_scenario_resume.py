@@ -54,6 +54,7 @@ from pyrit.models import (
     SeedGroupInput,
     SeedObjective,
     SeedQuery,
+    saved_seeds,
 )
 from pyrit.models.catalog import RunScenarioRequest, ScenarioRunSummary
 from pyrit.models.seeds import yaml_seed_loader
@@ -1798,6 +1799,29 @@ async def test_a_run_saved_before_seeds_resumes_and_reruns_async(
     # The stored document is converted when it's read, and never rewritten.
     after = await service._memory.get_scenario_result_header_async(scenario_result_id=str(stored.id))
     assert after is not None and after.metadata[_LAUNCH_REQUEST_METADATA_KEY] == document
+
+
+async def test_a_run_saved_without_a_limit_reruns_with_its_scenarios_old_one_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, target = resume_environment
+    monkeypatch.setitem(saved_seeds._OLD_LIMITS_WITHOUT_TOTAL, _SCENARIO_NAME, 1)
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    document = {**_SAVED_REQUEST_V1_2_1, "datasets": {"sources": [{"name": _DATASET_NAME}]}}
+    await service._memory.update_scenario_metadata_fields_async(
+        scenario_result_id=str(stored.id), fields={_LAUNCH_REQUEST_METADATA_KEY: document}
+    )
+    target.prompt_sent.clear()
+
+    configuration = await service.get_launch_configuration_async(str(stored.id))
+    assert configuration is not None
+    assert configuration.seeds == SeedQuery(dataset_names=[_DATASET_NAME], max_total=1)
+    run = await service.start_run_async(
+        request=RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
+    )
+    await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+
+    assert len(target.prompt_sent) == 1
 
 
 @pytest.mark.parametrize("launch", ["resume", "rerun"])

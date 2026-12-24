@@ -3,6 +3,9 @@
 
 """What launch and estimate requests accept."""
 
+import json
+import re
+
 import pytest
 from pydantic import ValidationError
 
@@ -63,6 +66,18 @@ def test_replaced_fields_name_the_new_one(*, model: type, replaced: dict[str, ob
     name = next(iter(replaced))
     with pytest.raises(ValidationError, match=rf'{name} was replaced by seeds. .*"dataset_names": \["airt_hate"\]'):
         model.model_validate(_body(model, **replaced))
+
+
+@pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
+def test_the_requests_the_replaced_fields_suggest_are_valid(model: type) -> None:
+    with pytest.raises(ValidationError) as raised:
+        model.model_validate(_body(model, dataset_names=["a"]))
+    message = raised.value.errors()[0]["msg"]
+    suggested = [
+        json.JSONDecoder().raw_decode(message, match.start())[0] for match in re.finditer(r'{"seeds"', message)
+    ]
+
+    assert [type(model.model_validate(_body(model, **fields)).seeds) for fields in suggested] == [SeedQuery, list]
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])

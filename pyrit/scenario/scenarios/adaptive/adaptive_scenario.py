@@ -110,7 +110,15 @@ class AdaptiveScenario(Scenario):
                 (default) an ``EpsilonGreedyTechniqueSelector`` is created
                 with default settings.
             scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
+
+        Raises:
+            TypeError: If a subclass still defines ``default_dataset_config()``, which nothing reads.
         """
+        if hasattr(self, "default_dataset_config"):
+            raise TypeError(
+                f"{type(self).__name__} defines default_dataset_config(), which was replaced by get_default_seeds(). "
+                "Return its datasets and maximum from get_default_seeds() as a SeedQuery."
+            )
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()
         self._selected_seed_group_adaptations: list[dict[str, str]] = []
         self._selected_technique_hashes: dict[str, list[str]] = {}

@@ -188,6 +188,20 @@ async def test_draw_keeps_a_seat_for_each_kind_and_technique_async(sqlite_instan
         assert "No seed group for: never." in draw.report.text
 
 
+async def test_draw_says_the_maximum_left_a_technique_out_async(sqlite_instance: MemoryInterface) -> None:
+    await _add_objectives_async(sqlite_instance, airt_hate=2)
+    check = _fit_by_value(lambda value: SeedGroupFit(techniques=frozenset({"tap" if value.endswith("0") else "flip"})))
+    techniques = ["flip", "tap", "never"]
+
+    draw = await _draw_async(sqlite_instance, "airt_hate", max_total=1, check_fit=check, techniques=techniques)
+    raised = await _draw_async(sqlite_instance, "airt_hate", max_total=2, check_fit=check, techniques=techniques)
+
+    assert draw.report.techniques_left_out == ["tap"]
+    assert draw.report.techniques_without_seed_groups == raised.report.techniques_without_seed_groups == ["never"]
+    assert "The maximum of 1 left out every seed group for: tap." in draw.report.text
+    assert raised.report.techniques_left_out == []
+
+
 async def test_kind_seat_prefers_a_seed_group_a_technique_can_use_async(sqlite_instance: MemoryInterface) -> None:
     await _add_objectives_async(sqlite_instance, common=1, rare=200)
     check = _fit_by_value(

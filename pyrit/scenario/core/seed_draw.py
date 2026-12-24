@@ -222,6 +222,8 @@ class SeedGroupDrawer:
             # Once a technique had a seat, later seed groups may not have been checked for it.
             fits = self._check_fit({name: groups for name, groups in kept.items() if groups}, open_techniques=unused)
             unused.difference_update(*(fit.techniques for fit in fits.values()))
+        # These can use a seed group that fits the run, which only the maximum left out.
+        left_out = {name for name in unused if any(name in candidate.techniques for candidate in self._candidates)}
         checked = self._checked.total()
 
         def describe(name: str) -> str | None:
@@ -251,7 +253,8 @@ class SeedGroupDrawer:
                     *(SeedDrawSkip(reason=reason, count=count) for reason, count in shown),
                     *([SeedDrawSkip(reason="Other reasons.", count=others)] if others else []),
                 ],
-                techniques_without_seed_groups=[name for name in self._techniques if name in unused],
+                techniques_without_seed_groups=[name for name in self._techniques if name in unused - left_out],
+                techniques_left_out=[name for name in self._techniques if name in left_out],
             ),
         )
 

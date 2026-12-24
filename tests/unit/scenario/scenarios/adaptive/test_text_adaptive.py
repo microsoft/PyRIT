@@ -38,16 +38,20 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
+    DatasetSource,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioTechnique,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.adaptive import (
+    AdaptiveScenario,
     AdaptiveTechniqueDispatcher,
     EpsilonGreedyTechniqueSelector,
+    ImageTechniqueAdaptive,
     SelectorScope,
     TechniqueSelector,
     TextAdaptive,
@@ -240,6 +244,30 @@ class TestTextAdaptiveBasics:
         assert isinstance(seeds, SeedQuery)
         assert seeds.dataset_names == TextAdaptive.required_datasets()
         assert seeds.max_total == 28
+
+    @pytest.mark.parametrize("base", [TextAdaptive, ImageTechniqueAdaptive, AdaptiveScenario])
+    def test_a_subclass_with_the_replaced_dataset_hook_is_refused(
+        self, *, base: type[AdaptiveScenario], mock_objective_scorer: MagicMock
+    ) -> None:
+        class CustomAdaptive(base):  # type: ignore[ty:unsupported-base]
+            VERSION = 1
+
+            @classmethod
+            def _atomic_attack_prefix(cls) -> str:
+                return "custom"
+
+            @classmethod
+            def get_technique_class(cls) -> type[ScenarioTechnique]:
+                return TextAdaptive.get_technique_class()
+
+            @classmethod
+            def default_dataset_config(cls) -> DatasetAttackConfiguration:
+                return DatasetAttackConfiguration(sources=[DatasetSource(name="mine")])
+
+        with pytest.raises(
+            TypeError, match=r"CustomAdaptive defines default_dataset_config\(\).*get_default_seeds\(\)"
+        ):
+            CustomAdaptive(objective_scorer=mock_objective_scorer)
 
     def test_required_datasets_non_empty(self):
         assert len(TextAdaptive.required_datasets()) > 0

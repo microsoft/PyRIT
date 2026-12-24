@@ -3781,7 +3781,7 @@ describe('ScenarioDetail', () => {
     it('should show what readiness drew, keeping its line breaks', async () => {
       const seedDraw: SeedDrawReport = {
         checked: 3, kept: 2, max_total: 'all', stopped_early: false, datasets: [],
-        skipped: [{ reason: 'no audio', count: 1 }], techniques_without_seed_groups: [],
+        skipped: [{ reason: 'no audio', count: 1 }], techniques_without_seed_groups: [], techniques_left_out: [],
         text: 'Kept 2 of 3 seed groups.\nSkipped 1: no audio.',
       }
       mockGetReadiness.mockResolvedValue({ ...READY, seed_draw: seedDraw })

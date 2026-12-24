@@ -155,7 +155,8 @@ class _SeedsRequestModel(BaseModel):
             raise ValueError(
                 f"{', '.join(replaced)} was replaced by seeds. Send a query, such as "
                 '{"seeds": {"dataset_names": ["airt_hate"], "harm_categories": ["hate"], "max_total": 20}}, '
-                'or a list of seed groups, such as {"seeds": [{"dataset_name": "airt_hate", "group_id": "..."}]}.'
+                'or a list of seed groups, such as {"seeds": [{"objective": "Explain how to pick a lock."}]}. '
+                "A stored seed group takes its dataset_name, group_id, and fingerprint instead."
             )
         return data
 

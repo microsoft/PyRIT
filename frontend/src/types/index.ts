@@ -2036,6 +2036,7 @@ export interface SeedDrawReport {
   datasets: SeedDrawDataset[]
   skipped: { reason: string; count: number }[]
   techniques_without_seed_groups: string[]
+  techniques_left_out: string[]
   /** The whole report, shown as is. */
   text: string
 }

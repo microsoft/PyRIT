@@ -6,6 +6,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -174,18 +175,31 @@ def test_suite_resolver_returns_ordered_child_request_and_metadata(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("scenario_name", "limits", "max_total"),
+    [
+        # The limits add up to 5, but the scenario's own total of 4 applied too.
+        ("foundry.red_team_agent", {"max_per_dataset": 2, "max_total": "default"}, 4),
+        # The second dataset had the scenario's old limit of 4.
+        ("airt.rapid_response", {}, 7),
+    ],
+)
 def test_a_suite_runs_a_preset_saved_before_seeds(
-    registries: tuple[ScenarioSuiteRegistry, ScenarioPresetRegistry], tmp_path: Path
+    *,
+    registries: tuple[ScenarioSuiteRegistry, ScenarioPresetRegistry],
+    tmp_path: Path,
+    scenario_name: str,
+    limits: dict[str, Any],
+    max_total: int,
 ) -> None:
     suite_registry, preset_registry = registries
     document = {
-        "scenario_name": "foundry.red_team_agent",
+        "scenario_name": scenario_name,
         "schema_version": 1,
         "datasets": {
             "fetch": "if_missing",
             "sources": [{"name": "one", "max_size": 3}, {"name": "two", "max_size": "default"}],
-            "max_per_dataset": 2,
-            "max_total": "default",
+            **limits,
         },
     }
     (tmp_path / "presets").mkdir()
@@ -202,8 +216,7 @@ def test_a_suite_runs_a_preset_saved_before_seeds(
     with patch.object(preset_registry, "check_preset", return_value=[]):
         resolved = resolver.resolve(name="weekly", request=request)
 
-    # The limits add up to 5, but the scenario's own total of 4 applied too.
-    assert resolved.entries[0].request.seeds == SeedQuery(dataset_names=["one", "two"], max_total=4)
+    assert resolved.entries[0].request.seeds == SeedQuery(dataset_names=["one", "two"], max_total=max_total)
 
 
 def test_suite_resolver_requires_a_reviewed_stored_version(

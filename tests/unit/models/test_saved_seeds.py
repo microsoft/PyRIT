@@ -44,8 +44,10 @@ def _source(name: str, max_size: int | str = "default") -> dict[str, Any]:
         ({"max_per_dataset": 4, "max_total": 9}, {"max_total": 9}),
         ({"max_per_dataset": "all"}, {"max_total": 10}),
         ({"max_per_dataset": "all", "max_total": "all"}, {"max_total": "all"}),
-        # "default" is the limit for each dataset, or else the scenario's old number, which is gone.
+        # A source without a limit uses the one for each dataset.
         ({"sources": [_source("one"), _source("two", 9)], "max_per_dataset": 2, "max_total": "all"}, {"max_total": 11}),
+        # Without either, the dataset had no limit of its own.
+        ({"sources": [_source("one"), _source("two", 9)], "max_total": "all"}, {"max_total": "all"}),
         ({"sources": [_source("one"), _source("two", 9)]}, {"max_total": 10}),
         ({"sources": [_source("one"), _source("two", 90)]}, {"max_total": 10}),
         # The draw never picks from a dataset the scenario reads in full.
@@ -63,12 +65,45 @@ def test_saved_datasets_become_a_query(datasets: dict[str, Any], expected: dict[
 
 
 @pytest.mark.parametrize(
+    ("scenario_name", "old_limit"),
+    [
+        ("adaptive.image_technique_adaptive", 4),
+        ("adaptive.text_adaptive", 4),
+        ("airt.biosafety", 10),
+        ("airt.psychosocial", 5),
+        ("airt.rapid_response", 4),
+        ("garak.doctor", 5),
+        ("garak.suffix", 5),
+        ("technique.sweep", 5),
+    ],
+)
+@pytest.mark.parametrize(
+    "fields",
+    [{"datasets": {"sources": [_source("one"), _source("two")]}}, {"dataset_names": ["one", "two"]}],
+    ids=["datasets", "separate_fields"],
+)
+def test_datasets_saved_without_a_limit_keep_the_scenarios_old_one(
+    *, scenario_name: str, old_limit: int, fields: dict[str, Any]
+) -> None:
+    document = {"scenario_name": scenario_name, **fields}
+    assert convert_saved_seeds(document, defaults=DEFAULTS)["seeds"] == {
+        "dataset_names": ["one", "two"],
+        "max_total": 2 * old_limit,
+    }
+
+
+@pytest.mark.parametrize(
     ("datasets", "expected"),
     [
-        ({"max_per_dataset": 4}, 12),
+        ({"max_per_dataset": 6}, 18),
         ({"max_per_dataset": "all"}, "all"),
         ({"sources": [_source("one", 50)]}, 50),
-        ({"sources": [_source("one"), _source("two", 90)]}, 90),
+        ({"sources": [_source("one"), _source("two", 90)]}, 94),
+        ({"sources": [_source("one"), _source("two")], "max_per_dataset": 6}, 12),
+        # A total didn't lift the limit for each dataset.
+        ({"sources": [_source("one")], "max_total": 20}, 4),
+        ({"max_total": "all"}, 12),
+        ({"max_total": 7}, 7),
     ],
 )
 def test_limits_for_each_dataset_add_up_when_the_scenario_had_no_total(
@@ -116,10 +151,16 @@ def test_the_separate_dataset_fields_become_a_query(fields: dict[str, Any], expe
     assert convert_saved_seeds(document, defaults=DEFAULTS) == {"seeds": expected}
 
 
-def test_an_unknown_old_limit_uses_a_new_default_without_one() -> None:
-    defaults = ScenarioDatasetSettings(dataset_names=["one", "two"], max_total="all")
-    document = {"datasets": {"sources": [_source("one"), _source("two", 9)]}}
-    assert convert_saved_seeds(document, defaults=defaults)["seeds"]["max_total"] == "all"
+@pytest.mark.parametrize("datasets", [{}, {"filters": {"data_types": ["text"]}}])
+def test_a_document_without_datasets_or_limits_keeps_the_scenarios_default(datasets: dict[str, Any]) -> None:
+    document = {"scenario_name": "airt.rapid_response", "datasets": datasets}
+    assert "max_total" not in (convert_saved_seeds(document, defaults=DEFAULTS)["seeds"] or {})
+
+
+@pytest.mark.parametrize("scenario_name", ["technique.sweep", "gone"])
+def test_a_limit_for_each_dataset_without_any_dataset_is_left_out(scenario_name: str) -> None:
+    document = {"scenario_name": scenario_name, "datasets": {"max_per_dataset": 3}}
+    assert convert_saved_seeds(document, defaults=ScenarioDatasetSettings(max_total=5))["seeds"] is None
 
 
 def test_a_saved_selection_becomes_a_list_and_the_document_stays_as_it_was() -> None:

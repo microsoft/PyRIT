@@ -363,7 +363,12 @@ class SeedDrawReport(BaseModel):
     stopped_early: bool = Field(False, description="Whether the draw reached its check limit before its maximum")
     datasets: list[SeedDrawDataset] = Field(default_factory=list, description="Every chosen dataset, in order")
     skipped: list[SeedDrawSkip] = Field(default_factory=list, description="Most common reason first")
-    techniques_without_seed_groups: list[str] = Field(default_factory=list)
+    techniques_without_seed_groups: list[str] = Field(
+        default_factory=list, description="Techniques that can use none of the seed groups checked"
+    )
+    techniques_left_out: list[str] = Field(
+        default_factory=list, description="Techniques that can use only seed groups the maximum left out"
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -379,6 +384,11 @@ class SeedDrawReport(BaseModel):
             lines.extend(f"  {skip.count:,}: {skip.reason}" for skip in self.skipped)
         if self.techniques_without_seed_groups:
             lines.append(f"No seed group for: {', '.join(self.techniques_without_seed_groups)}.")
+        if self.techniques_left_out:
+            lines.append(
+                f"The maximum of {self.max_total} left out every seed group for: "
+                f"{', '.join(self.techniques_left_out)}. Raise it to include them."
+            )
         if self.stopped_early:
             lines.append(
                 f"Stopped after checking {self.checked:,} seed groups with {self.kept:,} of {self.max_total}. "

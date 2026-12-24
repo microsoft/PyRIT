@@ -63,6 +63,7 @@ def test_the_report_reads_the_same_everywhere_and_round_trips() -> None:
         ],
         skipped=[SeedDrawSkip(reason="FlipConverter doesn't accept image_path input.", count=1_238)],
         techniques_without_seed_groups=["flip"],
+        techniques_left_out=["crescendo", "tap"],
     )
 
     assert report.text.splitlines() == [
@@ -72,6 +73,7 @@ def test_the_report_reads_the_same_everywhere_and_round_trips() -> None:
         "Skipped 1,238:",
         "  1,238: FlipConverter doesn't accept image_path input.",
         "No seed group for: flip.",
+        "The maximum of 40 left out every seed group for: crescendo, tap. Raise it to include them.",
         (
             "Stopped after checking 1,250 seed groups with 12 of 40. "
             "Try again, choose other datasets, or loosen the filters."

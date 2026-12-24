@@ -3863,10 +3863,9 @@ class Scenario(ABC):
         self._seed_draw = draw.report
         if not draw.report.kept:
             raise DatasetConstraintError(f"No seed group in the selected datasets can run.\n{draw.report.text}")
-        level = (
-            logging.WARNING if draw.report.stopped_early or draw.report.techniques_without_seed_groups else logging.INFO
-        )
-        logger.log(level, draw.report.text)
+        report = draw.report
+        unused_techniques = report.techniques_without_seed_groups or report.techniques_left_out
+        logger.log(logging.WARNING if report.stopped_early or unused_techniques else logging.INFO, report.text)
         # The draw checked each seed group. That leaves the selection as a whole, or why no technique can run.
         check = (
             self._validate_dataset_assessment_population if draw.technique_can_run else self._check_dataset_population
