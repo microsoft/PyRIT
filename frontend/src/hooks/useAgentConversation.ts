@@ -119,7 +119,7 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
  */
 export function useAgentConversation(operator: string | null): AgentConversationRead {
   const notifyOperationExecuted = useNotifyOperationExecuted()
-  const { conversationId: savedConversationId, setPreferences, setFindingDraft } = useAgentPane()
+  const { conversationId: savedConversationId, setPreferences, setFindingDraft, carryFindingDrafts } = useAgentPane()
   // Kept from the first render, so another tab opening a conversation doesn't switch this one's.
   const [restoredId] = useState(savedConversationId)
   const [view, setView] = useState<AgentConversationView>(
@@ -152,7 +152,8 @@ export function useAgentConversation(operator: string | null): AgentConversation
       if (call.status === 'executing') continue
       if (unconfirmedCalls.current.delete(call.id) && call.status === 'succeeded') notifyOperationExecuted(call)
     }
-  }, [notifyOperationExecuted, setFindingDraft])
+    carryFindingDrafts(response.calls)
+  }, [carryFindingDrafts, notifyOperationExecuted, setFindingDraft])
 
   // The open conversation's reads confirm its calls. One the owner left is read on its own, since pages that refresh
   // after a confirmed call, such as an Operation's, don't poll.

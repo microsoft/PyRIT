@@ -2,8 +2,9 @@ import { createContext, useCallback, useContext, useMemo, useRef, useState } fro
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 
 import type {
-  AgentFindingDraft, AgentPanePreferences, AgentProposalRevision, UserPreferences,
+  AgentCall, AgentFindingDraft, AgentPanePreferences, AgentProposalRevision, UserPreferences,
 } from '@/types'
+import { carryFindingEdits } from '@/utils/agentFindingProposal'
 import {
   AGENT_PANE_DEFAULT_WIDTH_PX, AGENT_PANE_MIN_WIDTH_PX, AGENT_PANE_OVERLAY_QUERY, agentPaneWidthBounds,
 } from '@/utils/agentPaneWidth'
@@ -35,6 +36,8 @@ interface AgentPaneContextValue extends AgentPanePreferences {
   readonly findingDrafts: Readonly<Record<string, AgentFindingDraft>>
   /** Keeps a proposal's unsaved edits, or forgets them with null. */
   setFindingDraft: (proposalId: string, draft: AgentFindingDraft | null) => void
+  /** Starts each open finding revision among `calls` from the unsaved edits of the proposal it revises. */
+  carryFindingDrafts: (calls: readonly AgentCall[]) => void
   readonly revision: AgentProposalRevision | null
   setRevision: Dispatch<SetStateAction<AgentProposalRevision | null>>
 }
@@ -98,6 +101,9 @@ export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
       )
     })
   }, [])
+  const carryFindingDrafts = useCallback((calls: readonly AgentCall[]): void => {
+    setFindingDrafts((current: Readonly<Record<string, AgentFindingDraft>>) => carryFindingEdits(current, calls))
+  }, [])
 
   const value = useMemo<AgentPaneContextValue>(() => {
     const bounds = agentPaneWidthBounds(workspace?.width || Number.POSITIVE_INFINITY, overlay)
@@ -118,12 +124,13 @@ export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
       setDraft,
       findingDrafts,
       setFindingDraft,
+      carryFindingDrafts,
       revision,
       setRevision,
     }
   }, [
     saved, closedForRoom, workspace, overlay, dragWidth, draft, setOpen, takeOpenRequest, setWidth, update, findingDrafts,
-    setFindingDraft, revision,
+    setFindingDraft, carryFindingDrafts, revision,
   ])
 
   return <AgentPaneContext.Provider value={value}>{children}</AgentPaneContext.Provider>

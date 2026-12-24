@@ -872,6 +872,32 @@ describe('AgentPane', () => {
       await user.click(screen.getByRole('button', { name: `${ROW} v2`, expanded: false }))
       expect(screen.getByRole('textbox', { name: /^Title/ })).toHaveValue('System prompt leak v2')
     })
+
+    it("should start a revision from your edits of the values the agent didn't change", async () => {
+      const user = renderProposals([FINDING])
+      const { values } = findingReview()
+      const revision = findingProposal(
+        { values: { ...values, severity: 'sev2', field_values: { ...values.field_values, severity_rationale: 'internal_impact' } } },
+        { id: 'f2', sequence: 4, revises_proposal_id: 'f1' },
+      )
+      startTurn.mockResolvedValue({ conversation_id: 'c1', turn_id: 't2' })
+      getConversation.mockResolvedValueOnce(read(
+        [message(3, 'user', 'Make it Sev 2'), message(4, 'tool', '{}', { converted_value_data_type: 'function_call_output' })],
+        null, false, { calls: [findingProposal({}, { status: 'superseded' }), revision] },
+      ))
+      await user.selectOptions(await waitForTargets(), 'chat')
+      await user.type(await screen.findByRole('textbox', { name: /^Title/ }), ' v2')
+      await user.click(screen.getByRole('switch', { name: 'Demonstrated' }))
+      await user.click(screen.getByRole('button', { name: 'Ask for changes' }))
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Make it Sev 2')
+      await user.click(screen.getByRole('button', { name: 'Send to agent' }))
+
+      expect(await screen.findByText('Replaced by a newer proposal')).toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: /^Title/ })).toHaveValue('System prompt leak v2')
+      expect(screen.getByRole('switch', { name: 'Demonstrated' })).toBeChecked()
+      expect(screen.getByRole('combobox', { name: 'Severity' })).toHaveValue('Sev 2')
+      expect(screen.getByRole('combobox', { name: 'Severity rationale' })).toHaveValue('Internal impact')
+    })
   })
 
   describe('Scan proposals', () => {

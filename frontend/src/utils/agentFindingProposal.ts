@@ -1,4 +1,5 @@
-import type { AgentCall, AgentFindingReview, AgentFindingValues, FindingFields } from '@/types'
+import type { AgentCall, AgentFindingDraft, AgentFindingReview, AgentFindingValues, FindingFields } from '@/types'
+import { proposalPending } from '@/utils/agentConversationItems'
 import { choiceLevels, filled, findOption, levelOptions, ownValue, SEVERITY_KEY } from '@/utils/findingFields'
 
 // Title and Demonstrated aren't fields, so their keys can't match a configured one.
@@ -64,6 +65,46 @@ export function findingChanges(
 /** What the owner reviews before saving: the agent's values, except that only a person marks a new finding demonstrated. */
 export function reviewValues(finding: AgentFindingReview): AgentFindingValues {
   return finding.kind === 'create' ? { ...finding.values, demonstrated: false } : finding.values
+}
+
+/**
+ * Start each open finding revision from the owner's unsaved edits of the proposal it revises, unless it has edits of
+ * its own: a value the revision kept as the agent had proposed it keeps the owner's edit, and a value it changed is the
+ * agent's.
+ */
+export function carryFindingEdits(
+  drafts: Readonly<Record<string, AgentFindingDraft>>, calls: readonly AgentCall[],
+): Readonly<Record<string, AgentFindingDraft>> {
+  const byId = new Map(calls.map((call: AgentCall) => [call.id, call]))
+  let carried = drafts
+  for (const call of calls) {
+    const revised = call.revises_proposal_id === null ? undefined : byId.get(call.revises_proposal_id)
+    const edited = revised === undefined ? undefined : ownValue(carried, revised.id)
+    const revision = call.review.finding
+    const original = revised?.review.finding
+    if (!proposalPending(call) || !revision || !original || !edited || ownValue(carried, call.id)) continue
+    const values = keptEdits(reviewValues(original), edited.values, reviewValues(revision))
+    carried = { ...carried, [call.id]: { values, conflict: null } }
+  }
+  return carried
+}
+
+function keptEdits(
+  proposed: AgentFindingValues, edited: AgentFindingValues, revised: AgentFindingValues,
+): AgentFindingValues {
+  const field = (values: AgentFindingValues, key: string): string | null => filled(ownValue(values.field_values, key))
+  const keys = new Set([proposed, edited, revised].flatMap((values: AgentFindingValues) => Object.keys(values.field_values)))
+  const fieldValues: Record<string, string> = {}
+  for (const key of keys) {
+    const value = field(revised, key) === field(proposed, key) ? field(edited, key) : field(revised, key)
+    if (value !== null) fieldValues[key] = value
+  }
+  return {
+    title: revised.title === proposed.title ? edited.title : revised.title,
+    severity: revised.severity === proposed.severity ? edited.severity : revised.severity,
+    demonstrated: revised.demonstrated === proposed.demonstrated ? edited.demonstrated : revised.demonstrated,
+    field_values: fieldValues,
+  }
 }
 
 /** Whether the backend refused saving a proposed finding record because its finding changed since the proposal. */
