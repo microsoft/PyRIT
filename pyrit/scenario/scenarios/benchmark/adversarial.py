@@ -271,7 +271,7 @@ class AdversarialBenchmark(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=["adversarial_benchmark_default"], max_total=8)
+        return SeedGroupQuery(dataset_names=["adversarial_benchmark_default"], max_seed_groups=8)
 
     def _is_cache_reuse_enabled(self) -> bool:
         """Return the effective constructor/runtime cache setting."""

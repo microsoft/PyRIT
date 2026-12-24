@@ -430,7 +430,7 @@ class Psychosocial(Scenario):
     is emitted (toggle with ``include_baseline``).
 
     Dataset selection is bound to the selected sub-harms. The draw keeps at least one seed group for
-    each selected sub-harm, so ``max_total`` must cover them. Unrelated dataset names are rejected.
+    each selected sub-harm, so ``max_seed_groups`` must cover them. Unrelated dataset names are rejected.
     """
 
     VERSION: int = 7
@@ -674,7 +674,7 @@ class Psychosocial(Scenario):
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the datasets of the sub-harms that ``sub_harm`` selects, and 5 seed groups for each."""
         harms = self._requested_sub_harms()
-        return SeedGroupQuery(dataset_names=[harm.dataset_name for harm in harms], max_total=5 * len(harms))
+        return SeedGroupQuery(dataset_names=[harm.dataset_name for harm in harms], max_seed_groups=5 * len(harms))
 
     def _get_required_seed_group_types(self) -> list[str]:
         """

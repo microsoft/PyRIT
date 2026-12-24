@@ -103,7 +103,7 @@ class _MetadataScenario:
 
     def get_default_dataset_settings(self) -> ScenarioDatasetSettings:
         """Return default dataset settings."""
-        return ScenarioDatasetSettings(max_total=4)
+        return ScenarioDatasetSettings(max_seed_groups=4)
 
     def get_default_dataset_names(self) -> list[str]:
         """Return the datasets a default run loads."""
@@ -228,7 +228,7 @@ def test_build_metadata_expands_ordered_default_techniques() -> None:
         "default": ("one", "two"),
     }
     assert metadata.dataset_options.mode is DatasetSelectionMode.FIXED
-    assert metadata.dataset_defaults.max_total == 4
+    assert metadata.dataset_defaults.max_seed_groups == 4
     assert metadata.default_objective_scorer_identifier == _MetadataScenario()._objective_scorer_identifier
 
 

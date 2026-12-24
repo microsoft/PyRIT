@@ -6,7 +6,7 @@ import {
 } from './datasetPresentation'
 
 const SETTINGS: ScenarioDatasetSettings = {
-  required_datasets: [], dataset_names: ['stored', 'fresh'], harm_categories: [], data_types: [], max_total: 'all',
+  required_datasets: [], dataset_names: ['stored', 'fresh'], harm_categories: [], data_types: [], max_seed_groups: 'all',
 }
 
 const DATASET = {
@@ -18,11 +18,11 @@ const DATASET = {
 describe('datasetTotalLimit', () => {
   it.each<[SeedGroupQuery, number | 'all']>([
     [{}, 5],
-    [{ max_total: null }, 5],
-    [{ max_total: 3 }, 3],
-    [{ max_total: 'all' }, 'all'],
+    [{ max_seed_groups: null }, 5],
+    [{ max_seed_groups: 3 }, 3],
+    [{ max_seed_groups: 'all' }, 'all'],
   ])('resolves %j against the current defaults', (query: SeedGroupQuery, expected: number | 'all') => {
-    expect(datasetTotalLimit(query, { ...SETTINGS, max_total: 5 })).toBe(expected)
+    expect(datasetTotalLimit(query, { ...SETTINGS, max_seed_groups: 5 })).toBe(expected)
   })
 })
 

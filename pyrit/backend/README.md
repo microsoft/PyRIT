@@ -276,11 +276,11 @@ of the matching seed groups the run can use, up to the maximum. Anything left ou
 scenario's default:
 
 ```json
-{"seed_groups": {"dataset_names": ["airt_hate", "airt_violence"], "harm_categories": ["violence"], "max_total": 20}}
+{"seed_groups": {"dataset_names": ["airt_hate", "airt_violence"], "harm_categories": ["violence"], "max_seed_groups": 20}}
 ```
 
 A seed group matches with any listed `harm_categories` value, as a whole category, and with a seed of any
-listed `data_types`. `max_total` is a positive number, or `"all"` for every seed group the run can use.
+listed `data_types`. `max_seed_groups` is a positive number, or `"all"` for every seed group the run can use.
 Readiness returns `seed_group_draw`: what a draw keeps from each dataset now, and why it skips seed groups. Launch
 draws again, so it can keep other seed groups, and `GET /api/scenarios/runs/{id}` returns its `seed_group_draw`.
 A draw that keeps nothing can't start. The server loads the datasets readiness lists in `missing_datasets` when

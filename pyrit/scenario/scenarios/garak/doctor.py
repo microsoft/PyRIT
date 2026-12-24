@@ -141,7 +141,7 @@ class Doctor(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=["garak_doctor"], max_total=5)
+        return SeedGroupQuery(dataset_names=["garak_doctor"], max_seed_groups=5)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

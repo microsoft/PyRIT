@@ -219,7 +219,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         populations = len(population_names)
         if cap != "all" and cap < populations:
             raise DatasetConstraintError(
-                f"LeakReplay max_total ({cap}) must be at least the number of technique and corpus "
+                f"LeakReplay's maximum ({cap}) must be at least the number of technique and corpus "
                 f"populations ({populations})."
             )
 

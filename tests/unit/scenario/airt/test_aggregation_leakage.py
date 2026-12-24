@@ -528,7 +528,7 @@ async def test_external_context_rejects_a_drawn_case_even_when_only_one_is_drawn
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seed_groups": SeedGroupQuery(dataset_names=[AGGREGATION_LEAKAGE_DATASET], max_total=1),
+            "seed_groups": SeedGroupQuery(dataset_names=[AGGREGATION_LEAKAGE_DATASET], max_seed_groups=1),
             "include_context": False,
             "external_context_isolated": True,
         }

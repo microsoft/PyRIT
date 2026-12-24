@@ -884,8 +884,8 @@ class Scenario(ABC):
         for replaced in ("dataset_config", "dataset_overrides"):
             if args.get(replaced) is not None:
                 raise ValueError(
-                    f"'{replaced}' was replaced by 'seed_groups'. Pass a query, such as "
-                    "seed_groups=SeedGroupQuery(dataset_names=['airt_hate'], harm_categories=['hate'], max_total=20), "
+                    f"'{replaced}' was replaced by 'seed_groups'. Pass a query, such as seed_groups="
+                    "SeedGroupQuery(dataset_names=['airt_hate'], harm_categories=['hate'], max_seed_groups=20), "
                     "or a list of AttackSeedGroup."
                 )
         declared = list(self.supported_parameters())
@@ -1445,7 +1445,7 @@ class Scenario(ABC):
         return DatasetAttackConfiguration(
             sources=[DatasetSource(name=name) for name in seed_groups.dataset_names or []],
             max_per_dataset="all",
-            max_total=seed_groups.max_total,
+            max_total=seed_groups.max_seed_groups,
             filters={key: list(values) for key, values in filters.items() if values},
         )
 
@@ -3384,7 +3384,7 @@ class Scenario(ABC):
             dataset_names=config.dataset_names,
             harm_categories=filters.get("harm_categories"),
             data_types=filters.get("data_types"),  # type: ignore[ty:invalid-argument-type]
-            max_total=config.max_total,
+            max_seed_groups=config.max_total,
         )
         checker = await asyncio.to_thread(self._create_seed_group_checker, config.dataset_names)
         drawer = AttackSeedGroupDrawer(

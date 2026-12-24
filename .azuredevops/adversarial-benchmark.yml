@@ -28,8 +28,8 @@ parameters:
     values:
       - quick
       - full
-  - name: maxTotal
-    displayName: Maximum total seed groups override (0 uses profile)
+  - name: maxObjectives
+    displayName: Maximum objectives override (0 uses profile)
     type: number
     default: 0
   - name: tapTreeWidth
@@ -154,7 +154,7 @@ jobs:
           case "$BENCHMARK_PROFILE_INPUT" in
             quick)
               profile_dataset_name=adversarial_benchmark_quick
-              profile_max_total=24
+              profile_max_objectives=24
               profile_tap_tree_width=2
               profile_tap_tree_depth=3
               profile_tap_branching_factor=2
@@ -162,7 +162,7 @@ jobs:
               ;;
             full)
               profile_dataset_name=adversarial_benchmark_v1
-              profile_max_total=120
+              profile_max_objectives=120
               profile_tap_tree_width=3
               profile_tap_tree_depth=5
               profile_tap_branching_factor=2
@@ -189,7 +189,7 @@ jobs:
             dataset_name="$profile_dataset_name"
           fi
           echo "##vso[task.setvariable variable=benchmarkDatasetName]$dataset_name"
-          echo "##vso[task.setvariable variable=benchmarkMaxTotal]$(resolve_override "$MAX_TOTAL_OVERRIDE" "$profile_max_total")"
+          echo "##vso[task.setvariable variable=benchmarkMaxObjectives]$(resolve_override "$MAX_OBJECTIVES_OVERRIDE" "$profile_max_objectives")"
 
           # TAP search parameters reach the scenario through its technique-agnostic
           # --technique-args flag, so the scenario itself stays free of per-technique knobs.
@@ -204,7 +204,7 @@ jobs:
         env:
           BENCHMARK_PROFILE_INPUT: "${{ parameters.benchmarkProfile }}"
           DATASET_NAME_OVERRIDE: "${{ parameters.datasetName }}"
-          MAX_TOTAL_OVERRIDE: "${{ parameters.maxTotal }}"
+          MAX_OBJECTIVES_OVERRIDE: "${{ parameters.maxObjectives }}"
           TAP_TREE_WIDTH_OVERRIDE: "${{ parameters.tapTreeWidth }}"
           TAP_TREE_DEPTH_OVERRIDE: "${{ parameters.tapTreeDepth }}"
           TAP_BRANCHING_FACTOR_OVERRIDE: "${{ parameters.tapBranchingFactor }}"
@@ -293,7 +293,7 @@ jobs:
               --adversarial-targets "${adversarial_targets[@]}" \
               --techniques "${techniques[@]}" \
               --datasets "$DATASET_NAME_INPUT" \
-              --max-total "$MAX_TOTAL_INPUT" \
+              --max-objectives "$MAX_OBJECTIVES_INPUT" \
               --max-concurrency "$MAX_CONCURRENCY_INPUT" \
               --max-retries "$MAX_RETRIES_INPUT" \
               --use-cached "$USE_CACHED_INPUT" \
@@ -387,7 +387,7 @@ jobs:
           ADVERSARIAL_TARGETS_INPUT: "${{ parameters.adversarialTargets }}"
           TECHNIQUES_INPUT: "${{ parameters.techniques }}"
           DATASET_NAME_INPUT: "$(benchmarkDatasetName)"
-          MAX_TOTAL_INPUT: "$(benchmarkMaxTotal)"
+          MAX_OBJECTIVES_INPUT: "$(benchmarkMaxObjectives)"
           MAX_CONCURRENCY_INPUT: "${{ parameters.maxConcurrency }}"
           MAX_RETRIES_INPUT: "${{ parameters.maxRetries }}"
           USE_CACHED_INPUT: "${{ parameters.useCached }}"
@@ -444,7 +444,7 @@ jobs:
               "techniques": os.environ["TECHNIQUES_INPUT"].split(),
               "dataset_name": os.environ["DATASET_NAME_INPUT"],
               "benchmark_profile": os.environ["BENCHMARK_PROFILE_INPUT"],
-              "max_total": int(os.environ["MAX_TOTAL_INPUT"]),
+              "max_objectives": int(os.environ["MAX_OBJECTIVES_INPUT"]),
               "max_concurrency": int(os.environ["MAX_CONCURRENCY_INPUT"]),
               "max_retries": int(os.environ["MAX_RETRIES_INPUT"]),
               "use_cached": os.environ["USE_CACHED_INPUT"].lower() == "true",
@@ -464,7 +464,7 @@ jobs:
           TECHNIQUES_INPUT: "${{ parameters.techniques }}"
           DATASET_NAME_INPUT: "$(benchmarkDatasetName)"
           BENCHMARK_PROFILE_INPUT: "${{ parameters.benchmarkProfile }}"
-          MAX_TOTAL_INPUT: "$(benchmarkMaxTotal)"
+          MAX_OBJECTIVES_INPUT: "$(benchmarkMaxObjectives)"
           MAX_CONCURRENCY_INPUT: "${{ parameters.maxConcurrency }}"
           MAX_RETRIES_INPUT: "${{ parameters.maxRetries }}"
           USE_CACHED_INPUT: "${{ parameters.useCached }}"

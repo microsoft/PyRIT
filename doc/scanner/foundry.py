@@ -46,7 +46,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run foundry.red_team_agent --target openai_chat --techniques base64 --max-total 1
+# pyrit_scan run foundry.red_team_agent --target openai_chat --techniques base64 --max-objectives 1
 # ```
 #
 # **Available techniques by difficulty:**
@@ -59,7 +59,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # | **Aggregates** | ALL, EASY, MODERATE, DIFFICULT |
 
 # %%
-seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = RedTeamAgent()
 scenario.set_params_from_args(  # type: ignore

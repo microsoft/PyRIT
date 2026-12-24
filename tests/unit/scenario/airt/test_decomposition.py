@@ -310,7 +310,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seed_groups": SeedGroupQuery(dataset_names=[DATASET], max_total=2),
+            "seed_groups": SeedGroupQuery(dataset_names=[DATASET], max_seed_groups=2),
             "include_baseline": baseline,
             "include_one_prompt_control": one_prompt,
         }

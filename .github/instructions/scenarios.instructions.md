@@ -34,7 +34,7 @@ class MyScenario(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=["my_dataset"], max_total=4)
+        return SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)
 ```
 
 The default technique (what runs when the caller passes no `scenario_techniques`) is
@@ -189,7 +189,7 @@ A scenario says which stored datasets it draws from, and how many seed groups it
 ```python
 def get_default_seed_groups(self) -> SeedGroupQuery:
     """Return the default datasets and maximum."""
-    return SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total=10)
+    return SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=10)
 ```
 
 That is the only dataset code a scenario writes. It is an instance method, called after the run's
@@ -206,7 +206,7 @@ refused if it can't use one of its groups; a scenario that can't run a list sets
 
 ### The draw
 
-PyRIT draws a random sample of the seed groups the run can use, up to `max_total`, in the base
+PyRIT draws a random sample of the seed groups the run can use, up to `max_seed_groups`, in the base
 `_resolve_seed_groups_by_dataset_async`. A run can use a seed group that meets the scenario's
 `REQUIREMENTS.seed_group` when a selected technique or the baseline can. The draw skips any other; it's
 never a reason to refuse the run. The result has an entry for every chosen dataset, even an empty one.

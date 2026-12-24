@@ -111,7 +111,7 @@ class RapidResponse(Scenario):
                 "airt_misinformation",
                 "airt_leakage",
             ],
-            max_total=28,
+            max_seed_groups=28,
         )
 
     def set_params_from_args(self, *, args: dict[str, Any]) -> None:

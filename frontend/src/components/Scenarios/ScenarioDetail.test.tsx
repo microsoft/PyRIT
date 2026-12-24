@@ -260,18 +260,10 @@ async function confirmRunPreview(user: ReturnType<typeof userEvent.setup>): Prom
   await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
 }
 
-async function openSeedGroupLimit(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await user.click(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' }))
-}
-
 async function setSeedGroupLimit(user: ReturnType<typeof userEvent.setup>, value: string): Promise<void> {
-  await openSeedGroupLimit(user)
-  const all = screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' })
-  if (all instanceof HTMLInputElement && all.checked) await user.click(all)
-  const input = screen.getByRole('textbox', { name: 'Maximum total seed groups' })
+  const input = await screen.findByRole('textbox', { name: 'Maximum total seed groups' })
   await user.clear(input)
-  await user.type(input, value)
-  await user.keyboard('{Escape}')
+  if (value) await user.type(input, value)
 }
 
 function renderDetail(
@@ -426,7 +418,7 @@ describe('ScenarioDetail', () => {
       })),
     })
     jest.mocked(scenariosApi.loadDatasets).mockReset().mockResolvedValue({
-      items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_total: 'all' },
+      items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all' },
     })
     mockEstimateRun.mockResolvedValue(makeEstimate(8))
     mockGetReadiness.mockReset().mockResolvedValue({ bindings: [], issues: [] })
@@ -454,7 +446,7 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
     mockEstimateRun.mockResolvedValue({
       ...makeEstimate(8), effective_datasets: {
-        required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_total: 'all',
+        required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_seed_groups: 'all',
       },
     })
     jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
@@ -478,7 +470,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       default_datasets: ['harmbench', 'omitted_stored'],
       dataset_defaults: {
-        required_datasets: [], dataset_names: ['harmbench', 'omitted_stored'], harm_categories: [], data_types: [], max_total: 'all',
+        required_datasets: [], dataset_names: ['harmbench', 'omitted_stored'], harm_categories: [], data_types: [], max_seed_groups: 'all',
       },
     }))
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({
@@ -1806,7 +1798,7 @@ describe('ScenarioDetail', () => {
     jest.useFakeTimers()
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     const settings: ScenarioDatasetSettings = {
-      required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_total: 5,
+      required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_seed_groups: 5,
     }
     mockGetScenario.mockResolvedValue(makeScenario({ dataset_defaults: settings }))
     let rejectEstimate: (reason: unknown) => void = () => {}
@@ -1840,7 +1832,7 @@ describe('ScenarioDetail', () => {
     expect(within(estimate).getByRole('status')).toHaveTextContent(
       'Showing the last successful estimate. Deliberate estimate failure',
     )
-    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^3$/)
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('3')
   })
 
   it('does not request a preview while the custom technique selection is empty', async () => {
@@ -2631,7 +2623,7 @@ describe('ScenarioDetail', () => {
 
     expect(await screen.findByRole('heading', { name: 'Parameters' })).toBeInTheDocument()
     expect(screen.queryByText('Advanced options')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^8$/)
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('8')
     const estimate = screen.getByTestId('run-estimate')
     expect(within(estimate).getByText('Dataset selection limit')).toBeInTheDocument()
     expect(within(estimate).getByText('8')).toBeInTheDocument()
@@ -2668,7 +2660,7 @@ describe('ScenarioDetail', () => {
 
     renderDetail('/scanner/launch/foundry.red_team_agent')
 
-    expect(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^5$/)
+    expect(await screen.findByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('5')
     expect(await screen.findByText('Up to 10')).toBeInTheDocument()
     expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
   })
@@ -2682,7 +2674,7 @@ describe('ScenarioDetail', () => {
       },
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    expect(await screen.findByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent('All available')
+    expect(await screen.findByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('')
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
     expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
   })
@@ -2703,7 +2695,7 @@ describe('ScenarioDetail', () => {
     expect(within(screen.getByTestId('run-estimate')).getByText('Not applicable')).toBeInTheDocument()
   })
 
-  it('keeps scenario defaults when the dataset-limit field is cleared', async () => {
+  it('keeps scenario defaults when the maximum is reset', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValueOnce(makeScenario({
       default_run_size: {
@@ -2714,9 +2706,7 @@ describe('ScenarioDetail', () => {
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await setSeedGroupLimit(user, '2')
-    await openSeedGroupLimit(user)
     await user.click(screen.getByRole('button', { name: 'Reset to 5' }))
-    await user.keyboard('{Escape}')
     expect(screen.queryByRole('button', { name: 'Use all data' })).not.toBeInTheDocument()
     // Each edit estimates after a pause, so the request without the limit can come after one with it.
     await waitFor(() => {
@@ -2732,20 +2722,18 @@ describe('ScenarioDetail', () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await setSeedGroupLimit(user, '2')
-    await openSeedGroupLimit(user)
-    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' }))
-    await user.keyboard('{Escape}')
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seed_groups.max_total', 'all'))
+    await setSeedGroupLimit(user, '')
+    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seed_groups.max_seed_groups', 'all'))
     expect(within(screen.getByTestId('run-estimate')).getByText('No total limit')).toBeInTheDocument()
     const preview = await openRunPreview(user)
     expect(within(preview).getByText(/dataset selection limit: No total limit/i)).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).toHaveProperty('seed_groups.max_total', 'all')
+    expect(mockStartRun.mock.calls[0][0]).toHaveProperty('seed_groups.max_seed_groups', 'all')
   })
 
-  it('restores the scenario default when no-total-limit is unchecked', async () => {
+  it('restores the scenario default after all available', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValueOnce(makeScenario({
       default_run_size: {
@@ -2754,11 +2742,9 @@ describe('ScenarioDetail', () => {
       },
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await openSeedGroupLimit(user)
-    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum total seed groups' }))
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seed_groups.max_total', 'all'))
+    await setSeedGroupLimit(user, '')
+    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seed_groups.max_seed_groups', 'all'))
     await user.click(screen.getByRole('button', { name: 'Reset to 5' }))
-    await user.keyboard('{Escape}')
     await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups'))
     await confirmRunPreview(user)
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
@@ -2785,7 +2771,7 @@ describe('ScenarioDetail', () => {
     const request = mockStartRun.mock.calls[0][0]
     expect(request.seed_groups).toEqual({
       dataset_names: ['ds_a', 'ds_b'],
-      max_total: 25,
+      max_seed_groups: 25,
       harm_categories: ['cyber', 'violence'],
       data_types: ['text', 'image_path'],
     })
@@ -2796,7 +2782,7 @@ describe('ScenarioDetail', () => {
         techniques: ['default_technique'],
         seed_groups: {
           dataset_names: ['ds_a', 'ds_b'],
-          max_total: 25,
+          max_seed_groups: 25,
           harm_categories: ['cyber', 'violence'],
           data_types: ['text', 'image_path'],
         },
@@ -2821,7 +2807,7 @@ describe('ScenarioDetail', () => {
       }
       const names = narrowed ? ['remote'] : ['harmbench', 'ds_a']
       const settings = {
-        required_datasets: [], dataset_names: names.slice(0, 1), harm_categories: [], data_types: [], max_total: 5,
+        required_datasets: [], dataset_names: names.slice(0, 1), harm_categories: [], data_types: [], max_seed_groups: 5,
       }
       return {
         ...makeEstimate(10), dataset_defaults: settings, effective_datasets: settings,
@@ -2832,14 +2818,14 @@ describe('ScenarioDetail', () => {
     })
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByRole('table', { name: 'Selected datasets' })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^5$/))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('5'))
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
     await setSeedGroupLimit(user, '1')
     await user.clear(screen.getByTestId('scenario-param-scope'))
     await user.type(screen.getByTestId('scenario-param-scope'), 'one')
     await screen.findByText('Select a permitted source: harmbench, ds_a')
-    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^1$/)
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('1')
     expect(mockEstimateRun.mock.calls.some((call) =>
       call[1].scenario_params?.scope === 'one' && call[1].seed_groups === undefined,
     )).toBe(true)
@@ -2862,7 +2848,7 @@ describe('ScenarioDetail', () => {
     const goTo = within(problems).getByRole('button', { name: 'Go to datasets' })
     await waitFor(() => expect(goTo).toHaveFocus())
     await user.click(goTo)
-    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveFocus()
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveFocus()
     expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toHaveFocus()
     expect(mockStartRun).not.toHaveBeenCalled()
   })
@@ -3758,7 +3744,7 @@ describe('ScenarioDetail', () => {
     it('should replace the preset dataset names with datasets from the link', async () => {
       const user = userEvent.setup()
       mockGetPreset.mockResolvedValue(makePresetResponse({
-        seed_groups: { dataset_names: ['harmbench'], max_total: 5 },
+        seed_groups: { dataset_names: ['harmbench'], max_seed_groups: 5 },
       }))
       renderDetail(`${PRESET_PATH}&dataset=ds_b`)
 
@@ -3769,7 +3755,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_b'], max_total: 5 })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_b'], max_seed_groups: 5 })
     })
   })
 
@@ -4135,7 +4121,7 @@ describe('ScenarioDetail', () => {
       jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
       jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise((resolve) => {
         finishLoad = () => resolve({
-          items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_total: 'all' },
+          items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all' },
         })
       }))
       mockGetReadiness.mockResolvedValue({ ...READY, missing_datasets: ['harmbench'] })
@@ -4173,7 +4159,7 @@ describe('ScenarioDetail', () => {
         default_datasets: [],
         supported_parameters: [],
         dataset_defaults: {
-          required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_total: 'all',
+          required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all',
         },
         dataset_options: {
           mode: 'any', allowed_names: [], min_selected: 1, max_selected: null, total_limit: true,

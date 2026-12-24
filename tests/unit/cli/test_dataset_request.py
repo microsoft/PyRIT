@@ -16,13 +16,13 @@ from pyrit.models import Parameter, SeedGroupQuery
         ("", None),
         ("--datasets a b", SeedGroupQuery(dataset_names=["a", "b"])),
         ("--datasets garak:web", SeedGroupQuery(dataset_names=["garak:web"])),
-        ("--max-total 7", SeedGroupQuery(max_total=7)),
-        ("--max-total all", SeedGroupQuery(max_total="all")),
-        ("--max-total default", SeedGroupQuery(max_total=None)),
+        ("--max-objectives 7", SeedGroupQuery(max_seed_groups=7)),
+        ("--max-objectives all", SeedGroupQuery(max_seed_groups="all")),
+        ("--max-objectives default", SeedGroupQuery(max_seed_groups=None)),
         ("--dataset-filters data_types=text,image_path", SeedGroupQuery(data_types=["text", "image_path"])),
         (
-            "--datasets a --max-total 3 --dataset-filters harm_categories=cyber",
-            SeedGroupQuery(dataset_names=["a"], max_total=3, harm_categories=["cyber"]),
+            "--datasets a --max-objectives 3 --dataset-filters harm_categories=cyber",
+            SeedGroupQuery(dataset_names=["a"], max_seed_groups=3, harm_categories=["cyber"]),
         ),
     ],
 )
@@ -38,14 +38,15 @@ def test_scanner_and_shell_build_the_same_query(flags: str, expected: SeedGroupQ
     ("flags", "message"),
     [
         ("--dataset-names harmbench", "--dataset-names was replaced by --datasets NAME"),
-        ("--max-dataset-size 4", "--max-dataset-size was replaced by --max-total N"),
-        ("--max-per-dataset 2", "--max-per-dataset was removed. Use --max-total N"),
-        ("--max-per-dataset", "--max-per-dataset was removed. Use --max-total N"),
-        ("--max-dataset-size=5", "--max-dataset-size was replaced by --max-total N"),
-        ("--datasets harmbench:5", "Use '--datasets harmbench', and '--max-total N' for the whole run"),
-        ("--datasets harmbench:all", "Use '--datasets harmbench', and '--max-total N' for the whole run"),
-        ("--max-total 0", "positive"),
-        ("--max-total -1", "positive"),
+        ("--max-dataset-size 4", "--max-dataset-size was replaced by --max-objectives N"),
+        ("--max-total 4", "--max-total was renamed to --max-objectives."),
+        ("--max-per-dataset 2", "--max-per-dataset was removed. Use --max-objectives N"),
+        ("--max-per-dataset", "--max-per-dataset was removed. Use --max-objectives N"),
+        ("--max-dataset-size=5", "--max-dataset-size was replaced by --max-objectives N"),
+        ("--datasets harmbench:5", "Use '--datasets harmbench', and '--max-objectives N' for the whole run"),
+        ("--datasets harmbench:all", "Use '--datasets harmbench', and '--max-objectives N' for the whole run"),
+        ("--max-objectives 0", "positive"),
+        ("--max-objectives -1", "positive"),
         ("--dataset-filters authors=me", "Unknown dataset filter 'authors'"),
     ],
 )
@@ -62,7 +63,7 @@ def test_scanner_and_shell_refuse_bad_and_removed_dataset_flags(
 def test_shell_does_not_suggest_a_removed_flag() -> None:
     with pytest.raises(ValueError, match="Valid arguments") as error:
         parse_run_arguments(args_string="test --bogus 1")
-    assert "--max-total" in str(error.value)
+    assert "--max-objectives" in str(error.value)
     assert "--max-per-dataset" not in str(error.value)
 
 

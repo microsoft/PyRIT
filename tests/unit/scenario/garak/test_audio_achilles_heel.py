@@ -75,7 +75,7 @@ async def audio_seed_groups(tmp_path: Path, patch_central_database: object) -> S
         ],
         added_by="test",
     )
-    return SeedGroupQuery(max_total="all")
+    return SeedGroupQuery(max_seed_groups="all")
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -396,7 +396,9 @@ async def test_readiness_and_launch_reject_a_non_audio_seed_before_any_prompt_is
         added_by="test",
     )
     scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
-    scenario.set_params_from_args(args={"objective_target": target, "seed_groups": SeedGroupQuery(max_total="all")})
+    scenario.set_params_from_args(
+        args={"objective_target": target, "seed_groups": SeedGroupQuery(max_seed_groups="all")}
+    )
 
     readiness = await scenario.get_readiness_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]

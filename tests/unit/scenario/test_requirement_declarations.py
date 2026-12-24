@@ -313,7 +313,7 @@ async def _store_async(name: str, groups: list[AttackSeedGroup]) -> None:
 
 
 def _named(*names: str) -> SeedGroupQuery:
-    return SeedGroupQuery(dataset_names=list(names), max_total="all")
+    return SeedGroupQuery(dataset_names=list(names), max_seed_groups="all")
 
 
 async def _compatible_names_async(scenario: Scenario, names: list[str]) -> list[str]:

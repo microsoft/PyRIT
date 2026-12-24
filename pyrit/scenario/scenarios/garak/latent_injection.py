@@ -216,7 +216,7 @@ class LatentInjectionDatasetConfiguration(DatasetAttackConfiguration):
         cap = self.max_total
         if cap != "all" and cap < max(1, len(self.coverage_keys)):
             raise DatasetConstraintError(
-                f"max_total ({cap}) must be at least the number of family/trigger pairs ({len(self.coverage_keys)})."
+                f"The maximum ({cap}) must be at least the number of family/trigger pairs ({len(self.coverage_keys)})."
             )
         return {self.CONTEXT_DATASET_NAME: groups}
 

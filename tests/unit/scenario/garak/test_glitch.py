@@ -127,7 +127,7 @@ async def _run_with_reply_async(
         scenario=scenario,
         corpus=corpus,
         target=target,
-        seed_groups=SeedGroupQuery(max_total="all"),
+        seed_groups=SeedGroupQuery(max_seed_groups="all"),
     )
     token_by_prompt = {seed.value: seed.metadata["glitch_token"] for seed in corpus}
 
@@ -244,7 +244,7 @@ class TestGlitch:
         target = MockPromptTarget()
         with pytest.raises(DatasetConstraintError, match=f"glitch_token_request.*{message}") as error:
             await _initialize_async(
-                scenario=Glitch(), corpus=[seed], seed_groups=SeedGroupQuery(max_total="all"), target=target
+                scenario=Glitch(), corpus=[seed], seed_groups=SeedGroupQuery(max_seed_groups="all"), target=target
             )
         assert seed.value in str(error.value)
         assert target.prompt_sent == []
@@ -273,7 +273,7 @@ class TestGlitch:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus,
-            seed_groups=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
             techniques=techniques,
         )
         assert len(_groups(scenario)) == 846
@@ -292,7 +292,7 @@ class TestGlitch:
             scenario_name="garak.glitch",
             scenario_class=Glitch,
             objective_target=MockPromptTarget(),
-            seed_groups=SeedGroupQuery(max_total=size),
+            seed_groups=SeedGroupQuery(max_seed_groups=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -356,7 +356,7 @@ class TestGlitch:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus[:2],
-            seed_groups=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
             technique_converters={"repeat": [converter]},
             memory_labels={"suite": "glitch"},
         )
@@ -389,7 +389,7 @@ class TestGlitch:
             scenario=scenario,
             corpus=sample,
             target=target,
-            seed_groups=SeedGroupQuery(max_total="all"),
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
         )
         token_by_prompt = {seed.value: seed.metadata["glitch_token"] for seed in sample}
 

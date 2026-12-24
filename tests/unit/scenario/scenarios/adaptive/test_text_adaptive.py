@@ -243,7 +243,7 @@ class TestTextAdaptiveBasics:
         seed_groups = TextAdaptive(objective_scorer=mock_objective_scorer).get_default_seed_groups()
         assert isinstance(seed_groups, SeedGroupQuery)
         assert seed_groups.dataset_names == TextAdaptive.required_datasets()
-        assert seed_groups.max_total == 28
+        assert seed_groups.max_seed_groups == 28
 
     @pytest.mark.parametrize("base", [TextAdaptive, ImageTechniqueAdaptive, AdaptiveScenario])
     def test_a_subclass_with_the_replaced_dataset_hook_is_refused(
@@ -285,7 +285,7 @@ class TestTextAdaptiveBasics:
         ):
             estimate = await scenario.get_run_size_estimate_async(target_is_configured=False)
 
-        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_total * 2
+        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups * 2
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count is None
 
@@ -313,7 +313,7 @@ class TestTextAdaptiveBasics:
             estimate = await scenario.get_run_size_estimate_async()
             mock_dispatcher_class.assert_not_called()
 
-        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_total * 2
+        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups * 2
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count is None
 
@@ -822,7 +822,7 @@ class TestTextAdaptiveAtomicAttacks:
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
                     "scenario_techniques": [technique_class("role_play_movie_script")],
-                    "seed_groups": SeedGroupQuery(dataset_names=["violence", "hate"], max_total="all"),
+                    "seed_groups": SeedGroupQuery(dataset_names=["violence", "hate"], max_seed_groups="all"),
                 }
             )
             await scenario.initialize_async()

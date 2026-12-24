@@ -123,7 +123,7 @@ class Suffix(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=5)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=5)
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """

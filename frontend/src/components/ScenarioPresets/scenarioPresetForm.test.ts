@@ -123,7 +123,7 @@ describe('presetToConfigState', () => {
       include_baseline: false,
       seed_groups: {
         dataset_names: ['harmbench', 'xstest'],
-        max_total: 25,
+        max_seed_groups: 25,
         harm_categories: ['violence'],
         data_types: ['text'],
       },
@@ -133,7 +133,7 @@ describe('presetToConfigState', () => {
     expect(state.includeBaseline).toBe(false)
     expect(state.seed_groups).toEqual({
       dataset_names: ['harmbench', 'xstest'],
-      max_total: 25,
+      max_seed_groups: 25,
       harm_categories: ['violence'],
       data_types: ['text'],
     })
@@ -627,7 +627,7 @@ describe('configToPreset', () => {
       include_baseline: false,
       seed_groups: {
         dataset_names: ['harmbench'],
-        max_total: 25,
+        max_seed_groups: 25,
         harm_categories: ['violence'],
       },
     })

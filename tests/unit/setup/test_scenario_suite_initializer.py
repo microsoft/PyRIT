@@ -105,7 +105,7 @@ def test_horizontal_suite_is_a_fixed_snapshot_of_packaged_catalogs() -> None:
     assert [preset.include_baseline for preset in presets] == [True, False, False]
     assert not any(preset.show_in_scanner for preset in presets)
     assert all(
-        preset.seed_groups == SeedGroupQuery(dataset_names=["airt_harms"], max_total="all") for preset in presets
+        preset.seed_groups == SeedGroupQuery(dataset_names=["airt_harms"], max_seed_groups="all") for preset in presets
     )
 
 

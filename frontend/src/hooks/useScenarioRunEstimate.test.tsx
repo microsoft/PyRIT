@@ -8,7 +8,7 @@ import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from './useScenarioRunEs
 jest.mock('@/services/api', () => ({ scenariosApi: { estimateRun: jest.fn() } }))
 const estimateRun = jest.mocked(scenariosApi.estimateRun)
 
-function response(total: number, maxTotal: number | 'all' = 'all'): ScenarioRunSizeEstimateResponse {
+function response(total: number, maxSeedGroups: number | 'all' = 'all'): ScenarioRunSizeEstimateResponse {
   return {
     dataset_size: { kind: 'bounded', value: total },
     dataset_limit: { state: 'scenario_default' },
@@ -17,7 +17,7 @@ function response(total: number, maxTotal: number | 'all' = 'all'): ScenarioRunS
     datasets: [],
     note: null,
     effective_datasets: {
-      required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_total: maxTotal,
+      required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: maxSeedGroups,
     },
   } as unknown as ScenarioRunSizeEstimateResponse
 }
@@ -141,7 +141,7 @@ describe('useScenarioRunEstimate', () => {
 
     expect(estimateRun).toHaveBeenCalledTimes(3)
     expect(estimateRun.mock.calls[2][1]).toEqual({ techniques: ['a'] })
-    expect(view.result.current.datasetProjection?.effective_datasets?.max_total).toBe('all')
+    expect(view.result.current.datasetProjection?.effective_datasets?.max_seed_groups).toBe('all')
   })
 
   it.each([

@@ -201,7 +201,7 @@ class CostAmplification(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=4)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=4)
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()

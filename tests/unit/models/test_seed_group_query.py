@@ -14,17 +14,17 @@ from pyrit.models import SeedGroupDrawDatasetReport, SeedGroupDrawReport, SeedGr
     [(None, None), ("", None), ("  ", None), ("default", None), (" ALL ", "all"), (7, 7), ("7", 7)],
 )
 def test_maximum_values(value: object, expected: object) -> None:
-    assert SeedGroupQuery.model_validate({"max_total": value}).max_total == expected
+    assert SeedGroupQuery.model_validate({"max_seed_groups": value}).max_seed_groups == expected
 
 
 @pytest.mark.parametrize(
     "data",
     [
-        {"max_total": 0},
-        {"max_total": -1},
-        {"max_total": True},
-        {"max_total": 1.5},
-        {"max_total": "unlimited"},
+        {"max_seed_groups": 0},
+        {"max_seed_groups": -1},
+        {"max_seed_groups": True},
+        {"max_seed_groups": 1.5},
+        {"max_seed_groups": "unlimited"},
         {"dataset_names": []},
         {"dataset_names": ["a", "a"]},
         {"dataset_names": [" "]},
@@ -41,11 +41,11 @@ def test_invalid_queries_fail(data: dict[str, object]) -> None:
 
 
 def test_a_query_keeps_its_own_values_and_takes_the_rest_from_the_default() -> None:
-    default = SeedGroupQuery(dataset_names=["a"], harm_categories=["hate"], max_total=20)
+    default = SeedGroupQuery(dataset_names=["a"], harm_categories=["hate"], max_seed_groups=20)
 
     assert SeedGroupQuery().with_defaults(default) == default
-    assert SeedGroupQuery(dataset_names=["b"], max_total="all").with_defaults(default) == SeedGroupQuery(
-        dataset_names=["b"], harm_categories=["hate"], max_total="all"
+    assert SeedGroupQuery(dataset_names=["b"], max_seed_groups="all").with_defaults(default) == SeedGroupQuery(
+        dataset_names=["b"], harm_categories=["hate"], max_seed_groups="all"
     )
     # An empty filter clears the default's.
     assert SeedGroupQuery(harm_categories=[]).with_defaults(default).harm_categories == []
@@ -55,7 +55,7 @@ def test_the_report_reads_as_text_and_round_trips_without_it() -> None:
     report = SeedGroupDrawReport(
         checked_count=1_250,
         kept_count=12,
-        max_total=40,
+        max_seed_groups=40,
         reached_check_limit=True,
         datasets=[
             SeedGroupDrawDatasetReport(name="airt_hate", checked_count=1_250, kept_count=12),
@@ -90,7 +90,7 @@ def test_the_message_for_a_draw_that_kept_nothing_gives_only_the_reasons() -> No
     report = SeedGroupDrawReport(
         checked_count=1_000,
         kept_count=0,
-        max_total=5,
+        max_seed_groups=5,
         reached_check_limit=True,
         datasets=[
             SeedGroupDrawDatasetReport(

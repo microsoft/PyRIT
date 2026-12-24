@@ -93,7 +93,7 @@ def test_init_rejects_the_fields_seed_groups_replaced(field: str) -> None:
 
 def test_init_carries_a_query() -> None:
     """Test that a preset saves which datasets to draw from and how many seed groups."""
-    query = SeedGroupQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total="all")
+    query = SeedGroupQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_seed_groups="all")
     preset = ScenarioPreset(name="nightly", scenario_name="foundry.red_team_agent", seed_groups=query)
 
     assert ScenarioPreset.model_validate_json(preset.model_dump_json()).seed_groups == query

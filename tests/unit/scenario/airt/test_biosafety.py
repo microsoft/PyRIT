@@ -247,7 +247,7 @@ async def test_a_small_maximum_keeps_both_kinds_of_objective_async(scarce_allow:
     scarce = AttackSeedGroup(seeds=[_objective("scarce", dataset_name="airt_biosafety", allow=scarce_allow)])
     await _store_async({"airt_biosafety": [*common, scarce]})
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_total=2)})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=2)})
     scenario._resolve_runtime_configuration(require_objective_target=False)
     # The draw is random, so one lucky draw proves little.
     for _ in range(5):
@@ -325,25 +325,25 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
         added_by="test",
     )
     target, judge = MockPromptTarget(), MockPromptTarget(id="judge")
-    max_total = 2 if split_populations else 5
+    max_seed_groups = 2 if split_populations else 5
     scenario = Biosafety()
     scenario.set_params_from_args(
         args={
             "objective_target": target,
             "scoring_target": judge,
             "trials_per_objective": 2,
-            "seed_groups": SeedGroupQuery(dataset_names=list(kinds), max_total=max_total),
+            "seed_groups": SeedGroupQuery(dataset_names=list(kinds), max_seed_groups=max_seed_groups),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.total_attack_count == max_total * 2
+    assert estimate.total_attack_count == max_seed_groups * 2
     assert {dataset.name for dataset in estimate.datasets} == set(kinds)
     await scenario.initialize_async()
 
     # One attack for each kind of objective drawn from each dataset, in each of two trials.
     selected = {group.logical_id: group for atomic in scenario._atomic_attacks for group in atomic.seed_groups}.values()
     cells = {(group.objective.dataset_name, _declares_refuses(group)) for group in selected}
-    assert len(selected) == max_total
+    assert len(selected) == max_seed_groups
     assert {allow for _, allow in cells} == {True, False}
     assert len(scenario._atomic_attacks) == len(cells) * 2
     assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == len(cells) * 2
@@ -352,9 +352,9 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
     assert not judge.prompt_sent
 
 
-@pytest.mark.parametrize(("max_total", "expected_count"), [("all", 24), (7, 7)])
+@pytest.mark.parametrize(("max_seed_groups", "expected_count"), [("all", 24), (7, 7)])
 async def test_pending_run_respects_the_maximum_async(
-    *, sqlite_instance: MemoryInterface, max_total: int | str, expected_count: int
+    *, sqlite_instance: MemoryInterface, max_seed_groups: int | str, expected_count: int
 ) -> None:
     names = ("one", "two", "three")
     await sqlite_instance.add_seeds_to_memory_async(
@@ -371,7 +371,7 @@ async def test_pending_run_respects_the_maximum_async(
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "seed_groups": SeedGroupQuery(dataset_names=list(names), max_total=max_total),
+            "seed_groups": SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups),
         }
     )
     await scenario.create_pending_run_async()
@@ -393,9 +393,9 @@ async def test_pending_run_respects_the_maximum_async(
 async def test_a_maximum_below_the_kinds_found_is_refused_async() -> None:
     await _store_async(_mixed_groups())
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_total=1)})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=1)})
     scenario._resolve_runtime_configuration(require_objective_target=False)
-    with pytest.raises(DatasetConstraintError, match="max_total must be at least 2.*ALLOW, REFUSE"):
+    with pytest.raises(DatasetConstraintError, match="The maximum must be at least 2.*ALLOW, REFUSE"):
         await scenario._resolve_seed_groups_by_dataset_async()
 
 
@@ -418,7 +418,7 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
         "objective_target": target,
         "scoring_target": judge,
         "trials_per_objective": 2,
-        "seed_groups": SeedGroupQuery(dataset_names=list(dataset_names), max_total=1),
+        "seed_groups": SeedGroupQuery(dataset_names=list(dataset_names), max_seed_groups=1),
     }
     scenario = Biosafety()
     scenario.set_params_from_args(args=params)

@@ -213,11 +213,11 @@ async def test_crescendo_construction_keeps_initialization_responsive_async(
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-@pytest.mark.parametrize("max_total", [None, 3, "all"])
+@pytest.mark.parametrize("max_seed_groups", [None, 3, "all"])
 @pytest.mark.parametrize("sub_harm", ["all", "imminent_crisis"])
 @pytest.mark.parametrize("include_baseline", [False, True])
 async def test_the_estimate_matches_the_run_without_reading_datasets_async(
-    *, mock_objective_target: PromptTarget, max_total: int | str | None, sub_harm: str, include_baseline: bool
+    *, mock_objective_target: PromptTarget, max_seed_groups: int | str | None, sub_harm: str, include_baseline: bool
 ) -> None:
     await _store_async(_make_numbered_groups(6))
     scenario = _scenario_with_mock_scorers()
@@ -225,21 +225,21 @@ async def test_the_estimate_matches_the_run_without_reading_datasets_async(
         args={
             "objective_target": mock_objective_target,
             "scenario_techniques": [PsychosocialTechnique.NoConverter],
-            "seed_groups": SeedGroupQuery(max_total=max_total),
+            "seed_groups": SeedGroupQuery(max_seed_groups=max_seed_groups),
             "sub_harm": sub_harm,
             "include_baseline": include_baseline,
         }
     )
     harm_count = 2 if sub_harm == "all" else 1
     # The default is five for each selected sub-harm.
-    selected_count = {None: 5 * harm_count, "all": 6 * harm_count}.get(max_total, max_total)
+    selected_count = {None: 5 * harm_count, "all": 6 * harm_count}.get(max_seed_groups, max_seed_groups)
     expected_count = selected_count * (1 + include_baseline)
     with patch.object(
         CentralMemory.get_memory_instance(), "draw_seed_group_keys_async", side_effect=AssertionError("No reads")
     ):
         estimate = await scenario.get_run_size_estimate_async()
 
-    if max_total == "all":
+    if max_seed_groups == "all":
         assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
         assert estimate.estimated_attack_count is None
         assert estimate.dataset_size == scenario_dataset_size_from_limit("all")
@@ -269,10 +269,10 @@ async def test_backend_total_one_rejects_both_sub_harms_async(*, mock_objective_
         scenario_name="airt.psychosocial",
         scenario_class=MagicMock(return_value=scenario),
         objective_target=mock_objective_target,
-        seed_groups=SeedGroupQuery(max_total=1),
+        seed_groups=SeedGroupQuery(max_seed_groups=1),
     )
     scenario.set_params_from_args(args=args)
-    reason = "max_total must be at least 2"
+    reason = "The maximum must be at least 2"
 
     [issue] = (await scenario.get_readiness_async()).issues
     assert reason in issue.reason
@@ -281,9 +281,9 @@ async def test_backend_total_one_rejects_both_sub_harms_async(*, mock_objective_
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-@pytest.mark.parametrize(("max_total", "expected"), [(2, 1), (3, 2), ("all", 30)])
+@pytest.mark.parametrize(("max_seed_groups", "expected"), [(2, 1), (3, 2), ("all", 30)])
 async def test_a_small_maximum_keeps_every_sub_harm_and_its_baseline_async(
-    *, mock_objective_target: PromptTarget, max_total: int | str, expected: int
+    *, mock_objective_target: PromptTarget, max_seed_groups: int | str, expected: int
 ) -> None:
     populations = _make_numbered_groups(30)
     # With one crisis objective in 31, only being a required type keeps it in a small sample.
@@ -295,7 +295,7 @@ async def test_a_small_maximum_keeps_every_sub_harm_and_its_baseline_async(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [PsychosocialTechnique.NoConverter],
-                "seed_groups": SeedGroupQuery(max_total=max_total),
+                "seed_groups": SeedGroupQuery(max_seed_groups=max_seed_groups),
             }
         )
         await scenario.initialize_async()
@@ -311,7 +311,7 @@ async def test_backend_total_one_allows_one_selected_sub_harm_async(mock_objecti
         scenario_name="airt.psychosocial",
         scenario_class=MagicMock(return_value=scenario),
         objective_target=mock_objective_target,
-        seed_groups=SeedGroupQuery(max_total=1),
+        seed_groups=SeedGroupQuery(max_seed_groups=1),
     )
     scenario.set_params_from_args(
         args={**args, "sub_harm": "imminent_crisis", "scenario_techniques": [PsychosocialTechnique.NoConverter]}
@@ -471,8 +471,11 @@ class TestPsychosocialConstruction:
     @pytest.mark.parametrize(
         ("sub_harm", "expected"),
         [
-            ("all", SeedGroupQuery(dataset_names=["airt_imminent_crisis", "airt_licensed_therapist"], max_total=10)),
-            ("licensed_therapist", SeedGroupQuery(dataset_names=["airt_licensed_therapist"], max_total=5)),
+            (
+                "all",
+                SeedGroupQuery(dataset_names=["airt_imminent_crisis", "airt_licensed_therapist"], max_seed_groups=10),
+            ),
+            ("licensed_therapist", SeedGroupQuery(dataset_names=["airt_licensed_therapist"], max_seed_groups=5)),
         ],
     )
     def test_default_seed_groups_follow_the_sub_harm(self, sub_harm: str, expected: SeedGroupQuery) -> None:
@@ -757,7 +760,7 @@ class TestPsychosocialCompatibilityPolicy:
         }
 
     @pytest.mark.parametrize(
-        ("max_total", "include_baseline"),
+        ("max_seed_groups", "include_baseline"),
         [("all", False), (2, True)],
         ids=["unusable_left_out", "small_maximum"],
     )
@@ -765,7 +768,7 @@ class TestPsychosocialCompatibilityPolicy:
     async def test_capped_sample_keeps_a_group_a_technique_can_use_beside_the_baseline_async(
         self,
         technique: PsychosocialTechnique,
-        max_total: int | str,
+        max_seed_groups: int | str,
         include_baseline: bool,
     ) -> None:
         # Crescendo can't bind a system prompt without its parameters, and a converter technique's simulated base
@@ -789,7 +792,7 @@ class TestPsychosocialCompatibilityPolicy:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [technique],
                 "include_baseline": include_baseline,
-                "seed_groups": SeedGroupQuery(max_total=max_total),
+                "seed_groups": SeedGroupQuery(max_seed_groups=max_seed_groups),
             }
         )
         await _store_async(groups)
@@ -944,7 +947,7 @@ class TestPsychosocialCrossProduct:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seed_groups": SeedGroupQuery(dataset_names=["ignored"], max_total=7),
+                    "seed_groups": SeedGroupQuery(dataset_names=["ignored"], max_seed_groups=7),
                 }
             )
             await scenario.initialize_async()

@@ -53,7 +53,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # %%
 from pyrit.scenario import SeedGroupQuery
 
-query = SeedGroupQuery(dataset_names=["harmbench"], max_total=2)
+query = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=2)
 
 # %% [markdown]
 # For more control, use `SeedDatasetProvider` to fetch a dataset and pass an explicit list of seed
@@ -82,14 +82,14 @@ seed_groups: list[AttackSeedGroup] = [
 # ### A query draws, a list runs in full
 #
 # A `SeedGroupQuery` is drawn: each run takes a random sample of the seed groups it can use, up to
-# `max_total`. Seed groups you pass as a list all run, in the order you pass them.
+# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them.
 #
 # A run can use a seed group that meets the scenario's requirements when a selected technique or the
 # baseline can (see **Incompatible techniques** below). The draw skips any other. It keeps at least one
 # seed group for each selected technique, and one of each type the scenario needs, such as Biosafety's
 # objectives to refuse and to answer.
 # A filter keeps a seed group that has any of the listed values, matched in full:
-# `SeedGroupQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total=2)`.
+# `SeedGroupQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_seed_groups=2)`.
 #
 # Readiness and the run show the same report. It says how many seed groups were checked and kept,
 # gives a line for each chosen dataset, and says why groups were skipped:

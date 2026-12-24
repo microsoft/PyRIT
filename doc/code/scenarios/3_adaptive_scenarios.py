@@ -132,7 +132,7 @@ configured_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total=4),
+        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=4),
     }
 )
 await configured_scenario.load_datasets_async()  # type: ignore
@@ -161,7 +161,7 @@ resumed_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total=4),
+        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=4),
     }
 )
 await resumed_scenario.initialize_async()  # type: ignore
@@ -369,5 +369,5 @@ for eval_hash, stats in first_attempts.items():
 # # Use specific datasets and limit size
 # pyrit_scan run adaptive.text_adaptive --target openai_chat \
 #     --datasets airt_hate airt_violence \
-#     --max-total 10
+#     --max-objectives 10
 # ```

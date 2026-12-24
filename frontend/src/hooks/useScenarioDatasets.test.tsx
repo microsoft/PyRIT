@@ -69,7 +69,7 @@ describe('useScenarioDatasets', () => {
     const view = renderHook(() => useScenarioDatasets('test'))
     await waitFor(() => expect(view.result.current.items).toEqual([NAMED]))
     expect(loadDatasets).not.toHaveBeenCalled()
-    const request = { seed_groups: { max_total: 4 } }
+    const request = { seed_groups: { max_seed_groups: 4 } }
     await act(async () => { await view.result.current.loadSelected('test', request, ['named']) })
     expect(loadDatasets).toHaveBeenCalledWith('test', request)
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2))

@@ -70,7 +70,7 @@ def test_benchmark_defaults_to_quick_profile_with_full_profile_available() -> No
     assert parameters["benchmarkProfile"]["default"] == "quick"
     assert parameters["benchmarkProfile"]["values"] == ["quick", "full"]
     for override in (
-        "maxTotal",
+        "maxObjectives",
         "tapTreeWidth",
         "tapTreeDepth",
         "tapBranchingFactor",

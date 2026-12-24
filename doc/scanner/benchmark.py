@@ -34,7 +34,7 @@
 #   --target openai_chat \
 #   --adversarial-targets adversarial_chat \
 #   --techniques role_play_video_game \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # Pass multiple `--adversarial-targets` values to compare across models in a single run.
@@ -74,7 +74,7 @@ objective_target = OpenAIChatTarget()
 # %%
 from pyrit.scenario.benchmark import AdversarialBenchmarkTechnique
 
-seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = AdversarialBenchmark()
 scenario.set_params_from_args(

@@ -180,7 +180,7 @@ class TestCyberBasic:
         assert default_members < all_members
 
     def test_default_seed_groups_draw_four_from_the_malware_dataset(self):
-        assert Cyber().get_default_seed_groups() == SeedGroupQuery(dataset_names=["airt_malware"], max_total=4)
+        assert Cyber().get_default_seed_groups() == SeedGroupQuery(dataset_names=["airt_malware"], max_seed_groups=4)
 
     def test_initialization_with_custom_scorer(self, mock_objective_scorer):
         scenario = Cyber(objective_scorer=mock_objective_scorer)

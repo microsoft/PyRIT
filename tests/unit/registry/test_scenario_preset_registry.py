@@ -140,7 +140,7 @@ class TestPresetCrud:
             description="Nightly smoke",
             author="tester",
             techniques=["crescendo"],
-            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -162,12 +162,14 @@ class TestPresetCrud:
         content = json.dumps(document)
         (tmp_path / "old.json").write_text(content, encoding="utf-8")
         scenario_registry.get_dataset_defaults.return_value = ScenarioDatasetSettings(
-            dataset_names=["one", "two", "three"], max_total=10
+            dataset_names=["one", "two", "three"], max_seed_groups=10
         )
 
         loaded = registry.get_preset(name="old")
 
-        assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(data_types=["text"], max_total=9)
+        assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(
+            data_types=["text"], max_seed_groups=9
+        )
         assert [stored.preset for stored in registry.list_presets()] == [loaded.preset]
         scenario_registry.get_dataset_defaults.assert_called_with(SCENARIO_NAME, scenario_params={"max_turns": 3})
         assert (tmp_path / "old.json").read_text(encoding="utf-8") == content
@@ -178,13 +180,13 @@ class TestPresetCrud:
         document = {"scenario_name": "airt.rapid_response", "datasets": {"sources": [{"name": "airt_hate"}]}}
         (tmp_path / "old.json").write_text(json.dumps(document), encoding="utf-8")
         scenario_registry.get_dataset_defaults.return_value = ScenarioDatasetSettings(
-            dataset_names=["airt_hate", "airt_violence"], max_total=28
+            dataset_names=["airt_hate", "airt_violence"], max_seed_groups=28
         )
 
         loaded = registry.get_preset(name="old")
 
         assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(
-            dataset_names=["airt_hate"], max_total=4
+            dataset_names=["airt_hate"], max_seed_groups=4
         )
 
     def test_a_preset_saved_before_seed_groups_opens_when_its_scenario_is_gone(
@@ -201,7 +203,9 @@ class TestPresetCrud:
 
         loaded = registry.get_preset(name="old")
 
-        assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(dataset_names=["one"], max_total=4)
+        assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(
+            dataset_names=["one"], max_seed_groups=4
+        )
         assert "Could not read the default datasets of scenario 'gone'" in caplog.text
 
     def test_update_with_the_version_from_a_read_succeeds(self, registry: ScenarioPresetRegistry) -> None:

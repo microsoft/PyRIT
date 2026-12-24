@@ -161,7 +161,7 @@ async def test_a_capped_draw_keeps_only_groups_a_selected_technique_can_use_asyn
             "adversarial_targets": ["mixed_adversarial"],
             # Takes only an objective, so it skips every group with a user prompt.
             "scenario_techniques": [bench._technique_class("role_play_video_game")],
-            "seed_groups": SeedGroupQuery(dataset_names=["mixed"], max_total=8),
+            "seed_groups": SeedGroupQuery(dataset_names=["mixed"], max_seed_groups=8),
         }
     )
 

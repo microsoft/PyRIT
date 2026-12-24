@@ -114,7 +114,7 @@ class AttackSeedGroupDrawer:
         """
         self._query = query
         self._names = list(query.dataset_names or [])
-        self._maximum = query.max_total if isinstance(query.max_total, int) else None
+        self._maximum = query.max_seed_groups if isinstance(query.max_seed_groups, int) else None
         self._techniques = list(techniques)
         self._required_types = list(required_types)
         self._get_seed_group_type = get_seed_group_type
@@ -229,7 +229,7 @@ class AttackSeedGroupDrawer:
                 first_by_type[eligible.seed_group_type] = eligible
         if len(first_by_type) > self._maximum:
             raise DatasetConstraintError(
-                f"max_total must be at least {len(first_by_type)}: this scenario needs a seed group of each type: "
+                f"The maximum must be at least {len(first_by_type)}: this scenario needs a seed group of each type: "
                 f"{', '.join(name for name in self._required_types if name in first_by_type)}."
             )
         kept = list(first_by_type.values())
@@ -285,7 +285,7 @@ class AttackSeedGroupDrawer:
             report=SeedGroupDrawReport(
                 checked_count=checked_count,
                 kept_count=len(kept),
-                max_total=self._maximum if self._maximum is not None else "all",
+                max_seed_groups=self._maximum if self._maximum is not None else "all",
                 reached_check_limit=has_unchecked and self._maximum is not None and len(kept) < self._maximum,
                 datasets=[
                     SeedGroupDrawDatasetReport(

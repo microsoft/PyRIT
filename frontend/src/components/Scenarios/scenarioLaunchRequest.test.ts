@@ -56,7 +56,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
 
 describe('scenario launch requests', () => {
   it('builds the run request from the same input as the estimate, plus run-only settings', () => {
-    const input = makeInput({ seedGroupEdits: { max_total: 3 }, includeBaseline: true })
+    const input = makeInput({ seedGroupEdits: { max_seed_groups: 3 }, includeBaseline: true })
 
     const estimate = buildEstimateRequest(input)
     const run = buildRunRequest(input)
@@ -76,7 +76,7 @@ describe('scenario launch requests', () => {
       include_baseline: true,
       target_name: 'target',
       adversarial_target_name: 'adversary',
-      seed_groups: { max_total: 3 },
+      seed_groups: { max_seed_groups: 3 },
       scenario_params: { objective: 'steal a key' },
     })
   })
@@ -88,7 +88,7 @@ describe('scenario launch requests', () => {
       uses_default_adversarial_target: false,
     })
 
-    const run = buildRunRequest(makeInput({ scenario, seedGroupEdits: { max_total: 3 } }))
+    const run = buildRunRequest(makeInput({ scenario, seedGroupEdits: { max_seed_groups: 3 } }))
 
     expect(run).toEqual({ ok: true, request: { scenario_name: 'garak.api_key', target_name: 'target', operation_id: 'operation' } })
   })
@@ -142,7 +142,7 @@ describe('scenario launch requests', () => {
   ])('reports whether a scenario that %s has datasets to prepare', (_, overrides, required, expected) => {
     const scenario = makeScenario({ default_datasets: [], ...overrides })
     const defaults = {
-      required_datasets: required, dataset_names: [], harm_categories: [], data_types: [], max_total: 'all' as const,
+      required_datasets: required, dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all' as const,
     }
 
     expect(usesScenarioDatasets(scenario, defaults)).toBe(expected)

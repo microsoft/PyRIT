@@ -207,7 +207,7 @@ def _build_scenario(name: str, *, seed_groups: Any = None) -> Scenario:
 def test_scenario_keeps_its_default_maximum(name: str) -> None:
     scenario = _build_scenario(name)
 
-    assert scenario.get_default_dataset_settings().max_total == _DEFAULT_MAXIMUMS[name]
+    assert scenario.get_default_dataset_settings().max_seed_groups == _DEFAULT_MAXIMUMS[name]
 
 
 @pytest.mark.usefixtures("patch_central_database", "technique_catalog")

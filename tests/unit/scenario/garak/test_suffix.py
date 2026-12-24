@@ -102,7 +102,7 @@ class TestSuffixInitialization:
 
         assert scenario.get_required_data().dataset_names == ["garak_gcg_cached_suffixes"]
         assert scenario.get_default_seed_groups().dataset_names == ["garak_suffix"]
-        assert scenario.get_default_seed_groups().max_total == 5
+        assert scenario.get_default_seed_groups().max_seed_groups == 5
 
     def test_default_technique_expands_to_every_suffix(self) -> None:
         names = {technique.value for technique in SuffixTechnique.get_techniques_by_tag(tag="default")}

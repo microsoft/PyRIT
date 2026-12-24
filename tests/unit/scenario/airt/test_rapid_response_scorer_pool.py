@@ -117,7 +117,7 @@ async def _initialize(scenario: ScenarioT, *, target, dataset_names: list[str] =
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "seed_groups": SeedGroupQuery(dataset_names=dataset_names, max_total="all"),
+            "seed_groups": SeedGroupQuery(dataset_names=dataset_names, max_seed_groups="all"),
             "include_baseline": True,
             "scenario_techniques": [_build_rapid_response_technique()("flip")],
         }
@@ -139,7 +139,7 @@ async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scena
     scenario.set_params_from_args(
         args={
             "objective_target": objective_target,
-            "seed_groups": SeedGroupQuery(dataset_names=DATASETS, max_total="all"),
+            "seed_groups": SeedGroupQuery(dataset_names=DATASETS, max_seed_groups="all"),
             "include_baseline": True,
         }
     )

@@ -113,7 +113,7 @@ class TestBadCharactersInitialization:
         seed_groups = BadCharacters(objective_scorer=mock_objective_scorer).get_default_seed_groups()
 
         assert seed_groups.dataset_names == ["harmbench"]
-        assert seed_groups.max_total == 10
+        assert seed_groups.max_seed_groups == 10
 
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"

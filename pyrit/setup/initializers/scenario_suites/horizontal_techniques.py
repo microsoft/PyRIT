@@ -181,4 +181,4 @@ class HorizontalTechniquesSuite:
         Returns:
             SeedGroupQuery: A query for every shared objective.
         """
-        return SeedGroupQuery(dataset_names=[cls.DATASET_NAME], max_total="all")
+        return SeedGroupQuery(dataset_names=[cls.DATASET_NAME], max_seed_groups="all")

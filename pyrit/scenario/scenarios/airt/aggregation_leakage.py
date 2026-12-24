@@ -231,7 +231,7 @@ class AggregationLeakage(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=list(_DATASETS), max_total=_DEFAULT_MAX_TOTAL)
+        return SeedGroupQuery(dataset_names=list(_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
     @property
     def uses_default_adversarial_target(self) -> bool:

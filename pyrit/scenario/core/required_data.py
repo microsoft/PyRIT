@@ -59,7 +59,7 @@ class ScenarioRequiredData:
     Each source keeps its provider, so missing required data loads exactly like a
     dataset the run chooses. Dataset filters narrow the rows that are read,
     as they do for any source. Required datasets can't be capped, sampled, or deselected;
-    limit the assembled attack groups with the ``max_total`` of the run's ``seed_groups`` instead.
+    limit the assembled attack groups with the ``max_seed_groups`` of the run's ``seed_groups`` instead.
     """
 
     def __init__(

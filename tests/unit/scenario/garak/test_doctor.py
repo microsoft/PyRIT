@@ -87,7 +87,7 @@ class TestDoctorInitialization:
     def test_default_seed_groups_draw_from_garak_doctor(self, mock_objective_scorer):
         seed_groups = Doctor(objective_scorer=mock_objective_scorer).get_default_seed_groups()
         assert seed_groups.dataset_names == ["garak_doctor"]
-        assert seed_groups.max_total == 5
+        assert seed_groups.max_seed_groups == 5
 
     def test_default_technique_is_default(self, mock_objective_scorer):
         scenario = Doctor(objective_scorer=mock_objective_scorer)

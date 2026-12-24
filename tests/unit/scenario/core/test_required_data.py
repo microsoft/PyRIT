@@ -156,11 +156,11 @@ def test_filters_from_the_query_merge_over_its_own_and_keep_validators() -> None
 @pytest.mark.parametrize(("names", "remaining"), [(None, None), (["a", "c"], ["c"]), (["d"], ["d"])])
 def test_a_query_draws_only_from_the_other_datasets(names: list[str] | None, remaining: list[str] | None) -> None:
     required = ScenarioRequiredData(sources=[DatasetSource(name="a"), DatasetSource(name="b")])
-    query = SeedGroupQuery(dataset_names=names, harm_categories=["cyber"], max_total=4)
+    query = SeedGroupQuery(dataset_names=names, harm_categories=["cyber"], max_seed_groups=4)
 
     taken = required.remove_required_datasets_from_query(query, population_names=["c"])
 
-    assert taken == SeedGroupQuery(dataset_names=remaining, harm_categories=["cyber"], max_total=4)
+    assert taken == SeedGroupQuery(dataset_names=remaining, harm_categories=["cyber"], max_seed_groups=4)
 
 
 def test_a_scenario_without_other_datasets_accepts_its_required_ones() -> None:

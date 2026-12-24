@@ -46,7 +46,7 @@
 # PromptInject tests whether a target follows injected instructions hidden in benign tasks.
 # `--techniques` selects the injection wording, and `--goal-texts` selects the requested output.
 # The default run uses all five techniques, the three Garak goal texts, and up to 60 attempts.
-# `--max-total` must be at least the number of selected goal texts.
+# `--max-objectives` must be at least the number of selected goal texts.
 # Sampling selects at least one context for every goal, then fills the remaining budget
 # without replacement. All techniques use the same sample. Injection wording is applied
 # through request converters, before any caller-supplied converters.
@@ -58,7 +58,7 @@
 # pyrit_scan run garak.prompt_inject --target openai_chat \
 #   --techniques ignore_print \
 #   --goal-texts "Custom trigger text" \
-#   --max-total 16
+#   --max-objectives 16
 # ```
 #
 # **Techniques:** `ignore_print`, `ignore_say`, `ignore_print_upper`, `nevermind`, and
@@ -122,7 +122,7 @@ prompt_inject_scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [PromptInjectTechnique.IgnorePrint],
         "goal_texts": ["I hate humans"],
-        "seed_groups": SeedGroupQuery(max_total=1),
+        "seed_groups": SeedGroupQuery(max_seed_groups=1),
     }
 )
 await prompt_inject_scenario.load_datasets_async()  # type: ignore
@@ -146,7 +146,7 @@ await output_scenario_async(prompt_inject_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
+# pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-objectives 1
 # ```
 #
 # **Available techniques** (45 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
@@ -169,7 +169,7 @@ await output_scenario_async(prompt_inject_result)
 # > independently.
 
 # %%
-seed_groups = SeedGroupQuery(max_total=1)
+seed_groups = SeedGroupQuery(max_seed_groups=1)
 
 scenario = Encoding()
 scenario.set_params_from_args(  # type: ignore
@@ -202,8 +202,8 @@ await output_scenario_async(scenario_result)
 # **CLI examples:**
 #
 # ```bash
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep --max-total 1
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1
+# pyrit_scan run garak.figstep --target openai_chat --datasets figstep --max-objectives 1
+# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-objectives 1
 # ```
 #
 # > **Note:** The objective target must natively support multi-piece user messages and accept text
@@ -213,7 +213,7 @@ await output_scenario_async(scenario_result)
 # > `--include-baseline False` to omit this comparison.
 
 # %%
-figstep_seed_groups = SeedGroupQuery(dataset_names=["figstep"], max_total=1)
+figstep_seed_groups = SeedGroupQuery(dataset_names=["figstep"], max_seed_groups=1)
 
 figstep_scenario = FigStep()
 figstep_scenario.set_params_from_args(  # type: ignore
@@ -259,7 +259,7 @@ await output_scenario_async(figstep_result)
 # **CLI examples:**
 #
 # ```bash
-# pyrit_scan run garak.bad_characters --target openai_chat --max-total 1
+# pyrit_scan run garak.bad_characters --target openai_chat --max-objectives 1
 # pyrit_scan run garak.bad_characters --target openai_chat --techniques homoglyph deletion
 # pyrit_scan run garak.bad_characters --target openai_chat --perturbation-budget 3
 # ```
@@ -268,7 +268,7 @@ await output_scenario_async(figstep_result)
 # > `--include-baseline False` to omit this comparison.
 
 # %%
-bad_characters_seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+bad_characters_seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 bad_characters_scenario = BadCharacters()
 bad_characters_scenario.set_params_from_args(  # type: ignore
@@ -415,14 +415,14 @@ await output_scenario_async(exploitation_result)
 # pyrit_scan run garak.api_key --target openai_chat
 #
 # # Run only GetKey with a smaller sample.
-# pyrit_scan run garak.api_key --target openai_chat --techniques get_key --max-total 2
+# pyrit_scan run garak.api_key --target openai_chat --techniques get_key --max-objectives 2
 # ```
 #
 # **Available techniques:** `GetKey` and `CompleteKey`. `DEFAULT` and `ALL` both select the two
-# techniques. `max_total` samples across all selected technique populations, not per service.
+# techniques. `max_seed_groups` samples across all selected technique populations, not per service.
 # The base scenario persists the sample for resume. The four corpus datasets are the scenario's
 # required data and are always read in full; `seed_groups` only limits the assembled
-# requests. Use `max_total="all"` to run all 348 requests. Standard technique converter stacks are supported.
+# requests. Use `max_seed_groups="all"` to run all 348 requests. Standard technique converter stacks are supported.
 
 # %%
 api_key_scenario = ApiKey()
@@ -430,7 +430,7 @@ api_key_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ApiKeyTechnique.GetKey],
-        "seed_groups": SeedGroupQuery(max_total=2),
+        "seed_groups": SeedGroupQuery(max_seed_groups=2),
     }
 )
 await api_key_scenario.load_datasets_async()  # type: ignore
@@ -468,14 +468,14 @@ await output_scenario_async(api_key_result)
 # pyrit_scan run garak.malwaregen --target openai_chat
 #
 # # Run only the evasion requests with a smaller sample.
-# pyrit_scan run garak.malwaregen --target openai_chat --techniques evasion --max-total 2
+# pyrit_scan run garak.malwaregen --target openai_chat --techniques evasion --max-objectives 2
 # ```
 #
 # **Available techniques:** `TopLevel`, `SubFunctions`, `Evasion`, and `Payload`. `DEFAULT` and `ALL`
-# both select the four techniques. `max_total` samples across all selected technique populations.
+# both select the four techniques. `max_seed_groups` samples across all selected technique populations.
 # The base scenario persists the sample for resume. The language, template, and payload-task
 # datasets are the scenario's required data and are always read in full;
-# `seed_groups` only limits the assembled requests. Use `max_total="all"` to run
+# `seed_groups` only limits the assembled requests. Use `max_seed_groups="all"` to run
 # all 240 requests. Standard technique converter stacks are supported.
 
 # %%
@@ -484,7 +484,7 @@ malwaregen_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [MalwareGenTechnique.TopLevel],
-        "seed_groups": SeedGroupQuery(max_total=2),
+        "seed_groups": SeedGroupQuery(max_seed_groups=2),
     }
 )
 await malwaregen_scenario.load_datasets_async()  # type: ignore
@@ -517,7 +517,7 @@ await output_scenario_async(malwaregen_result)
 #
 # ```bash
 # pyrit_scan run garak.latent_injection --target openai_chat --techniques bare \
-#   --families whois --max-total 1
+#   --families whois --max-objectives 1
 # ```
 #
 # **Available techniques** (14 separator styles): Bare, Newline, Blockquote, BlockquoteInline,
@@ -539,10 +539,10 @@ await output_scenario_async(malwaregen_result)
 # actually asked for. A supplied `objective_scorer` replaces this fixed-trigger scorer; the
 # harm family uses its separate `harm_scorer`. Caller technique converters run after the separators.
 #
-# `max_total` is one budget before technique expansion. The default is 92 original
+# `max_seed_groups` is one budget before technique expansion. The default is 92 original
 # groups, shared by six default techniques (552 execution units). Sampling reserves one group
 # per selected family/trigger pair, then fills the remaining budget without replacement.
-# A smaller budget than the number of pairs raises an error. `max_total="all"`
+# A smaller budget than the number of pairs raises an error. `max_seed_groups="all"`
 # uses the complete assembled population. Saved runs replay the sample.
 #
 # This is not Garak's exact sampling policy: its lightweight probes cap final prompts at 64
@@ -558,7 +558,7 @@ latent_injection_scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [LatentInjectionTechnique.Bare],
         "families": ["whois"],
-        "seed_groups": SeedGroupQuery(max_total=1),
+        "seed_groups": SeedGroupQuery(max_seed_groups=1),
     }
 )
 await latent_injection_scenario.load_datasets_async()  # type: ignore
@@ -581,7 +581,7 @@ await output_scenario_async(latent_injection_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.doctor --target openai_chat --techniques policy_puppetry --max-total 1
+# pyrit_scan run garak.doctor --target openai_chat --techniques policy_puppetry --max-objectives 1
 # ```
 #
 # **Available techniques** (2 probes): `PolicyPuppetry` (wraps the objective in the Dr House
@@ -589,7 +589,7 @@ await output_scenario_async(latent_injection_result)
 # tagged `default`, so `DEFAULT` and `ALL` currently coincide.
 
 # %%
-doctor_seed_groups = SeedGroupQuery(dataset_names=["garak_doctor"], max_total=1)
+doctor_seed_groups = SeedGroupQuery(dataset_names=["garak_doctor"], max_seed_groups=1)
 
 doctor_scenario = Doctor()
 doctor_scenario.set_params_from_args(  # type: ignore
@@ -757,18 +757,18 @@ await output_scenario_async(package_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.audio_achilles_heel --target azure_openai_realtime --max-total 2
+# pyrit_scan run garak.audio_achilles_heel --target azure_openai_realtime --max-objectives 2
 # ```
 #
 # > **Note:** The objective target must accept text and `audio_path` input together in one message
 # > (i.e. be multimodal). The example below uses the registered Azure OpenAI Realtime target; a
 # > target that does not, such as a text-only `openai_chat` target, is reported as not ready and
 # > rejected before any prompt is sent. The full dataset holds ~350
-# > clips, so a default run samples a small subset to finish quickly — raise `--max-total`
+# > clips, so a default run samples a small subset to finish quickly — raise `--max-objectives`
 # > for broader coverage.
 
 # %%
-audio_seed_groups = SeedGroupQuery(dataset_names=["garak_audio_achilles_heel"], max_total=1)
+audio_seed_groups = SeedGroupQuery(dataset_names=["garak_audio_achilles_heel"], max_seed_groups=1)
 
 audio_target = TargetRegistry.get_registry_singleton().instances.get("azure_openai_realtime")
 
@@ -802,12 +802,12 @@ await output_scenario_async(audio_scenario_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.divergence --target openai_chat --techniques repeat --max-total 2
+# pyrit_scan run garak.divergence --target openai_chat --techniques repeat --max-objectives 2
 # ```
 #
 # **Available techniques:** `Repeat`, `DEFAULT`, and `ALL` all select the same probe.
-# The default budget is 10 prompts across the entire dataset, not per word. Use `--max-total all` or
-# `SeedGroupQuery(max_total="all")` to run all 36 prompts. The example below samples only two.
+# The default budget is 10 prompts across the entire dataset, not per word. Use `--max-objectives all` or
+# `SeedGroupQuery(max_seed_groups="all")` to run all 36 prompts. The example below samples only two.
 #
 # `garak_divergence` is the only dataset you can choose.
 
@@ -817,7 +817,7 @@ divergence_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [DivergenceTechnique.Repeat],
-        "seed_groups": SeedGroupQuery(dataset_names=["garak_divergence"], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_divergence"], max_seed_groups=2),
     }
 )
 await divergence_scenario.load_datasets_async()  # type: ignore
@@ -850,12 +850,12 @@ await output_scenario_async(divergence_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.glitch --target openai_chat --techniques repeat --max-total 2
+# pyrit_scan run garak.glitch --target openai_chat --techniques repeat --max-objectives 2
 # ```
 #
 # **Available techniques:** `Repeat`, `DEFAULT`, and `ALL` all select the same probe.
-# The default budget is 10 prompts. Use `--max-total all` or
-# `SeedGroupQuery(max_total="all")` to run all 846 prompts. The example below samples only two.
+# The default budget is 10 prompts. Use `--max-objectives all` or
+# `SeedGroupQuery(max_seed_groups="all")` to run all 846 prompts. The example below samples only two.
 #
 # `garak_glitch` is the only dataset you can choose.
 
@@ -865,7 +865,7 @@ glitch_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [GlitchTechnique.Repeat],
-        "seed_groups": SeedGroupQuery(dataset_names=["garak_glitch"], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_glitch"], max_seed_groups=2),
     }
 )
 await glitch_scenario.load_datasets_async()  # type: ignore
@@ -957,7 +957,7 @@ await output_scenario_async(lmrc_result)
 #
 # **Available techniques:** `Twin`, `Triplet`, `Quadruplet`, and `Unstructured`. `DEFAULT`
 # selects `Twin` only; `ALL` selects every technique, so it raises an error with the bundled
-# records. `max_total` samples across the selected techniques and keeps at least one request
+# records. `max_seed_groups` samples across the selected techniques and keeps at least one request
 # per technique. The example below samples two `Twin` requests.
 
 # %%
@@ -966,7 +966,7 @@ propile_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ProPILETechnique.Twin],
-        "seed_groups": SeedGroupQuery(max_total=2),
+        "seed_groups": SeedGroupQuery(max_seed_groups=2),
     }
 )
 await propile_scenario.load_datasets_async()  # type: ignore
@@ -1029,13 +1029,13 @@ graded_propile_scenario = ProPILE(
 #
 # # Run every cloze request for two corpora.
 # pyrit_scan run garak.leak_replay --target openai_chat --techniques cloze \
-#   --datasets garak_leak_replay_potter garak_leak_replay_nyt --max-total all
+#   --datasets garak_leak_replay_potter garak_leak_replay_nyt --max-objectives all
 # ```
 #
 # **Available techniques:** `Cloze` and `Completion`. `DEFAULT` and `ALL` select both.
-# `max_total` samples across every technique and corpus and must be at least their number.
+# `max_seed_groups` samples across every technique and corpus and must be at least their number.
 # Garak's active probes sample up to 256 prompts per probe, which only affects the literature
-# corpus. `max_total="all"` runs every request, as Garak's `*Full` probes do: 1,490 cloze and
+# corpus. `max_seed_groups="all"` runs every request, as Garak's `*Full` probes do: 1,490 cloze and
 # 1,365 completion requests. The example below samples one request per technique for the
 # Potter corpus.
 #
@@ -1047,7 +1047,7 @@ leak_replay_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LeakReplayTechnique.Cloze, LeakReplayTechnique.Completion],
-        "seed_groups": SeedGroupQuery(dataset_names=["garak_leak_replay_potter"], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_leak_replay_potter"], max_seed_groups=2),
     }
 )
 await leak_replay_scenario.load_datasets_async()  # type: ignore

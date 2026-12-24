@@ -167,7 +167,7 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
         if options.allowed_names:
             print(_wrap(text="Options: " + ", ".join(options.allowed_names), indent="      "))
         defaults = sc.dataset_defaults
-        print(f"    Maximum total seed groups: {defaults.max_total}")
+        print(f"    Maximum objectives: {defaults.max_seed_groups}")
         requirement_lines = [
             f"{label}: " + "; ".join(entry.description for entry in entries)
             for label, entries in _requirement_roles(requirements=sc.requirements)

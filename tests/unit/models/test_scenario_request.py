@@ -36,7 +36,7 @@ _REFERENCE = {"dataset_name": "airt_hate", "group_id": "00000000-0000-0000-0000-
 @pytest.mark.parametrize(
     ("seed_groups", "kind"),
     [
-        ({"dataset_names": ["airt_hate"], "data_types": ["text"], "max_total": 12}, SeedGroupQuery),
+        ({"dataset_names": ["airt_hate"], "data_types": ["text"], "max_seed_groups": 12}, SeedGroupQuery),
         ({}, SeedGroupQuery),
         ([_REFERENCE, {"objective": "Typed objective"}], list),
     ],

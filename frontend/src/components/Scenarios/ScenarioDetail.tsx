@@ -799,7 +799,7 @@ function ScenarioLaunchForm({
   const enabledDatasetControl = (control: LaunchProblem['datasetControl']): HTMLElement | null => {
     if (control === undefined) return null
     const element = control === 'picker' ? datasetPickerRef.current
-      : datasetSectionRef.current?.querySelector<HTMLButtonElement>('[data-dataset-limit]')
+      : datasetSectionRef.current?.querySelector<HTMLInputElement>('[data-dataset-limit]')
     return element && !element.disabled ? element : null
   }
 

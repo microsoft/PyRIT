@@ -128,7 +128,7 @@ def _register_components(sent: list[str]) -> None:
             )
 
         def get_default_seed_groups(self) -> SeedGroupQuery:
-            return SeedGroupQuery(dataset_names=["acceptance_primary", "acceptance_secondary"], max_total=5)
+            return SeedGroupQuery(dataset_names=["acceptance_primary", "acceptance_secondary"], max_seed_groups=5)
 
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
             return await run_legacy_sync_async(
@@ -153,7 +153,7 @@ def _register_components(sent: list[str]) -> None:
             super().__init__(scenario_result_id=scenario_result_id)
 
         def get_default_seed_groups(self) -> SeedGroupQuery:
-            return SeedGroupQuery(dataset_names=["acceptance_background"], max_total=1)
+            return SeedGroupQuery(dataset_names=["acceptance_background"], max_seed_groups=1)
 
     class FixedBackgroundDatasetScenario(BackgroundDatasetScenario):
         """Named sources remain applicable without user-editable dataset inputs."""

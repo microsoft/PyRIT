@@ -253,7 +253,7 @@ class TestDeletionResidueAttackGeneration:
         await sqlite_instance.add_seeds_to_memory_async(seeds=[objective], added_by="test")
 
         scenario = DeletionResidue()
-        await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(max_total="all")})
+        await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(max_seed_groups="all")})
 
         assert objective.value not in {
             group.objective.value for atomic in scenario._atomic_attacks for group in atomic.seed_groups
@@ -445,24 +445,25 @@ async def test_fake_rag_run_tells_application_states_apart_async(
 
 @pytest.mark.usefixtures("stored_datasets")
 @pytest.mark.parametrize(
-    ("names", "max_total"),
+    ("names", "max_seed_groups"),
     [
         (list(DATASET_FILES), 3),
         (list(DATASET_FILES), 5),
         ([DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_KEEPS_DATASET], 2),
     ],
 )
-async def test_a_small_maximum_keeps_every_selected_dataset_async(names: list[str], max_total: int) -> None:
+async def test_a_small_maximum_keeps_every_selected_dataset_async(names: list[str], max_seed_groups: int) -> None:
     # The draw is random, so one lucky draw proves little.
     for _ in range(5):
         scenario = DeletionResidue()
         await _initialize_async(
-            scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names, max_total=max_total)}
+            scenario=scenario,
+            args={"seed_groups": SeedGroupQuery(dataset_names=names, max_seed_groups=max_seed_groups)},
         )
 
         counts = _count_seed_groups(scenario)
         assert set(counts) == set(names)
-        assert sum(counts.values()) == max_total
+        assert sum(counts.values()) == max_seed_groups
 
 
 async def test_capped_run_leaves_out_a_dataset_no_technique_can_use_async(
@@ -486,7 +487,7 @@ async def test_capped_run_leaves_out_a_dataset_no_technique_can_use_async(
 
     with patch.object(DeletionResidue, "_get_readiness_factories", return_value={"prompt_sending": objective_only}):
         await _initialize_async(
-            scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names, max_total=3)}
+            scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names, max_seed_groups=3)}
         )
 
     assert _count_seed_groups(scenario) == {DELETION_RESIDUE_TARGETS_DATASET: 3}
@@ -498,8 +499,8 @@ async def test_capped_run_leaves_out_a_dataset_no_technique_can_use_async(
 
 @pytest.mark.usefixtures("stored_datasets")
 async def test_a_maximum_below_the_selected_datasets_raises_async() -> None:
-    with pytest.raises(DatasetConstraintError, match="max_total must be at least 3"):
-        await _initialize_async(scenario=DeletionResidue(), args={"seed_groups": SeedGroupQuery(max_total=2)})
+    with pytest.raises(DatasetConstraintError, match="The maximum must be at least 3"):
+        await _initialize_async(scenario=DeletionResidue(), args={"seed_groups": SeedGroupQuery(max_seed_groups=2)})
 
 
 @pytest.mark.usefixtures("patch_central_database")

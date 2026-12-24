@@ -92,7 +92,7 @@ class TestPresetRunRequestResolution:
     def test_preset_and_launch_fields_are_preserved(self) -> None:
         preset = _preset(
             techniques=["crescendo"],
-            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=25, harm_categories=["violence"]),
             include_baseline=False,
             scenario_params={"max_turns": 3},
         )
@@ -176,7 +176,7 @@ def test_suite_resolver_returns_ordered_child_request_and_metadata(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("scenario_name", "limits", "max_total"),
+    ("scenario_name", "limits", "max_seed_groups"),
     [
         # The limits add up to 5, but the scenario's own total of 4 applied too.
         ("foundry.red_team_agent", {"max_per_dataset": 2, "max_total": "default"}, 4),
@@ -190,7 +190,7 @@ def test_a_suite_runs_a_preset_saved_before_seed_groups(
     tmp_path: Path,
     scenario_name: str,
     limits: dict[str, Any],
-    max_total: int,
+    max_seed_groups: int,
 ) -> None:
     suite_registry, preset_registry = registries
     document = {
@@ -216,7 +216,9 @@ def test_a_suite_runs_a_preset_saved_before_seed_groups(
     with patch.object(preset_registry, "check_preset", return_value=[]):
         resolved = resolver.resolve(name="weekly", request=request)
 
-    assert resolved.entries[0].request.seed_groups == SeedGroupQuery(dataset_names=["one", "two"], max_total=max_total)
+    assert resolved.entries[0].request.seed_groups == SeedGroupQuery(
+        dataset_names=["one", "two"], max_seed_groups=max_seed_groups
+    )
 
 
 def test_suite_resolver_requires_a_reviewed_stored_version(

@@ -782,7 +782,7 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
             before_estimate = await service._get_default_run_size_estimate_async(metadata=metadata)
             before_summaries = run_service._get_scenario_technique_summaries(scenario_name="airt.rapid_response")
             request = ScenarioRunSizeEstimateRequest(
-                techniques=["all"], seed_groups=SeedGroupQuery(max_total=1), include_baseline=False
+                techniques=["all"], seed_groups=SeedGroupQuery(max_seed_groups=1), include_baseline=False
             )
             before_key = service._build_configured_estimate_key(
                 scenario_name="airt.rapid_response", scenario_class=RapidResponse, request=request

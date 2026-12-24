@@ -7,7 +7,7 @@ import { READY_RUNTIME } from './_runtime'
 import { makeTarget } from './_targets'
 
 const DATASET_DEFAULTS: ScenarioDatasetSettings = {
-  required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_total: 5,
+  required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_seed_groups: 5,
 }
 const DATASET_OPTIONS = {
   mode: 'any' as const, allowed_names: [], total_limit: true, supports_overrides: true, filters: true,
@@ -218,7 +218,9 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   await expect(section.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
   await expect(section.getByRole('columnheader', { name: 'Size' })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Parameters' }).getByRole('table')).toHaveCount(0)
-  await expect(section.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('5')
+  // The box starts with the scenario's default.
+  const total = section.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
+  await expect(total).toHaveValue('5')
   await expect(section.getByText('Details and advanced settings')).toHaveCount(0)
   // The missing default dataset has a provider, so it loads without a Load button.
   await expect(section.getByRole('row').filter({ hasText: 'harmbench (Unknown)' })).toContainText('200 seed groups')
@@ -226,14 +228,9 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   await expect(section.getByRole('button', { name: 'Filter harm category malware' })).toBeVisible()
   await expect(section.getByRole('button', { name: 'Filter data type Text' })).toBeVisible()
   await section.screenshot({ path: testInfo.outputPath('datasets-loaded.png') })
-  await section.getByRole('button', { name: 'Edit Maximum total seed groups' }).click()
-  const total = page.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
   await total.fill('12')
-  await page.getByRole('button', { name: 'Done', exact: true }).click()
   await section.screenshot({ path: testInfo.outputPath('datasets-custom.png') })
-  await section.getByRole('button', { name: 'Edit Maximum total seed groups' }).click()
   await total.fill('0')
-  await total.press('Escape')
   // Reset clears only the dataset selection, so a maximum edit doesn't offer it.
   await expect(section.getByRole('button', { name: 'Reset datasets' })).toHaveCount(0)
   await expect(section.getByRole('alert')).toContainText('Maximum total seed groups must be a positive integer')
@@ -243,28 +240,21 @@ test('dataset sources load automatically and are separate from Parameters', asyn
     .toContainText('Maximum total seed groups must be a positive integer.Go to datasets')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await section.screenshot({ path: testInfo.outputPath('datasets-invalid.png') })
-  await section.getByRole('button', { name: 'Edit Maximum total seed groups' }).click()
   await expect(total).toHaveValue('0')
   await page.getByRole('button', { name: 'Reset to 5', exact: true }).click()
-  await page.getByRole('button', { name: 'Done', exact: true }).click()
   await expect(section.getByRole('alert')).not.toBeVisible()
 
-  // The box stays editable while all is available; clearing it means all available.
-  await section.getByRole('button', { name: 'Edit Maximum total seed groups' }).click()
+  await expect(total).toHaveValue('5')
+
+  // An empty box means all available.
   await total.fill('')
-  const all = page.getByRole('checkbox', { name: 'All available for Maximum total seed groups', exact: true })
-  await expect(all).toBeChecked()
-  await expect(total).toBeEditable()
   await expect(total).toHaveAttribute('placeholder', 'All available')
-  // Any typed text, even an invalid limit, unchecks Use all available; clearing the box checks it again.
-  await total.fill('0')
-  await expect(all).not.toBeChecked()
-  await total.fill('')
-  await expect(all).toBeChecked()
+  await expect(section.getByRole('alert')).not.toBeVisible()
   await total.fill('7')
-  await expect(all).not.toBeChecked()
-  await page.getByRole('button', { name: 'Done', exact: true }).click()
-  await expect(section.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('7')
+  await expect(total).toHaveValue('7')
+
+  await section.getByRole('button', { name: /Maximum total seed groups/ }).click()
+  await expect(page.getByRole('note')).toContainText('A seed group is one objective with any prompts that go with it.')
 })
 
 test('native Azure ML advanced controls retain steps and reset to default guidance', async ({ page }) => {

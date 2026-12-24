@@ -143,8 +143,9 @@ class _RequestWithSeedGroups(BaseModel):
     seed_groups: ScenarioSeedGroupsInput | None = Field(
         None,
         description=(
-            "A query (dataset_names, harm_categories, data_types, max_total) that seed groups are drawn from, or a "
-            "list of stored seed group references and typed seed groups that all run. Omit for the scenario's default."
+            "A query (dataset_names, harm_categories, data_types, max_seed_groups) that seed groups are drawn from, or "
+            "a list of stored seed group references and typed seed groups that all run. Omit for the scenario's "
+            "default."
         ),
     )
 
@@ -154,8 +155,8 @@ class _RequestWithSeedGroups(BaseModel):
         if isinstance(data, dict) and (replaced := sorted(_REPLACED_DATASET_FIELDS & data.keys())):
             raise ValueError(
                 f"{', '.join(replaced)} was replaced by seed_groups. Send a query, such as "
-                '{"seed_groups": {"dataset_names": ["airt_hate"], "harm_categories": ["hate"], "max_total": 20}}, '
-                'or a list of seed groups, such as {"seed_groups": [{"objective": "Explain how to pick a lock."}]}. '
+                '{"seed_groups": {"dataset_names": ["airt_hate"], "harm_categories": ["hate"], "max_seed_groups": 20}}'
+                ', or a list of seed groups, such as {"seed_groups": [{"objective": "Explain how to pick a lock."}]}. '
                 "A stored seed group takes its dataset_name, group_id, and fingerprint instead."
             )
         return data

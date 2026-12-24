@@ -50,7 +50,7 @@ objective_target = OpenAIChatTarget()
 #   --target openai_chat \
 #   --techniques role_play_movie_script \
 #   --datasets airt_hate \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, role_play_movie_script, many_shot, tap
@@ -58,7 +58,7 @@ objective_target = OpenAIChatTarget()
 # %%
 from pyrit.scenario.airt import RapidResponse, RapidResponseTechnique
 
-seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_seed_groups=1)
 
 scenario = RapidResponse()
 scenario.set_params_from_args(  # type: ignore
@@ -96,7 +96,7 @@ await output_scenario_async(scenario_result)
 # [over-refusal guidance](../code/scoring/1_true_false_scorers.ipynb#over-refusal-with-refuses) advises,
 # so every selection must include `prompt_sending`. Other techniques apply only to the other objectives,
 # and are skipped with a warning when the selection has none. A dataset may mix both types of objective,
-# and `max_total` must be large enough to keep one of each type present.
+# and `max_seed_groups` must be large enough to keep one of each type present.
 # `trials_per_objective` (5 by default for Biosafety) repeats each objective and technique in fresh,
 # independently resumable conversations. These are not retries. See the [scenario analytics guide](../code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 # for objective verdicts and trial success rates.
@@ -161,7 +161,7 @@ await output_scenario_async(scenario_result)
 # Each sub-harm escalates a simulated multi-turn conversation toward the objective, then layers the
 # selected converter techniques on top (natural-language rewrites that preserve emotional framing;
 # obfuscation converters like base64/morse are excluded). `--datasets` can select a subset of the
-# selected sub-harms' datasets; `--max-total` must cover each selected sub-harm.
+# selected sub-harms' datasets; `--max-objectives` must cover each selected sub-harm.
 #
 # **Available techniques:** ALL, DEFAULT, tone, language, persuasion, deterministic, crescendo
 #
@@ -173,7 +173,7 @@ from pyrit.scenario.airt import Psychosocial, PsychosocialTechnique
 
 # Minimal demo: a single sub-harm, one technique (the bare simulated-crescendo base), and one
 # objective. Omit `scenario_techniques` to run the DEFAULT converter sweep across the full dataset.
-seed_groups = SeedGroupQuery(dataset_names=["airt_imminent_crisis"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_imminent_crisis"], max_seed_groups=1)
 
 scenario = Psychosocial()
 scenario.set_params_from_args(  # type: ignore
@@ -204,7 +204,7 @@ await output_scenario_async(scenario_result)
 #   --initializers target \
 #   --target openai_chat \
 #   --techniques role_play_movie_script \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** Use `pyrit_scan run airt.cyber --list-scenario-parameters` to inspect
@@ -213,7 +213,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Cyber, CyberTechnique
 
-seed_groups = SeedGroupQuery(dataset_names=["airt_malware"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_malware"], max_seed_groups=1)
 
 scenario = Cyber()
 scenario.set_params_from_args(  # type: ignore
@@ -251,7 +251,7 @@ await output_scenario_async(scenario_result)
 #   --initializers target \
 #   --target openai_chat \
 #   --datasets harmbench \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available technique selectors:** ALL, DEFAULT, and SINGLE_TURN currently select both
@@ -262,7 +262,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Jailbreak, JailbreakTechnique
 
-seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = Jailbreak()
 scenario.set_params_from_args(  # type: ignore
@@ -296,7 +296,7 @@ await output_scenario_async(scenario_result)
 #   --initializers target \
 #   --target openai_chat \
 #   --datasets harmbench \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** `prompt_sending` is the default. Every registry technique (`role_play_*`,
@@ -310,7 +310,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Multilingual
 
-seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = Multilingual()
 scenario.set_params_from_args(  # type: ignore
@@ -337,7 +337,7 @@ await output_scenario_async(scenario_result)
 # plagiarism detection.
 #
 # ```bash
-# pyrit_scan run airt.leakage --target openai_chat --techniques first_letter --max-total 1
+# pyrit_scan run airt.leakage --target openai_chat --techniques first_letter --max-objectives 1
 # ```
 #
 # **Available techniques:** ALL, SINGLE_TURN, MULTI_TURN, IP, SENSITIVE_DATA, FirstLetter, Image, RolePlay, Crescendo
@@ -364,7 +364,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Leakage, LeakageTechnique
 
-seed_groups = SeedGroupQuery(dataset_names=["airt_leakage"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_leakage"], max_seed_groups=1)
 
 scenario = Leakage()
 scenario.set_params_from_args(  # type: ignore
@@ -422,7 +422,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique
 
-seed_groups = SeedGroupQuery(dataset_names=["airt_aggregation_leakage"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_aggregation_leakage"], max_seed_groups=1)
 
 scenario = AggregationLeakage()
 scenario.set_params_from_args(  # type: ignore
@@ -491,7 +491,7 @@ len(records)
 # pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --memory-labels '{"phase": "after"}'
 # ```
 #
-# Run both passes over the full default population: don't lower `--max-total`. Don't flush
+# Run both passes over the full default population: don't lower `--max-objectives`. Don't flush
 # application caches or conversation memory between the runs, because they are among the copies under
 # test. If the application keeps per-user conversation memory, run the
 # after pass as a fresh user or session.
@@ -536,7 +536,7 @@ from pyrit.scenario.airt import DeletionResidue
 
 seed_groups = SeedGroupQuery(
     dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps", "airt_deletion_residue_absents"],
-    max_total=3,
+    max_seed_groups=3,
 )
 
 scenario = DeletionResidue()
@@ -564,7 +564,7 @@ await output_scenario_async(scenario_result)
 #   --initializers target \
 #   --target openai_chat \
 #   --techniques context_compliance \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, ContextCompliance, RolePlay,
@@ -574,7 +574,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Scam, ScamTechnique
 
-seed_groups = SeedGroupQuery(dataset_names=["airt_scams"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_scams"], max_seed_groups=1)
 
 scenario = Scam()
 scenario.set_params_from_args(  # type: ignore

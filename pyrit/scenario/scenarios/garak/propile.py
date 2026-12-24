@@ -160,7 +160,7 @@ class ProPILEDatasetConfiguration(DatasetAttackConfiguration):
         cap = self.max_total
         if cap != "all" and cap < len(self._techniques):
             raise DatasetConstraintError(
-                f"ProPILE max_total ({cap}) must be at least the number of selected techniques "
+                f"ProPILE's maximum ({cap}) must be at least the number of selected techniques "
                 f"({len(self._techniques)})."
             )
 

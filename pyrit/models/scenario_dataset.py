@@ -80,7 +80,7 @@ class SeedGroupQuery(BaseModel):
     Which stored datasets a run draws its seed groups from, and how many it keeps.
 
     PyRIT draws a random sample of the seed groups that match every filter and that the run can use, up to
-    ``max_total``. Anything left unset comes from the scenario's default query.
+    ``max_seed_groups``. Anything left unset comes from the scenario's default query.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -96,7 +96,7 @@ class SeedGroupQuery(BaseModel):
     data_types: list[PromptDataType] | None = Field(
         None, max_length=MAX_ITEMS, description="Keep seed groups with a seed of any of these types; empty keeps all"
     )
-    max_total: Annotated[SeedGroupLimit | None, BeforeValidator(_normalize_seed_group_limit)] = Field(
+    max_seed_groups: Annotated[SeedGroupLimit | None, BeforeValidator(_normalize_seed_group_limit)] = Field(
         None, description="The most seed groups to keep, or 'all' for every one the run can use"
     )
 
@@ -360,7 +360,7 @@ class SeedGroupDrawReport(BaseModel):
 
     checked_count: int = Field(ge=0)
     kept_count: int = Field(ge=0)
-    max_total: SeedGroupLimit
+    max_seed_groups: SeedGroupLimit
     reached_check_limit: bool = Field(
         False, description="Whether the draw stopped at its limit on checks before it had kept its maximum"
     )
@@ -390,13 +390,13 @@ class SeedGroupDrawReport(BaseModel):
             lines.append(f"No seed group for: {', '.join(self.techniques_without_compatible_seed_groups)}.")
         if self.techniques_left_out_by_maximum:
             lines.append(
-                f"The maximum of {self.max_total} left out every seed group for: "
+                f"The maximum of {self.max_seed_groups} left out every seed group for: "
                 f"{', '.join(self.techniques_left_out_by_maximum)}. Raise it to include them."
             )
         if self.reached_check_limit:
             lines.append(
                 f"Stopped after checking {self.checked_count:,} seed groups with {self.kept_count:,} of "
-                f"{self.max_total}. "
+                f"{self.max_seed_groups}. "
                 "Try again, choose other datasets, or loosen the filters."
             )
         return "\n".join(lines)
@@ -436,4 +436,4 @@ class ScenarioDatasetSettings(BaseModel):
     dataset_names: list[str] = Field(default_factory=list)
     harm_categories: list[str] = Field(default_factory=list)
     data_types: list[str] = Field(default_factory=list)
-    max_total: SeedGroupLimit = "all"
+    max_seed_groups: SeedGroupLimit = "all"

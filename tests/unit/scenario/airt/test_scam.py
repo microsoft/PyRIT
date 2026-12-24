@@ -688,7 +688,7 @@ class TestScamBaselineUniformity:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [single_turn_technique],
-                "seed_groups": SeedGroupQuery(max_total=3),
+                "seed_groups": SeedGroupQuery(max_seed_groups=3),
                 "include_baseline": True,
             }
         )

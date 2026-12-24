@@ -1380,7 +1380,7 @@ class TestAdversarialRunScope:
         memory.update_scenario_run_state_and_metadata_fields_async = AsyncMock(side_effect=update_state)
         try:
             for name in ("first", "second", None, "second"):
-                request = _make_request(seed_groups=SeedGroupQuery(max_total=1))
+                request = _make_request(seed_groups=SeedGroupQuery(max_seed_groups=1))
                 request.adversarial_target_name = name
                 await service.start_run_async(request=request)
                 assert get_default_adversarial_target() is fallback
@@ -1871,7 +1871,11 @@ class TestScenarioRunServiceStartRun:
 
     @pytest.mark.parametrize(
         "seed_groups",
-        [None, SeedGroupQuery(), SeedGroupQuery(dataset_names=["custom"], max_total=7, harm_categories=["cyber"])],
+        [
+            None,
+            SeedGroupQuery(),
+            SeedGroupQuery(dataset_names=["custom"], max_seed_groups=7, harm_categories=["cyber"]),
+        ],
         ids=["omitted", "empty", "query"],
     )
     async def test_start_run_passes_and_saves_the_query_as_given_async(

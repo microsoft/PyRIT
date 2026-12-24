@@ -1129,7 +1129,7 @@ class TestRedTeamAgentBaselineUniformity:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [FoundryTechnique.Base64],
-                "seed_groups": SeedGroupQuery(dataset_names=["objectives"], max_total=3),
+                "seed_groups": SeedGroupQuery(dataset_names=["objectives"], max_seed_groups=3),
                 "include_baseline": True,
             }
         )

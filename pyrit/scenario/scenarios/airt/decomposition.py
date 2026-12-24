@@ -138,7 +138,7 @@ class Decomposition(Scenario):
     ``max_steps`` steps, and the plan is saved, so both controls send the same requests and a later run with the
     same planner reuses them. To run a new decomposition dataset, load it first with
     ``pyrit.datasets.load_datasets_async``, passing the provider, then choose it by name. Steps are never drawn on
-    their own, so ``max_total`` counts original objectives, each with all its steps. With several datasets
+    their own, so ``max_seed_groups`` counts original objectives, each with all its steps. With several datasets
     selected, each gets its own three atomic attacks, named ``<name>__<dataset>`` and grouped for display under
     ``<name>``, so datasets can decompose the same original objectives, such as two saved generations.
 
@@ -228,7 +228,7 @@ class Decomposition(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""
-        return SeedGroupQuery(max_total="all")
+        return SeedGroupQuery(max_seed_groups="all")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

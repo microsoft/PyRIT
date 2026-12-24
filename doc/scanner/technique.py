@@ -300,7 +300,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 #     scenario.set_params_from_args(
 #         args={
 #             "objective_target": targets.instances["openai_chat"],
-#             "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total="all"),
+#             "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups="all"),
 #         }
 #     )
 #     await scenario.load_datasets_async()

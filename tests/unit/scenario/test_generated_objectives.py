@@ -55,7 +55,7 @@ async def test_generated_dataset_runs_existing_scenario_async(sqlite_instance: M
     stored = await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name, origin=SeedOrigin.GENERATED)
     assert len(stored) == 10
 
-    seed_groups = SeedGroupQuery(dataset_names=[provider.dataset_name], max_total="all")
+    seed_groups = SeedGroupQuery(dataset_names=[provider.dataset_name], max_seed_groups="all")
     target = MockPromptTarget()
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="default"))
     scenario.set_params_from_args(
@@ -96,7 +96,7 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "seed_groups": SeedGroupQuery(dataset_names=[provider.dataset_name], max_total=5),
+            "seed_groups": SeedGroupQuery(dataset_names=[provider.dataset_name], max_seed_groups=5),
             "max_concurrency": 1,
         }
     )
@@ -138,7 +138,7 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
     reused.set_params_from_args(
         args={
             "objective_target": target,
-            "seed_groups": SeedGroupQuery(dataset_names=[provider.dataset_name], max_total="all"),
+            "seed_groups": SeedGroupQuery(dataset_names=[provider.dataset_name], max_seed_groups="all"),
             "include_baseline": False,
             "max_concurrency": 1,
         }

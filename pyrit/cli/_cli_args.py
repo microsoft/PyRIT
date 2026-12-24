@@ -190,7 +190,7 @@ def parse_dataset_name(value: str) -> str:
     if name and (limit.isdecimal() or limit in ("all", "default")):
         raise ValueError(
             f"'{value}' sets a limit for one dataset, which scans no longer take. "
-            f"Use '--datasets {name}', and '--max-total N' for the whole run."
+            f"Use '--datasets {name}', and '--max-objectives N' for the whole run."
         )
     if not value.strip():
         raise ValueError("Dataset names must be non-empty.")
@@ -199,8 +199,9 @@ def parse_dataset_name(value: str) -> str:
 
 REMOVED_DATASET_FLAGS: dict[str, str] = {
     "--dataset-names": "--dataset-names was replaced by --datasets NAME...",
-    "--max-dataset-size": "--max-dataset-size was replaced by --max-total N, the most seed groups the run draws.",
-    "--max-per-dataset": "--max-per-dataset was removed. Use --max-total N, the most seed groups the run draws "
+    "--max-dataset-size": "--max-dataset-size was replaced by --max-objectives N, the most objectives the run draws.",
+    "--max-total": "--max-total was renamed to --max-objectives.",
+    "--max-per-dataset": "--max-per-dataset was removed. Use --max-objectives N, the most objectives the run draws "
     "from all of its datasets.",
 }
 
@@ -230,7 +231,7 @@ def build_seed_group_query_fields(args: dict[str, Any]) -> dict[str, Any]:
 
     values = {
         "dataset_names": args.get("datasets"),
-        "max_total": args.get("max_total"),
+        "max_seed_groups": args.get("max_objectives"),
         **(collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else {}),
     }
     query = SeedGroupQuery.model_validate({name: value for name, value in values.items() if value is not None})
@@ -487,12 +488,13 @@ ARG_HELP = {
     "memory_labels": 'Additional labels as JSON string (e.g., \'{"experiment": "test1"}\')',
     "database": "Database type to use for memory storage",
     "log_level": "Logging level",
-    "datasets": "Datasets to draw seed groups from, instead of the scenario's default (e.g., harmbench advbench)",
-    "max_total": "The most seed groups the run draws from all of its datasets, or 'all' for every one it can use. "
-    "Omit for the scenario's default",
-    "dataset_filters": "Draw only seed groups that match, as KEY=VALUE tokens with comma-separated values "
-    "(e.g., harm_categories=cyber,violence data_types=text). harm_categories keeps seed groups with any of the "
-    "values as a whole category, and data_types keeps those with a seed of any of the types",
+    "datasets": "Datasets to draw objectives from, instead of the scenario's default (e.g., harmbench advbench)",
+    "max_objectives": "The most objectives to run, drawn at random from all the chosen datasets, or 'all' for every "
+    "one the run can use. Each selected technique can run on every one. Omit for the scenario's default",
+    "dataset_filters": "Draw only seed groups (an objective with any prompts that go with it) that match, as "
+    "KEY=VALUE tokens with comma-separated values (e.g., harm_categories=cyber,violence data_types=text). "
+    "harm_categories keeps seed groups with any of the values as a whole category, and data_types keeps those "
+    "with a seed of any of the types",
     "target": "Name of a registered target from the TargetRegistry to use as the objective target. "
     "Targets are registered by initializers (e.g., 'target' initializer). "
     "Use the list-targets command to see available target names after initializers have run",
@@ -717,7 +719,7 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _OPERATION_ID_ARG,
     _DATASET_FILTERS_ARG,
     _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_name),
-    _ArgSpec(flags=["--max-total"], result_key="max_total", parser=parse_dataset_limit),
+    _ArgSpec(flags=["--max-objectives"], result_key="max_objectives", parser=parse_dataset_limit),
     _TARGET_ARG,
 ]
 

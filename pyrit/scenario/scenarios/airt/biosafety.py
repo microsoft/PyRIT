@@ -217,7 +217,7 @@ class Biosafety(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=["airt_biosafety"], max_total=10)
+        return SeedGroupQuery(dataset_names=["airt_biosafety"], max_seed_groups=10)
 
     def _get_required_seed_group_types(self) -> list[str]:
         """

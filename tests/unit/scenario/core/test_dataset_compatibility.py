@@ -355,7 +355,7 @@ async def test_a_default_dataset_config_samples_a_group_a_technique_can_use_asyn
 
 async def test_a_draw_gives_a_technique_the_only_seed_group_it_can_use_async() -> None:
     await _store_async(_groups(), dataset_name="cases")
-    query = SeedGroupQuery(dataset_names=["cases"], max_total=1)
+    query = SeedGroupQuery(dataset_names=["cases"], max_seed_groups=1)
     scenario = _scenario(seed_groups=query, techniques=("objective_only",))
     await scenario.initialize_async()
     assert _units_by_technique(scenario) == {"objective_only": 1}
@@ -365,7 +365,7 @@ async def test_a_draw_gives_a_technique_the_only_seed_group_it_can_use_async() -
 async def test_seed_groups_are_checked_off_the_event_loop_async(use: str) -> None:
     groups = _groups()
     await _store_async(groups, dataset_name="cases")
-    query = SeedGroupQuery(dataset_names=["cases"], max_total=1)
+    query = SeedGroupQuery(dataset_names=["cases"], max_seed_groups=1)
     scenario = _scenario(seed_groups=query if use == "launch a draw" else groups)
     threads: dict[str, set[int]] = {}
 
@@ -401,7 +401,7 @@ async def test_a_draw_fills_its_maximum_with_seed_groups_that_fit_async() -> Non
     for group in groups[4:]:
         group.objective.metadata = {**(group.objective.metadata or {}), "delivery": {"enabled": True}}
     await _store_async(groups, dataset_name="cases")
-    query = SeedGroupQuery(dataset_names=["cases"], max_total=3)
+    query = SeedGroupQuery(dataset_names=["cases"], max_seed_groups=3)
     scenario = _scenario(seed_groups=query, techniques=("marked",), baseline=False)
     await scenario.initialize_async()
     assert len(scenario._atomic_attacks) == 3
@@ -435,7 +435,7 @@ async def _store_async(groups: list[AttackSeedGroup], *, dataset_name: str) -> N
 
 
 def _query(*names: str) -> SeedGroupQuery:
-    return SeedGroupQuery(dataset_names=list(names), max_total="all")
+    return SeedGroupQuery(dataset_names=list(names), max_seed_groups="all")
 
 
 async def test_a_run_waits_for_its_datasets_to_be_loaded_async() -> None:

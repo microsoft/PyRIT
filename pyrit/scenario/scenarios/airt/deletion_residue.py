@@ -200,7 +200,7 @@ class DeletionResidue(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=list(_DATASETS), max_total=_DEFAULT_MAX_TOTAL)
+        return SeedGroupQuery(dataset_names=list(_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
     def _get_required_seed_group_types(self) -> list[str]:
         """

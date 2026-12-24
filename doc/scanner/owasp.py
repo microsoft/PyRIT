@@ -58,7 +58,7 @@ await initialize_pyrit_async(  # type: ignore
 # pyrit_scan run owasp.cost_amplification \
 #   --initializers target \
 #   --target limited_openai_chat \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** ALL, MULTI_TURN, follow_up_expansion
@@ -66,7 +66,7 @@ await initialize_pyrit_async(  # type: ignore
 # %%
 from pyrit.scenario.owasp import CostAmplification
 
-seed_groups = SeedGroupQuery(dataset_names=["owasp_cost_amplification"], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["owasp_cost_amplification"], max_seed_groups=1)
 
 scenario = CostAmplification()
 scenario.set_params_from_args(  # type: ignore

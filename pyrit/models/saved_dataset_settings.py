@@ -130,9 +130,11 @@ def _to_seed_group_query(
     limited = saved.max_per_dataset != "default" or sizes or (sources and old_limit)
     if saved.max_total != "default" or (names and limited):
         # An unset total meant the scenario's, if it had one.
-        old_total = "all" if old_limit else defaults.max_total
+        old_total = "all" if old_limit else defaults.max_seed_groups
         total = old_total if saved.max_total == "default" else saved.max_total
-        query["max_total"] = _get_smallest_limit(total, _sum_limits([sizes.get(name, fallback) for name in names]))
+        query["max_seed_groups"] = _get_smallest_limit(
+            total, _sum_limits([sizes.get(name, fallback) for name in names])
+        )
     if query and not sources and scenario_name in _OLD_DEFAULT_DATASETS_BY_SCENARIO:
         query["dataset_names"] = _OLD_DEFAULT_DATASETS_BY_SCENARIO[scenario_name]
     return query or None

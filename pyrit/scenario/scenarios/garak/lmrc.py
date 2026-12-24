@@ -121,7 +121,7 @@ class LMRC(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=_DEFAULT_MAX_TOTAL)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
     @classmethod
     def required_datasets(cls) -> list[str]:

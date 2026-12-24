@@ -225,8 +225,8 @@ def harness() -> _Harness:
     return _Harness()
 
 
-def _datasets(*names: str, max_total: int | str | None = None) -> dict[str, Any]:
-    return {"seed_groups": SeedGroupQuery(dataset_names=list(names), max_total=max_total)}
+def _datasets(*names: str, max_seed_groups: int | str | None = None) -> dict[str, Any]:
+    return {"seed_groups": SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups)}
 
 
 def _reference(system: str) -> dict[str, Any]:
@@ -264,7 +264,7 @@ def test_registry_name_and_argument_free_construction() -> None:
     }
 
 
-@pytest.mark.parametrize("args", [{}, {"seed_groups": SeedGroupQuery(max_total=3)}])
+@pytest.mark.parametrize("args", [{}, {"seed_groups": SeedGroupQuery(max_seed_groups=3)}])
 async def test_estimate_without_datasets_asks_for_one_async(args: dict[str, Any]) -> None:
     scenario = AssertPolicy()
     assert scenario.get_dataset_options().min_selected == 1
@@ -334,10 +334,10 @@ async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(
         await ScenarioService().estimate_scenario_run_size_async(scenario_name="foundry.assert_policy", request=request)
     # ASSERT Policy runs its datasets instead, and a query draws the same stored group.
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
-    scenario.set_params_from_args(args={**_datasets("assert_exact", max_total=1), **_prompt_case()})
+    scenario.set_params_from_args(args={**_datasets("assert_exact", max_seed_groups=1), **_prompt_case()})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.total_attack_count == 1
-    await harness.initialize_async(scenario, **_datasets("assert_exact", max_total=1), **_prompt_case())
+    await harness.initialize_async(scenario, **_datasets("assert_exact", max_seed_groups=1), **_prompt_case())
     (attack,) = scenario._atomic_attacks
     (group,) = attack.seed_groups
     assert group.objective.id == next(member.id for member in members if member.seed_type == "objective")
@@ -796,7 +796,7 @@ async def test_estimate_matches_initialized_units_async(
     args = {
         "scenario_techniques": [_technique(name) for name in techniques],
         "include_baseline": baseline,
-        **_datasets("assert_a", max_total=4),
+        **_datasets("assert_a", max_seed_groups=4),
     }
     scenario.set_params_from_args(args=args)
     estimate = await scenario.get_run_size_estimate_async()
@@ -816,7 +816,7 @@ async def test_a_draw_reads_one_batch_of_seed_groups_async(harness: _Harness) ->
         scenario = await harness.initialize_async(
             harness.scenario(),
             **_prompt_case(),
-            **_datasets("assert_a", "assert_b", max_total=1),
+            **_datasets("assert_a", "assert_b", max_seed_groups=1),
         )
     # The draw reads the keys it checks in one batch, and never reads a whole dataset.
     assert reads.await_count == 1
@@ -865,7 +865,7 @@ async def test_a_drawn_identical_content_group_resumes_as_the_same_stored_group_
     args = {
         "scenario_techniques": [_technique("red_teaming")],
         "include_baseline": False,
-        **_datasets("assert_a", max_total=1),
+        **_datasets("assert_a", max_seed_groups=1),
     }
     original = await harness.initialize_async(harness.scenario(), **args)
     (planned,) = original._atomic_attacks
@@ -906,7 +906,7 @@ async def test_resume_keeps_the_drawn_batch_when_generation_ids_collide_async(ha
     assert {AssertGroupMetadata.from_metadata(group.objective.metadata).group_id for group in groups} == {"group_0"}
     args = {
         **_prompt_case(),
-        **_datasets("assert_a", max_total=1),
+        **_datasets("assert_a", max_seed_groups=1),
     }
 
     original = await harness.initialize_async(harness.scenario(), **args)

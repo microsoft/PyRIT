@@ -47,16 +47,16 @@ def apply_seed_group_query(
     }
     if not options.supports_overrides and query != SeedGroupQuery():
         raise DatasetConstraintError("This scenario doesn't let you choose its datasets.")
-    if not options.total_limit and query.max_total is not None:
-        raise DatasetConstraintError("This scenario doesn't support max_total.")
+    if not options.total_limit and query.max_seed_groups is not None:
+        raise DatasetConstraintError("This scenario doesn't take a maximum.")
     if not options.filters and any(filters.values()):
         raise DatasetConstraintError("This scenario doesn't support dataset filters.")
     if isinstance(config, CompoundDatasetAttackConfiguration) and query.dataset_names is not None:
         raise DatasetConstraintError("This scenario's datasets are fixed.")
     limits: dict[str, Any] = {}
     sources = list(config.sources)
-    if query.max_total is not None:
-        limits = {"max_total": query.max_total, "max_per_dataset": "all"}
+    if query.max_seed_groups is not None:
+        limits = {"max_total": query.max_seed_groups, "max_per_dataset": "all"}
         sources = [replace(source, max_size="default") for source in sources]
     if query.dataset_names is not None:
         existing = {source.name: source for source in sources}
@@ -124,5 +124,5 @@ def project_dataset_settings(
         dataset_names=config.dataset_names,
         harm_categories=filters.get("harm_categories", []),
         data_types=filters.get("data_types", []),
-        max_total=budget.value if isinstance(budget, BoundedDatasetSize) and budget.value else config.max_total,
+        max_seed_groups=budget.value if isinstance(budget, BoundedDatasetSize) and budget.value else config.max_total,
     )

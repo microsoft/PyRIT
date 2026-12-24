@@ -141,7 +141,7 @@ Examples:
   # Sweep a technique across at most five seed groups of a dataset
   pyrit_scan run technique.sweep --target openai_chat
     --techniques role_play_movie_script --datasets airt_hate
-    --max-total 5 --max-concurrency 4
+    --max-objectives 5 --max-concurrency 4
 
   # Attach registered converters to a technique (repeatable, applied in order)
   pyrit_scan run technique.sweep --target openai_chat --datasets airt_hate
@@ -347,7 +347,10 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
         help=ARG_HELP["datasets"],
     )
     parser.add_argument(
-        "--max-total", type=_argparse_validator(parse_dataset_limit), metavar="N|all", help=ARG_HELP["max_total"]
+        "--max-objectives",
+        type=_argparse_validator(parse_dataset_limit),
+        metavar="N|all",
+        help=ARG_HELP["max_objectives"],
     )
     for flag in REMOVED_DATASET_FLAGS:
         parser.add_argument(flag, action=RefuseRemovedDatasetFlag, nargs="*", help=argparse.SUPPRESS)

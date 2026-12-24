@@ -1203,7 +1203,7 @@ describe('ScenarioRunPage', () => {
   ) => {
     const user = userEvent.setup()
     const seedGroupDraw: SeedGroupDrawReport = {
-      checked_count: 3, kept_count: 2, max_total: 'all' as const, reached_check_limit: false, datasets: [],
+      checked_count: 3, kept_count: 2, max_seed_groups: 'all' as const, reached_check_limit: false, datasets: [],
       skip_reasons: [{ reason: 'no audio', count: 1 }], techniques_without_compatible_seed_groups: [], techniques_left_out_by_maximum: [],
     }
     state = makeState({

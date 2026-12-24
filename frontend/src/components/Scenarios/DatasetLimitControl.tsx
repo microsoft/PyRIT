@@ -1,67 +1,55 @@
-import { useState } from 'react'
+import { useRef } from 'react'
 
-import { Button, Checkbox, Field, Input, Popover, PopoverSurface, PopoverTrigger, Text } from '@fluentui/react-components'
+import { Button, Input } from '@fluentui/react-components'
 
 import type { SeedGroupLimit } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
+import HelpField from '@/components/HelpField'
+import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { parseCaseLimit } from './datasetPresentation'
 
 interface DatasetLimitControlProps {
-  label: string
   value: SeedGroupLimit | null | undefined
   defaultValue: SeedGroupLimit
+  /** Typed text that isn't a valid maximum yet, kept until it is one. */
   draft?: string | undefined
+  error?: string | undefined
   disabled: boolean
   onChange: (value: SeedGroupLimit | 'default') => void
   onDraftChange: (text: string | null) => void
 }
 
+/** The run's maximum. The box starts with the default, and an empty box means all available. */
 export default function DatasetLimitControl({
-  label, value, defaultValue, draft, disabled, onChange, onDraftChange,
+  value, defaultValue, draft, error, disabled, onChange, onDraftChange,
 }: DatasetLimitControlProps) {
   const styles = useScenarioDatasetTableStyles()
-  const [open, setOpen] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
   const limit = value ?? defaultValue
-  const invalid = draft !== undefined && parseCaseLimit(draft) === null
-  const control = <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-    <PopoverTrigger disableButtonEnhancement>
-      <Button appearance="transparent" className={styles.limitButton} disabled={disabled}
-        aria-label={`Edit ${label}`} data-dataset-limit>{limit === 'all' ? 'All available' : limit.toLocaleString()}</Button>
-    </PopoverTrigger>
-    <PopoverSurface aria-label={`Edit ${label}`}>
-      <div className={styles.limitEditor}>
-        <Field label={label} validationState={invalid ? 'error' : 'none'}
-          validationMessage={invalid ? 'Enter a positive integer.' : null}>
-          <Input aria-label={label} inputMode="numeric" disabled={disabled} placeholder="All available"
-            value={draft ?? (limit === 'all' ? '' : String(limit))}
-            onChange={(_, data) => {
-              // An empty box means all available, as its placeholder says.
-              if (data.value.trim() === '') {
-                onDraftChange(null)
-                onChange('all')
-                return
-              }
-              onDraftChange(data.value)
-              const parsed = parseCaseLimit(data.value)
-              if (parsed !== null) onChange(parsed)
-            }} />
-        </Field>
-        {/* It follows the box: typed text, even text that isn't a number yet, is no longer all available. */}
-        <Checkbox label="Use all available" aria-label={`All available for ${label}`}
-          checked={limit === 'all' && draft === undefined} disabled={disabled}
-          onChange={(_, data) => {
+  return <HelpField label="Maximum total seed groups" help={HELP_DEFINITIONS.maxSeedGroups}
+    hint="Blank uses all available." validationState={error ? 'error' : 'none'}
+    {...(error ? { validationMessage: error } : {})}>
+    {(fieldProps) => <div className={styles.controls}>
+      <Input {...fieldProps} ref={fluentRef(inputRef)} className={styles.limitInput} inputMode="numeric" disabled={disabled}
+        placeholder="All available" data-dataset-limit value={draft ?? (limit === 'all' ? '' : String(limit))}
+        onChange={(_, data) => {
+          if (data.value.trim() === '') {
             onDraftChange(null)
-            onChange(data.checked ? 'all' : typeof defaultValue === 'number' ? defaultValue : 1)
-          }} />
-        <div className={styles.controls}>
-          <Button className={styles.button} disabled={disabled} onClick={() => {
-            onDraftChange(null)
-            onChange('default')
-          }}>Reset to {defaultValue === 'all' ? 'all available' : defaultValue}</Button>
-          <Button className={styles.button} disabled={disabled || invalid} onClick={() => setOpen(false)}>Done</Button>
-        </div>
-      </div>
-    </PopoverSurface>
-  </Popover>
-  return <div className={styles.totalLimit}><Text>{label}:</Text>{control}</div>
+            onChange('all')
+            return
+          }
+          onDraftChange(data.value)
+          const parsed = parseCaseLimit(data.value)
+          if (parsed !== null) onChange(parsed)
+        }} />
+      {(draft !== undefined || limit !== defaultValue) && <Button className={styles.button} disabled={disabled}
+        onClick={() => {
+          onDraftChange(null)
+          onChange('default')
+          // This button goes away, so the box takes its focus.
+          inputRef.current?.focus()
+        }}>Reset to {defaultValue === 'all' ? 'all available' : defaultValue}</Button>}
+    </div>}
+  </HelpField>
 }

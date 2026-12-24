@@ -126,7 +126,7 @@ class _DrawScenario(_RunScenario):
         )
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
-        return SeedGroupQuery(dataset_names=["manual_load"], max_total=2)
+        return SeedGroupQuery(dataset_names=["manual_load"], max_seed_groups=2)
 
     def get_requirements(self) -> ScenarioRequirements:
         return replace(super().get_requirements(), seed_group=SeedGroupRequirements(required_user_prompt=True))
@@ -219,10 +219,10 @@ async def test_load_action_uses_registry_and_returns_full_stored_metadata() -> N
     ):
         result = await ScenarioService().load_datasets_async(
             scenario_name="test.load",
-            request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_total=1)),
+            request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
         )
     assert result is not None
-    assert result.settings.max_total == 1
+    assert result.settings.max_seed_groups == 1
     assert result.items[0].name == "manual_load"
     assert result.items[0].loaded is True
     assert result.items[0].provider_available is True
@@ -812,7 +812,7 @@ async def test_a_run_shows_what_its_draw_kept_and_skipped(*, background: bool, c
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
             ) as client:
-                body = {"target_name": "offline", "include_baseline": False, "seed_groups": {"max_total": "all"}}
+                body = {"target_name": "offline", "include_baseline": False, "seed_groups": {"max_seed_groups": "all"}}
                 readiness = await client.post("/api/scenarios/catalog/test.draw/readiness", json=body)
                 assert readiness.json()["issues"] == []
                 assert readiness.json()["seed_group_draw"]["kept_count"] == 2

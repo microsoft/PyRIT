@@ -472,7 +472,7 @@ async def test_a_scenario_skips_the_groups_its_converters_refuse_and_finishes_as
     for seed in seeds:
         seed.dataset_name = "mixed"
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
-    query = SeedGroupQuery(dataset_names=["mixed"], max_total="all")
+    query = SeedGroupQuery(dataset_names=["mixed"], max_seed_groups="all")
     scenario = _scenario(name, seed_groups=query, techniques=[technique], include_baseline=False)
 
     readiness = await scenario.get_readiness_async()

@@ -67,7 +67,7 @@
 #      Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line.
 #
 # 3. **Default Seed Groups**: Override `get_default_seed_groups()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
-#    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_total=4)`
+#    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)`
 #    - It is an instance method, called after the run's parameters are set, so it can read `self.params`
 #    - A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
 #    - A run passes its own `seed_groups`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
@@ -181,7 +181,7 @@ class MyScenario(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=["dataset_name"], max_total=4)
+        return SeedGroupQuery(dataset_names=["dataset_name"], max_seed_groups=4)
 
     # Implement the single abstract extension point. Matrix-shaped scenarios delegate
     # to build_matrix_atomic_attacks; pass display_group_fn to customize result grouping

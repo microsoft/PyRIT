@@ -129,14 +129,14 @@ and is otherwise kept as a plain name.
 --max-retries <N>                         Budget of unplanned failures before the run fails
 --memory-labels <JSON>                    JSON string of labels
 --operation-id <UUID>                     Saved Operation ID (see list-operations)
---datasets <name> ...                     Datasets to draw seed groups from
+--datasets <name> ...                     Datasets to draw objectives from
 --dataset-filters KEY=VALUE ...           Draw only seed groups that match (e.g. harm_categories=cyber data_types=text)
---max-total <N|all>                       The most seed groups to draw from all of them
+--max-objectives <N|all>                  The most objectives to run, from all of them
 --<scenario-flag> <value>                 Scenario-declared parameters (see list-scenarios)
 ```
 
-PyRIT draws a random sample of the seed groups that fit the scenario, up to `--max-total`, and says
-what it kept and skipped. Anything you leave out comes from the scenario's default.
+PyRIT draws a random sample of the objectives the run can use, up to `--max-objectives`, and says what
+it kept and skipped. Each objective comes with its own prompts, if it has any; together they're a seed group. Anything you leave out comes from the scenario's default.
 
 ## Backend Run History
 

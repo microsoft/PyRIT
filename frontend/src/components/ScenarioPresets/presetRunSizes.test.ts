@@ -82,7 +82,7 @@ describe('checkPresets', () => {
 
     const result = await checkPresets([makeItem({
       name: 'nightly_probe',
-      seed_groups: { dataset_names: ['harmbench'], max_total: 12 },
+      seed_groups: { dataset_names: ['harmbench'], max_seed_groups: 12 },
       include_baseline: false,
       scenario_params: { max_turns: 4 },
     })], controller.signal)
@@ -92,7 +92,7 @@ describe('checkPresets', () => {
     expect(scenarioName).toBe('foundry.red_team_agent')
     expect(request).toEqual({
       techniques: ['crescendo'],
-      seed_groups: { dataset_names: ['harmbench'], max_total: 12 },
+      seed_groups: { dataset_names: ['harmbench'], max_seed_groups: 12 },
       include_baseline: false,
       scenario_params: { max_turns: 4 },
     })

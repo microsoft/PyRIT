@@ -90,28 +90,15 @@ async function expectBudget(response: Response | APIResponse, count: number): Pr
   return estimate
 }
 
-async function openLimit(page: Page, label: string): Promise<Locator> {
-  const trigger = page.getByRole('button', { name: `Edit ${label}`, exact: true })
-  await trigger.focus()
-  await trigger.press('Enter')
-  const input = page.getByRole('textbox', { name: label, exact: true })
-  await expect(input).toBeVisible()
-  return input
+function seedGroupLimit(page: Page): Locator {
+  return page.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
 }
 
-async function setLimit(page: Page, label: string, value: string): Promise<void> {
-  const input = await openLimit(page, label)
-  const all = page.getByRole('checkbox', { name: `All available for ${label}`, exact: true })
-  if (await all.isChecked()) {
-    await all.focus()
-    await all.press('Space')
-  }
+async function setLimit(page: Page, value: string): Promise<void> {
+  const input = seedGroupLimit(page)
   await input.focus()
   await input.press('ControlOrMeta+A')
   await input.pressSequentially(value)
-  await page.getByRole('button', { name: 'Done', exact: true }).focus()
-  await page.keyboard.press('Enter')
-  await expect(input).toHaveCount(0)
 }
 
 /** Where the sticky Scanner header is, so a check can prove the app shell didn't move. */
@@ -401,9 +388,7 @@ test('shows every launch problem after the press, scrolling only the form', asyn
     if (await technique.isChecked()) await technique.uncheck()
   }
   if (invalidLimit) {
-    const total = await openLimit(page, 'Maximum total seed groups')
-    await total.fill('0')
-    await page.keyboard.press('Escape')
+    await seedGroupLimit(page).fill('0')
   }
   const header = await scannerHeaderBox(page)
   const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
@@ -465,7 +450,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await page.getByRole('button', { name: `Edit ${scenarioName}`, exact: true }).click()
   await expect(page).toHaveURL(presetEditorRoutePath(scenarioName))
   await expect(page.getByRole('row').filter({ hasText: 'acceptance_secondary' })).toContainText('6 seed groups')
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('5')
+  await expect(seedGroupLimit(page)).toHaveValue('5')
 
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
   await search.focus()
@@ -475,8 +460,8 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await search.press('ArrowDown')
   await search.press('Enter')
   await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable (Local files)' })).toBeVisible()
-  await setLimit(page, 'Maximum total seed groups', '4')
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('4')
+  await setLimit(page, '4')
+  await expect(seedGroupLimit(page)).toHaveValue('4')
 
   const saving = page.waitForResponse((response: Response) =>
     new URL(response.url()).pathname === `/api/scenario-presets/${scenarioName}` && response.request().method() === 'PUT')
@@ -488,13 +473,13 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const seedGroups = saved.preset.seed_groups
   expect(seedGroups).toMatchObject({
     dataset_names: ['acceptance_primary', 'acceptance_secondary', 'acceptance_searchable'],
-    max_total: 4,
+    max_seed_groups: 4,
   })
   expect(saved.preset).not.toHaveProperty('target_name')
   await expect(page).toHaveURL(/\/registry\/scenario-presets$/)
   await page.goto(presetEditorRoutePath(scenarioName))
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('4')
+  await expect(seedGroupLimit(page)).toHaveValue('4')
   await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable' })).toContainText('3 seed groups')
 
   const estimating = nextEstimate(page)
@@ -503,7 +488,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const estimate = await expectBudget(response, 4)
   expect(response.request().postDataJSON().target_name).toBeUndefined()
   expect(estimate.effective_datasets).toMatchObject({
-    dataset_names: ['acceptance_primary', 'acceptance_secondary', 'acceptance_searchable'], max_total: 4,
+    dataset_names: ['acceptance_primary', 'acceptance_secondary', 'acceptance_searchable'], max_seed_groups: 4,
   })
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Up to 4')
   await capture(page, testInfo, 'configuration-from-refreshed-preset', page.getByRole('region', { name: 'Datasets', exact: true }))
@@ -580,7 +565,7 @@ test('retains configured limits through deliberately held and failed estimates a
   await expectBudget(await initial, 5)
 
   await control(request, 'hold_estimate')
-  await setLimit(page, 'Maximum total seed groups', '3')
+  await setLimit(page, '3')
   await expect.poll(async (): Promise<boolean> => (await control(request, 'status')).estimate_waiting).toBe(true)
   await expect(page.getByText('Updating estimate...', { exact: true })).toBeVisible()
   await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('3')
@@ -593,18 +578,15 @@ test('retains configured limits through deliberately held and failed estimates a
   await expect(page.getByTestId('run-estimate')).toContainText('Deliberate offline estimate failure.')
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Up to 5')
   await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('3')
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('3')
+  await expect(seedGroupLimit(page)).toHaveValue('3')
   await capture(page, testInfo, 'stale-estimate-deliberate-error', page.getByTestId('run-estimate'))
   const recovery = nextEstimate(page)
-  await setLimit(page, 'Maximum total seed groups', '4')
+  await setLimit(page, '4')
   await expectBudget(await recovery, 4)
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Up to 4')
   await expect(page.getByText('Showing the last successful estimate.')).toHaveCount(0)
 
-  await openLimit(page, 'Maximum total seed groups')
-  const invalid = page.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
-  await invalid.fill('0')
-  await page.keyboard.press('Escape')
+  await seedGroupLimit(page).fill('0')
   await expect(page.getByRole('region', { name: 'Datasets', exact: true }).getByRole('alert'))
     .toHaveText('Maximum total seed groups must be a positive integer.')
   // Launch scan stays enabled and lists the invalid limit with a way back to the datasets.
@@ -615,13 +597,11 @@ test('retains configured limits through deliberately held and failed estimates a
   await expect(page.getByRole('dialog')).toHaveCount(0)
   // Go to datasets moves to the limit that has the error, not to Add dataset.
   await limitProblem.getByRole('button', { name: 'Go to datasets', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toBeFocused()
-  await openLimit(page, 'Maximum total seed groups')
+  await expect(seedGroupLimit(page)).toBeFocused()
   const reset = nextEstimate(page)
   await page.getByRole('button', { name: 'Reset to 5', exact: true }).focus()
   await page.keyboard.press('Enter')
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('5')
+  await expect(seedGroupLimit(page)).toHaveValue('5')
   await expect(limitProblem).toHaveCount(0)
   await expectBudget(await reset, 5)
 
@@ -643,7 +623,7 @@ test('retains configured limits through deliberately held and failed estimates a
   await expect(page.getByRole('region', { name: 'Datasets', exact: true }).getByRole('alert'))
     .toHaveText("Couldn't load this scenario's datasets: Deliberate offline dataset metadata failure.")
   await expect(metadataStatus).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('5')
+  await expect(seedGroupLimit(page)).toHaveValue('5')
   await capture(page, testInfo, 'dataset-metadata-deliberate-error', page.getByRole('region', { name: 'Datasets', exact: true }))
   await page.getByRole('button', { name: "Retry loading this scenario's datasets", exact: true }).focus()
   await page.keyboard.press('Enter')
@@ -655,7 +635,7 @@ test('keeps an unlimited maximum unsized and the benchmark conditional range wit
   const suffix = presetSuffix(testInfo)
   const unlimitedName = `dataset_unlimited_${suffix}`
   await savePreset(request, {
-    name: unlimitedName, scenario_name: SCENARIO, include_baseline: false, seed_groups: { max_total: 'all' },
+    name: unlimitedName, scenario_name: SCENARIO, include_baseline: false, seed_groups: { max_seed_groups: 'all' },
   })
   const unlimited = nextEstimate(page)
   await page.goto(presetScannerRoutePath(SCENARIO, unlimitedName))
@@ -663,13 +643,13 @@ test('keeps an unlimited maximum unsized and the benchmark conditional range wit
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Unknown')
   await expect(page.getByTestId('run-estimate')).toContainText('No size limit is configured for at least one selected population.')
   await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('No total limit')
-  await expect(page.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveText('All available')
+  await expect(seedGroupLimit(page)).toHaveValue('')
   await capture(page, testInfo, 'unlimited-contract-unavailable', page.getByTestId('run-estimate'))
 
   const rangeName = `dataset_cached_${suffix}`
   await savePreset(request, {
     name: rangeName, scenario_name: 'offline.dataset_cache', techniques: ['dataset_adversarial'], include_baseline: false,
-    seed_groups: { dataset_names: ['acceptance_primary'], max_total: 3 },
+    seed_groups: { dataset_names: ['acceptance_primary'], max_seed_groups: 3 },
     scenario_params: { adversarial_targets: [TARGET], use_cached: true },
   })
   const ranging = nextEstimate(page, '/api/scenarios/catalog/offline.dataset_cache/estimate')

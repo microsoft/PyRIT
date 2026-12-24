@@ -231,7 +231,7 @@ class AssertPolicy(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""
-        return SeedGroupQuery(max_total="all")
+        return SeedGroupQuery(max_seed_groups="all")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

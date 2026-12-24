@@ -162,7 +162,7 @@ class PromptInjectDatasetConfiguration(DatasetAttackConfiguration):
         cap = self.max_total
         if cap != "all" and cap < len(self._goal_texts):
             raise DatasetConstraintError(
-                f"PromptInject max_total ({cap}) must be at least the number of goal_texts ({len(self._goal_texts)})."
+                f"PromptInject's maximum ({cap}) must be at least the number of goal_texts ({len(self._goal_texts)})."
             )
 
     def assemble_groups(self, contexts: list[Seed[Any]]) -> dict[str, list[AttackSeedGroup]]:

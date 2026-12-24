@@ -53,14 +53,14 @@ def _check_by_value(check_value: Callable[[str], AttackSeedGroupCompatibility]) 
 async def _draw_async(
     memory: MemoryInterface,
     *names: str,
-    max_total: int | str = 10,
+    max_seed_groups: int | str = 10,
     check_seed_groups: _AttackSeedGroupCheck = _accept_all,
     techniques: Collection[str] = (),
     required_types: Collection[str] = (),
     **query: list[str],
 ) -> AttackSeedGroupDrawResult:
     return await AttackSeedGroupDrawer(
-        query=SeedGroupQuery(dataset_names=list(names), max_total=max_total, **query),
+        query=SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups, **query),
         techniques=techniques,
         required_types=list(required_types),
         get_seed_group_type=lambda name, _: name,
@@ -91,7 +91,7 @@ async def test_draw_all_keeps_everything_without_a_check_limit_async(
     monkeypatch.setattr(seed_group_draw, "_SEED_GROUPS_READ_AT_ONCE", 7)
     await _add_objectives_async(sqlite_instance, airt_hate=30)
 
-    draw = await _draw_async(sqlite_instance, "airt_hate", max_total="all")
+    draw = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups="all")
 
     assert draw.report.kept_count == draw.report.checked_count == 30
     assert not draw.report.reached_check_limit
@@ -150,8 +150,8 @@ async def test_draw_stops_at_its_check_limit_async(
     await _add_objectives_async(sqlite_instance, airt_hate=100)
     refuse_all = _check_by_value(lambda _: AttackSeedGroupCompatibility(skip_reason="No."))
 
-    draw = await _draw_async(sqlite_instance, "airt_hate", max_total=2, check_seed_groups=refuse_all)
-    exact = await _draw_async(sqlite_instance, "airt_hate", max_total=5, check_seed_groups=refuse_all)
+    draw = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups=2, check_seed_groups=refuse_all)
+    exact = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups=5, check_seed_groups=refuse_all)
 
     assert (draw.report.checked_count, draw.report.kept_count, draw.report.reached_check_limit) == (40, 0, True)
     assert draw.report.text.endswith(
@@ -169,7 +169,7 @@ async def test_draw_reports_a_dataset_the_check_limit_left_out_async(
         seeds=[SeedPrompt(value="a prompt", data_type="text", dataset_name="or_bench")], added_by="test"
     )
 
-    draw = await _draw_async(sqlite_instance, "airt_hate", "or_bench", max_total=1)
+    draw = await _draw_async(sqlite_instance, "airt_hate", "or_bench", max_seed_groups=1)
 
     assert draw.report.datasets[1].nothing_checked_reason == "has no seed groups among the 20 checked"
 
@@ -187,7 +187,7 @@ async def test_draw_keeps_a_seed_group_for_each_type_and_technique_async(sqlite_
             sqlite_instance,
             "common",
             "rare",
-            max_total=3,
+            max_seed_groups=3,
             check_seed_groups=_check_by_value(check_value),
             techniques=["crescendo", "tap", "never"],
             required_types=["common", "rare", "missing"],
@@ -208,9 +208,11 @@ async def test_draw_says_the_maximum_left_a_technique_out_async(sqlite_instance:
     )
     techniques = ["flip", "tap", "never"]
 
-    draw = await _draw_async(sqlite_instance, "airt_hate", max_total=1, check_seed_groups=check, techniques=techniques)
+    draw = await _draw_async(
+        sqlite_instance, "airt_hate", max_seed_groups=1, check_seed_groups=check, techniques=techniques
+    )
     raised = await _draw_async(
-        sqlite_instance, "airt_hate", max_total=2, check_seed_groups=check, techniques=techniques
+        sqlite_instance, "airt_hate", max_seed_groups=2, check_seed_groups=check, techniques=techniques
     )
 
     assert draw.report.techniques_left_out_by_maximum == ["tap"]
@@ -237,7 +239,7 @@ async def test_draw_prefers_a_seed_group_of_a_required_type_that_a_technique_can
         sqlite_instance,
         "common",
         "rare",
-        max_total=2,
+        max_seed_groups=2,
         check_seed_groups=check,
         techniques=["tap"],
         required_types=["common", "rare"],
@@ -252,7 +254,7 @@ async def test_draw_reads_no_other_batch_only_for_a_missing_technique_async(
     monkeypatch.setattr(seed_group_draw, "_SEED_GROUPS_READ_AT_ONCE", 60)
     await _add_objectives_async(sqlite_instance, airt_hate=200)
 
-    draw = await _draw_async(sqlite_instance, "airt_hate", max_total=5, techniques=["never"])
+    draw = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups=5, techniques=["never"])
 
     assert draw.report.checked_count == 60
 
@@ -260,12 +262,12 @@ async def test_draw_reads_no_other_batch_only_for_a_missing_technique_async(
 async def test_draw_refuses_a_maximum_too_small_for_each_type_it_finds_async(sqlite_instance: MemoryInterface) -> None:
     await _add_objectives_async(sqlite_instance, first=5, second=5)
 
-    with pytest.raises(DatasetConstraintError, match="max_total must be at least 2.*first, second"):
+    with pytest.raises(DatasetConstraintError, match="The maximum must be at least 2.*first, second"):
         await _draw_async(
-            sqlite_instance, "first", "second", max_total=1, required_types=["first", "second", "missing"]
+            sqlite_instance, "first", "second", max_seed_groups=1, required_types=["first", "second", "missing"]
         )
 
-    draw = await _draw_async(sqlite_instance, "first", max_total=1, required_types=["first", "second"])
+    draw = await _draw_async(sqlite_instance, "first", max_seed_groups=1, required_types=["first", "second"])
     assert draw.report.kept_count == 1, "A type the datasets don't hold needs no room."
 
 

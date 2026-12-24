@@ -450,11 +450,11 @@ class PyRITShell(cmd.Cmd):
             --max-retries <N>               Budget of unplanned failures before the run fails
             --memory-labels <JSON>          JSON string of labels
             --operation-id <UUID>           Saved Operation ID (see list-operations)
-            --datasets <name> ...           Datasets to draw seed groups from
+            --datasets <name> ...           Datasets to draw objectives from
             --dataset-filters <KEY=VALUE> ...
                                             Draw only seed groups that match, by harm_categories
                                             or data_types
-            --max-total <N|all>             The most seed groups to draw from all of them
+            --max-objectives <N|all>        The most objectives to run, from all of them
             --<scenario-flag> <value>       Scenario-declared parameters (see list-scenarios)
 
         Notes:

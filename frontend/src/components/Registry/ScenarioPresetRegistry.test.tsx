@@ -1040,12 +1040,8 @@ describe('ScenarioPresetRegistry', () => {
       return screen.getByRole('dialog', { name: 'Add a scenario to release_gate' })
     }
 
-    /** Sets a dataset limit through the shared dataset table's popover. */
     async function editLimit(user: User, label: string, value: string): Promise<void> {
-      await user.click(await screen.findByRole('button', { name: `Edit ${label}` }))
-      const all = screen.getByRole('checkbox', { name: `All available for ${label}` })
-      if (all instanceof HTMLInputElement && all.checked) await user.click(all)
-      const input = screen.getByRole('textbox', { name: label })
+      const input = await screen.findByRole('textbox', { name: label })
       await user.clear(input)
       await user.type(input, value)
     }
@@ -1099,7 +1095,7 @@ describe('ScenarioPresetRegistry', () => {
         include_baseline: false,
         scenario_params: { max_turns: 9 },
       }))
-      expect(savedPreset().seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_total: 25 })
+      expect(savedPreset().seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_seed_groups: 25 })
       expect(updatedSuite().entries.map((entry) => entry.preset_name)).toEqual([
         'weekly_smoke', 'leak_check', 'release_gate_airt_jailbreak',
       ])

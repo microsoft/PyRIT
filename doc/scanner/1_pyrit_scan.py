@@ -139,13 +139,13 @@
 # that aren't stored, so a full dataset preload is not required:
 #
 # ```shell
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1
+# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-objectives 1
 # ```
 #
-# Scanner and shell share `--datasets`, `--dataset-filters`, and `--max-total`. Choose datasets,
-# optional filters, and one maximum. PyRIT draws a random sample of the seed groups the run can use, up to
+# Scanner and shell share `--datasets`, `--dataset-filters`, and `--max-objectives`. Choose datasets,
+# optional filters, and one maximum. PyRIT draws a random sample of the objectives the run can use, up to
 # that maximum, and says what it kept and skipped. Anything you leave out comes from the scenario's
-# default, and `--max-total all` keeps every seed group the run can use.
+# default, and `--max-objectives all` keeps every one the run can use.
 # `list-scenarios` shows the datasets you can choose and the default maximum. Scenarios that build
 # their prompts from their own datasets limit what you can choose.
 # Discovery, estimates, and resume never load datasets. A new run loads selected datasets that aren't
@@ -154,7 +154,7 @@
 # `load_datasets` initializer:
 #
 # ```shell
-# pyrit_scan run garak.figstep --target openai_chat --initializers "load_datasets:dataset_names=figstep_pro;reload=true" --datasets figstep_pro --max-total 1
+# pyrit_scan run garak.figstep --target openai_chat --initializers "load_datasets:dataset_names=figstep_pro;reload=true" --datasets figstep_pro --max-objectives 1
 # ```
 #
 # Custom initialization scripts are loaded by the backend at startup: list them in the
@@ -241,7 +241,7 @@ class MyCustomScenario(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=["harmbench"], max_total=5)
+        return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=5)
 
     async def _build_atomic_attacks_async(self, *, context):
         # The single abstract extension point every scenario implements.

@@ -880,7 +880,7 @@ class TestDoRun:
                     "max_retries": 3,
                     "memory_labels": {"k": "v"},
                     "datasets": ["d1"],
-                    "max_total": 5,
+                    "max_objectives": 5,
                     "dataset_filters": [("harm_categories", "cyber"), ("data_types", "text")],
                 },
             ),
@@ -898,7 +898,7 @@ class TestDoRun:
         assert sent.max_retries == 3
         assert sent.labels == {"k": "v"}
         assert sent.seed_groups == SeedGroupQuery(
-            dataset_names=["d1"], max_total=5, harm_categories=["cyber"], data_types=["text"]
+            dataset_names=["d1"], max_seed_groups=5, harm_categories=["cyber"], data_types=["text"]
         )
 
     def test_run_failed_status_calls_summary(self, shell):

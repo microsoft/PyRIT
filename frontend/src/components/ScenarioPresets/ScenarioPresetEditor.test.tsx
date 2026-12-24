@@ -83,7 +83,7 @@ const API_SEED_GROUPS: SeedGroupQuery = {
   dataset_names: ['harmbench', 'xstest'],
   harm_categories: null,
   data_types: null,
-  max_total: null,
+  max_seed_groups: null,
 }
 
 function apiError(status: number, detail: string): unknown {
@@ -94,12 +94,8 @@ function apiError(status: number, detail: string): unknown {
 }
 
 
-/** Drives the shared dataset table's limit popover the same way its own suite does. */
 async function editLimit(user: ReturnType<typeof userEvent.setup>, label: string, value: string): Promise<void> {
-  await user.click(await screen.findByRole('button', { name: `Edit ${label}` }))
-  const all = screen.getByRole('checkbox', { name: `All available for ${label}` })
-  if (all instanceof HTMLInputElement && all.checked) await user.click(all)
-  const input = screen.getByRole('textbox', { name: label })
+  const input = await screen.findByRole('textbox', { name: label })
   await user.clear(input)
   await user.type(input, value)
 }
@@ -653,7 +649,7 @@ describe('ScenarioPresetEditor edit mode', () => {
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
     const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
-    expect(saved.seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_total: 25 })
+    expect(saved.seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_seed_groups: 25 })
   })
 
   it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
@@ -706,7 +702,6 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     await editLimit(user, 'Maximum total seed groups', '0')
-    await user.keyboard('{Escape}')
     await user.click(screen.getByTestId('save-preset-btn'))
 
     await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
@@ -728,7 +723,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Edit Maximum total seed groups' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Maximum total seed groups' })).not.toBeInTheDocument()
   })
 
   it('leaves the editor without saving when cancelled', async () => {
@@ -1102,17 +1097,16 @@ describe('ScenarioPresetEditor leave guard', () => {
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
     mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, seed_groups: { ...API_SEED_GROUPS, max_total: 20 } },
+      preset: { ...STORED_PRESET, seed_groups: { ...API_SEED_GROUPS, max_seed_groups: 20 } },
       version: 'v1',
       issues: [],
     })
     renderEdit()
 
-    // A reset drops max_total from the request, so typing it again appends the key after
+    // A reset drops max_seed_groups from the request, so typing it again appends the key after
     // the fields the API had returned ahead of it.
     await editLimit(user, 'Maximum total seed groups', '30')
     await user.click(screen.getByRole('button', { name: /^Reset to / }))
-    await user.click(screen.getByRole('button', { name: 'Done' }))
     await editLimit(user, 'Maximum total seed groups', '20')
 
     await expectToLeaveWithoutPrompt(user)
@@ -1169,12 +1163,12 @@ describe('ScenarioPresetEditor dataset projection', () => {
     dataset_names: ['harmbench'],
     harm_categories: [],
     data_types: [],
-    max_total: 8,
+    max_seed_groups: 8,
   }
 
   /** An estimate whose dataset defaults carry this maximum, which the form shows. */
-  function projection(maxTotal: number): ScenarioRunSizeEstimateResponse {
-    const settings = { ...defaults, max_total: maxTotal }
+  function projection(maxSeedGroups: number): ScenarioRunSizeEstimateResponse {
+    const settings = { ...defaults, max_seed_groups: maxSeedGroups }
     return { ...SCENARIO.default_run_size, dataset_defaults: settings, effective_datasets: settings }
   }
 
@@ -1188,14 +1182,14 @@ describe('ScenarioPresetEditor dataset projection', () => {
   })
 
   it('shows the stored seed query and estimates with it', async () => {
-    const seedGroups: SeedGroupQuery = { dataset_names: ['xstest'], max_total: 2 }
+    const seedGroups: SeedGroupQuery = { dataset_names: ['xstest'], max_seed_groups: 2 }
     mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: seedGroups }, version: 'v1', issues: [] })
 
     renderEdit()
 
     expect(await screen.findByRole('row', { name: /xstest/ })).toBeInTheDocument()
     expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^2$/)
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('2')
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
       STORED_PRESET.scenario_name,
       expect.objectContaining({ techniques: ['crescendo'], seed_groups: seedGroups, include_baseline: false }),
@@ -1286,7 +1280,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     await act(async () => { complete(projection(2)) })
 
-    expect(screen.getByRole('button', { name: 'Edit Maximum total seed groups' })).toHaveTextContent(/^5$/)
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('5')
   })
 
   it('stops the preview spinner when an invalid edit cancels the pending request', async () => {
@@ -1524,7 +1518,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
 describe('ScenarioPresetEditor compatible-only datasets', () => {
   const POLICY = makeScenario({
     dataset_defaults: {
-      required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_total: 'all',
+      required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all',
     },
     dataset_options: {
       mode: 'any', allowed_names: [], total_limit: true, supports_overrides: true, filters: true, compatible_only: true,

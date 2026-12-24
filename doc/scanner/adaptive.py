@@ -29,7 +29,7 @@
 #   --initializers target \
 #   --target openai_chat \
 #   --datasets airt_hate \
-#   --max-total 2 \
+#   --max-objectives 2 \
 #   --max-attempts-per-objective 2
 # ```
 
@@ -46,7 +46,7 @@ await initialize_from_config_async(config_path=Path("pyrit_conf.yaml"))  # type:
 
 objective_target = TargetRegistry.get_registry_singleton().instances.get("openai_chat")
 
-seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_total=2)
+seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_seed_groups=2)
 
 scenario = TextAdaptive()
 scenario.set_params_from_args(  # type: ignore
@@ -82,7 +82,7 @@ await output_scenario_async(scenario_result)
 # ```
 
 # %%
-image_seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_total=1)
+image_seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_seed_groups=1)
 
 image_scenario = ImageTechniqueAdaptive()
 image_scenario.set_params_from_args(  # type: ignore

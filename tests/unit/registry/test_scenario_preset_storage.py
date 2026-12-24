@@ -39,7 +39,7 @@ def test_local_storage_round_trips_a_preset(tmp_path: Path) -> None:
     storage = ScenarioPresetStorage(source=str(tmp_path))
     preset = _make_preset(
         techniques=["crescendo"],
-        seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+        seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=25, harm_categories=["violence"]),
         include_baseline=True,
         scenario_params={"max_turns": 3},
         description="Nightly smoke suite",

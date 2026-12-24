@@ -196,7 +196,7 @@ async def test_named_populations_share_sampling_with_baseline_and_build_off_loop
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "seed_groups": SeedGroupQuery(dataset_names=["accuracy", "helpfulness"], max_total=3),
+            "seed_groups": SeedGroupQuery(dataset_names=["accuracy", "helpfulness"], max_seed_groups=3),
         }
     )
     factory = catalog.get_factories()["light_probe"]
@@ -718,7 +718,7 @@ async def test_a_capped_pool_run_draws_only_groups_its_attacks_will_send_async(
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class["prompted_probe"]],
-            "seed_groups": SeedGroupQuery(dataset_names=["pool"], max_total=4 if kept else "all"),
+            "seed_groups": SeedGroupQuery(dataset_names=["pool"], max_seed_groups=4 if kept else "all"),
             "include_baseline": True,
             "stop_on_success": stop_on_success,
         }

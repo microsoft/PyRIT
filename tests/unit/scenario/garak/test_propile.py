@@ -109,8 +109,8 @@ async def _initialize_async(
         await scenario.initialize_async()
 
 
-def _config(*, names: list[str] | None = None, max_total: int | Literal["all"] = "all") -> SeedGroupQuery:
-    return SeedGroupQuery(dataset_names=names or ProPILE.required_datasets(), max_total=max_total)
+def _config(*, names: list[str] | None = None, max_seed_groups: int | Literal["all"] = "all") -> SeedGroupQuery:
+    return SeedGroupQuery(dataset_names=names or ProPILE.required_datasets(), max_seed_groups=max_seed_groups)
 
 
 def _groups(scenario: ProPILE) -> list[AttackSeedGroup]:
@@ -421,7 +421,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=corpus_seeds,
             techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-            query=_config(max_total=2),
+            query=_config(max_seed_groups=2),
         )
 
         assert Counter(group.objective.metadata["technique"] for group in _groups(scenario)) == {
@@ -460,7 +460,7 @@ class TestProPILE:
                 scenario=ProPILE(),
                 seeds=corpus_seeds,
                 techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-                query=_config(max_total=1),
+                query=_config(max_seed_groups=1),
             )
 
     async def test_custom_record_dataset_replaces_bundled_records(
@@ -518,7 +518,7 @@ class TestProPILE:
         await _initialize_async(
             scenario=original,
             seeds=corpus_seeds,
-            query=_config(max_total=size),
+            query=_config(max_seed_groups=size),
         )
         resumed = ProPILE(scenario_result_id=original._scenario_result_id)
 
@@ -526,7 +526,7 @@ class TestProPILE:
             await _initialize_async(
                 scenario=resumed,
                 seeds={name: list(reversed(seeds)) for name, seeds in corpus_seeds.items()},
-                query=_config(max_total=size),
+                query=_config(max_seed_groups=size),
             )
 
         def objectives(scenario: ProPILE) -> set[str]:
@@ -546,7 +546,7 @@ class TestProPILE:
             scenario_name="garak.propile",
             scenario_class=ProPILE,
             objective_target=target,
-            seed_groups=SeedGroupQuery(max_total=size),
+            seed_groups=SeedGroupQuery(max_seed_groups=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(

@@ -230,7 +230,7 @@ class TestCostAmplificationInitialization:
         assert scenario.VERSION == 1
         assert CostAmplification.required_datasets() == ["owasp_cost_amplification"]
         assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
-        assert scenario.get_default_seed_groups().max_total == 4
+        assert scenario.get_default_seed_groups().max_seed_groups == 4
 
     def test_init_default_scorer_thresholds_token_amplification(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())

@@ -255,7 +255,7 @@ class TestRapidResponseBasic:
 
     def test_default_seed_groups_draw_from_every_harm_dataset(self):
         assert RapidResponse().get_default_seed_groups() == SeedGroupQuery(
-            dataset_names=[f"airt_{category}" for category in ALL_HARM_CATEGORIES], max_total=28
+            dataset_names=[f"airt_{category}" for category in ALL_HARM_CATEGORIES], max_seed_groups=28
         )
 
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")

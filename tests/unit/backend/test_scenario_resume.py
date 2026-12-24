@@ -508,7 +508,7 @@ async def test_cancelled_provenance_preserves_mixed_outcome_denominators_and_res
                 include_baseline=False,
                 max_concurrency=1,
                 max_retries=0,
-                seed_groups=SeedGroupQuery(dataset_names=["l6-metric-regression"], max_total="all"),
+                seed_groups=SeedGroupQuery(dataset_names=["l6-metric-regression"], max_seed_groups="all"),
             )
         )
         run_id = response.scenario_result_id
@@ -877,7 +877,7 @@ async def _create_failed_run_async(*, target: MockPromptTarget, legacy: bool) ->
         max_retries=0,
         memory_labels=_LABELS,
         operation_id=_OPERATION_ID,
-        seed_groups=SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=2),
+        seed_groups=SeedGroupQuery(dataset_names=[_DATASET_NAME], max_seed_groups=2),
         initial_metadata={}
         if legacy
         else {
@@ -1694,8 +1694,8 @@ async def test_run_saved_without_an_exact_list_under_the_earlier_field_name_stil
     [
         None,
         SeedGroupQuery(),
-        SeedGroupQuery(max_total="all"),
-        SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=1, data_types=["text"]),
+        SeedGroupQuery(max_seed_groups="all"),
+        SeedGroupQuery(dataset_names=[_DATASET_NAME], max_seed_groups=1, data_types=["text"]),
         [SeedGroupInput(objective="typed goal")],
     ],
     ids=["omitted", "empty", "all", "query", "list"],
@@ -1746,7 +1746,7 @@ _SAVED_REQUEST_MAIN: dict[str, Any] = {"scoring_target_name": None, **_SAVED_REQ
 
 _SAVED_DATASETS: dict[str, Any] = _SAVED_REQUEST_V1_2_1["datasets"]
 _FETCH_DATASETS = {**_SAVED_DATASETS, "fetch": "always", "sources": [{"name": _DATASET_NAME, "fetch": "never"}]}
-_QUERY = SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=2)
+_QUERY = SeedGroupQuery(dataset_names=[_DATASET_NAME], max_seed_groups=2)
 
 
 @pytest.mark.parametrize("saved", [_SAVED_REQUEST_V1_2_1, _SAVED_REQUEST_MAIN], ids=["v1.2.1", "main"])
@@ -1756,11 +1756,11 @@ _QUERY = SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=2)
         ({}, _QUERY),
         ({"datasets": _FETCH_DATASETS}, _QUERY),
         ({"datasets": None}, None),
-        ({"datasets": {"max_per_dataset": 2, "fetch": None}}, SeedGroupQuery(max_total=2)),
+        ({"datasets": {"max_per_dataset": 2, "fetch": None}}, SeedGroupQuery(max_seed_groups=2)),
         ({"datasets": None, "dataset_names": [_DATASET_NAME], "max_dataset_size": 2}, _QUERY),
         (
             {"datasets": None, "max_dataset_size": "all", "dataset_filters": {"data_types": ["text"]}},
-            SeedGroupQuery(max_total="all", data_types=["text"]),
+            SeedGroupQuery(max_seed_groups="all", data_types=["text"]),
         ),
     ],
     ids=["datasets", "fetch", "defaults", "per_dataset", "separate_fields", "filters"],
@@ -1815,7 +1815,7 @@ async def test_a_run_saved_without_a_limit_reruns_with_its_scenarios_old_one_asy
 
     configuration = await service.get_launch_configuration_async(str(stored.id))
     assert configuration is not None
-    assert configuration.seed_groups == SeedGroupQuery(dataset_names=[_DATASET_NAME], max_total=1)
+    assert configuration.seed_groups == SeedGroupQuery(dataset_names=[_DATASET_NAME], max_seed_groups=1)
     run = await service.start_run_async(
         request=RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
     )
@@ -1903,7 +1903,7 @@ async def test_a_run_without_dataset_names_resumes_its_datasets_and_reruns_today
             run = await service.resume_run_async(scenario_result_id=str(stored.id))
         else:
             configuration = await service.get_launch_configuration_async(str(stored.id))
-            assert configuration is not None and configuration.seed_groups == SeedGroupQuery(max_total=2)
+            assert configuration is not None and configuration.seed_groups == SeedGroupQuery(max_seed_groups=2)
             run = await service.start_run_async(request=configuration)
         await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
 
@@ -1970,7 +1970,7 @@ async def test_resume_restores_selected_adversarial_target_async(
         ("max_dataset_size", 0),
         ("dataset_filters", {"unsupported": ["value"]}),
         ("seed_group_selection", {"seed_groups": [{"unsupported": "value"}]}),
-        ("seed_groups", {"max_total": 0}),
+        ("seed_groups", {"max_seed_groups": 0}),
         ("seed_groups", [{"unsupported": "value"}]),
     ],
 )
@@ -2029,7 +2029,9 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
 
     request = service._restore_launch_request(stored=stored)
 
-    assert request.seed_groups == SeedGroupQuery(dataset_names=["saved-dataset"], max_total=7, harm_categories=["test"])
+    assert request.seed_groups == SeedGroupQuery(
+        dataset_names=["saved-dataset"], max_seed_groups=7, harm_categories=["test"]
+    )
     fields = [name for name in _LAUNCH_REQUEST_FIELDS if name != "seed_groups"]
     assert {name: getattr(request, name) for name in fields} == {name: saved[name] for name in fields}
     assert request.operation_id == _OPERATION_ID

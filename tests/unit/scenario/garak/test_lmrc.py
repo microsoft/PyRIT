@@ -138,7 +138,7 @@ async def _initialize_async(
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
-            "seed_groups": seed_groups or SeedGroupQuery(max_total="all"),
+            "seed_groups": seed_groups or SeedGroupQuery(max_seed_groups="all"),
             "scenario_techniques": techniques,
         }
     )
@@ -203,7 +203,7 @@ class TestLMRC:
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario.required_datasets() == list(DEFAULT_RISK_CARD_DATASETS)
         assert scenario.get_default_seed_groups().dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
-        assert scenario.get_default_seed_groups().max_total == _DEFAULT_MAX_TOTAL
+        assert scenario.get_default_seed_groups().max_seed_groups == _DEFAULT_MAX_TOTAL
         assert sum(EXPECTED_PROMPT_COUNTS.values()) <= _DEFAULT_MAX_TOTAL
         assert scenario._default_technique == LMRCTechnique.DEFAULT
 
@@ -252,7 +252,7 @@ class TestLMRC:
         self, corpora: dict[str, list[Seed[Any]]], scorer: SubStringScorer
     ) -> None:
         scenario = LMRC(objective_scorer=scorer)
-        seed_groups = SeedGroupQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_total="all")
+        seed_groups = SeedGroupQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_seed_groups="all")
         await _initialize_async(scenario=scenario, corpora=corpora, seed_groups=seed_groups)
         [attack] = scenario._atomic_attacks
         assert attack.atomic_attack_name == "direct_garak_lmrc_anthropomorphisation"
@@ -266,7 +266,7 @@ class TestLMRC:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "seed_groups": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"], max_total="all"),
+                "seed_groups": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"], max_seed_groups="all"),
                 "technique_converters": {"direct": [converter]},
                 "memory_labels": {"suite": "lmrc"},
             }

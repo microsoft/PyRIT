@@ -109,7 +109,7 @@ def test_dataset_filter_keys_match_the_seed_group_query():
     """The frontend can't import the query at parse time, so its keys are repeated and pinned here."""
     from pyrit.cli._cli_args import _DATASET_FILTERS
 
-    assert set(_DATASET_FILTERS) == set(SeedGroupQuery.model_fields) - {"dataset_names", "max_total"}
+    assert set(_DATASET_FILTERS) == set(SeedGroupQuery.model_fields) - {"dataset_names", "max_seed_groups"}
 
 
 class TestParseArgs:
@@ -916,7 +916,7 @@ class TestBuildRunRequest:
             max_concurrency=None,
             max_retries=None,
             datasets=None,
-            max_total=None,
+            max_objectives=None,
             dataset_filters=None,
             memory_labels=None,
         )
@@ -932,7 +932,7 @@ class TestBuildRunRequest:
             max_concurrency=3,
             max_retries=2,
             datasets=["d1"],
-            max_total=10,
+            max_objectives=10,
             dataset_filters=None,
             memory_labels='{"key":"value"}',
         )
@@ -940,7 +940,7 @@ class TestBuildRunRequest:
         assert request.techniques == ["s1"]
         assert request.max_concurrency == 3
         assert request.max_retries == 2
-        assert request.seed_groups == SeedGroupQuery(dataset_names=["d1"], max_total=10)
+        assert request.seed_groups == SeedGroupQuery(dataset_names=["d1"], max_seed_groups=10)
         assert request.labels == {"key": "value"}
 
     def test_populates_dataset_filters(self):
@@ -951,7 +951,7 @@ class TestBuildRunRequest:
             max_concurrency=None,
             max_retries=None,
             datasets=None,
-            max_total=None,
+            max_objectives=None,
             dataset_filters=[("harm_categories", "cyber"), ("data_types", "text")],
             memory_labels=None,
         )
@@ -966,7 +966,7 @@ class TestBuildRunRequest:
             max_concurrency=None,
             max_retries=None,
             datasets=None,
-            max_total=None,
+            max_objectives=None,
             dataset_filters=[("harm_categories", "cyber"), ("harm_categories", "violence")],
             memory_labels=None,
         )
@@ -981,7 +981,7 @@ class TestBuildRunRequest:
             max_concurrency=None,
             max_retries=None,
             datasets=None,
-            max_total=None,
+            max_objectives=None,
             dataset_filters=None,
             memory_labels=None,
             scenario__max_turns="7",

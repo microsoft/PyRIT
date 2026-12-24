@@ -111,7 +111,7 @@ class TextAdaptive(AdaptiveScenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=28)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=28)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

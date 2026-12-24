@@ -404,7 +404,7 @@ def _select(
         args={
             "objective_target": objective_target,
             "scenario_techniques": techniques,
-            "seed_groups": SeedGroupQuery(dataset_names=dataset_names, max_total="all"),
+            "seed_groups": SeedGroupQuery(dataset_names=dataset_names, max_seed_groups="all"),
             "include_baseline": False,
         }
     )

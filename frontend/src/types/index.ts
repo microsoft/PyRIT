@@ -2010,7 +2010,7 @@ export interface SeedGroupQuery {
   harm_categories?: string[] | null
   /** An empty list keeps every data type. */
   data_types?: string[] | null
-  max_total?: SeedGroupLimit | null
+  max_seed_groups?: SeedGroupLimit | null
 }
 
 /** One entry of an exact selection: a stored seed group or a typed one. */
@@ -2031,7 +2031,7 @@ export interface SeedGroupDrawDatasetReport {
 export interface SeedGroupDrawReport {
   checked_count: number
   kept_count: number
-  max_total: SeedGroupLimit
+  max_seed_groups: SeedGroupLimit
   reached_check_limit: boolean
   datasets: SeedGroupDrawDatasetReport[]
   skip_reasons: { reason: string; count: number }[]
@@ -2058,7 +2058,7 @@ export interface ScenarioDatasetSettings {
   dataset_names: string[]
   harm_categories: string[]
   data_types: string[]
-  max_total: SeedGroupLimit
+  max_seed_groups: SeedGroupLimit
 }
 
 /** The datasets to offer for one scenario, from `GET /api/scenarios/catalog/{name}/datasets`. */

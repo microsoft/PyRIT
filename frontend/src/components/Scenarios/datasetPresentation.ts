@@ -26,7 +26,7 @@ export function scenarioDatasetDefaults(scenario: RegisteredScenario): ScenarioD
     dataset_names: scenario.default_datasets,
     harm_categories: [],
     data_types: [],
-    max_total: scenario.default_run_size.dataset_limit.value ?? 'all',
+    max_seed_groups: scenario.default_run_size.dataset_limit.value ?? 'all',
   }
 }
 
@@ -43,8 +43,8 @@ export function scenarioDatasetOptions(scenario: RegisteredScenario): ScenarioDa
 
 export function datasetTotalLimit(
   query: SeedGroupQuery, defaults: ScenarioDatasetSettings,
-): ScenarioDatasetSettings['max_total'] {
-  return query.max_total ?? defaults.max_total
+): ScenarioDatasetSettings['max_seed_groups'] {
+  return query.max_seed_groups ?? defaults.max_seed_groups
 }
 
 /** The datasets a query reads: the scenario's required ones, then the query's, or else the default ones. */

@@ -514,7 +514,7 @@ class TestAdversarialEstimateScope:
         [
             (
                 "garak.prompt_inject",
-                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_total=1)),
+                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
                 "must be at least the number of goal_texts",
             ),
             (
@@ -558,7 +558,7 @@ class TestAdversarialEstimateScope:
                 )
             configured = await service.estimate_scenario_run_size_async(
                 scenario_name="garak.api_key",
-                request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_total=7)),
+                request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=7)),
             )
         assert default.estimated_attack_count == 20
         assert configured is not None
@@ -603,7 +603,7 @@ class TestAdversarialEstimateScope:
                 request=ScenarioRunSizeEstimateRequest(
                     target_name="objective",
                     adversarial_target_name="selected",
-                    seed_groups=SeedGroupQuery(max_total=1),
+                    seed_groups=SeedGroupQuery(max_seed_groups=1),
                 ),
             )
             assert result is not None
@@ -705,7 +705,7 @@ class TestAdversarialEstimateScope:
                     service.estimate_scenario_run_size_async(
                         scenario_name=metadata.registry_name,
                         request=ScenarioRunSizeEstimateRequest(
-                            adversarial_target_name=name, seed_groups=SeedGroupQuery(max_total=1)
+                            adversarial_target_name=name, seed_groups=SeedGroupQuery(max_seed_groups=1)
                         ),
                     )
                     for name in ("first", "second")
@@ -2117,8 +2117,8 @@ class TestScenarioServiceGetScenario:
             for args in (
                 {},
                 {"seed_groups": None},
-                {"seed_groups": {"max_total": "all"}},
-                {"seed_groups": {"max_total": 7}},
+                {"seed_groups": {"max_seed_groups": "all"}},
+                {"seed_groups": {"max_seed_groups": 7}},
             )
         }
         assert len(keys) == 3
@@ -2142,7 +2142,7 @@ class TestScenarioServiceGetScenario:
             for name in ("num_jailbreaks", "num_jailbreak_attempts")
         ]
         objective_target = MagicMock()
-        query = SeedGroupQuery(dataset_names=["harmbench"], max_total=3, harm_categories=["violence"])
+        query = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=3, harm_categories=["violence"])
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),

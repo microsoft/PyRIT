@@ -99,8 +99,8 @@ export default function ScenarioDatasetTable({
   const requiresImport = importNames.length > 0
   const updateTotal = (value: SeedGroupLimit | 'default'): void => {
     const edits = { ...request }
-    if (value === 'default') delete edits.max_total
-    else edits.max_total = value
+    if (value === 'default') delete edits.max_seed_groups
+    else edits.max_seed_groups = value
     onChange(edits)
   }
   const toggleFilter = (key: DatasetFilterKey, value: string): void => {
@@ -133,6 +133,7 @@ export default function ScenarioDatasetTable({
       problems.push({ message: `Select a permitted source: ${invalid.join(', ')}` })
     }
   }
+  const limitProblem = problems.find((problem) => problem.datasetControl === 'limit')
   // The list is rebuilt on every render; keying it by its contents reports one array until a problem changes.
   const problemsKey = JSON.stringify(problems)
   const reportedProblems = useMemo(() => JSON.parse(problemsKey) as DatasetSettingProblem[], [problemsKey])
@@ -190,7 +191,8 @@ export default function ScenarioDatasetTable({
             aria-label="Retry loading this scenario's datasets" onClick={onReload}>Retry</Button>
         </MessageBarActions>
       </MessageBar>}
-      {problems.map(({ message }) => <MessageBar key={message} intent="error">
+      {/* The maximum shows its own problem. */}
+      {problems.filter((problem) => problem !== limitProblem).map(({ message }) => <MessageBar key={message} intent="error">
         <MessageBarBody role="alert">{message}</MessageBarBody>
       </MessageBar>)}
       {/* With nothing selected, a selectable scenario shows only its picker. */}
@@ -273,10 +275,9 @@ export default function ScenarioDatasetTable({
       {(rows.length > 0 || canSelect) && <Divider />}
       {canFilter && emptySelections.length > 0 && <Button className={styles.button} disabled={busy}
         onClick={() => setEmptySelections([])}>Restore metadata selection</Button>}
-      {options.supports_overrides && options.total_limit && <DatasetLimitControl label="Maximum total seed groups"
-        value={request.max_total} defaultValue={defaults.max_total} draft={draft ?? undefined} disabled={busy}
-        onDraftChange={setDraft} onChange={updateTotal} />}
-      {options.total_limit && <Text size={200}>Each objective can run through several techniques</Text>}
+      {options.supports_overrides && options.total_limit && <DatasetLimitControl
+        value={request.max_seed_groups} defaultValue={defaults.max_seed_groups} draft={draft ?? undefined}
+        error={limitProblem?.message} disabled={busy} onDraftChange={setDraft} onChange={updateTotal} />}
     </div>
   )
 }

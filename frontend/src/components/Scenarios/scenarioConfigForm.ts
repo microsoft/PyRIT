@@ -58,7 +58,7 @@ function seedGroupQueryIsEmpty(query: SeedGroupQuery): boolean {
     (query.dataset_names ?? []).length === 0 &&
     query.harm_categories == null &&
     query.data_types == null &&
-    query.max_total == null
+    query.max_seed_groups == null
   )
 }
 

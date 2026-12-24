@@ -785,7 +785,7 @@ def test_print_seed_group_draw_once_prints_the_report_when_the_server_has_drawn(
     draw = SeedGroupDrawReport(
         checked_count=3,
         kept_count=1,
-        max_total=5,
+        max_seed_groups=5,
         datasets=[SeedGroupDrawDatasetReport(name="harmbench", checked_count=3, kept_count=1)],
         skip_reasons=[SeedGroupDrawSkipReason(reason="has a system prompt", count=2)],
     )
@@ -823,7 +823,7 @@ async def test_print_scenario_result_async_prints_the_draw_only_in_pretty_output
     show_seed_group_draw: bool,
     printed: bool,
 ):
-    draw = SeedGroupDrawReport(checked_count=3, kept_count=1, max_total=5)
+    draw = SeedGroupDrawReport(checked_count=3, kept_count=1, max_seed_groups=5)
     result = make_scenario_result(attack_results={}, metadata={"seed_group_draw": draw.model_dump(mode="json")})
     with patch("pyrit.output.output_scenario_async", new_callable=AsyncMock):
         await _output.print_scenario_result_async(

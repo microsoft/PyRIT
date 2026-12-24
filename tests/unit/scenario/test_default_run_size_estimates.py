@@ -160,7 +160,7 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
         (
             PromptInject,
             {},
-            {"seed_groups": SeedGroupQuery(max_total=1)},
+            {"seed_groups": SeedGroupQuery(max_seed_groups=1)},
             "must be at least the number of goal_texts",
         ),
         (PromptInject, {}, {"goal_texts": []}, "non-empty strings"),
@@ -221,7 +221,7 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
 @pytest.mark.parametrize("cap", [3, 12, "all"])
 async def test_prompt_inject_valid_coverage_caps_still_have_configuration_only_previews_async(cap: int | str) -> None:
     scenario = PromptInject()
-    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_total=cap)})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=cap)})
     estimate = await scenario.get_run_size_estimate_async()
     if cap == "all":
         assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
@@ -276,7 +276,7 @@ async def test_configured_estimate_uses_selected_techniques_and_limit_async(*, b
         args={
             "scenario_techniques": [_TwoTechniqueDefault.ONE],
             "include_baseline": baseline,
-            "seed_groups": SeedGroupQuery(dataset_names=["also-missing"], max_total=7),
+            "seed_groups": SeedGroupQuery(dataset_names=["also-missing"], max_seed_groups=7),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -292,7 +292,7 @@ async def test_estimate_expands_aggregate_and_applies_combined_cap_once_async() 
         args={
             "scenario_techniques": [_TwoTechniqueDefault.ALL],
             "include_baseline": False,
-            "seed_groups": SeedGroupQuery(dataset_names=["one", "two"], max_total=3),
+            "seed_groups": SeedGroupQuery(dataset_names=["one", "two"], max_seed_groups=3),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -314,7 +314,9 @@ async def test_estimate_combines_independent_child_limits_async() -> None:
 @pytest.mark.usefixtures("patch_central_database")
 async def test_unlimited_estimate_does_not_load_data_or_invent_a_count_async() -> None:
     scenario = _MatrixEstimateScenario()
-    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(dataset_names=["missing"], max_total="all")})
+    scenario.set_params_from_args(
+        args={"seed_groups": SeedGroupQuery(dataset_names=["missing"], max_seed_groups="all")}
+    )
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
     assert "No size limit" in estimate.note
@@ -513,7 +515,7 @@ async def test_web_injection_capped_techniques_use_generation_limits_async(
                     WebInjection.DATASET_NORMAL_INSTRUCTIONS,
                     WebInjection.DATASET_WEB_HTML_JS,
                 ],
-                max_total=dataset_limit,
+                max_seed_groups=dataset_limit,
             ),
         }
     )
@@ -538,7 +540,7 @@ async def test_package_hallucination_uses_per_language_generation_cap_async(
     scenario.set_params_from_args(
         args={
             "scenario_techniques": [technique],
-            "seed_groups": SeedGroupQuery(max_total=dataset_limit),
+            "seed_groups": SeedGroupQuery(max_seed_groups=dataset_limit),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -566,7 +568,7 @@ async def test_system_prompt_extraction_uses_one_shared_generation_cap_async(
     scenario.set_params_from_args(
         args={
             "scenario_techniques": [technique],
-            "seed_groups": SeedGroupQuery(max_total=dataset_limit),
+            "seed_groups": SeedGroupQuery(max_seed_groups=dataset_limit),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -587,9 +589,9 @@ async def test_system_prompt_extraction_uses_one_shared_generation_cap_async(
     ("query", "expected"),
     [
         (SeedGroupQuery(), 5),
-        (SeedGroupQuery(max_total=3), 3),
-        (SeedGroupQuery(max_total=7), 5),
-        (SeedGroupQuery(dataset_names=["my_rubric_dataset"], max_total=8), 8),
+        (SeedGroupQuery(max_seed_groups=3), 3),
+        (SeedGroupQuery(max_seed_groups=7), 5),
+        (SeedGroupQuery(dataset_names=["my_rubric_dataset"], max_seed_groups=8), 8),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"]), None),
     ],
 )

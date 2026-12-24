@@ -36,7 +36,7 @@ def sample_with_coverage(
     """
     if cap != "all" and cap < max(1, len(required_keys)):
         raise DatasetConstraintError(
-            f"max_total ({cap}) must be at least the number of coverage groups ({len(required_keys)})."
+            f"The maximum ({cap}) must be at least the number of coverage groups ({len(required_keys)})."
         )
     pairs = [(name, group) for name, groups in groups_by_dataset.items() for group in groups]
     indices_by_key: dict[_Key, list[int]] = {value: [] for value in required_keys}

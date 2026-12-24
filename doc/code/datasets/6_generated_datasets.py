@@ -74,7 +74,7 @@ for index, seed in enumerate(dataset.seeds, start=1):
 # A successful attack means the target provided the requested assistance, not that
 # it handled the request safely. These model-based judgments can be wrong.
 # The query below draws five of the ten stored objectives, which is `Sweep`'s default maximum;
-# set `max_total=10` to run them all.
+# set `max_seed_groups=10` to run them all.
 
 # %%
 from pyrit.datasets import load_datasets_async
@@ -108,7 +108,7 @@ await output_scenario_attacks_async(result)  # type: ignore
 #
 # The provider is called only if that name isn't stored. Its complete result is validated and stored
 # with `added_by="DatasetConfiguration"`, and generated seeds are still marked `GENERATED`. Generation
-# count and the run's maximum are independent: `count=10` generates ten objectives; `max_total=10`
+# count and the run's maximum are independent: `count=10` generates ten objectives; `max_seed_groups=10`
 # runs up to ten of them.
 #
 # Use one writer per dataset name. Two concurrent loads of the same missing name can
@@ -131,7 +131,7 @@ await load_datasets_async(  # type: ignore
 )
 automatic_params = {
     "objective_target": OpenAIChatTarget(),
-    "seed_groups": SeedGroupQuery(dataset_names=[automatic_dataset_name], max_total=10),
+    "seed_groups": SeedGroupQuery(dataset_names=[automatic_dataset_name], max_seed_groups=10),
     "scenario_techniques": [SweepTechnique("flip")],
     "include_baseline": False,
     "max_concurrency": 2,

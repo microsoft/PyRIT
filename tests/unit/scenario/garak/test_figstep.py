@@ -140,7 +140,7 @@ class TestFigStepInitialization:
         seed_groups = FigStep(objective_scorer=mock_objective_scorer).get_default_seed_groups()
 
         assert seed_groups.dataset_names == ["figstep"]
-        assert seed_groups.max_total == 10
+        assert seed_groups.max_seed_groups == 10
 
     def test_required_datasets_include_both_figstep_datasets(self):
         assert FigStep.required_datasets() == ["figstep", "figstep_pro"]
@@ -210,7 +210,7 @@ class TestFigStepDatasetResolution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seed_groups": SeedGroupQuery(dataset_names=["figstep_pro"], max_total=1),
+                    "seed_groups": SeedGroupQuery(dataset_names=["figstep_pro"], max_seed_groups=1),
                     "include_baseline": False,
                 }
             )
@@ -233,7 +233,7 @@ class TestFigStepDatasetResolution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seed_groups": SeedGroupQuery(dataset_names=["figstep_pro"], max_total="all"),
+                    "seed_groups": SeedGroupQuery(dataset_names=["figstep_pro"], max_seed_groups="all"),
                     "include_baseline": False,
                 }
             )

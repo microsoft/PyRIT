@@ -35,7 +35,7 @@ const RETURNED: SeedGroupQuery = {
   dataset_names: RETURNED_NAMES,
   harm_categories: null,
   data_types: null,
-  max_total: null,
+  max_seed_groups: null,
 }
 
 describe('presetDraftSignature', () => {
@@ -43,18 +43,18 @@ describe('presetDraftSignature', () => {
     it.each<[string, SeedGroupQuery, SeedGroupQuery]>([
       ['datasets in another order', RETURNED, { ...RETURNED, dataset_names: ['xstest', 'harmbench'] }],
       ['a total reset to the default', RETURNED, { dataset_names: RETURNED_NAMES }],
-      ['a total typed again after a reset', { ...RETURNED, max_total: 20 },
-        { dataset_names: RETURNED_NAMES, max_total: 20 }],
-      ['a total that is null or left out', { max_total: null }, {}],
-      ['no datasets, as an empty list or left out', { dataset_names: [], max_total: 20 }, { max_total: 20 }],
+      ['a total typed again after a reset', { ...RETURNED, max_seed_groups: 20 },
+        { dataset_names: RETURNED_NAMES, max_seed_groups: 20 }],
+      ['a total that is null or left out', { max_seed_groups: null }, {}],
+      ['no datasets, as an empty list or left out', { dataset_names: [], max_seed_groups: 20 }, { max_seed_groups: 20 }],
       ['no filters, as null or left out',
         { dataset_names: RETURNED_NAMES, harm_categories: null, data_types: null }, { dataset_names: RETURNED_NAMES }],
       ['filter values in another order',
         { data_types: ['text'], harm_categories: ['violence', 'hate'] },
         { harm_categories: ['hate', 'violence'], data_types: ['text'] }],
       ['query keys in another order',
-        { max_total: 20, harm_categories: ['hate'], dataset_names: RETURNED_NAMES },
-        { dataset_names: RETURNED_NAMES, max_total: 20, harm_categories: ['hate'] }],
+        { max_seed_groups: 20, harm_categories: ['hate'], dataset_names: RETURNED_NAMES },
+        { dataset_names: RETURNED_NAMES, max_seed_groups: 20, harm_categories: ['hate'] }],
     ])('%s', (_label, left, right) => {
       expect(presetDraftSignature(makeRequest(left))).toBe(presetDraftSignature(makeRequest(right)))
     })
@@ -74,8 +74,8 @@ describe('presetDraftSignature', () => {
     it.each<[string, SeedGroupQuery, SeedGroupQuery]>([
       ['a pinned dataset', { dataset_names: ['harmbench'] }, {}],
       ['another dataset', { dataset_names: ['xstest'] }, { dataset_names: ['harmbench'] }],
-      ['a total', { max_total: 20 }, {}],
-      ['all available against the default', { max_total: 'all' }, {}],
+      ['a total', { max_seed_groups: 20 }, {}],
+      ['all available against the default', { max_seed_groups: 'all' }, {}],
       ['a filter', { harm_categories: ['hate'] }, {}],
       ['a filter value removed', { harm_categories: ['hate'] }, { harm_categories: ['hate', 'violence'] }],
       ['an empty filter list, which overrides a default subset', { harm_categories: [] }, {}],
