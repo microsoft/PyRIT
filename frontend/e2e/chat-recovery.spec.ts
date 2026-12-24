@@ -511,6 +511,9 @@ test.describe("Chat processing recovery @seeded", () => {
     );
     await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
     await page.unroute(path);
+    // The pointer is still on Send, whose tooltip can cover the refresh button.
+    await page.getByTestId("chat-input").hover();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await page.getByRole("button", { name: "Refresh saved messages" }).click();
     await expect(page.getByTestId("message-list").getByText("Local target response", { exact: true })).toBeVisible();
     await expect(page.getByTestId("chat-input")).toHaveValue("");
