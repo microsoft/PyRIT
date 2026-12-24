@@ -167,12 +167,9 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
         if options.allowed_names:
             print(_wrap(text="Options: " + ", ".join(options.allowed_names), indent="      "))
         defaults = sc.dataset_defaults
-        print(
-            f"    Dataset defaults: per-source={defaults.max_per_dataset}, "
-            f"total={defaults.max_total}, fetch={defaults.fetch.value}"
-        )
+        print(f"    Dataset defaults: per-source={defaults.max_per_dataset}, total={defaults.max_total}")
         for source in defaults.sources:
-            print(f"      {source.name}: limit={source.max_size}, fetch={source.fetch.value}")
+            print(f"      {source.name}: limit={source.max_size}")
         requirement_lines = [
             f"{label}: " + "; ".join(entry.description for entry in entries)
             for label, entries in _requirement_roles(requirements=sc.requirements)

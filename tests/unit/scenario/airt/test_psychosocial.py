@@ -49,7 +49,6 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
     IncompatibleTechniqueError,
 )
@@ -95,7 +94,7 @@ def _make_seed_groups() -> dict[str, list[AttackSeedGroup]]:
 def _patch_base_seed_groups(groups: dict[str, list[AttackSeedGroup]]) -> Generator[None, None, None]:
     """Patch the dataset read so the launch check and the scenario's own sampling still run (hard-binding datasets)."""
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch_resolved_attack_groups(groups),
     ):
         yield
@@ -183,7 +182,7 @@ async def test_crescendo_construction_keeps_initialization_responsive_async(
         return original_create(factory, **kwargs)
 
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         _patch_base_seed_groups(_make_seed_groups()),
         patch.object(AttackTechniqueFactory, "create", autospec=True, side_effect=build),
     ):
@@ -225,7 +224,7 @@ async def test_unequal_source_caps_and_total_estimate(total: int | None, expecte
     )
     with (
         patch.object(CentralMemory.get_memory_instance(), "get_seeds_async", side_effect=AssertionError("No reads")),
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("No preparation")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
     ):
         estimate = await scenario.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == expected * 2
@@ -341,7 +340,7 @@ async def test_backend_total_one_rejects_both_sub_harms_before_reads_async(
     assert args["dataset_overrides"].max_total == 1
     scenario.set_params_from_args(args=args)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("No preparation")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("No preparation")),
         patch.object(CentralMemory.get_memory_instance(), "get_seeds_async", side_effect=AssertionError("No reads")),
         pytest.raises(
             DatasetConstraintError,
@@ -1079,7 +1078,6 @@ class TestPsychosocialCrossProduct:
                     "dataset_config": DatasetAttackConfiguration(
                         sources=[DatasetSource(name=harm.dataset_name) for harm in _SUB_HARMS],
                         max_per_dataset=1,
-                        fetch=DatasetFetchPolicy.NEVER,
                     ),
                 }
             )
@@ -1352,7 +1350,7 @@ class TestPsychosocialSharedSelection:
         assert issue.role == "datasets"
         assert "cannot both decide success" in issue.reason
         with (
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
             pytest.raises(ScenarioConfigurationError, match="cannot both decide success"),
         ):
             await scenario.initialize_async()

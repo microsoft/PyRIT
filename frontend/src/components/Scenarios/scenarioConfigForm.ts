@@ -62,7 +62,6 @@ function datasetRequestIsEmpty(request: ScenarioDatasetRequest): boolean {
     (request.sources ?? []).length === 0 &&
     isDefaultLimit(request.max_per_dataset) &&
     isDefaultLimit(request.max_total) &&
-    (request.fetch === undefined || request.fetch === null || request.fetch === 'default') &&
     Object.keys(request.filters ?? {}).length === 0
   )
 }

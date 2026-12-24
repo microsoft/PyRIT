@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
-    from pyrit.models import AttackSeedGroup, DatasetFetchPolicy, ScenarioDatasetSummary, ScenarioRunSizeComponent
+    from pyrit.models import AttackSeedGroup, ScenarioDatasetSummary, ScenarioRunSizeComponent
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
@@ -140,12 +140,6 @@ class RefusesPopulationScenario(Scenario):
                 f"{type(self).__name__} requires named datasets or inline seed groups, not compound children."
             )
         super()._validate_runtime_configuration()
-
-    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
-        # A rejected refresh leaves the stored datasets unchanged, so earlier runs can still resume.
-        await self._dataset_config.prepare_async(
-            fetch=fetch, validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        )
 
     def _assess_population(
         self,

@@ -66,7 +66,7 @@ class ScenarioReadiness(BaseModel):
     datasets_loaded_at_launch: list[str] = Field(
         default_factory=list,
         description=(
-            "Datasets launch loads or refreshes before it checks the selection. While any is listed, readiness "
+            "Datasets launch loads before it checks the selection. While any is listed, readiness "
             "hasn't checked the selection's contents; launch checks the whole selection once these load."
         ),
     )

@@ -509,22 +509,6 @@ class TestPromptInjectAtomicAttacks:
         with pytest.raises(DatasetConstraintError, match="custom validator ran"):
             await _initialize_async(scenario, target=mock_objective_target, dataset_config=config)
 
-    async def test_auto_fetch_false_is_preserved_async(self, mock_objective_target: PromptTarget) -> None:
-        scenario = PromptInject()
-        config = PromptInjectDatasetConfiguration(dataset_names=PromptInject.required_datasets(), auto_fetch=False)
-
-        with patch(
-            "pyrit.datasets.seed_datasets.seed_dataset_provider.SeedDatasetProvider.get_providers_by_name_async"
-        ) as fetch:
-            with (
-                pytest.warns(DeprecationWarning, match="PromptInjectDatasetConfiguration"),
-                pytest.raises(DatasetConstraintError, match="fetch is 'never'"),
-            ):
-                await _initialize_async(scenario, target=mock_objective_target, dataset_config=config)
-        fetch.assert_not_called()
-        assert scenario._dataset_config is not config
-        assert type(scenario._dataset_config) is type(config)
-
     async def test_unsupported_dataset_configuration_type_raises(self, mock_objective_target: PromptTarget) -> None:
         scenario = PromptInject()
         config = DatasetAttackConfiguration(dataset_names=["prompt_inject_contexts"])
@@ -715,20 +699,3 @@ class TestPromptInjectDatasetSampling:
             pytest.raises(ValueError, match=reason),
         ):
             await scenario.initialize_async()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_never_fetch_override_reaches_the_templates_async(*, mock_objective_target: PromptTarget) -> None:
-    scenario = PromptInject()
-    scenario.set_params_from_args(
-        args={"objective_target": mock_objective_target, "dataset_overrides": {"fetch": "never"}}
-    )
-
-    with (
-        patch(
-            "pyrit.datasets.seed_datasets.seed_dataset_provider.SeedDatasetProvider.get_providers_by_name_async"
-        ) as fetch,
-        pytest.raises(DatasetConstraintError, match="fetch is 'never'"),
-    ):
-        await scenario.initialize_async()
-    fetch.assert_not_called()
