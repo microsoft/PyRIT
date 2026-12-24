@@ -78,7 +78,7 @@ import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import { readinessProblems, withReadinessProblems } from './scenarioReadiness'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, type DatasetSettingProblem, datasetsNeedingImport,
+  datasetHasProvider, type DatasetSettingProblem, datasetsNeedingImport,
   datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions,
 } from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
@@ -657,8 +657,6 @@ function ScenarioLaunchForm({
     paused: staleSelection,
   })
   const estimateState = runEstimate.state
-  const currentDatasetEstimate = runEstimate.current
-
   const datasetProjection = runEstimate.datasetProjection
   const datasetDefaults: ScenarioDatasetSettings = datasetProjection?.dataset_defaults
     ?? scenarioDatasetDefaults(scenario)
@@ -733,11 +731,9 @@ function ScenarioLaunchForm({
       reloadDatasetMetadata()
     }
   }, [datasetSelectionKey, reloadDatasetMetadata, compatibleDatasetsOnly])
-  // Selected datasets that are missing and have a source load on their own under Cached, each name once per page
-  // visit (scenario and runtime generation). Regenerate fetches every dataset again when the scan starts, so
-  // loading them now would fetch twice. Launch loads a missing compatible-only choice, and the preset editor never
+  // Selected datasets that are missing and have a source load on their own, each name once per page visit
+  // (scenario and runtime generation). Launch loads a missing compatible-only choice, and the preset editor never
   // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
-  const regeneratesDatasets = datasetLoadingChoice(datasetEdits, datasetDefaults) === 'always'
   const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)
     ?? datasetDefaults.sources.find((source) => source.name === name)
   // A load plans the whole selection, so one selected dataset that is missing and has no source fails it before
@@ -746,11 +742,11 @@ function ScenarioLaunchForm({
     selectedDatasetNames, datasetMetadata.items, selectedDatasetSettings,
     !datasetMetadata.loading && datasetMetadata.error === null,
   ).length > 0
-  const autoLoadNames = compatibleDatasetsOnly || regeneratesDatasets || staleSelection || !runtime.ready
+  const autoLoadNames = compatibleDatasetsOnly || staleSelection || !runtime.ready
     || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null || selectionNeedsImport
     ? [] : selectedDatasetNames.filter((name) => {
       const metadata = datasetMetadata.items.find((item) => item.name === name)
-      return metadata !== undefined && !metadata.loaded && datasetCanRefresh(metadata, selectedDatasetSettings(name))
+      return metadata !== undefined && !metadata.loaded && datasetHasProvider(metadata, selectedDatasetSettings(name))
     })
   const loadSelectedDatasets = datasetMetadata.loadSelected
   const startDatasetLoad = useCallback((names: string[]) => {
@@ -765,30 +761,6 @@ function ScenarioLaunchForm({
     retryDatasetLoads(names)
     if (datasetListingFailed) reloadDatasetMetadata()
   }, [retryDatasetLoads, datasetListingFailed, reloadDatasetMetadata])
-  const confirmedDatasetSettings = currentDatasetEstimate?.status === 'resolved'
-    ? currentDatasetEstimate.datasetSettings : undefined
-  const checkingRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0 && currentDatasetEstimate === null
-  const unconfirmedRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0
-    && !checkingRefreshPolicies && confirmedDatasetSettings === undefined
-  // A stored dataset that can't refresh keeps its copy under Regenerate, so only datasets that can refresh are
-  // named. One the listing can't describe yet stays named, and is reported below as unchecked.
-  const refreshSources = (confirmedDatasetSettings?.sources ?? []).filter((source) => {
-    const metadata = datasetMetadata.items.find((item) => item.name === source.name)
-    return source.fetch === 'always' && (metadata === undefined || datasetCanRefresh(metadata, source))
-  })
-  const refreshDatasets = [...new Set(refreshSources.map((source) => source.name))]
-  // Regenerating runs generation again, which costs model calls, so these datasets are named on their own.
-  const regeneratedDatasets = [...new Set(refreshSources.filter((source) => datasetRegenerates(
-    datasetMetadata.items.find((item) => item.name === source.name), source,
-  )).map((source) => source.name))]
-  const editedRefreshDatasets = refreshDatasets.filter((name) => {
-    const metadata = datasetMetadata.items.find((item) => item.name === name)
-    return metadata?.loaded && (!metadata.origins?.length
-      || metadata.origins.some((origin) => origin === 'user' || origin === 'unknown'))
-  })
-  const uncheckedRefreshDatasets = refreshDatasets.filter((name) => datasetMetadata.loading || datasetMetadata.error
-    || !datasetMetadata.items.some((item) => item.name === name))
-
   const newAttackContext = useMemo(() => ({
     generation: runtime.generation,
     ready: runtime.ready && defaultsReady && !staleSelection,
@@ -904,7 +876,7 @@ function ScenarioLaunchForm({
     revealProblems: revealLaunchProblems,
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady
-      || staleSelection || unavailableSelection || checkingRefreshPolicies,
+      || staleSelection || unavailableSelection,
     onLaunched: (summary: ScenarioRunSummary) => {
       // The launched request is the one this render built, so it is still current here.
       if (launchRequestResult.ok) rememberScanTargets(targets, launchRequestResult.request)
@@ -1439,19 +1411,10 @@ function ScenarioLaunchForm({
             open={previewOpen}
             submitting={submitting}
             confirmDisabled={submitting || conversationBusy || !runtime.ready || !defaultsReady
-              || !launchRequestResult.ok || checkingRefreshPolicies || readiness.state !== 'ready'}
+              || !launchRequestResult.ok || readiness.state !== 'ready'}
             onOpenChange={changePreviewOpen}
             onCancel={dismissPreview}
             onConfirm={() => void confirmLaunch()}
-            refresh={{
-              checking: checkingRefreshPolicies,
-              // A rejected request cannot launch, so its refresh effects do not apply.
-              unconfirmed: unconfirmedRefreshPolicies && launchRequestResult.ok,
-              refreshed: refreshDatasets,
-              regenerated: regeneratedDatasets,
-              edited: editedRefreshDatasets,
-              unchecked: uncheckedRefreshDatasets,
-            }}
             objectiveTarget={supportsObjectiveTarget ? targetName : null}
             objectiveScorer={scenario.supports_objective_scorer
               ? objectiveScorer?.registry_name ?? 'Use scenario default' : null}

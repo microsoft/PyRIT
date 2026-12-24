@@ -180,7 +180,7 @@ async def test_readiness_and_launch_reject_an_objective_target_the_scenario_requ
     launch = scenario_class(objective_scorer=_scorer())
     launch.set_params_from_args(args={"objective_target": _target(capabilities)})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared datasets")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared datasets")),
         pytest.raises(IncompatibleTechniqueError),
     ):
         await launch.initialize_async()
@@ -202,7 +202,7 @@ async def test_leak_replay_rejects_a_target_that_cannot_answer_in_text_async() -
     launch = LeakReplay()
     launch.set_params_from_args(args={"objective_target": _target(image_only)})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared datasets")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared datasets")),
         pytest.raises(IncompatibleTechniqueError),
     ):
         await launch.initialize_async()
@@ -230,7 +230,7 @@ def system_prompt_extraction_seeds() -> Iterator[None]:
         ],
     }
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             DatasetAttackConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds
         ),

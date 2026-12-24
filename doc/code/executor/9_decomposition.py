@@ -388,8 +388,8 @@ for step_id in plan_root.paths[0].steps:
 #   `Decomposition` scenario takes the same `combine_converter`, and `compare_with_join=True` judges the
 #   word-for-word join beside it.
 # - **Trying a setting without piling up datasets:** every plan you keep gets its own dataset name. When
-#   you're only testing a setting, such as a smaller `max_steps`, reuse one name with
-#   `DatasetFetchPolicy.ALWAYS`, so the scenario plans again before each run and replaces what's stored. The
+#   you're only testing a setting, such as a smaller `max_steps`, reuse one name and call
+#   `load_datasets_async(..., reload=True)` before each run, which plans again and replaces what's stored. The
 #   [AI Red Team scenarios](../../scanner/airt.ipynb) page shows how.
 
 # %% [markdown]

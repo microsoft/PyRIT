@@ -101,7 +101,7 @@ async def _initialize_async(
 ) -> None:
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             AggregationLeakage,
             "_resolve_seed_groups_by_dataset_async",
@@ -386,6 +386,48 @@ class TestAggregationLeakageTechniqueContracts:
             runs.setdefault(atomic.technique_name, []).extend(atomic.seed_groups)
         assert runs["prompt_sending"] == [plain]
         assert runs["red_teaming"] == [prompted, plain]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_only_the_technique_with_the_picked_converter_leaves_out_the_group_it_refuses_async() -> None:
+    text, other = _load_groups(AGGREGATION_LEAKAGE_DATASET)[:2]
+    last_turn = max(prompt.sequence for prompt in other.prompts)
+    clip = SeedPrompt(
+        value="clip.wav",
+        data_type="audio_path",
+        role="user",
+        sequence=last_turn,
+        prompt_group_id=other.objective.prompt_group_id,
+    )
+    scenario = AggregationLeakage(
+        objective_scorer=SubStringScorer(substring="default"), adversarial_chat=MockPromptTarget()
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [AggregationLeakageTechnique.PromptSending, AggregationLeakageTechnique.RedTeaming],
+            "technique_converters": {"prompt_sending": [ROT13Converter()]},
+            "dataset_config": DatasetAttackConfiguration(
+                seed_groups=[text, AttackSeedGroup(seeds=[*other.seeds, clip])]
+            ),
+            "include_baseline": False,
+        }
+    )
+    await scenario.initialize_async()
+
+    planned = {
+        technique: {
+            group.objective.value
+            for atomic in scenario._atomic_attacks
+            if atomic.technique_name == technique
+            for group in atomic.seed_groups
+        }
+        for technique in ("prompt_sending", "red_teaming")
+    }
+    assert planned == {
+        "prompt_sending": {text.objective.value},
+        "red_teaming": {text.objective.value, other.objective.value},
+    }
 
 
 @pytest.mark.usefixtures("patch_central_database")

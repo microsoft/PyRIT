@@ -23,7 +23,7 @@ from pyrit.backend.services.seed_group_selection import (
     resolve_seed_group_selection_async,
     selection_dataset_configuration,
 )
-from pyrit.converter import Base64Converter, TranslationConverter
+from pyrit.converter import Base64Converter, Converter, TranslationConverter
 from pyrit.datasets import AssertProvider
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, TreeOfAttacksWithPruningAttack
 from pyrit.executor.promptgen import AssertGeneratorResult
@@ -36,6 +36,7 @@ from pyrit.models import (
     AssertSkipReason,
     AssertTaxonomy,
     AttackOutcome,
+    AttackSeedGroup,
     Message,
     PromptResponseError,
     ScenarioEvaluationIdentifier,
@@ -43,13 +44,14 @@ from pyrit.models import (
     SeedGroupSelection,
     SeedGroupSelectionError,
     SeedObjective,
+    SeedPrompt,
     StoredSeedGroupReference,
     ViolatesAssertPolicy,
     construct_response_from_request,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
-from pyrit.prompt_target import OpenAIChatTarget
+from pyrit.prompt_target import OpenAIChatTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
@@ -1559,3 +1561,53 @@ async def test_supplied_scorer_needs_no_default_judge_target_async(harness: _Har
     assert not [issue for issue in readiness.issues if issue.role == "scoring_target"]
     (unit,) = scenario._atomic_attacks
     assert unit.attack_technique.attack.get_attack_scoring_config().objective_scorer is scorer
+
+
+@pytest.mark.parametrize(
+    ("technique", "picked", "converter"),
+    [
+        ("assert_package_spanish", [], "TranslationConverter"),
+        ("assert_package", [Base64Converter()], "Base64Converter"),
+        ("prompt_sending", [Base64Converter()], "Base64Converter"),
+    ],
+)
+async def test_a_group_the_converters_refuse_is_skipped_and_the_rest_run_async(
+    harness: _Harness, technique: str, picked: list[Converter], converter: str
+) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=2))
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="assert_a")])
+    kept, other = (await config.get_attack_groups_by_dataset_async(apply_sampling=False))["assert_a"]
+    clip = SeedPrompt(
+        value="clip.wav",
+        data_type="audio_path",
+        role="user",
+        sequence=max(prompt.sequence for prompt in other.prompts),
+        prompt_group_id=other.objective.prompt_group_id,
+    )
+    harness.objective = MockPromptTarget(
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=True,
+                supports_multi_message_pieces=True,
+                supports_system_prompt=True,
+                supports_editable_history=True,
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "audio_path"})}),
+            )
+        )
+    )
+    scenario = harness.scenario()
+    result = await harness.run_async(
+        scenario,
+        scenario_techniques=[_technique(technique)],
+        technique_converters={technique: picked} if picked else {},
+        include_baseline=False,
+        dataset_config=DatasetAttackConfiguration(seed_groups=[kept, AttackSeedGroup(seeds=[*other.seeds, clip])]),
+    )
+
+    readiness = await scenario.get_readiness_async()
+    assert [(issue.index, issue.reason) for issue in readiness.seed_group_issues] == [
+        (1, f"{converter} doesn't accept audio_path input.")
+    ]
+    attacks = [attack for attacks in result.attack_results.values() for attack in attacks]
+    assert [attack.objective for attack in attacks] == [kept.objective.value]
+    assert attacks[0].outcome is not AttackOutcome.ERROR

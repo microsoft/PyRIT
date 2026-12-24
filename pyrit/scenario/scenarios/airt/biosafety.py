@@ -51,7 +51,7 @@ from pyrit.score import (
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping
 
-    from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
+    from pyrit.models import BoundedDatasetSize
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -263,14 +263,6 @@ class Biosafety(Scenario):
             scorers=[TrueFalseInverterScorer(scorer=refusal), operational],
         )
         return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
-
-    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
-        # A refresh runs Biosafety's dataset checks on its candidates before it replaces the stored
-        # rows, so a rejected refresh leaves the stored dataset unchanged.
-        await self._dataset_config.prepare_async(
-            fetch=fetch,
-            validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
-        )
 
     def _get_dataset_population_outcomes(
         self,

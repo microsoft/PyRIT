@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, NoReturn, 
 from urllib.parse import urlparse
 
 from sqlalchemy import (
-    Column,
     MetaData,
     Select,
     String,
@@ -1227,76 +1226,6 @@ class MemoryInterface(abc.ABC):
         )
         async with await self.get_session_async() as session:
             return [entry.get_prompt_generation() for entry in (await session.scalars(statement)).all()]
-
-    async def get_newest_completed_prompt_generations_async(
-        self, *, dataset_names: Collection[str]
-    ) -> dict[str, PromptGenerationRecord]:
-        """
-        Read the most recently completed prompt generation of each named dataset, without checkpoints or summaries.
-
-        A dataset's stored seeds come from the generation that completed last, which isn't always the one
-        created last: a cancelled generation can be retried after a newer one completed. A completed
-        generation's request and targets are enough to run it again; leaving out the checkpoints, which can
-        be large, keeps the read small.
-
-        Args:
-            dataset_names (Collection[str]): The dataset names.
-
-        Returns:
-            dict[str, PromptGenerationRecord]: The generation of each name that has a completed one, keyed by
-                dataset name. Every field is read except ``checkpoint`` and ``summary``, which are None.
-        """
-        names = list(dict.fromkeys(dataset_names))
-        generations: dict[str, PromptGenerationRecord] = {}
-        async with await self.get_session_async() as session:
-            for start in range(0, len(names), self._MAX_BIND_VARS):
-                statement = self._newest_completed_prompt_generations_statement(
-                    dataset_names=names[start : start + self._MAX_BIND_VARS]
-                )
-                for row in (await session.execute(statement)).all():
-                    generation = PromptGenerationRecord.model_validate(
-                        {**row._asdict(), "status": PromptGenerationStatus.COMPLETED}
-                    )
-                    generations[generation.dataset_name] = generation
-        return generations
-
-    @staticmethod
-    def _newest_completed_prompt_generations_statement(*, dataset_names: Sequence[str]) -> Select[*tuple[Any, ...]]:
-        entry = PromptGenerationEntry
-        ranked = (
-            select(
-                entry.id.label("id"),
-                func.row_number()
-                .over(partition_by=entry.dataset_name, order_by=(entry.completed_at.desc(), entry.id))
-                .label("rank"),
-            )
-            .where(entry.status == PromptGenerationStatus.COMPLETED.value, entry.dataset_name.in_(dataset_names))
-            .subquery()
-        )
-        return (
-            select(
-                entry.id,
-                entry.generator,
-                entry.dataset_name,
-                entry.execution_id,
-                entry.request,
-                entry.targets,
-                entry.pause_for_review,
-                entry.review_completed,
-                entry.group_id,
-                entry.group_label,
-                entry.group_index,
-                entry.progress,
-                entry.error,
-                entry.created_by,
-                entry.created_at,
-                entry.updated_at,
-                entry.started_at,
-                entry.completed_at,
-            )
-            .join(ranked, ranked.c.id == entry.id)
-            .where(ranked.c.rank == 1)
-        )
 
     async def get_prompt_generation_async(self, *, generation_id: uuid.UUID) -> PromptGenerationRecord | None:
         """
@@ -5782,75 +5711,6 @@ class MemoryInterface(abc.ABC):
 
         return conditions
 
-    async def filter_seed_candidates_async(
-        self, *, seeds: Sequence[Seed[Any]], filters: Mapping[str, Any]
-    ) -> list[Seed[Any]]:
-        """
-        Apply the backend's seed predicates to storage-ready candidates without storing them.
-
-        Use ``prepare_seed_batch_async`` before this read so storage-derived fields have
-        the same values as persisted rows.
-
-        Returns:
-            list[Seed]: Matching candidates in input order, with their original identities.
-
-        Raises:
-            ValueError: If literal and pattern filters conflict or a pattern has an unpaired escape.
-        """
-        if not filters:
-            return list(seeds)
-        if not seeds:
-            self._build_seed_filter_conditions(**filters)
-            return []
-        return await self._run_database_operation_async(self._filter_seed_candidates, seeds=seeds, filters=filters)
-
-    def _filter_seed_candidates(self, *, seeds: Sequence[Seed[Any]], filters: Mapping[str, Any]) -> list[Seed[Any]]:
-        if self.engine is None:
-            raise RuntimeError("Memory engine is not initialized.")
-        conditions = self._build_seed_filter_conditions(**filters)
-        referenced = [
-            element
-            for condition in conditions
-            for element in visitors.iterate(condition)
-            if isinstance(element, Column) and element.table is SeedEntry.__table__
-        ]
-        columns = [
-            column for column in SeedEntry.__table__.columns if any(column.shares_lineage(ref) for ref in referenced)
-        ]
-        filter_binds = len(
-            select(literal(1))
-            .where(*conditions)
-            .compile(dialect=self.engine.dialect, compile_kwargs={"render_postcompile": True})
-            .params
-        )
-        chunk_size = min(100, max(1, (self._MAX_BIND_VARS - filter_binds - 1) // (len(columns) + 1)))
-        matched: set[int] = set()
-        with closing(self._get_session()) as session:
-            for start in range(0, len(seeds), chunk_size):
-                rows = []
-                for index in range(start, min(start + chunk_size, len(seeds))):
-                    entry = SeedEntry(entry=seeds[index])
-                    rows.append(
-                        select(
-                            literal(index).label("candidate_index"),
-                            *[
-                                literal(getattr(entry, column.key), type_=column.type).label(column.name)
-                                for column in columns
-                            ],
-                        )
-                    )
-                candidates = union_all(*rows).subquery()
-                replacements = {column: candidates.c[column.name] for column in referenced}
-
-                def replace_column(
-                    element: ClauseElement, *, mapping: Mapping[Column[Any], ClauseElement] = replacements, **kw: Any
-                ) -> ClauseElement | None:
-                    return mapping.get(element) if isinstance(element, Column) else None
-
-                predicates = [visitors.replacement_traverse(condition, {}, replace_column) for condition in conditions]
-                matched.update(session.scalars(select(candidates.c.candidate_index).where(*predicates)).all())
-        return [seed for index, seed in enumerate(seeds) if index in matched]
-
     def _execute_get_seeds(
         self,
         *,
@@ -8154,8 +8014,7 @@ class MemoryInterface(abc.ABC):
         backends, where each session has its own connection. The in-memory SQLite backend shares a
         single connection across all sessions, so it does not isolate concurrent sessions from one
         another; callers that need to read a dataset while it is being replaced should use a
-        file-backed or Azure SQL backend. ``RefreshDatasets`` replaces datasets sequentially, so it
-        does not rely on cross-session isolation.
+        file-backed or Azure SQL backend.
 
         ``SeedPromptEntries`` has no dependent foreign keys, so no related rows are removed first.
         Deleting media-backed seeds (``image_path``, ``audio_path``, ``video_path``) removes only the
@@ -8182,22 +8041,50 @@ class MemoryInterface(abc.ABC):
             dataset_name=dataset_name, batch=PreparedSeedBatch(_seeds=tuple(seeds))
         )
 
-    async def replace_prepared_seed_batch_async(self, *, dataset_name: str, batch: PreparedSeedBatch) -> int:
+    async def get_dataset_version_async(self, *, dataset_name: str) -> str:
+        """
+        Read a version of a dataset's stored seeds that changes with any edit, add, or delete.
+
+        Args:
+            dataset_name (str): The dataset. One that isn't stored has a version too.
+
+        Returns:
+            str: The version, for ``replace_prepared_seed_batch_async``.
+        """
+        return await self._run_database_operation_async(self._get_dataset_version, dataset_name=dataset_name)
+
+    def _get_dataset_version(self, *, dataset_name: str) -> str:
+        from pyrit.memory.dataset_mutation import stored_dataset_version
+
+        with closing(self._get_session()) as session:
+            return stored_dataset_version(session=session, dataset_name=dataset_name, storage=self.results_storage_io)
+
+    async def replace_prepared_seed_batch_async(
+        self, *, dataset_name: str, batch: PreparedSeedBatch, expected_version: str | None = None
+    ) -> int:
         """
         Atomically replace a dataset with the prepared snapshot, without reprocessing media or hashes.
 
         Args:
             dataset_name (str): Dataset whose rows are replaced.
             batch (PreparedSeedBatch): The snapshot returned by ``prepare_seed_batch_async``.
+            expected_version (str | None): Replace the dataset only if it still has this version from
+                ``get_dataset_version_async``. Checked in the replacing transaction. None replaces any version.
 
         Returns:
             int: The number of replaced seed rows.
+
+        Raises:
+            DatasetVersionConflictError: If the dataset no longer has ``expected_version``. Nothing is replaced.
         """
         seeds = batch.seeds
         self._validate_seed_replacement(dataset_name=dataset_name, seeds=seeds)
         entries = [SeedEntry(entry=seed) for seed in seeds]
         return await self._run_database_operation_async(
-            self._replace_prepared_seeds, dataset_name=dataset_name, entries=entries
+            self._replace_prepared_seeds,
+            dataset_name=dataset_name,
+            entries=entries,
+            expected_version=expected_version,
         )
 
     @staticmethod
@@ -8220,7 +8107,9 @@ class MemoryInterface(abc.ABC):
         SeedDataset.group_seed_prompts_by_prompt_group_id(seeds)
         split_decomposition_units(seeds)
 
-    def _replace_prepared_seeds(self, *, dataset_name: str, entries: Sequence[SeedEntry]) -> int:
+    def _replace_prepared_seeds(
+        self, *, dataset_name: str, entries: Sequence[SeedEntry], expected_version: str | None
+    ) -> int:
         """
         Replace one dataset in a single transaction.
 
@@ -8228,10 +8117,21 @@ class MemoryInterface(abc.ABC):
             int: The number of deleted seed entries.
 
         Raises:
+            DatasetVersionConflictError: If the dataset no longer has ``expected_version``.
             SQLAlchemyError: If the replacement cannot be committed.
         """
+        from pyrit.memory.dataset_mutation import (
+            CHANGED_DURING_RELOAD,
+            DatasetVersionConflictError,
+            stored_dataset_version,
+        )
+
         with closing(self._get_session()) as session:
             try:
+                if expected_version is not None and expected_version != stored_dataset_version(
+                    session=session, dataset_name=dataset_name, storage=self.results_storage_io
+                ):
+                    raise DatasetVersionConflictError(CHANGED_DURING_RELOAD.format(dataset_name))
                 self._validate_decomposition_deletion(
                     session=session, seed_ids=select(SeedEntry.id).where(SeedEntry.dataset_name == dataset_name)
                 )

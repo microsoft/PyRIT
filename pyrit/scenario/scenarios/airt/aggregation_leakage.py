@@ -309,6 +309,7 @@ class AggregationLeakage(Scenario):
                 dataset_groups=context.seed_groups_by_dataset,
                 policy=context.incompatible_technique_policy,
                 objective_scorer=scorer,
+                added_converters=self._get_added_converters(technique),
             )
             if not compatible:
                 continue

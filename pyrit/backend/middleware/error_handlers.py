@@ -16,13 +16,13 @@ from pyrit.backend.middleware.request_size import RequestTooLargeError, request_
 from pyrit.backend.models import FieldError, ProblemDetail, SeedGroupSelectionProblemDetail
 from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE
 from pyrit.common.azure_storage import redact_urls
+from pyrit.datasets import DatasetFetchError
 from pyrit.exceptions.analytics_exception import AnalyticsException
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.models import SeedGroupSelectionError
 from pyrit.registry import RegistryEntryChangedError
 from pyrit.registry.file_document_storage import DocumentStorageUnavailableError, DocumentUnreadableError
-from pyrit.scenario.core import DatasetFetchError
 
 logger = logging.getLogger(__name__)
 

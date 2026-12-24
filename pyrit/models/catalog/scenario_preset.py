@@ -117,7 +117,7 @@ class ScenarioPreset(BaseModel, Identifiable):
     techniques: _RequestTechniques | None = Field(None, description="Technique names; None uses the scenario default")
     datasets: ScenarioDatasetRequest | None = Field(
         None,
-        description="Dataset sources, limits, fetch policy, and filters. Omit to use the scenario defaults.",
+        description="Dataset sources, limits, and filters. Omit to use the scenario defaults.",
     )
     include_baseline: bool | None = Field(None, description="Override the scenario baseline default")
     scenario_params: _RequestParams | None = Field(

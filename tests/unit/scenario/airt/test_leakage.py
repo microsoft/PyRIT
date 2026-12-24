@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.common.path import DATASETS_PATH
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, DatasetFetchPolicy, SeedDataset, SeedObjective
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import DatasetAttackConfiguration, IncompatibleTechniqueError
@@ -53,7 +53,6 @@ def mock_dataset_config(mock_memory_seeds):
     mock_config.sources = ()
     mock_config.max_total = "all"
     mock_config.max_per_dataset = "all"
-    mock_config.fetch = DatasetFetchPolicy.IF_MISSING
     mock_config._filters = {}
     mock_config._resolve_attack_groups_async = mock_resolved_attack_groups({"airt_leakage": seed_groups})
     mock_config.dataset_names = ["airt_leakage"]

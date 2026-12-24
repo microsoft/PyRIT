@@ -129,7 +129,7 @@ async def test_missing_population_asks_for_a_dataset_before_preparation_async() 
     with pytest.raises(ValueError, match=r"^Select a dataset\.$"):
         await scenario.get_run_size_estimate_async()
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared data")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared data")),
         pytest.raises(ValueError, match=r"^Select a dataset\.$"),
     ):
         await scenario.initialize_async()
@@ -151,7 +151,7 @@ async def test_missing_techniques_are_rejected_before_preparation_async() -> Non
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
     _configure_inline(scenario=scenario, target=target)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared data")),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared data")),
         pytest.raises(ValueError, match="requires registered attack techniques"),
     ):
         await scenario.initialize_async()
