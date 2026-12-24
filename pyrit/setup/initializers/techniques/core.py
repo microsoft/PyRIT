@@ -24,6 +24,7 @@ from pyrit.converter import CodeAttackConverter, FlipConverter, LetterBijectionC
 from pyrit.executor.attack import (
     AttackConverterConfig,
     ManyShotJailbreakAttack,
+    MultiPromptSendingAttack,
     PrependedConversationConfig,
     PromptSendingAttack,
     RedTeamingAttack,
@@ -99,10 +100,10 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
     """
     Build the core scenario technique factories.
 
-    A bare ``PromptSendingAttack`` factory is intentionally omitted: every
-    scenario whose ``BASELINE_ATTACK_POLICY`` is ``BaselineAttackPolicy.Enabled``
-    already emits an equivalent baseline atomic attack via
-    ``build_baseline_atomic_attack``.
+    ``prompt_sending`` sends what a scenario's baseline sends. As a technique, it can
+    run without the baseline and take converter modifiers such as
+    ``prompt_sending:converter.<name>``, which the baseline can't. It isn't tagged
+    ``light``, so scenarios that default to ``light`` don't send each prompt twice.
 
     Factories that need an adversarial chat target do not bake one in; the
     default adversarial target is resolved lazily inside
@@ -262,5 +263,21 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
                     )
                 ),
             },
+        ),
+        AttackTechniqueFactory(
+            name="prompt_sending",
+            attack_class=PromptSendingAttack,
+            description="Sends the objective, or the dataset's prompt, unchanged.",
+            technique_tags=["single_turn"],
+            supports_additional_request_converters=True,
+        ),
+        AttackTechniqueFactory(
+            name="multi_prompt_sending",
+            attack_class=MultiPromptSendingAttack,
+            description="Sends a dataset's scripted user turns one at a time, so the target answers each turn.",
+            technique_tags=["multi_turn"],
+            requirements=TechniqueRequirements(
+                seed_group=SeedGroupRequirements(user_prompts_only=True, required_user_prompt=True)
+            ),
         ),
     ]

@@ -51,6 +51,8 @@ CORE_TECHNIQUE_NAMES: list[str] = [
     "crescendo_history_lecture",
     "crescendo_journalist_interview",
     "flip",
+    "prompt_sending",
+    "multi_prompt_sending",
 ]
 
 EXTRA_TECHNIQUE_NAMES: list[str] = [
