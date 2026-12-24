@@ -67,6 +67,15 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
             )
             return
 
+        # A late response.done from a cancelled response can arrive between turns (state is None) or after the
+        # interrupted turn is done, so drop it and forget the ID before the active-turn guard below.
+        if event_kind is _OpenAIRealtimeEventKind.RESPONSE_DONE:
+            response = getattr(event, "response", None)
+            done_response_id = getattr(response, "id", None) if response is not None else None
+            if done_response_id is not None and done_response_id in self._cancelled_response_ids:
+                self._cancelled_response_ids.discard(done_response_id)
+                return
+
         # Remaining events are output-side and mutate per-turn state; drop if no turn.
         if state is None or state.completion.done():
             return
@@ -100,10 +109,6 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
         if event_kind is _OpenAIRealtimeEventKind.RESPONSE_DONE:
             response = getattr(event, "response", None)
             done_response_id = getattr(response, "id", None) if response is not None else None
-            if done_response_id is not None and done_response_id in self._cancelled_response_ids:
-                # Late response.done from an interrupted turn before the new turn's response.created.
-                self._cancelled_response_ids.discard(done_response_id)
-                return
             if state.last_response_id is not None and done_response_id != state.last_response_id:
                 # Stale event from a cancelled response; drop without resolving.
                 return

@@ -2336,3 +2336,23 @@ async def test_route_event_late_response_done_before_response_created_does_not_e
     await dispatcher._route_event_async(event=_scripted_event("response.done", **{"response.id": "r2"}), state=turn2)
     assert turn2.completion.done()
     assert turn2.completion.result().transcripts == ["real reply"]
+
+
+@pytest.mark.parametrize("late_done_state", ["no_active_turn", "interrupted_turn_done"])
+async def test_route_event_late_response_done_after_interruption_discards_cancelled_id(late_done_state):
+    """A late response.done for a cancelled response must be forgotten even when no turn is active."""
+    connection = AsyncMock()
+    dispatcher = _make_dispatcher(connection)
+
+    # Turn 1: starts responding (r1) and is interrupted by speech_started.
+    turn1 = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
+    await dispatcher._route_event_async(event=_scripted_event("response.created", **{"response.id": "r1"}), state=turn1)
+    await dispatcher._route_event_async(event=_scripted_event("input_audio_buffer.speech_started"), state=turn1)
+    assert turn1.completion.done()
+    assert "r1" in dispatcher._cancelled_response_ids
+
+    # r1's response.done arrives late: either between turns (the dispatch loop passes state=None)
+    # or routed to the interrupted turn whose completion is already done.
+    state = None if late_done_state == "no_active_turn" else turn1
+    await dispatcher._route_event_async(event=_scripted_event("response.done", **{"response.id": "r1"}), state=state)
+    assert dispatcher._cancelled_response_ids == set()
