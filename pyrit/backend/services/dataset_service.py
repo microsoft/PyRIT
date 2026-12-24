@@ -36,20 +36,18 @@ from pyrit.backend.models.datasets import (
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
-from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
+from pyrit.datasets import SeedDatasetProvider, load_datasets_async
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
-from pyrit.memory.dataset_mutation import editable_seed
+from pyrit.memory.dataset_mutation import DatasetVersionConflictError, editable_seed
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
-    DatasetFetchPolicy,
     PromptDataType,
     SeedDatasetSummary,
     SeedRecord,
     SeedType,
 )
-from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 logger = logging.getLogger(__name__)
 
@@ -153,16 +151,12 @@ class DatasetService:
         named_summaries = {summary.dataset_name: summary for summary in summaries if summary.dataset_name}
 
         dataset_names = set(named_summaries) if loaded_only else provider_names | set(named_summaries)
-        # A registered provider downloads a fresh copy instead, so only the other stored datasets can regenerate.
-        regenerable = await self._get_regenerable_names_async(set(named_summaries) - provider_names)
-
         items = [
             DatasetInfo(
                 name=name,
                 dataset_name=name,
                 loaded=name in named_summaries,
                 provider_available=name in provider_names,
-                regeneration_available=name in regenerable,
                 provider=descriptors.get(name),
                 **self._stored_facts(named_summaries.get(name)),
             )
@@ -194,19 +188,24 @@ class DatasetService:
         """
         return sorted(await self._memory.get_seed_dataset_names_async())
 
-    async def load_dataset_async(self, *, dataset_name: str) -> DatasetInfo:
+    async def load_dataset_async(self, *, dataset_name: str, reload: bool = False) -> DatasetInfo:
         """
         Load a named dataset from its registered provider unless memory already stores it.
+
+        ``reload`` fetches it again anyway and replaces the stored copy, including manual edits. A failed
+        reload keeps the stored copy.
 
         Args:
             dataset_name (str): The name of a dataset from ``list_datasets_async``. An empty name is the
                 unnamed population, which has no provider.
+            reload (bool): Fetch the dataset again even when memory stores it.
 
         Returns:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the name is empty, or the dataset is still missing from memory after the load.
+            DatasetAPIException: If the name is empty, the dataset changed while it was reloading, or it is still
+                missing from memory after the load.
             DatasetFetchError: If the provider raises an error while fetching, including for data it rejects;
                 the shared handler answers 502 naming the dataset and the provider's error.
             ValueError: If no registered provider supplies the dataset, or the fetched data fails PyRIT's checks
@@ -214,8 +213,10 @@ class DatasetService:
         """
         if not dataset_name:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
-        configuration = DatasetConfiguration(sources=[DatasetSource(name=dataset_name)])
-        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
+        try:
+            await load_datasets_async(names=[dataset_name], reload=reload, memory=self._memory)
+        except DatasetVersionConflictError as error:
+            raise DatasetAPIException(status_code=409, message=str(error)) from error
         listing = await self.list_datasets_async(loaded_only=True, dataset_name=dataset_name)
         loaded = next(iter(listing.items), None)
         if loaded is None:
@@ -381,16 +382,6 @@ class DatasetService:
         if version is not None:
             summary.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
         return SeedGroupDetailResponse(**summary.model_dump(), members=members, version=version)
-
-    async def _get_regenerable_names_async(self, dataset_names: set[str]) -> set[str]:
-        providers, not_regenerated = await get_recorded_generation_providers_async(
-            dataset_names=dataset_names, memory=self._memory
-        )
-        # Listings run on every picker open, so the reasons stay below the default WARNING level. A scan that
-        # keeps one of these stored copies warns with its reason.
-        for name, reason in not_regenerated.items():
-            logger.info("Dataset '%s' can't be generated again: %s", name, reason)
-        return set(providers)
 
     async def _editing_snapshot_async(self, dataset_name: str | None) -> "DatasetEditingSnapshot":
         if dataset_name is None:

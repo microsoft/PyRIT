@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, tokens, webLightTheme } from "@fluentui/react-components";
 import MessageList from "./MessageList";
 import { BackendMessage, BackendScore, Message } from "../../types";
 import { backendMessageToFrontend } from "@/utils/messageMapper";
@@ -22,6 +22,43 @@ function mockScoreTabBarWidth(width: number): void {
 
 function mockMessageScrollHeight(this: HTMLElement): number {
   return this.dataset.testid === "message-preview" && this.textContent?.startsWith("Long") ? 400 : 80;
+}
+
+/**
+ * Replaces ResizeObserver with one the test can fire; `grow` notifies observers of the list's last message and
+ * `resizeList` those of the list itself, as when the composer below it grows and its viewport shrinks.
+ */
+function mockResizeObservers(): {
+  grow: (list: HTMLElement) => void;
+  resizeList: (list: HTMLElement) => void;
+  restore: () => void;
+} {
+  const observers: Array<{ notify: () => void; targets: Element[] }> = [];
+  const originalResizeObserver = global.ResizeObserver;
+  global.ResizeObserver = class {
+    private readonly entry: { notify: () => void; targets: Element[] };
+    constructor(callback: (entries: unknown[], observer: unknown) => void) {
+      this.entry = { notify: () => callback([], this), targets: [] };
+      observers.push(this.entry);
+    }
+    observe(target: Element) { this.entry.targets.push(target); }
+    unobserve() {}
+    disconnect() { this.entry.targets = []; }
+  } as unknown as typeof ResizeObserver;
+  return {
+    grow: (list) => {
+      const latest = list.lastElementChild as Element;
+      for (const observer of observers) {
+        if (observer.targets.includes(latest)) observer.notify();
+      }
+    },
+    resizeList: (list) => {
+      for (const observer of observers) {
+        if (observer.targets.includes(list)) observer.notify();
+      }
+    },
+    restore: () => { global.ResizeObserver = originalResizeObserver; },
+  };
 }
 
 describe("MessageList", () => {
@@ -59,6 +96,29 @@ describe("MessageList", () => {
     });
 
     afterEach(() => jest.restoreAllMocks());
+
+    it("should keep the reader's place when they open a long message while following the end", async () => {
+      const user = userEvent.setup();
+      const resize = mockResizeObservers();
+      try {
+        const message: Message = { ...mockMessages[1], content: "Long message\n".repeat(40) };
+        render(<TestWrapper><MessageList messages={[mockMessages[0], message]} /></TestWrapper>);
+        const list = screen.getByTestId("message-list");
+        Object.defineProperties(list, {
+          scrollHeight: { configurable: true, writable: true, value: 1000 },
+          clientHeight: { configurable: true, value: 200 },
+        });
+        list.scrollTop = 800;
+
+        await user.click(screen.getByRole("button", { name: "Show more of assistant message 2, text piece 1" }));
+        // The opened message is now much taller; jumping to the end would hide its start.
+        Object.defineProperty(list, "scrollHeight", { value: 1800 });
+        resize.grow(list);
+        expect(list.scrollTop).toBe(800);
+      } finally {
+        resize.restore();
+      }
+    });
 
     it("should expand a single overflowing message with the keyboard without truncating its data or changing actions", async () => {
       const user = userEvent.setup();
@@ -324,6 +384,138 @@ describe("MessageList", () => {
     expect(list.scrollTop).toBe(100);
     expect(screen.getByTestId("message-list")).toBe(list);
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("should keep following the end when a message grows after it renders, unless the reader scrolled up", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      Object.defineProperty(list, "scrollHeight", { value: 1340 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+
+      list.scrollTop = 100;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1420 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(100);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should keep following when its own scroll event arrives after the message has grown", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // An image grows by more than the follow threshold before the scroll event from our own scroll is delivered.
+      Object.defineProperty(list, "scrollHeight", { value: 1340 });
+      fireEvent.scroll(list);
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should turn off the browser's scroll anchoring on a followed transcript, which follows the end itself", () => {
+    render(<TestWrapper><MessageList messages={mockMessages} /></TestWrapper>);
+    expect(screen.getByTestId("message-list").style.getPropertyValue("overflow-anchor")).toBe("none");
+  });
+
+  it("should keep following through a scroll it did not make that ends at the end under the new geometry", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, writable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // A message settles 8 px taller and the list shows 84 px less; a scroll the list did not make lands at
+      // the new end, away from where the list last scrolled itself.
+      Object.defineProperties(list, { scrollHeight: { value: 1124 }, clientHeight: { value: 116 } });
+      list.scrollTop = 1008;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1340 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+
+      // A reader who scrolls up is not moved.
+      list.scrollTop = 300;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1400 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(300);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should stay at the end when the transcript's viewport shrinks, unless the reader scrolled up", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, writable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // The composer below grows, so the list shows 84 px less; scroll position and content height do not change.
+      list.scrollTop = 800;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "clientHeight", { value: 116 });
+      resize.resizeList(list);
+      expect(list.scrollTop).toBe(1000);
+
+      list.scrollTop = 300;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "clientHeight", { value: 60 });
+      resize.resizeList(list);
+      expect(list.scrollTop).toBe(300);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should follow and observe a transcript that replaces the loading state with the same messages", () => {
+    const resize = mockResizeObservers();
+    try {
+      const messages = mockMessages.slice(0, 2);
+      const rendered = render(<TestWrapper><MessageList messages={messages} isLoading /></TestWrapper>);
+      rendered.rerender(<TestWrapper><MessageList messages={messages} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1340 },
+        clientHeight: { configurable: true, value: 200 },
+      });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+    } finally {
+      resize.restore();
+    }
   });
 
   it("should preserve historical saved evidence position instead of following its inner non-scrolling body", () => {
@@ -2171,7 +2363,8 @@ describe("MessageList", () => {
     expect(screen.queryByRole("button", { name: /edit in clean conversation/i })).not.toBeInTheDocument();
   });
 
-  it("should show the full error without a duplicate recovery panel", () => {
+  it("should collapse multi-line error traceback without a duplicate recovery panel", async () => {
+    const user = userEvent.setup();
     const messages: Message[] = [
       {
         role: "assistant",
@@ -2188,14 +2381,31 @@ describe("MessageList", () => {
       <TestWrapper>
         <MessageList
           messages={messages}
+          targetEndpoint="http://localhost:11434/v1"
           onCopyToInput={jest.fn()}
         />
       </TestWrapper>
     );
 
-    expect(
-      screen.getByText(/RuntimeError: target failed.*Traceback.*Full error details/)
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("message-bubble-0")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    });
+    expect(screen.getByText(/RuntimeError: target failed/)).toBeInTheDocument();
+    expect(screen.getByTestId("message-0-error-endpoint")).toHaveTextContent(
+      "Target endpoint: http://localhost:11434/v1"
+    );
+    expect(screen.queryByText(/Full error details/)).not.toBeInTheDocument();
+
+    const tracebackToggle = screen.getByRole("button", { name: /Show traceback/i });
+    expect(tracebackToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(tracebackToggle);
+
+    expect(screen.getByRole("button", { name: /Hide traceback/i })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Traceback \(most recent call last\):/)).toBeInTheDocument();
+    expect(screen.getByText(/Full error details/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Hide traceback/i }));
+    expect(screen.queryByText(/Full error details/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Continue in a clean conversation/i)).not.toBeInTheDocument();
     expect(screen.queryByTestId("message-actions-0")).not.toBeInTheDocument();
 

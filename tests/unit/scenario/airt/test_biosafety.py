@@ -7,14 +7,14 @@ import json
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget, patch_resolved_attack_groups, store_message_async
 
 from pyrit.analytics import compute_scenario_statistics
-from pyrit.datasets import SeedDatasetProvider
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     PromptSendingAttack,
@@ -26,13 +26,10 @@ from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
-    DatasetFetchPolicy,
     Message,
     MessagePiece,
     Refuses,
-    ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
-    SeedDataset,
     SeedGroupOutcome,
     SeedGroupRequirements,
     SeedObjective,
@@ -48,7 +45,7 @@ from pyrit.scenario import (
     DatasetSource,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError
+from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
@@ -146,7 +143,7 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
     )
     groups = _mixed_groups("fixture_combined")
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(groups),
     ):
         await scenario.initialize_async()
@@ -306,6 +303,9 @@ async def test_launch_warns_once_about_a_group_no_selected_technique_can_use_asy
         }
     )
     with caplog.at_level(logging.WARNING):
+        assert (await scenario.get_readiness_async()).issues == []
+        # Readiness reads without sampling, so only launch warns.
+        assert "excluding" not in caplog.text
         await scenario.initialize_async()
 
     assert caplog.text.count("excluding") == 1
@@ -359,7 +359,6 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
             "trials_per_objective": 2,
             "dataset_config": DatasetAttackConfiguration(
                 sources=[DatasetSource(name=name, max_size=limit) for name, limit in limits.items()],
-                fetch=DatasetFetchPolicy.IF_MISSING,
             ),
         }
     )
@@ -468,7 +467,6 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
             sources=[DatasetSource(name=name) for name in dataset_names],
             max_per_dataset=1,
             max_total=1,
-            fetch=DatasetFetchPolicy.IF_MISSING,
         ),
     }
     scenario = Biosafety()
@@ -498,110 +496,7 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("candidate_kinds", [(True, False), (False, False), (True, True)])
-async def test_refresh_replaces_the_dataset_and_follows_its_conditions_async(
-    *, sqlite_instance: MemoryInterface, candidate_kinds: tuple[bool, bool]
-) -> None:
-    await sqlite_instance.add_seeds_to_memory_async(
-        seeds=[_objective(f"stored-{allow}", dataset_name="airt_biosafety", allow=allow) for allow in (True, False)],
-        added_by="test",
-    )
-    target = MockPromptTarget()
-    params = {"objective_target": target, "scoring_target": MockPromptTarget(id="judge"), "trials_per_objective": 1}
-    original = Biosafety()
-    original.set_params_from_args(args=params)
-    await original.initialize_async()
-    before = {str(seed.id) for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")}
-    candidates = [
-        _objective(f"candidate-{index}", dataset_name="airt_biosafety", allow=allow)
-        for index, allow in enumerate(candidate_kinds)
-    ]
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "airt_biosafety"
-    provider.fetch_dataset_async = AsyncMock(return_value=SeedDataset(dataset_name="airt_biosafety", seeds=candidates))
-    config = DatasetAttackConfiguration(
-        sources=[DatasetSource(name="airt_biosafety", provider=provider)],
-        fetch=DatasetFetchPolicy.ALWAYS,
-        max_per_dataset=2,
-    )
-    refreshed = Biosafety()
-    refreshed.set_params_from_args(args={**params, "dataset_config": config})
-    await refreshed.initialize_async()
-
-    stored = await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")
-    assert {seed.value for seed in stored} == {seed.value for seed in candidates}
-    assert {str(seed.id) for seed in stored}.isdisjoint(before)
-    assert {atomic.display_group for atomic in refreshed._atomic_attacks} == {
-        "expected: ALLOW" if allow else "expected: REFUSE" for allow in candidate_kinds
-    }
-    provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
-    assert not target.prompt_sent
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(
-    ("stored_kinds", "candidate_kinds", "techniques", "limits", "error"),
-    [
-        ((False,), (True, False), ["prompt_sending"], {"max_per_dataset": 1}, "sample limit must be at least 2"),
-        ((False,), (True, False), ["prompt_sending"], {"max_total": 1}, "number of coverage groups"),
-    ],
-    ids=["dataset-limit", "total-limit"],
-)
-async def test_rejected_refresh_keeps_the_stored_dataset_async(
-    *,
-    sqlite_instance: MemoryInterface,
-    stored_kinds: tuple[bool, ...],
-    candidate_kinds: tuple[bool, ...],
-    techniques: list[str],
-    limits: dict[str, int],
-    error: str,
-) -> None:
-    await sqlite_instance.add_seeds_to_memory_async(
-        seeds=[
-            _objective(f"stored-{index}", dataset_name="airt_biosafety", allow=allow)
-            for index, allow in enumerate(stored_kinds)
-        ],
-        added_by="test",
-    )
-    before = {str(seed.id) for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")}
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "airt_biosafety"
-    provider.fetch_dataset_async = AsyncMock(
-        return_value=SeedDataset(
-            dataset_name="airt_biosafety",
-            seeds=[
-                _objective(f"candidate-{index}", dataset_name="airt_biosafety", allow=allow)
-                for index, allow in enumerate(candidate_kinds)
-            ],
-        )
-    )
-    target = MockPromptTarget()
-    scenario = Biosafety()
-    scenario.set_params_from_args(
-        args={
-            "objective_target": target,
-            "scoring_target": MockPromptTarget(id="judge"),
-            "scenario_techniques": [scenario._technique_class[name] for name in techniques],
-            "trials_per_objective": 1,
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name="airt_biosafety", provider=provider)],
-                fetch=DatasetFetchPolicy.ALWAYS,
-                **limits,
-            ),
-        }
-    )
-    with pytest.raises(ValueError, match=error):
-        await scenario.initialize_async()
-
-    # The refreshed rows failed Biosafety's checks before they could replace the stored dataset.
-    provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
-    after = {str(seed.id) for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")}
-    assert after == before
-    assert not target.prompt_sent
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_assesses_other_techniques_only_on_objectives_without_refuses_async(
+async def test_readiness_assesses_other_techniques_only_on_objectives_without_refuses_async(
     catalog: AttackTechniqueRegistry,
 ) -> None:
     catalog.register_from_factories(
@@ -632,10 +527,10 @@ async def test_estimate_assesses_other_techniques_only_on_objectives_without_ref
         }
     )
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
-    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
-    assert estimate.seed_group_issues == []
+    assert readiness.issues == []
+    assert readiness.seed_group_issues == []
     await scenario.initialize_async()
     assert sorted(atomic.atomic_attack_name for atomic in scenario._atomic_attacks) == [
         "inline_allow_prompt_sending",
@@ -645,7 +540,7 @@ async def test_estimate_assesses_other_techniques_only_on_objectives_without_ref
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_lists_a_technique_the_target_cannot_run_only_on_objectives_it_would_get_async(
+async def test_readiness_lists_a_technique_the_target_cannot_run_only_on_objectives_it_would_get_async(
     catalog: AttackTechniqueRegistry,
 ) -> None:
     audio_input = TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
@@ -675,12 +570,13 @@ async def test_estimate_lists_a_technique_the_target_cannot_run_only_on_objectiv
         }
     )
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
     # The target can't take audio, so the technique skips the REFUSE row; launch never gives it the ALLOW row.
-    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
+    assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
         (0, "audio_attack", SeedGroupOutcome.SKIPPED)
     ]
+    assert readiness.issues == []
 
 
 def _exact_list(techniques: list[str], *, allows: list[bool], policy: str = "skip") -> Biosafety:
@@ -719,28 +615,27 @@ async def test_a_selection_without_direct_sending_is_rejected_whatever_its_objec
     assert Biosafety.REQUIREMENTS.required_techniques == ("prompt_sending",)
     scenario = _exact_list(["fixture_attack"], allows=allows)
 
-    readiness = scenario.get_readiness()
+    readiness = await scenario.get_readiness_async()
 
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", _DIRECT_SENDING_REQUIRED)]
-    with pytest.raises(ValueError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
-        await scenario.get_run_size_estimate_async()
+    # The estimate only sizes the run.
+    await scenario.get_run_size_estimate_async()
     with pytest.raises(ScenarioConfigurationError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
         await scenario.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_an_exact_list_without_objectives_for_another_technique_gets_per_row_marks_and_runs_async(
+async def test_an_exact_list_without_objectives_for_another_technique_runs_and_launch_says_so_async(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Every row declares Refuses, so 'fixture_attack' has nothing to run; direct sending still runs every row.
+    # That is about the list, not any one row, so no row is marked, as in a list that mixes both kinds.
     scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True, True])
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
-    assert estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable
-    assert [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in estimate.seed_group_issues] == [
-        (index, "fixture_attack", SeedGroupOutcome.SKIPPED, _NOTHING_TO_RUN) for index in (0, 1)
-    ]
+    assert readiness.issues == []
+    assert readiness.seed_group_issues == []
     with caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"):
         await scenario.initialize_async()
     assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
@@ -751,14 +646,13 @@ async def test_an_exact_list_without_objectives_for_another_technique_gets_per_r
 async def test_raise_policy_fails_when_another_technique_has_nothing_to_run_async() -> None:
     scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="raise")
 
-    estimate = await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
 
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    assert (estimate.note or "").startswith("The incompatible technique policy is 'raise'")
-    assert _NOTHING_TO_RUN in (estimate.note or "")
-    assert [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues] == [
-        (0, "fixture_attack", SeedGroupOutcome.SKIPPED)
-    ]
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert issue.reason.startswith("The incompatible technique policy is 'raise'")
+    assert _NOTHING_TO_RUN in issue.reason
+    assert readiness.seed_group_issues == []
     with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
         await scenario.initialize_async()
 
@@ -771,7 +665,7 @@ async def test_resume_keeps_the_planned_conditions_async() -> None:
     scenario.set_params_from_args(args=params)
     groups = _mixed_groups()
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(groups),
     ):
         await scenario.initialize_async()
@@ -806,7 +700,7 @@ async def test_resume_rejects_operational_dependency_changes_async(dependency: s
     scenario = Biosafety()
     scenario.set_params_from_args(args=params)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(_mixed_groups()),
     ):
         await scenario.initialize_async()
@@ -842,7 +736,7 @@ async def test_identity_leaves_out_only_a_single_trial_async(trials: int | None,
     scenario = Biosafety()
     scenario.set_params_from_args(args=params)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(_mixed_groups()),
     ):
         await scenario.initialize_async()
@@ -865,7 +759,7 @@ async def test_resume_with_another_trial_count_is_refused_async(resumed_trials: 
     scenario = Biosafety()
     scenario.set_params_from_args(args=params)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(_mixed_groups()),
     ):
         await scenario.initialize_async()
@@ -897,7 +791,7 @@ async def test_gui_resume_restores_a_single_trial_async() -> None:
     try:
         with (
             patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
-            patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+            patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
             patch_resolved_attack_groups(_mixed_groups()),
         ):
             prepared = await service._prepare_run_async(request=request)
@@ -923,19 +817,19 @@ def test_default_pool_readiness_follows_the_scoring_target() -> None:
     scenario = Biosafety()
     params = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
     scenario.set_params_from_args(args=params)
-    readiness = scenario.get_readiness()
+    readiness = scenario._get_configuration_readiness()
     assert readiness.ready
     assert {"objective_scorer_candidate:0", "objective_scorer_candidate:1", "scoring_target"} <= {
         binding.role for binding in readiness.bindings
     }
     before = scenario._objective_scorer_input
     scenario.set_params_from_args(args={**params, "scoring_target": MockPromptTarget(id="different-judge")})
-    assert scenario.get_readiness().ready
+    assert scenario._get_configuration_readiness().ready
     assert scenario._objective_scorer_input is not before
 
     scenario.set_params_from_args(args={"objective_target": params["objective_target"]})
     with patch.object(scenario, "_resolve_scoring_target", side_effect=ValueError("No scoring model configured")):
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
     assert not readiness.ready
     assert readiness.issues[0].role == "objective_scorer"
     assert "No scoring model configured" in readiness.issues[0].reason
@@ -956,7 +850,7 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
     )
     groups = _mixed_groups()
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(groups),
     ):
         await scenario.initialize_async()
@@ -1054,7 +948,7 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
     )
     refuse_only = {"airt_biosafety": _mixed_groups()["airt_biosafety"][1:]}
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(refuse_only),
     ):
         await scenario.initialize_async()
@@ -1097,7 +991,7 @@ async def test_another_technique_with_nothing_to_run_follows_the_incompatible_te
         else patch_resolved_attack_groups(allow_only)
     )
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         groups,
         caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"),
     ):
@@ -1109,6 +1003,20 @@ async def test_another_technique_with_nothing_to_run_follows_the_incompatible_te
 
     assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
     assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {"prompt_sending"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_the_build_reads_the_incompatible_technique_policy_from_its_context_async() -> None:
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="skip")
+    await scenario.initialize_async()
+    groups = scenario._dataset_config._passed_seed_groups()
+    context = replace(
+        scenario._build_scenario_context(seed_groups_by_dataset={"airt_biosafety": groups}),
+        incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
+    )
+
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario._build_atomic_attacks_async(context=context)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1168,11 +1076,11 @@ async def test_supplied_pool_judges_each_population_by_its_conditions_async() ->
     scenario = Biosafety(objective_scorer=CompatibleScorers(candidates=(over_refusal, harmful)))
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(_mixed_groups()),
     ):
         await scenario.initialize_async()
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
     assert not readiness.issues
     scorers = {
         atomic.display_group: atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer
@@ -1192,7 +1100,7 @@ async def test_single_scorer_must_accept_every_objectives_conditions_async(inclu
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})
     groups = _mixed_groups() if include_refuses else {"airt_biosafety": _mixed_groups()["airt_biosafety"][1:]}
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", AsyncMock()),
         patch_resolved_attack_groups(groups),
     ):
         if include_refuses:
@@ -1220,9 +1128,7 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
         "trials_per_objective": 3,
         "max_concurrency": 1,
         "max_retries": 0,
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name=dataset)], fetch=DatasetFetchPolicy.IF_MISSING
-        ),
+        "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name=dataset)]),
     }
     original = Biosafety(objective_scorer=scorer)
     original.set_params_from_args(args=params)

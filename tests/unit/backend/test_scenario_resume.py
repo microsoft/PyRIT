@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from pyrit.backend.models import ConversationMessagesResponse
 from pyrit.backend.services import AttackService, ScenarioRunService
@@ -45,7 +46,6 @@ from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
     ComponentIdentifier,
-    DatasetFetchPolicy,
     DatasetSourceInput,
     Message,
     MessagePiece,
@@ -56,7 +56,6 @@ from pyrit.models import (
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
     Seed,
-    SeedDataset,
     SeedObjective,
 )
 from pyrit.models.catalog import RunScenarioRequest, ScenarioRunSummary
@@ -115,9 +114,7 @@ class _OfflineResumeScenario(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=_OfflineTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=_DATASET_NAME)], fetch=DatasetFetchPolicy.NEVER
-            ),
+            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name=_DATASET_NAME)]),
             objective_scorer=SubStringScorer(substring="default"),
             scenario_result_id=scenario_result_id,
         )
@@ -513,7 +510,7 @@ async def test_cancelled_provenance_preserves_mixed_outcome_denominators_and_res
                 max_concurrency=1,
                 max_retries=0,
                 datasets=ScenarioDatasetRequest(
-                    sources=[DatasetSourceInput(name="l6-metric-regression", fetch="never")], max_total="all"
+                    sources=[DatasetSourceInput(name="l6-metric-regression")], max_total="all"
                 ),
             )
         )
@@ -881,9 +878,7 @@ async def _create_failed_run_async(*, target: MockPromptTarget, legacy: bool) ->
         max_retries=0,
         memory_labels=_LABELS,
         operation_id=_OPERATION_ID,
-        dataset_config=DatasetAttackConfiguration(
-            sources=[DatasetSource(name=_DATASET_NAME)], max_total=2, fetch=DatasetFetchPolicy.NEVER
-        ),
+        dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name=_DATASET_NAME)], max_total=2),
         initial_metadata={}
         if legacy
         else {
@@ -1410,7 +1405,7 @@ async def test_rerun_pins_selected_adversarial_identity_and_rejects_replacement_
     count_before = len(await service._memory.get_scenario_results_async())
     with (
         patch.object(service._memory, "get_scenario_result_header_async", new_callable=AsyncMock, return_value=stored),
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
     ):
         with pytest.raises(ScenarioRunConflictError, match=expected_error):
             await service.get_launch_configuration_async(response.scenario_result_id)
@@ -1465,7 +1460,7 @@ async def test_rerun_canonical_dataset_request_remains_a_valid_response_async(
     service, target = resume_environment
     stored = await _create_failed_run_async(target=target, legacy=False)
     stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["datasets"] = {
-        "sources": [{"name": _DATASET_NAME, "fetch": "never"}],
+        "sources": [{"name": _DATASET_NAME}],
         "max_total": 2,
     }
     with patch.object(service._memory, "get_scenario_result_header_async", new_callable=AsyncMock, return_value=stored):
@@ -1739,24 +1734,18 @@ async def test_saved_total_limit_round_trips_async(
     assert restored.max_dataset_size == (limit_args.get("max_dataset_size") or "default")
 
 
-@pytest.mark.parametrize("policy", [DatasetFetchPolicy.NEVER, DatasetFetchPolicy.ALWAYS])
 async def test_saved_dataset_request_round_trips_async(
-    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], policy: DatasetFetchPolicy
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
 ) -> None:
     service, _ = resume_environment
     datasets = ScenarioDatasetRequest(
-        sources=[DatasetSourceInput(name=_DATASET_NAME, max_size=1, fetch=policy)],
+        sources=[DatasetSourceInput(name=_DATASET_NAME, max_size=1)],
         max_total=1,
         filters={"data_types": ["text"]},
     )
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.fetch_dataset_async.return_value = SeedDataset(
-        dataset_name=_DATASET_NAME, seeds=[SeedObjective(value=_FIRST_OBJECTIVE, dataset_name=_DATASET_NAME)]
+    prepared = await service._prepare_run_async(
+        request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, datasets=datasets)
     )
-    with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={_DATASET_NAME: provider}):
-        prepared = await service._prepare_run_async(
-            request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, datasets=datasets)
-        )
     stored = (
         await CentralMemory.get_memory_instance().get_scenario_results_async(
             scenario_result_ids=[prepared.scenario._scenario_result_id]
@@ -1765,7 +1754,78 @@ async def test_saved_dataset_request_round_trips_async(
     restored = service._restore_launch_request(stored=stored)
     assert restored.dataset_request == datasets
     assert restored.dataset_names is None
-    assert provider.fetch_dataset_async.await_count == (1 if policy is DatasetFetchPolicy.ALWAYS else 0)
+
+
+# The launch record v1.2.1 stored for a run with dataset settings, with this fixture's names. Main added one key.
+_SAVED_REQUEST_V1_2_1: dict[str, Any] = {
+    "adversarial_target_name": None,
+    "max_concurrency": 4,
+    "max_retries": 0,
+    "datasets": {
+        "sources": [{"name": _DATASET_NAME, "max_size": 3, "fetch": None}],
+        "max_per_dataset": "default",
+        "max_total": 2,
+        "fetch": None,
+        "filters": None,
+    },
+    "dataset_names": None,
+    "max_dataset_size": "default",
+    "dataset_filters": None,
+    "technique_override": None,
+    "objective_scorer": None,
+    "scenario_name": _SCENARIO_NAME,
+    "target_name": _TARGET_NAME,
+    "techniques": None,
+    "include_baseline": False,
+    "incompatible_technique_policy": "skip",
+}
+_SAVED_REQUEST_MAIN: dict[str, Any] = {"scoring_target_name": None, **_SAVED_REQUEST_V1_2_1}
+
+
+@pytest.mark.parametrize("saved", [_SAVED_REQUEST_V1_2_1, _SAVED_REQUEST_MAIN], ids=["v1.2.1", "main"])
+@pytest.mark.parametrize(("fetch", "source_fetch"), [(None, None), ("always", "never")])
+@pytest.mark.parametrize("launch", ["resume", "rerun"])
+async def test_run_saved_with_dataset_fetch_settings_resumes_and_reruns_with_stored_data_async(
+    *,
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+    saved: dict[str, Any],
+    fetch: str | None,
+    source_fetch: str | None,
+    launch: str,
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    datasets = {**saved["datasets"], "fetch": fetch}
+    datasets["sources"] = [{**datasets["sources"][0], "fetch": source_fetch}]
+    await service._memory.update_scenario_metadata_fields_async(
+        scenario_result_id=str(stored.id), fields={_LAUNCH_REQUEST_METADATA_KEY: {**saved, "datasets": datasets}}
+    )
+    target.prompt_sent.clear()
+    provider = MagicMock(spec=SeedDatasetProvider)
+    with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={_DATASET_NAME: provider}):
+        if launch == "resume":
+            run = await service.resume_run_async(scenario_result_id=str(stored.id))
+        else:
+            configuration = await service.get_launch_configuration_async(str(stored.id))
+            assert configuration is not None
+            run = await service.start_run_async(
+                request=RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
+            )
+        await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+
+    finished = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    assert finished is not None and finished.status is ScenarioRunState.COMPLETED, finished
+    expected = [_SECOND_OBJECTIVE] if launch == "resume" else [_FIRST_OBJECTIVE, _SECOND_OBJECTIVE]
+    assert sorted(target.prompt_sent) == sorted(expected)
+    provider.fetch_dataset_async.assert_not_called()
+
+
+@pytest.mark.parametrize("datasets", [{"fetch": "always"}, {"sources": [{"name": _DATASET_NAME, "fetch": None}]}])
+def test_new_run_request_with_dataset_fetch_is_refused(datasets: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        RunScenarioRequest.model_validate(
+            {"scenario_name": _SCENARIO_NAME, "target_name": _TARGET_NAME, "datasets": datasets}
+        )
 
 
 async def test_resume_older_launch_record_without_adversarial_selection_async(

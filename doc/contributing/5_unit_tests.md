@@ -42,21 +42,24 @@ original outcome. This avoids short wall-clock deadlines expiring during unrelat
 
 ## Windows event loops
 
-Windows unit tests keep a native Proactor event loop for each test. Each Windows
-event loop uses a private TCP socket pair for thread wakeups. Normal closure can
-leave these connections in `TIME_WAIT`, which can exhaust ephemeral ports during
-the full suite and fail a later test before its body runs.
+Windows unit tests keep a native Proactor event loop for each test. On Windows,
+asyncio connects each loop's private wakeup channel over loopback TCP. Creating a
+loop then takes TCP ports, and any test that starts a loop can fail when Windows
+cannot bind or connect that socket.
 
-A session fixture in `tests/unit/conftest.py` sets abortive close on those two
-internal sockets when any event loop creates them. This covers pytest-asyncio
-runners, `asyncio.run`, Starlette `TestClient` and anyio portals, loops that product
-code creates, and loops that are never closed, so new loop creators need no extra
-setup. Application sockets, subprocess support, cancellation, the event-loop policy,
-and function-scoped loop isolation stay unchanged. Do not share loops between tests
-or retry loop creation to hide socket allocation failures.
+While tests run, a session fixture in `tests/unit/conftest.py` gives every Proactor
+loop a private named pipe instead, so creating a loop takes no port. This covers
+pytest-asyncio runners, `asyncio.run`, Starlette `TestClient` and anyio portals,
+and loops that product code creates, so new loop creators need no extra setup.
+Application sockets, subprocess support, cancellation, the event-loop policy, and
+function-scoped loop isolation stay unchanged. Do not share loops between tests or
+retry loop creation to hide allocation failures.
 
-`tests/unit/test_event_loop.py` checks each loop source with `netstat`, so a Python
-or plugin upgrade that changes how loops create their wakeup sockets fails explicitly.
+The fixture replaces a private asyncio method. `tests/test_support/event_loop.py`
+lists the asyncio members it uses, the Python versions they were compared on, and
+when to remove it. `tests/unit/test_event_loop.py` checks that creating a loop
+makes no TCP bind or connect call, so a Python or plugin upgrade that bypasses the
+pipe fails explicitly.
 
 If loop creation fails while an async fixture is being set up, pytest 9.1 and later
 can turn that one error into an `assert not self._finalizers` setup error for every

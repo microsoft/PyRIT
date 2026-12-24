@@ -81,12 +81,11 @@ const STORED_PRESET: ScenarioPreset = {
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as its default. */
 const API_DATASETS: ScenarioDatasetRequest = {
   sources: [
-    { name: 'harmbench', max_size: 'default', fetch: null },
-    { name: 'xstest', max_size: 'default', fetch: null },
+    { name: 'harmbench', max_size: 'default' },
+    { name: 'xstest', max_size: 'default' },
   ],
   max_per_dataset: 'default',
   max_total: 'default',
-  fetch: null,
   filters: null,
 }
 
@@ -1195,10 +1194,9 @@ describe('ScenarioPresetEditor leave guard', () => {
 
 describe('ScenarioPresetEditor dataset projection', () => {
   const defaults: ScenarioDatasetSettings = {
-    sources: [{ name: 'harmbench', max_size: 5, fetch: 'if_missing', configured_provider: false }],
+    sources: [{ name: 'harmbench', max_size: 5, configured_provider: false }],
     max_per_dataset: 5,
     max_total: 'all',
-    fetch: 'if_missing',
     filters: {},
   }
 
@@ -1258,7 +1256,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
       effective_datasets: {
         ...defaults,
         max_per_dataset: 2,
-        sources: [{ name: 'xstest', max_size: 2, fetch: 'if_missing', configured_provider: false }],
+        sources: [{ name: 'xstest', max_size: 2, configured_provider: false }],
       },
     })
 
@@ -1622,7 +1620,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
 
 describe('ScenarioPresetEditor compatible-only datasets', () => {
   const POLICY = makeScenario({
-    dataset_defaults: { sources: [], max_per_dataset: 'all', max_total: 'all', fetch: 'if_missing', filters: {} },
+    dataset_defaults: { sources: [], max_per_dataset: 'all', max_total: 'all', filters: {} },
     dataset_options: {
       mode: 'any', allowed_names: [], per_dataset_limit: true, total_limit: true, supports_overrides: true,
       filters: true, compatible_only: true,
@@ -1641,7 +1639,6 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
     expect(await screen.findByText('No compatible datasets available.')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
   })
 
   it('does not treat adding and removing the only dataset as an edit', async () => {
@@ -1660,37 +1657,5 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
 
     // Removing the last dataset leaves an empty list where the stored preset had no sources at all.
     await expectToLeaveWithoutPrompt(user)
-  })
-})
-
-describe('ScenarioPresetEditor dataset loading', () => {
-  it('shows the two-stop loading choice, saves only the scan-level policy, and never loads datasets', async () => {
-    const user = userEvent.setup()
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
-      name: 'harmbench', dataset_name: 'harmbench', loaded: false, provider_available: true,
-      seed_group_count: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
-      attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
-      has_unlabeled_harm_categories: false,
-    }] })
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets: { fetch: 'never', sources: [{ name: 'harmbench', fetch: 'always' }] } },
-      version: 'v1',
-      issues: [],
-    })
-    renderEdit()
-
-    const group = await screen.findByRole('radiogroup', { name: 'Dataset loading' })
-    expect(within(group).getAllByRole('radio')).toHaveLength(2)
-    expect(within(group).getByRole('radio', { name: 'Cached' })).toBeChecked()
-    await user.click(within(group).getByRole('radio', { name: 'Regenerate' }))
-    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      STORED_PRESET.name,
-      expect.objectContaining({ datasets: { fetch: 'always', sources: [{ name: 'harmbench' }] } }),
-      'v1',
-    ))
-    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
-    expect(screen.queryByRole('button', { name: /Load datasets/ })).not.toBeInTheDocument()
   })
 })

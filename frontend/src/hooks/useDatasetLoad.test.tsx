@@ -44,7 +44,7 @@ describe('useDatasetLoad', () => {
 
     act(() => { result.current.load() })
     expect(result.current.loading).toBe(true)
-    expect(mockLoad).toHaveBeenCalledWith('beaver')
+    expect(mockLoad).toHaveBeenCalledWith('beaver', false)
 
     await act(async () => { pending.resolve(dataset('beaver')) })
     expect(result.current.loading).toBe(false)
@@ -82,6 +82,8 @@ describe('useDatasetLoad', () => {
 
     expect(onLoaded).not.toHaveBeenCalled()
     expect(result.current.error).toBeNull()
+    rerender({ datasetName: 'beaver' })
+    expect(result.current.loading).toBe(false)
   })
 
   it('does not report a load that finishes after unmount', async () => {

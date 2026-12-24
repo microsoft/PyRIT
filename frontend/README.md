@@ -42,8 +42,11 @@ Resizing the window or sidebar updates those bounds automatically.
 Opening a saved attack with related conversations automatically opens the
 desktop conversation drawer. This default applies once per attack; later send
 refreshes do not override your open/closed choice. Creating, copying, or repeating
-conversations still opens the desktop drawer. On narrow screens the drawer opens
-only when requested and closes after selecting a conversation.
+conversations still opens the desktop drawer. On narrow and tablet-width screens
+(at most 900px wide) the drawer opens only when requested and closes after
+selecting a conversation, and the sidebar collapses to its icon rail. At tablet
+widths the drawer flies out within the chat section over the transcript; on
+narrow screens it remains a full-height overlay.
 
 Each saved turn, including a system turn, has a **Copy or Branch** menu with
 visible descriptions for each action. **Copy to next message** copies only that message
@@ -171,7 +174,11 @@ conversation or message count is invented. Result-dependent actions remain
 unavailable.
 
 Live and manual transcripts follow new messages only while the reader is within
-48 px of the end; scrolling further up keeps the reading position. Historical
+48 px of the end; scrolling further up keeps the reading position. While the
+reader is following the end, the transcript also stays there when a message
+grows after it renders (an image loading, rendered Markdown), except that
+opening or closing a long message keeps the reading position until the reader
+scrolls back near the end. Historical
 saved evidence keeps its bounded paging and narrow-screen reading behavior
 described above.
 

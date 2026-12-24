@@ -236,11 +236,11 @@ class TestPyRITShell:
         assert request.labels is None
 
     def test_run_prepares_datasets_in_background(self, shell) -> None:
-        # The shell polls the run, so its start never waits on downloads or regeneration under the server's lock.
+        # The shell polls the run, so its start never waits on downloads under the server's lock.
         s, client = shell
         client.start_scenario_run_async.side_effect = RuntimeError("Stop before polling")
 
-        s.do_run("foo --target t --dataset-fetch always")
+        s.do_run("foo --target t")
 
         assert client.start_scenario_run_async.call_args.kwargs["request"].prepare_in_background is True
 

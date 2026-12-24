@@ -3,7 +3,7 @@
 
 """Shared scenario dataset inputs and selection capabilities."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
@@ -48,26 +48,6 @@ DatasetLimitInputValue = Annotated[
 ]
 
 
-class DatasetFetchPolicy(StrEnum):
-    """
-    When scenario preparation may load a dataset.
-
-    ``IF_MISSING`` loads datasets that aren't stored yet. ``ALWAYS`` refreshes every dataset with a
-    configured or registered provider and keeps the stored copy of one without. ``NEVER`` is deprecated
-    and will be removed in 1.4.0; use ``IF_MISSING``.
-    """
-
-    NEVER = "never"
-    IF_MISSING = "if_missing"
-    ALWAYS = "always"
-
-
-def _normalize_fetch(value: object) -> object:
-    if isinstance(value, str):
-        value = value.strip().lower()
-    return None if value in (None, "", "default") else value
-
-
 class DatasetSelectionMode(StrEnum):
     """The permitted named-dataset selection."""
 
@@ -102,16 +82,12 @@ class ScenarioDatasetOptions(BaseModel):
 
 
 class DatasetSourceInput(BaseModel):
-    """A named source and optional limit and preparation overrides."""
+    """A named source and optional limit."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH, strict=True)
     max_size: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
-        None,
-        description="Deprecated and accepted until 1.4.0: set fetch on the request instead.",
-    )
 
     @field_validator("name")
     @classmethod
@@ -347,13 +323,6 @@ class ScenarioDatasetRequest(BaseModel):
     sources: list[DatasetSourceInput] | None = Field(None, min_length=1, max_length=MAX_ITEMS)
     max_per_dataset: DatasetLimitInputValue = "default"
     max_total: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
-        None,
-        description=(
-            "Dataset loading for the scan: 'if_missing' (cached) or 'always' (regenerate). "
-            "'never' is deprecated and still accepted until 1.4.0."
-        ),
-    )
     filters: dict[str, list[str]] | None = Field(None, max_length=MAX_ITEMS)
 
     @field_validator("sources")
@@ -375,6 +344,32 @@ class ScenarioDatasetRequest(BaseModel):
         return value
 
 
+def drop_saved_dataset_fetch(document: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    Drop the ``fetch`` settings that runs and presets saved before scans stopped refreshing datasets.
+
+    Call this only on a stored document. A new request that sets ``fetch`` is refused.
+
+    Args:
+        document (Mapping[str, Any]): The stored JSON, with its ``ScenarioDatasetRequest`` under ``datasets``.
+
+    Returns:
+        dict[str, Any]: A copy without ``fetch`` on the dataset request or its sources.
+    """
+    result = dict(document)
+    datasets = result.get("datasets")
+    if not isinstance(datasets, dict):
+        return result
+    datasets = {key: value for key, value in datasets.items() if key != "fetch"}
+    if isinstance(datasets.get("sources"), list):
+        datasets["sources"] = [
+            {key: value for key, value in source.items() if key != "fetch"} if isinstance(source, dict) else source
+            for source in datasets["sources"]
+        ]
+    result["datasets"] = datasets
+    return result
+
+
 class ScenarioDatasetSourceSettings(BaseModel):
     """Effective source settings, not editable request fields."""
 
@@ -382,7 +377,6 @@ class ScenarioDatasetSourceSettings(BaseModel):
 
     name: str
     max_size: Annotated[int, Field(ge=1, strict=True)] | Literal["all"]
-    fetch: DatasetFetchPolicy
     configured_provider: bool = False
 
 
@@ -394,5 +388,4 @@ class ScenarioDatasetSettings(BaseModel):
     sources: list[ScenarioDatasetSourceSettings] = Field(default_factory=list)
     max_per_dataset: Annotated[int, Field(ge=1, strict=True)] | Literal["all"] = "all"
     max_total: Annotated[int, Field(ge=1, strict=True)] | Literal["all"] = "all"
-    fetch: DatasetFetchPolicy = DatasetFetchPolicy.IF_MISSING
     filters: dict[str, list[str]] = Field(default_factory=dict)
