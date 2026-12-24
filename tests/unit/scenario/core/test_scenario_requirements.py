@@ -19,10 +19,10 @@ from pyrit.models import (
     OutputMatches,
     ScenarioRunPlanGroupKind,
     ScorerCapabilityName,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import (
@@ -167,7 +167,7 @@ class _SystemPromptForOneDataset(Scam):
 def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset: str) -> None:
     scenario = _SystemPromptForOneDataset()
     scenario.set_params_from_args(
-        args={"objective_target": _without_system_prompt(), "seeds": SeedQuery(dataset_names=[dataset])}
+        args={"objective_target": _without_system_prompt(), "seeds": SeedGroupQuery(dataset_names=[dataset])}
     )
     issues = [issue.role for issue in scenario._get_configuration_readiness().issues]
     # Launch runs the same configuration checks first.

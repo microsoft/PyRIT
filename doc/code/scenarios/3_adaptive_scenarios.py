@@ -54,7 +54,7 @@ from pathlib import Path
 
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.setup import initialize_from_config_async
 
@@ -132,7 +132,7 @@ configured_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "seeds": SeedQuery(dataset_names=["airt_hate", "airt_violence"], max_total=4),
+        "seeds": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total=4),
     }
 )
 await configured_scenario.load_datasets_async()  # type: ignore
@@ -161,7 +161,7 @@ resumed_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "seeds": SeedQuery(dataset_names=["airt_hate", "airt_violence"], max_total=4),
+        "seeds": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total=4),
     }
 )
 await resumed_scenario.initialize_async()  # type: ignore

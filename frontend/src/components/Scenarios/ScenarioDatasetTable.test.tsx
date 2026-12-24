@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter } from 'react-router'
 
-import type { DatasetInfo, ScenarioDatasetOptions, ScenarioDatasetSettings, SeedQuery } from '@/types'
+import type { DatasetInfo, ScenarioDatasetOptions, ScenarioDatasetSettings, SeedGroupQuery } from '@/types'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
@@ -33,8 +33,8 @@ interface HarnessProps {
   options?: ScenarioDatasetOptions
   defaults?: ScenarioDatasetSettings
   datasets?: DatasetInfo[]
-  initialRequest?: SeedQuery
-  ruledOutNames?: string[]
+  initialRequest?: SeedGroupQuery
+  incompatibleDatasetNames?: string[]
   onChange?: jest.Mock
   loading?: boolean
   loadingNames?: string[]
@@ -50,16 +50,16 @@ interface HarnessProps {
 function Harness({
   options = OPTIONS, defaults = DEFAULTS, datasets = DATASETS, initialRequest = {}, onChange = jest.fn(),
   loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), compatibleOnly = false,
-  metadataError = null, onReload = jest.fn(), required = false, selectionError = null, onValidation, ruledOutNames,
+  metadataError = null, onReload = jest.fn(), required = false, selectionError = null, onValidation, incompatibleDatasetNames,
 }: HarnessProps) {
-  const [request, setRequest] = useState<SeedQuery>(initialRequest)
+  const [request, setRequest] = useState<SeedGroupQuery>(initialRequest)
   const [validation, setValidation] = useState<DatasetSettingProblem[]>([])
   const reportValidation = useCallback((problems: DatasetSettingProblem[]) => {
     setValidation(problems)
     onValidation?.(problems)
   }, [onValidation])
   return <FluentProvider theme={webLightTheme}><MemoryRouter>
-    <ScenarioDatasetTable request={request} defaults={defaults} options={options} ruledOutNames={ruledOutNames}
+    <ScenarioDatasetTable request={request} defaults={defaults} options={options} incompatibleDatasetNames={incompatibleDatasetNames}
       datasets={datasets} disabled={false} loading={loading} metadataError={metadataError}
       loadingNames={loadingNames} loadErrors={loadErrors} onRetryLoad={onRetryLoad}
       compatibleOnly={compatibleOnly} required={required} selectionError={selectionError}
@@ -163,7 +163,7 @@ describe('ScenarioDatasetTable', () => {
   })
 
   it('says a stored default the scenario rules out is not in the compatible list', () => {
-    render(<Harness compatibleOnly datasets={[]} ruledOutNames={['stored']} />)
+    render(<Harness compatibleOnly datasets={[]} incompatibleDatasetNames={['stored']} />)
     expect(screen.getByText('Not in the compatible list')).toBeInTheDocument()
     expect(screen.queryByText('Not stored in memory')).not.toBeInTheDocument()
     // It is stored, so there is nothing to import.

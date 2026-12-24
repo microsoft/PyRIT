@@ -117,7 +117,7 @@ class AdaptiveScenario(Scenario):
         if hasattr(self, "default_dataset_config"):
             raise TypeError(
                 f"{type(self).__name__} defines default_dataset_config(), which was replaced by get_default_seeds(). "
-                "Return its datasets and maximum from get_default_seeds() as a SeedQuery."
+                "Return its datasets and maximum from get_default_seeds() as a SeedGroupQuery."
             )
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()
         self._selected_seed_group_adaptations: list[dict[str, str]] = []

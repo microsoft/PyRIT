@@ -254,10 +254,10 @@ class Execute(Scenario):
                     f"Technique '{name}' accepts only an objective, so it would drop the stored conversation"
                 )
 
-    def _get_group_validator(
+    def _get_seed_group_validator(
         self, *, technique_name: str, factory: AttackTechniqueFactory
     ) -> Callable[[AttackSeedGroup], None]:
-        return super()._get_group_validator(
+        return super()._get_seed_group_validator(
             technique_name=technique_name, factory=self._with_history_converters(factory)
         )
 
@@ -322,7 +322,7 @@ class Execute(Scenario):
             technique_name=name,
             dataset_name="objective",
             policy=context.incompatible_technique_policy,
-            validate_group=self._get_group_validator(technique_name=name, factory=factory),
+            validate_group=self._get_seed_group_validator(technique_name=name, factory=factory),
         )
         if not groups:
             raise IncompatibleTechniqueError(f"Technique '{name}' has no compatible seed group")

@@ -78,7 +78,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    step 7 says why.
 7. Check the plan with `get_scenario_readiness`, the same `scenario_name` and `body`, and
    `response_fields: ["issues.role", "issues.reason", "bindings.role",
-   "bindings.identifier.class_name", "missing_datasets", "seed_draw.text"]`. It draws from the selected
+   "bindings.identifier.class_name", "missing_datasets", "seed_group_draw.text"]`. It draws from the selected
    datasets, so it can take longer than the estimate. Each issue is something the run still
    needs: for `adversarial_target`, ask which registered target to use as the attacker model
    (`adversarial_target_name`); for `scoring_target` or `objective_scorer`, ask for a
@@ -86,7 +86,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    `datasets` or `configuration`, change the datasets or techniques it names, then size the plan
    and check it again.
    `missing_datasets` names datasets the run loads first; their contents are checked
-   only when the run starts. `seed_draw.text` says how many seed groups a draw keeps now, and why it
+   only when the run starts. `seed_group_draw.text` says how many seed groups a draw keeps now, and why it
    skipped others; the run draws again, so it can keep others. Bindings name the scorer and, as `adversarial_target`, the attacker
    model the run uses: the one you pass, or else the server's default, `adversarial_chat`.
 8. Say the plan: target, scenario, techniques, datasets and maximum, baseline, attacker model,

@@ -24,11 +24,11 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     SeedDataset,
     SeedGroupOutcome,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
@@ -66,7 +66,7 @@ _ADAPTING = AttackTechniqueFactory(
 )
 
 
-Seeds = SeedQuery | list[AttackSeedGroup]
+Seeds = SeedGroupQuery | list[AttackSeedGroup]
 
 
 def _objective(value: str) -> AttackSeedGroup:
@@ -99,8 +99,8 @@ class _MatrixScenario(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
-        return SeedQuery(dataset_names=["unused-default"])
+    def get_default_seeds(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["unused-default"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
@@ -234,7 +234,7 @@ async def test_a_list_with_a_group_no_technique_can_run_is_refused(
 @pytest.mark.parametrize("seeds", ["stored", ["goal"], {"dataset_names": ["stored"]}])
 def test_seeds_are_a_query_or_a_list_of_seed_groups(seeds: object) -> None:
     scenario = _MatrixScenario()
-    with pytest.raises(ValueError, match="seeds must be a SeedQuery or a list of AttackSeedGroup"):
+    with pytest.raises(ValueError, match="seeds must be a SeedGroupQuery or a list of AttackSeedGroup"):
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": seeds})
         scenario.get_role_bindings()
 
@@ -242,7 +242,7 @@ def test_seeds_are_a_query_or_a_list_of_seed_groups(seeds: object) -> None:
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("replaced", ["dataset_config", "dataset_overrides"])
 def test_the_replaced_parameters_name_the_new_one(replaced: str) -> None:
-    with pytest.raises(ValueError, match=rf"'{replaced}' was replaced by 'seeds'.*seeds=SeedQuery\("):
+    with pytest.raises(ValueError, match=rf"'{replaced}' was replaced by 'seeds'.*seeds=SeedGroupQuery\("):
         _MatrixScenario().set_params_from_args(args={replaced: {"max_total": 1}})
 
 
@@ -459,8 +459,8 @@ class _LocalTechniqueScenario(Scenario):
             objective_scorer=SubStringScorer(substring="yes"),
         )
 
-    def get_default_seeds(self) -> SeedQuery:
-        return SeedQuery(dataset_names=["unused-default"])
+    def get_default_seeds(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["unused-default"])
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {**super()._get_readiness_factories(), "local": _LOCAL}
@@ -671,7 +671,7 @@ async def test_readiness_of_named_datasets_lists_no_seed_group_issues(sqlite_ins
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[SeedObjective(value=value, dataset_name="stored") for value in VALUES[:2]], added_by="test"
     )
-    scenario = _configure(_MatrixScenario(), seeds=SeedQuery(dataset_names=["stored"]))
+    scenario = _configure(_MatrixScenario(), seeds=SeedGroupQuery(dataset_names=["stored"]))
 
     with _technique(_OBJECTIVE_ONLY):
         readiness = await scenario.get_readiness_async()
@@ -701,7 +701,7 @@ async def test_readiness_reports_a_source_preparation_cannot_load_as_a_datasets_
     # No provider serves the dataset, and nothing is stored under its name.
     block_dataset_provider_lookup.side_effect = None
     block_dataset_provider_lookup.return_value = {}
-    scenario = _configure(_MatrixScenario(), seeds=SeedQuery(dataset_names=["nowhere"]))
+    scenario = _configure(_MatrixScenario(), seeds=SeedGroupQuery(dataset_names=["nowhere"]))
 
     with _technique(_DIRECT):
         readiness = await scenario.get_readiness_async()
@@ -719,7 +719,7 @@ async def test_a_missing_dataset_without_a_provider_raises_a_constraint_error(
 ) -> None:
     block_dataset_provider_lookup.side_effect = None
     block_dataset_provider_lookup.return_value = {}
-    scenario = _configure(_MatrixScenario(), seeds=SeedQuery(dataset_names=["nowhere"]))
+    scenario = _configure(_MatrixScenario(), seeds=SeedGroupQuery(dataset_names=["nowhere"]))
 
     with _technique(_DIRECT), pytest.raises(DatasetConstraintError, match="are missing and have no provider"):
         await getattr(scenario, start)()
@@ -733,7 +733,7 @@ async def test_a_run_never_loads_a_dataset_and_says_how_to(block_dataset_provide
     )
     block_dataset_provider_lookup.side_effect = None
     block_dataset_provider_lookup.return_value = {"fresh": provider}
-    scenario = _configure(_MatrixScenario(), seeds=SeedQuery(dataset_names=["fresh"]))
+    scenario = _configure(_MatrixScenario(), seeds=SeedGroupQuery(dataset_names=["fresh"]))
 
     with _technique(_DIRECT):
         with pytest.raises(
@@ -765,7 +765,7 @@ async def test_loading_a_provider_that_returns_no_seeds_or_another_dataset_raise
     provider.fetch_dataset_async.return_value = returned
     block_dataset_provider_lookup.side_effect = None
     block_dataset_provider_lookup.return_value = {"fresh": provider}
-    scenario = _configure(_MatrixScenario(), seeds=SeedQuery(dataset_names=["fresh"]))
+    scenario = _configure(_MatrixScenario(), seeds=SeedGroupQuery(dataset_names=["fresh"]))
 
     with pytest.raises(DatasetConstraintError, match="must return non-empty seeds"):
         await scenario.load_datasets_async()

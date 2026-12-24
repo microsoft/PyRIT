@@ -17,7 +17,7 @@ from pyrit.converter import (
     ZeroWidthConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-from pyrit.models import Parameter, SeedQuery
+from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
@@ -109,9 +109,9 @@ class BadCharacters(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["harmbench"], max_total=10)
+        return SeedGroupQuery(dataset_names=["harmbench"], max_total=10)
 
     def _perturbation_budget(self) -> int:
         """

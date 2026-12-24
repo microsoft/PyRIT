@@ -10,7 +10,7 @@ from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.converter import SuffixAppendConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-from pyrit.models import SeedPrompt, SeedQuery
+from pyrit.models import SeedGroupQuery, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -121,9 +121,9 @@ class Suffix(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=self.required_datasets(), max_total=5)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=5)
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """

@@ -1366,9 +1366,9 @@ class AttackTechniqueFactory(Identifiable):
         Raises:
             IncompatibleTechniqueError: If the technique can't send the group.
         """
-        self.get_group_validator(added_converters=added_converters)(seed_group)
+        self.get_seed_group_validator(added_converters=added_converters)(seed_group)
 
-    def get_group_validator(
+    def get_seed_group_validator(
         self, *, added_converters: Sequence[Converter | type[Converter]] = ()
     ) -> Callable[[AttackSeedGroup], None]:
         """

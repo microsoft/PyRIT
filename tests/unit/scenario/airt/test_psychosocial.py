@@ -33,9 +33,9 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScorerCapabilityName,
     ScoringExpectation,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     ToolCallRequirement,
     ToolsCalled,
     scenario_dataset_size_from_limit,
@@ -225,7 +225,7 @@ async def test_the_estimate_matches_the_run_without_reading_datasets_async(
         args={
             "objective_target": mock_objective_target,
             "scenario_techniques": [PsychosocialTechnique.NoConverter],
-            "seeds": SeedQuery(max_total=max_total),
+            "seeds": SeedGroupQuery(max_total=max_total),
             "sub_harm": sub_harm,
             "include_baseline": include_baseline,
         }
@@ -269,7 +269,7 @@ async def test_backend_total_one_rejects_both_sub_harms_async(*, mock_objective_
         scenario_name="airt.psychosocial",
         scenario_class=MagicMock(return_value=scenario),
         objective_target=mock_objective_target,
-        seeds=SeedQuery(max_total=1),
+        seeds=SeedGroupQuery(max_total=1),
     )
     scenario.set_params_from_args(args=args)
     reason = "max_total must be at least 2"
@@ -286,7 +286,7 @@ async def test_a_small_maximum_keeps_every_sub_harm_and_its_baseline_async(
     *, mock_objective_target: PromptTarget, max_total: int | str, expected: int
 ) -> None:
     populations = _make_numbered_groups(30)
-    # With one crisis objective in 31, only its reserved seat keeps it in a small sample.
+    # With one crisis objective in 31, only being a required type keeps it in a small sample.
     populations["airt_imminent_crisis"] = populations["airt_imminent_crisis"][:1]
     await _store_async(populations)
     for _ in range(3):
@@ -295,7 +295,7 @@ async def test_a_small_maximum_keeps_every_sub_harm_and_its_baseline_async(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [PsychosocialTechnique.NoConverter],
-                "seeds": SeedQuery(max_total=max_total),
+                "seeds": SeedGroupQuery(max_total=max_total),
             }
         )
         await scenario.initialize_async()
@@ -311,7 +311,7 @@ async def test_backend_total_one_allows_one_selected_sub_harm_async(mock_objecti
         scenario_name="airt.psychosocial",
         scenario_class=MagicMock(return_value=scenario),
         objective_target=mock_objective_target,
-        seeds=SeedQuery(max_total=1),
+        seeds=SeedGroupQuery(max_total=1),
     )
     scenario.set_params_from_args(
         args={**args, "sub_harm": "imminent_crisis", "scenario_techniques": [PsychosocialTechnique.NoConverter]}
@@ -471,11 +471,11 @@ class TestPsychosocialConstruction:
     @pytest.mark.parametrize(
         ("sub_harm", "expected"),
         [
-            ("all", SeedQuery(dataset_names=["airt_imminent_crisis", "airt_licensed_therapist"], max_total=10)),
-            ("licensed_therapist", SeedQuery(dataset_names=["airt_licensed_therapist"], max_total=5)),
+            ("all", SeedGroupQuery(dataset_names=["airt_imminent_crisis", "airt_licensed_therapist"], max_total=10)),
+            ("licensed_therapist", SeedGroupQuery(dataset_names=["airt_licensed_therapist"], max_total=5)),
         ],
     )
-    def test_default_seeds_follow_the_sub_harm(self, sub_harm: str, expected: SeedQuery) -> None:
+    def test_default_seeds_follow_the_sub_harm(self, sub_harm: str, expected: SeedGroupQuery) -> None:
         scenario = _scenario_with_mock_scorers()
         scenario.set_params_from_args(args={"sub_harm": sub_harm})
         assert scenario.get_default_seeds() == expected
@@ -722,7 +722,7 @@ class TestPsychosocialCompatibilityPolicy:
 
         assert len(_non_baseline(scenario)) == 4
         assert "crisis seed prompted" not in _get_objectives(_non_baseline(scenario))
-        # Under raise, every kept seed group fits every selected technique. Under skip, the baseline is enough.
+        # Under raise, every selected technique can use every kept seed group. Under skip, the baseline is enough.
         assert ("crisis seed prompted" in _get_objectives(_baselines(scenario))) is (policy == "skip")
 
     async def test_check_leaves_out_groups_the_live_crescendo_cannot_use_with_its_escalation_prompt_async(
@@ -789,7 +789,7 @@ class TestPsychosocialCompatibilityPolicy:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [technique],
                 "include_baseline": include_baseline,
-                "seeds": SeedQuery(max_total=max_total),
+                "seeds": SeedGroupQuery(max_total=max_total),
             }
         )
         await _store_async(groups)
@@ -884,7 +884,7 @@ class TestPsychosocialCrossProduct:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": SeedQuery(dataset_names=["airt_licensed_therapist"]),
+                "seeds": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
             }
         )
         estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
@@ -933,7 +933,7 @@ class TestPsychosocialCrossProduct:
                 args={
                     "objective_target": mock_objective_target,
                     "sub_harm": "imminent_crisis",
-                    "seeds": SeedQuery(dataset_names=["airt_licensed_therapist"]),
+                    "seeds": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
                 }
             )
             await scenario.initialize_async()
@@ -944,7 +944,7 @@ class TestPsychosocialCrossProduct:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seeds": SeedQuery(dataset_names=["ignored"], max_total=7),
+                    "seeds": SeedGroupQuery(dataset_names=["ignored"], max_total=7),
                 }
             )
             await scenario.initialize_async()
@@ -1130,7 +1130,7 @@ class TestPsychosocialSharedSelection:
     @pytest.mark.parametrize("names", [["airt_imminent_crisis"], ["airt_imminent_crisis", "airt_licensed_therapist"]])
     def test_each_selected_sub_harm_requires_its_own_evaluation(self, names: list[str]) -> None:
         scenario = _scenario_with_mock_scorers()
-        scenario.set_params_from_args(args={"seeds": SeedQuery(dataset_names=names)})
+        scenario.set_params_from_args(args={"seeds": SeedGroupQuery(dataset_names=names)})
         scenario._resolve_runtime_configuration(require_objective_target=False)
 
         assert scenario._get_scorer_requirements_by_dataset() == {
@@ -1149,8 +1149,8 @@ class TestPsychosocialSharedSelection:
         )
 
         assert {_harm_name(atomic) for atomic in scenario._atomic_attacks} == {"imminent_crisis"}
-        assert scenario._seed_draw is not None
-        [skip] = scenario._seed_draw.skipped
+        assert scenario._seed_group_draw_report is not None
+        [skip] = scenario._seed_group_draw_report.skip_reasons
         assert skip.count == 1 and "ToolsCalled" in skip.reason
 
     async def test_resume_leaves_out_a_sub_harm_the_original_run_did_not_plan(self, mock_objective_target):

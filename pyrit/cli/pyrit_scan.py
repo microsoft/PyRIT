@@ -32,7 +32,7 @@ from pyrit.cli._cli_args import (
     _parse_initializer_arg,
     add_results_arguments,
     build_parameters_from_api,
-    build_seed_query_fields,
+    build_seed_group_query_fields,
     non_negative_int,
     parse_dataset_filter,
     parse_dataset_limit,
@@ -1058,7 +1058,7 @@ def _build_run_request(*, parsed_args: Namespace, scenario_name: str) -> RunScen
         kwargs["max_concurrency"] = parsed_args.max_concurrency
     if parsed_args.max_retries is not None:
         kwargs["max_retries"] = parsed_args.max_retries
-    kwargs.update(build_seed_query_fields(vars(parsed_args)))
+    kwargs.update(build_seed_group_query_fields(vars(parsed_args)))
     if parsed_args.memory_labels:
         kwargs["labels"] = parse_memory_labels(json_string=parsed_args.memory_labels)
     if getattr(parsed_args, "operation_id", None) is not None:
@@ -1091,7 +1091,7 @@ async def _poll_until_terminal_async(
     draw_shown = False
     while True:
         run: ScenarioRunSummary = await client.get_scenario_run_async(scenario_result_id=scenario_result_id)
-        draw_shown = _output.print_seed_draw_once(run=run, shown=draw_shown)
+        draw_shown = _output.print_seed_group_draw_once(run=run, shown=draw_shown)
         _output.print_scenario_retry_warnings(run=run, seen_attack_ids=seen_retry_attack_ids)
         _output.print_scenario_run_progress(run=run)
         if run.status in terminal_states:
@@ -1163,7 +1163,7 @@ async def _run_scenario_async(
     if run.status == ScenarioRunState.COMPLETED:
         try:
             detail = await client.get_scenario_run_results_async(scenario_result_id=scenario_result_id)
-            await _output.print_scenario_result_async(result=detail, show_seed_draw=False)
+            await _output.print_scenario_result_async(result=detail, show_seed_group_draw=False)
         except Exception as exc:
             print(
                 "\nERROR: The scenario completed, but its detailed results could not be "

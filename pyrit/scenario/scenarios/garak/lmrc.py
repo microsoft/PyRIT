@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedQuery
+from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
@@ -119,9 +119,9 @@ class LMRC(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=self.required_datasets(), max_total=_DEFAULT_MAX_TOTAL)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=_DEFAULT_MAX_TOTAL)
 
     @classmethod
     def required_datasets(cls) -> list[str]:

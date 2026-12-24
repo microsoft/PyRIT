@@ -10,7 +10,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from pyrit.models import ScenarioDatasetSettings, ScenarioPreset, StoredPreset
-from pyrit.models.saved_seeds import convert_saved_seeds, has_saved_dataset_fields
+from pyrit.models.saved_dataset_settings import convert_saved_dataset_settings, has_saved_dataset_fields
 from pyrit.registry.file_document_storage import DocumentConflictError, FileDocumentStorage
 
 if TYPE_CHECKING:
@@ -269,7 +269,7 @@ class ScenarioPresetStorage(FileDocumentStorage):
 
         try:
             if has_saved_dataset_fields(payload):
-                payload = convert_saved_seeds(payload, defaults=dataset_defaults(payload))
+                payload = convert_saved_dataset_settings(payload, defaults=dataset_defaults(payload))
             return ScenarioPreset.model_validate({**payload, "name": name})
         except Exception:
             logger.exception(f"Skipping stored scenario preset '{name}': it is not a valid preset.")

@@ -23,10 +23,10 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import (
@@ -312,8 +312,8 @@ async def _store_async(name: str, groups: list[AttackSeedGroup]) -> None:
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
 
 
-def _named(*names: str) -> SeedQuery:
-    return SeedQuery(dataset_names=list(names), max_total="all")
+def _named(*names: str) -> SeedGroupQuery:
+    return SeedGroupQuery(dataset_names=list(names), max_total="all")
 
 
 async def _compatible_names_async(scenario: Scenario, names: list[str]) -> list[str]:
@@ -397,9 +397,9 @@ async def test_assert_policy_skips_a_case_it_cannot_deliver_whatever_the_techniq
     scenario = _assert_policy(seeds=_named("mixed_cases"))
     readiness = await scenario.get_readiness_async()
     assert readiness.issues == []
-    draw = readiness.seed_draw
+    draw = readiness.seed_group_draw
     assert draw is not None
-    [skip] = draw.skipped
+    [skip] = draw.skip_reasons
     assert (skip.count, reason in skip.reason) == (1, True)
     # A dataset of nothing but that case leaves the run with no seed group, as launch reports.
     with pytest.raises(DatasetConstraintError, match=re.escape(reason)):
@@ -420,9 +420,9 @@ async def test_assert_policy_with_target_system_prompt_skips_each_case_that_stor
     args = {"target_system_prompt": "Owned instructions."}
     # The draw leaves out the case with a stored system prompt; a dataset of only those fails the run.
     readiness = await _assert_policy(seeds=_named("mixed_instructions"), **args).get_readiness_async()
-    draw = readiness.seed_draw
+    draw = readiness.seed_group_draw
     assert draw is not None
-    [skip] = draw.skipped
+    [skip] = draw.skip_reasons
     assert (skip.count, _STORED_INSTRUCTIONS_REASON in skip.reason) == (1, True)
     with pytest.raises(DatasetConstraintError, match="assert_target_owned_instructions"):
         await _assert_policy(seeds=_named("only_stored_instructions"), **args).initialize_async()

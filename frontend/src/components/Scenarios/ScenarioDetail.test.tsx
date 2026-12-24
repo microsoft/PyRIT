@@ -27,7 +27,7 @@ import type {
   ScenarioReadiness,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSizeEstimateResponse,
-  SeedDrawReport,
+  SeedGroupDrawReport,
   TargetInstance,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -483,7 +483,7 @@ describe('ScenarioDetail', () => {
       },
     }))
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({
-      items: [MISSING_HARMBENCH], ruled_out_names: ['omitted_stored'],
+      items: [MISSING_HARMBENCH], incompatible_dataset_names: ['omitted_stored'],
     })
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
@@ -3779,16 +3779,16 @@ describe('ScenarioDetail', () => {
     const READY: ScenarioReadiness = { bindings: [], issues: [] }
 
     it('should show what readiness drew, keeping its line breaks', async () => {
-      const seedDraw: SeedDrawReport = {
-        checked: 3, kept: 2, max_total: 'all', stopped_early: false, datasets: [],
-        skipped: [{ reason: 'no audio', count: 1 }], techniques_without_seed_groups: [], techniques_left_out: [],
+      const seedGroupDraw: SeedGroupDrawReport = {
+        checked_count: 3, kept_count: 2, max_total: 'all', reached_check_limit: false, datasets: [],
+        skipped: [{ reason: 'no audio', count: 1 }], techniques_without_compatible_seed_groups: [], techniques_left_out_by_maximum: [],
         text: 'Kept 2 of 3 seed groups.\nSkipped 1: no audio.',
       }
-      mockGetReadiness.mockResolvedValue({ ...READY, seed_draw: seedDraw })
+      mockGetReadiness.mockResolvedValue({ ...READY, seed_group_draw: seedGroupDraw })
       renderDetail(LAUNCH_PATH)
 
-      const report = await screen.findByTestId('seed-draw-report')
-      expect(report.textContent).toBe(seedDraw.text)
+      const report = await screen.findByTestId('seed-group-draw-report')
+      expect(report.textContent).toBe(seedGroupDraw.text)
       expect(screen.getByRole('region', { name: 'Datasets' })).toContainElement(report)
     })
 

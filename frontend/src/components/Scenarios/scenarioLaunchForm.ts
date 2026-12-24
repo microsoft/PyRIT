@@ -6,7 +6,7 @@ import type {
   ScenarioPresetResponse,
   ScenarioTechniqueSummary,
   SeedGroupSelectionEntry,
-  SeedQuery,
+  SeedGroupQuery,
   TargetInstance,
 } from '@/types'
 import { sameTarget } from '@/utils/targetIdentity'
@@ -51,7 +51,7 @@ export interface ScenarioLaunchFormState {
   adversarialTargetName: string
   selectedTechniques: string[]
   baselineChecked: boolean
-  seedEdits: SeedQuery
+  seedEdits: SeedGroupQuery
   /** A saved run's exact list, sent as is; editing the query drops it. */
   seedList: SeedGroupSelectionEntry[] | null
   datasetProblems: DatasetSettingProblem[]
@@ -79,7 +79,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'setBaseline', checked: boolean }
   | { type: 'toggleTag', memberNames: string[], includesBaseline: boolean, select: boolean }
   | { type: 'clearTechniques', includesBaseline: boolean }
-  | { type: 'setSeedEdits', edits: SeedQuery }
+  | { type: 'setSeedEdits', edits: SeedGroupQuery }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'setMaxConcurrency', value: number }
   | { type: 'setMaxRetries', value: number }

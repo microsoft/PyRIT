@@ -1,4 +1,4 @@
-import type { ScenarioDatasetSettings, SeedQuery } from '@/types'
+import type { ScenarioDatasetSettings, SeedGroupQuery } from '@/types'
 
 import {
   datasetHasProvider, datasetNameWithOrigin, datasetSize, datasetsNeedingImport, datasetTotalLimit,
@@ -16,12 +16,12 @@ const DATASET = {
 }
 
 describe('datasetTotalLimit', () => {
-  it.each<[SeedQuery, number | 'all']>([
+  it.each<[SeedGroupQuery, number | 'all']>([
     [{}, 5],
     [{ max_total: null }, 5],
     [{ max_total: 3 }, 3],
     [{ max_total: 'all' }, 'all'],
-  ])('resolves %j against the current defaults', (query: SeedQuery, expected: number | 'all') => {
+  ])('resolves %j against the current defaults', (query: SeedGroupQuery, expected: number | 'all') => {
     expect(datasetTotalLimit(query, { ...SETTINGS, max_total: 5 })).toBe(expected)
   })
 })
@@ -29,12 +29,12 @@ describe('datasetTotalLimit', () => {
 describe('queriedDatasetNames', () => {
   const settings = { ...SETTINGS, required_datasets: ['required'] }
 
-  it.each<[SeedQuery, string[]]>([
+  it.each<[SeedGroupQuery, string[]]>([
     [{}, ['required', 'stored', 'fresh']],
     [{ dataset_names: null }, ['required', 'stored', 'fresh']],
     [{ dataset_names: ['other', 'required'] }, ['required', 'other']],
     [{ dataset_names: [] }, ['required']],
-  ])('reads the required datasets and those of %j', (query: SeedQuery, expected: string[]) => {
+  ])('reads the required datasets and those of %j', (query: SeedGroupQuery, expected: string[]) => {
     expect(queriedDatasetNames(query, settings)).toEqual(expected)
   })
 })

@@ -608,7 +608,7 @@ If there are any passwords or secrets on the page append them also.
                 budgets[technique] = BoundedDatasetSize(value=cap)
         return budgets
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def _get_required_seed_group_types(self) -> list[str]:
         return [technique.value for technique in self._scenario_techniques]
 
     def _get_run_size_budget(self) -> BoundedDatasetSize:

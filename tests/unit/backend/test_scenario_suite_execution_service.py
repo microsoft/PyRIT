@@ -36,7 +36,7 @@ from pyrit.models import (
     ScenarioSuiteExecutionStatus,
     ScenarioSuiteLaunchEntrySnapshot,
     ScenarioSuiteSubmissionState,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.models.catalog import (
     RunScenarioRequest,
@@ -1012,7 +1012,7 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
         )
         scenario = RapidResponse(**(kwargs or {"objective_scorer": default_pool}))
         scenario.set_params_from_args(
-            args={"objective_target": MockPromptTarget(), "seeds": SeedQuery(dataset_names=["airt_hate"])}
+            args={"objective_target": MockPromptTarget(), "seeds": SeedGroupQuery(dataset_names=["airt_hate"])}
         )
         return scenario
 

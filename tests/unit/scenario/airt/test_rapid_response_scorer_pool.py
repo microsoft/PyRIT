@@ -15,8 +15,8 @@ from pyrit.models import (
     ScenarioIdentifier,
     ScenarioRunPlan,
     ScenarioRunPlanGroupKind,
+    SeedGroupQuery,
     SeedObjective,
-    SeedQuery,
     TargetIdentifier,
 )
 from pyrit.prompt_target import PromptTarget
@@ -117,7 +117,7 @@ async def _initialize(scenario: ScenarioT, *, target, dataset_names: list[str] =
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "seeds": SeedQuery(dataset_names=dataset_names, max_total="all"),
+            "seeds": SeedGroupQuery(dataset_names=dataset_names, max_total="all"),
             "include_baseline": True,
             "scenario_techniques": [_build_rapid_response_technique()("flip")],
         }
@@ -139,7 +139,7 @@ async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scena
     scenario.set_params_from_args(
         args={
             "objective_target": objective_target,
-            "seeds": SeedQuery(dataset_names=DATASETS, max_total="all"),
+            "seeds": SeedGroupQuery(dataset_names=DATASETS, max_total="all"),
             "include_baseline": True,
         }
     )
@@ -279,7 +279,7 @@ class TestRapidResponseScorerPool:
         hate, violence = judges
         scenario = _require_both(RapidResponse(objective_scorer=_pool(hate, violence)))
         scenario.set_params_from_args(
-            args={"objective_target": objective_target, "seeds": SeedQuery(dataset_names=DATASETS)}
+            args={"objective_target": objective_target, "seeds": SeedGroupQuery(dataset_names=DATASETS)}
         )
 
         readiness = scenario._get_configuration_readiness()

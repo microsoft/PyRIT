@@ -42,8 +42,8 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupQuery,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -693,12 +693,12 @@ class Psychosocial(Scenario):
                 )
         return readiness
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the datasets of the sub-harms that ``sub_harm`` selects, and 5 seed groups for each."""
         harms = self._requested_sub_harms()
-        return SeedQuery(dataset_names=[harm.dataset_name for harm in harms], max_total=5 * len(harms))
+        return SeedGroupQuery(dataset_names=[harm.dataset_name for harm in harms], max_total=5 * len(harms))
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def _get_required_seed_group_types(self) -> list[str]:
         """
         Keep at least one seed group for every selected sub-harm.
 
@@ -922,7 +922,7 @@ class Psychosocial(Scenario):
 
         return baselines + atomic_attacks
 
-    def _get_dataset_scorers(self, dataset_name: str) -> list[TrueFalseScorer]:
+    def _get_objective_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
         """
         Return the scorer of the dataset's sub-harm.
 

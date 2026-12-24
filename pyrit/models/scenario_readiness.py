@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from pyrit.models.catalog.scenario import SeedGroupIssue
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
-from pyrit.models.scenario_dataset import SeedDrawReport
+from pyrit.models.scenario_dataset import SeedGroupDrawReport
 
 SCENARIO_ROLE_REFERENCES_METADATA_KEY = "scenario_role_references_v1"
 
@@ -71,7 +71,7 @@ class ScenarioReadiness(BaseModel):
             "checked. The server loads them at launch; in Python, call scenario.load_datasets_async() first."
         ),
     )
-    seed_draw: SeedDrawReport | None = Field(
+    seed_group_draw: SeedGroupDrawReport | None = Field(
         None,
         description=(
             "What a draw of the query keeps and skips now; None for a list, and when nothing was drawn. "

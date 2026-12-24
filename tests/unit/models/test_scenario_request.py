@@ -9,7 +9,7 @@ import re
 import pytest
 from pydantic import ValidationError
 
-from pyrit.models import ScenarioRunSizeEstimateRequest, SeedQuery
+from pyrit.models import ScenarioRunSizeEstimateRequest, SeedGroupQuery
 from pyrit.models.catalog import RunScenarioRequest
 
 
@@ -36,8 +36,8 @@ _REFERENCE = {"dataset_name": "airt_hate", "group_id": "00000000-0000-0000-0000-
 @pytest.mark.parametrize(
     ("seeds", "kind"),
     [
-        ({"dataset_names": ["airt_hate"], "data_types": ["text"], "max_total": 12}, SeedQuery),
-        ({}, SeedQuery),
+        ({"dataset_names": ["airt_hate"], "data_types": ["text"], "max_total": 12}, SeedGroupQuery),
+        ({}, SeedGroupQuery),
         ([_REFERENCE, {"objective": "Typed objective"}], list),
     ],
     ids=["query", "empty query", "list"],
@@ -77,7 +77,7 @@ def test_the_requests_the_replaced_fields_suggest_are_valid(model: type) -> None
         json.JSONDecoder().raw_decode(message, match.start())[0] for match in re.finditer(r'{"seeds"', message)
     ]
 
-    assert [type(model.model_validate(_body(model, **fields)).seeds) for fields in suggested] == [SeedQuery, list]
+    assert [type(model.model_validate(_body(model, **fields)).seeds) for fields in suggested] == [SeedGroupQuery, list]
 
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])

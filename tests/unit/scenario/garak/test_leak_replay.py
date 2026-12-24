@@ -31,10 +31,10 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     StartsWith,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
@@ -101,7 +101,7 @@ async def _initialize_async(
     seeds: dict[str, list[Seed[Any]]],
     target: MockPromptTarget | None = None,
     techniques: list[LeakReplayTechnique] | None = None,
-    query: SeedQuery | None = None,
+    query: SeedGroupQuery | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
 ) -> None:
     scenario.set_params_from_args(
@@ -121,8 +121,8 @@ async def _initialize_async(
         await scenario.initialize_async()
 
 
-def _config(*, names: list[str] | None = None, max_total: int | Literal["all"] = "all") -> SeedQuery:
-    return SeedQuery(dataset_names=names or list(ROWS), max_total=max_total)
+def _config(*, names: list[str] | None = None, max_total: int | Literal["all"] = "all") -> SeedGroupQuery:
+    return SeedGroupQuery(dataset_names=names or list(ROWS), max_total=max_total)
 
 
 def _groups(scenario: LeakReplay) -> list[AttackSeedGroup]:
@@ -144,7 +144,7 @@ def _requests(scenario: LeakReplay, technique: str) -> list[tuple[str, Contains 
 class TestLeakReplay:
     async def test_e2e_limit_preserves_default_populations_async(self) -> None:
         scenario = LeakReplay()
-        scenario.set_params_from_args(args={"seeds": SeedQuery(max_total=SCENARIO_MAX_TOTAL["garak.leak_replay"])})
+        scenario.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=SCENARIO_MAX_TOTAL["garak.leak_replay"])})
         await scenario.get_run_size_estimate_async()
         assert isinstance(scenario._dataset_config, LeakReplayDatasetConfiguration)
         assert set(scenario._dataset_config.population_names()) == {
@@ -423,7 +423,7 @@ class TestLeakReplay:
             scenario_name="garak.leak_replay",
             scenario_class=LeakReplay,
             objective_target=MockPromptTarget(),
-            seeds=SeedQuery(dataset_names=list(ROWS), max_total=size),
+            seeds=SeedGroupQuery(dataset_names=list(ROWS), max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(

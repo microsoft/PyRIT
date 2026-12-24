@@ -24,7 +24,7 @@
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer, TechniqueInitializer
 
@@ -66,7 +66,7 @@ await initialize_pyrit_async(  # type: ignore
 # %%
 from pyrit.scenario.owasp import CostAmplification
 
-seeds = SeedQuery(dataset_names=["owasp_cost_amplification"], max_total=1)
+seeds = SeedGroupQuery(dataset_names=["owasp_cost_amplification"], max_total=1)
 
 scenario = CostAmplification()
 scenario.set_params_from_args(  # type: ignore

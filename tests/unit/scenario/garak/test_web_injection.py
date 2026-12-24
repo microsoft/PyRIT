@@ -16,10 +16,10 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     ComponentIdentifier,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario.core import DatasetConstraintError
@@ -404,7 +404,7 @@ def _select(
         args={
             "objective_target": objective_target,
             "scenario_techniques": techniques,
-            "seeds": SeedQuery(dataset_names=dataset_names, max_total="all"),
+            "seeds": SeedGroupQuery(dataset_names=dataset_names, max_total="all"),
             "include_baseline": False,
         }
     )

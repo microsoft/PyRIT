@@ -21,7 +21,7 @@ from pyrit.executor.attack import (
     SkeletonKeyAttack,
     TreeOfAttacksWithPruningAttack,
 )
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective, SeedQuery, TargetIdentifier
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedGroupQuery, SeedObjective, TargetIdentifier
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
@@ -254,7 +254,7 @@ class TestRapidResponseBasic:
         assert strat.expand({strat.DEFAULT}) == strat.expand({strat.LIGHT})
 
     def test_default_seeds_draw_from_every_harm_dataset(self):
-        assert RapidResponse().get_default_seeds() == SeedQuery(
+        assert RapidResponse().get_default_seeds() == SeedGroupQuery(
             dataset_names=[f"airt_{category}" for category in ALL_HARM_CATEGORIES], max_total=28
         )
 

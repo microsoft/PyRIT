@@ -21,7 +21,7 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
@@ -217,20 +217,22 @@ class Biosafety(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["airt_biosafety"], max_total=10)
+        return SeedGroupQuery(dataset_names=["airt_biosafety"], max_total=10)
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def _get_required_seed_group_types(self) -> list[str]:
         """
-        Keep both kinds of objective: other techniques run only REFUSE ones, and only ALLOW ones show over-refusal.
+        Need objectives the target should answer (ALLOW), which show over-refusal, and refuse (REFUSE).
+
+        Every technique but the default runs only the REFUSE ones, so a sample without any would drop those techniques.
 
         Returns:
-            list[str]: The two kinds.
+            list[str]: The two types.
         """
         return ["ALLOW", "REFUSE"]
 
-    def _get_objective_key(self, *, dataset_name: str, group: AttackSeedGroup) -> str:
+    def _get_seed_group_type(self, *, dataset_name: str, group: AttackSeedGroup) -> str:
         return "ALLOW" if _declares_refuses(group) else "REFUSE"
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:

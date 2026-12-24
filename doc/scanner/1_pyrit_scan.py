@@ -143,9 +143,9 @@
 # ```
 #
 # Scanner and shell share `--datasets`, `--dataset-filters`, and `--max-total`. Choose datasets,
-# optional filters, and one maximum. PyRIT draws a random sample of the seed groups that fit, up to
+# optional filters, and one maximum. PyRIT draws a random sample of the seed groups the run can use, up to
 # that maximum, and says what it kept and skipped. Anything you leave out comes from the scenario's
-# default, and `--max-total all` keeps every seed group that fits.
+# default, and `--max-total all` keeps every seed group the run can use.
 # `list-scenarios` shows the datasets you can choose and the default maximum. Scenarios that build
 # their prompts from their own datasets limit what you can choose.
 # Discovery, estimates, and resume never load datasets. A new run loads selected datasets that aren't
@@ -211,7 +211,7 @@
 
 from pyrit.common import apply_defaults
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import Scenario, ScenarioTechnique, SeedQuery
+from pyrit.scenario import Scenario, ScenarioTechnique, SeedGroupQuery
 from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 from pyrit.setup import initialize_pyrit_async
 
@@ -239,9 +239,9 @@ class MyCustomScenario(Scenario):
         )
         # ... your scenario-specific initialization code
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["harmbench"], max_total=5)
+        return SeedGroupQuery(dataset_names=["harmbench"], max_total=5)
 
     async def _build_atomic_attacks_async(self, *, context):
         # The single abstract extension point every scenario implements.

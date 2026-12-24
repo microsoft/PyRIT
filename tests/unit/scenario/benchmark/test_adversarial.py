@@ -75,9 +75,9 @@ from pyrit.models import (
     Score,
     ScorerEvaluationIdentifier,
     ScoringExpectation,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     SeedSimulatedConversation,
     TargetIdentifier,
 )
@@ -161,7 +161,7 @@ async def test_a_capped_draw_keeps_only_groups_a_selected_technique_can_use_asyn
             "adversarial_targets": ["mixed_adversarial"],
             # Takes only an objective, so it skips every group with a user prompt.
             "scenario_techniques": [bench._technique_class("role_play_video_game")],
-            "seeds": SeedQuery(dataset_names=["mixed"], max_total=8),
+            "seeds": SeedGroupQuery(dataset_names=["mixed"], max_total=8),
         }
     )
 
@@ -171,7 +171,7 @@ async def test_a_capped_draw_keeps_only_groups_a_selected_technique_can_use_asyn
         "lone objective"
     ]
     # The report says how many it skipped, and why.
-    [skip] = bench._seed_draw.skipped
+    [skip] = bench._seed_group_draw_report.skip_reasons
     assert skip.count == 20
     assert "only an objective" in skip.reason
 

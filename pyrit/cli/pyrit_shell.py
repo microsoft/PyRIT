@@ -472,7 +472,7 @@ class PyRITShell(cmd.Cmd):
 
         from pyrit.cli._cli_args import (
             build_parameters_from_api,
-            build_seed_query_fields,
+            build_seed_group_query_fields,
             extract_scenario_args,
             parse_run_arguments,
         )
@@ -480,7 +480,7 @@ class PyRITShell(cmd.Cmd):
             print_scenario_result_async,
             print_scenario_run_progress,
             print_scenario_run_summary,
-            print_seed_draw_once,
+            print_seed_group_draw_once,
         )
         from pyrit.cli.api_client import CompatibilityError
         from pyrit.cli.pyrit_scan import _is_read_timeout, _print_cli_exception, _print_debug_traceback
@@ -543,7 +543,7 @@ class PyRITShell(cmd.Cmd):
         if args.get("max_retries") is not None:
             request_kwargs["max_retries"] = args["max_retries"]
         try:
-            request_kwargs.update(build_seed_query_fields(args))
+            request_kwargs.update(build_seed_group_query_fields(args))
         except ValueError as exc:
             print(f"Error: {exc}")
             return
@@ -594,7 +594,7 @@ class PyRITShell(cmd.Cmd):
         try:
             while True:
                 run = self._run_async(self._api_client.get_scenario_run_async(scenario_result_id=scenario_result_id))
-                draw_shown = print_seed_draw_once(run=run, shown=draw_shown)
+                draw_shown = print_seed_group_draw_once(run=run, shown=draw_shown)
                 print_scenario_run_progress(run=run)
                 if run.status in {
                     ScenarioRunState.COMPLETED,
@@ -624,7 +624,7 @@ class PyRITShell(cmd.Cmd):
                 detail = self._run_async(
                     self._api_client.get_scenario_run_results_async(scenario_result_id=scenario_result_id)
                 )
-                self._run_async(print_scenario_result_async(result=detail, show_seed_draw=False))
+                self._run_async(print_scenario_result_async(result=detail, show_seed_group_draw=False))
             except Exception as exc:
                 print(
                     "\nERROR: The scenario completed, but its detailed results could not be "

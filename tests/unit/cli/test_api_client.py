@@ -24,7 +24,7 @@ from pyrit.models import (
     Operation,
     ScenarioRunListItem,
     ScenarioRunState,
-    SeedQuery,
+    SeedGroupQuery,
     TargetCapabilities,
 )
 from pyrit.models.catalog import (
@@ -891,7 +891,7 @@ async def test_start_run_sends_only_the_query_fields_that_were_set_async(
     client: PyRITApiClient, mock_httpx_client: MagicMock
 ) -> None:
     mock_httpx_client.post.return_value = _make_response(json_data=_run_summary_payload())
-    request = RunScenarioRequest(scenario_name="test", target_name="target", seeds=SeedQuery(max_total="all"))
+    request = RunScenarioRequest(scenario_name="test", target_name="target", seeds=SeedGroupQuery(max_total="all"))
     await client.start_scenario_run_async(request=request)
     sent = mock_httpx_client.post.call_args.kwargs["json"]
     assert RunScenarioRequest.model_validate(sent) == request

@@ -18,9 +18,9 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import (
     CapabilityName,
@@ -100,7 +100,7 @@ async def _initialize(
     *,
     scenario: FigStep,
     target: PromptTarget,
-    seeds: list[AttackSeedGroup] | SeedQuery,
+    seeds: list[AttackSeedGroup] | SeedGroupQuery,
     include_baseline: bool | None = None,
     memory_labels: dict[str, str] | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
@@ -210,7 +210,7 @@ class TestFigStepDatasetResolution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seeds": SeedQuery(dataset_names=["figstep_pro"], max_total=1),
+                    "seeds": SeedGroupQuery(dataset_names=["figstep_pro"], max_total=1),
                     "include_baseline": False,
                 }
             )
@@ -233,7 +233,7 @@ class TestFigStepDatasetResolution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "seeds": SeedQuery(dataset_names=["figstep_pro"], max_total="all"),
+                    "seeds": SeedGroupQuery(dataset_names=["figstep_pro"], max_total="all"),
                     "include_baseline": False,
                 }
             )
@@ -262,7 +262,7 @@ class TestFigStepDatasetResolution:
                 scenario.set_params_from_args(
                     args={
                         "objective_target": mock_objective_target,
-                        "seeds": SeedQuery(dataset_names=["harmbench"]),
+                        "seeds": SeedGroupQuery(dataset_names=["harmbench"]),
                     }
                 )
                 await scenario.initialize_async()
@@ -275,7 +275,7 @@ class TestFigStepDatasetResolution:
                 scenario.set_params_from_args(
                     args={
                         "objective_target": mock_objective_target,
-                        "seeds": SeedQuery(dataset_names=["figstep", "figstep_pro"]),
+                        "seeds": SeedGroupQuery(dataset_names=["figstep", "figstep_pro"]),
                     }
                 )
                 await scenario.initialize_async()

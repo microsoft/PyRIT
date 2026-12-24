@@ -30,11 +30,11 @@ from pyrit.models import (
     SeedDatasetGroupProfile,
     SeedGroupCheck,
     SeedGroupOutcome,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedOrigin,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.registry import AttackTechniqueRegistry
@@ -127,7 +127,7 @@ def _groups(*, group_count: int = 3) -> list[AttackSeedGroup]:
 
 def _scenario(
     *,
-    seeds: list[AttackSeedGroup] | SeedQuery,
+    seeds: list[AttackSeedGroup] | SeedGroupQuery,
     techniques: tuple[str, ...] = ("objective_only", "user_prompt"),
     baseline: bool = True,
     policy: str = "skip",
@@ -353,16 +353,16 @@ async def test_a_default_dataset_config_samples_a_group_a_technique_can_use_asyn
 
 async def test_a_draw_gives_a_technique_the_only_seed_group_it_can_use_async() -> None:
     await _store_async(_groups(), dataset_name="cases")
-    query = SeedQuery(dataset_names=["cases"], max_total=1)
+    query = SeedGroupQuery(dataset_names=["cases"], max_total=1)
     scenario = _scenario(seeds=query, techniques=("objective_only",))
     await scenario.initialize_async()
     assert _units_by_technique(scenario) == {"objective_only": 1}
 
 
-@pytest.mark.parametrize("method", ["_create_seed_group_drawer", "_check_drawn_seed_groups"])
+@pytest.mark.parametrize("method", ["_create_seed_group_drawer", "_get_seed_group_compatibility"])
 async def test_launch_checks_drawn_seed_groups_off_the_event_loop_async(method: str) -> None:
     await _store_async(_groups(), dataset_name="cases")
-    scenario = _scenario(seeds=SeedQuery(dataset_names=["cases"], max_total=1))
+    scenario = _scenario(seeds=SeedGroupQuery(dataset_names=["cases"], max_total=1))
     original = getattr(AssertPolicy, method)
     threads: list[int] = []
 
@@ -381,7 +381,7 @@ async def test_a_draw_fills_its_maximum_with_seed_groups_that_fit_async() -> Non
     for group in groups[4:]:
         group.objective.metadata = {**(group.objective.metadata or {}), "delivery": {"enabled": True}}
     await _store_async(groups, dataset_name="cases")
-    query = SeedQuery(dataset_names=["cases"], max_total=3)
+    query = SeedGroupQuery(dataset_names=["cases"], max_total=3)
     scenario = _scenario(seeds=query, techniques=("marked",), baseline=False)
     await scenario.initialize_async()
     assert len(scenario._atomic_attacks) == 3
@@ -394,15 +394,15 @@ async def test_a_draw_skips_a_dataset_nothing_can_use_async(policy: str) -> None
     usable.objective.metadata = {**(usable.objective.metadata or {}), "delivery": {"enabled": True}}
     await _store_async([unusable], dataset_name="unusable")
     await _store_async([usable], dataset_name="usable")
-    query = SeedQuery(dataset_names=["unusable", "usable"])
+    query = SeedGroupQuery(dataset_names=["unusable", "usable"])
     scenario = _scenario(seeds=query, techniques=("marked",), baseline=False, policy=policy)
     await scenario.initialize_async()
     [attack] = scenario._atomic_attacks
     assert attack.seed_groups[0].objective.dataset_name == "usable"
-    report = scenario._seed_draw
+    report = scenario._seed_group_draw_report
     assert report is not None
-    assert [(dataset.name, dataset.kept) for dataset in report.datasets] == [("unusable", 0), ("usable", 1)]
-    assert "delivery metadata" in report.skipped[0].reason
+    assert [(dataset.name, dataset.kept_count) for dataset in report.datasets] == [("unusable", 0), ("usable", 1)]
+    assert "delivery metadata" in report.skip_reasons[0].reason
 
 
 async def _store_async(groups: list[AttackSeedGroup], *, dataset_name: str) -> None:
@@ -414,8 +414,8 @@ async def _store_async(groups: list[AttackSeedGroup], *, dataset_name: str) -> N
     )
 
 
-def _query(*names: str) -> SeedQuery:
-    return SeedQuery(dataset_names=list(names), max_total="all")
+def _query(*names: str) -> SeedGroupQuery:
+    return SeedGroupQuery(dataset_names=list(names), max_total="all")
 
 
 async def test_a_run_waits_for_its_datasets_to_be_loaded_async() -> None:
@@ -427,7 +427,7 @@ async def test_a_run_waits_for_its_datasets_to_be_loaded_async() -> None:
         readiness = await scenario.get_readiness_async()
         assert readiness.issues == []
         assert readiness.missing_datasets == ["provider_only"]
-        assert readiness.seed_draw is None
+        assert readiness.seed_group_draw is None
         assert not readiness.ready
         with pytest.raises(MissingDatasetError, match=r"'provider_only' isn't stored.*load_datasets_async\(\)"):
             await scenario.initialize_async()
@@ -441,8 +441,8 @@ async def test_a_draw_that_keeps_nothing_stores_nothing_and_says_why_async() -> 
     readiness = await scenario.get_readiness_async()
     assert "No seed group in the selected datasets can run." in _verdict(readiness)
     assert "ASSERT generation metadata" in _verdict(readiness)
-    assert readiness.seed_draw is not None
-    assert (readiness.seed_draw.checked, readiness.seed_draw.kept) == (1, 0)
+    assert readiness.seed_group_draw is not None
+    assert (readiness.seed_group_draw.checked_count, readiness.seed_group_draw.kept_count) == (1, 0)
     with pytest.raises(DatasetConstraintError, match="ASSERT generation metadata"):
         await scenario.initialize_async()
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
@@ -726,7 +726,7 @@ async def test_compatible_listing_keeps_subset_restrictions_and_mixed_datasets_a
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
         seeds=[SeedObjective(value="Ordinary objective", dataset_name="imported")], added_by="test"
     )
-    # A draw skips the seed groups that don't fit, so the dataset is still offered for the ones that may.
+    # A draw skips the seed groups it can't use, so the dataset is still offered for the ones that may.
     assert await listing.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
         "imported"
     ]

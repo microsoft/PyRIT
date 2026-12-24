@@ -219,21 +219,21 @@ class RefuseRemovedDatasetFlag(argparse.Action):
         parser.error(REMOVED_DATASET_FLAGS[self.option_strings[0]])
 
 
-def build_seed_query_fields(args: dict[str, Any]) -> dict[str, Any]:
+def build_seed_group_query_fields(args: dict[str, Any]) -> dict[str, Any]:
     """
     Build the ``seeds`` field of a run request for scanner and shell.
 
     Returns:
         dict[str, Any]: The query, or nothing when no dataset flag was used.
     """
-    from pyrit.models import SeedQuery
+    from pyrit.models import SeedGroupQuery
 
     values = {
         "dataset_names": args.get("datasets"),
         "max_total": args.get("max_total"),
         **(collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else {}),
     }
-    query = SeedQuery.model_validate({name: value for name, value in values.items() if value is not None})
+    query = SeedGroupQuery.model_validate({name: value for name, value in values.items() if value is not None})
     return {"seeds": query} if query.model_fields_set else {}
 
 
@@ -488,7 +488,7 @@ ARG_HELP = {
     "database": "Database type to use for memory storage",
     "log_level": "Logging level",
     "datasets": "Datasets to draw seed groups from, instead of the scenario's default (e.g., harmbench advbench)",
-    "max_total": "The most seed groups the run draws from all of its datasets, or 'all' for every one that fits. "
+    "max_total": "The most seed groups the run draws from all of its datasets, or 'all' for every one it can use. "
     "Omit for the scenario's default",
     "dataset_filters": "Draw only seed groups that match, as KEY=VALUE tokens with comma-separated values "
     "(e.g., harm_categories=cyber,violence data_types=text). harm_categories keeps seed groups with any of the "

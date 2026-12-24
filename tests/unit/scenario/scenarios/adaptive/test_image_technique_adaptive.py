@@ -14,10 +14,10 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     ScorerCapabilityName,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
@@ -109,7 +109,7 @@ def test_required_datasets_non_empty():
 @pytest.mark.usefixtures("patch_central_database")
 def test_default_seeds_draw_from_the_required_datasets():
     seeds = ImageTechniqueAdaptive(objective_scorer=MagicMock(spec=TrueFalseScorer)).get_default_seeds()
-    assert isinstance(seeds, SeedQuery)
+    assert isinstance(seeds, SeedGroupQuery)
     assert seeds.dataset_names == ImageTechniqueAdaptive.required_datasets()
     assert seeds.max_total == 28
 

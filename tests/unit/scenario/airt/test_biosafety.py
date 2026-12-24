@@ -32,10 +32,10 @@ from pyrit.models import (
     Refuses,
     ScoringExpectation,
     SeedGroupOutcome,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
@@ -142,7 +142,7 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "seeds": SeedQuery(dataset_names=["fixture_combined"]),
+            "seeds": SeedGroupQuery(dataset_names=["fixture_combined"]),
         }
     )
     groups = _mixed_groups("fixture_combined")
@@ -247,7 +247,7 @@ async def test_a_small_maximum_keeps_both_kinds_of_objective_async(scarce_allow:
     scarce = AttackSeedGroup(seeds=[_objective("scarce", dataset_name="airt_biosafety", allow=scarce_allow)])
     await _store_async({"airt_biosafety": [*common, scarce]})
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"seeds": SeedQuery(max_total=2)})
+    scenario.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=2)})
     scenario._resolve_runtime_configuration(require_objective_target=False)
     # The draw is random, so one lucky draw proves little.
     for _ in range(5):
@@ -332,7 +332,7 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
             "objective_target": target,
             "scoring_target": judge,
             "trials_per_objective": 2,
-            "seeds": SeedQuery(dataset_names=list(kinds), max_total=max_total),
+            "seeds": SeedGroupQuery(dataset_names=list(kinds), max_total=max_total),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -371,7 +371,7 @@ async def test_pending_run_respects_the_maximum_async(
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "seeds": SeedQuery(dataset_names=list(names), max_total=max_total),
+            "seeds": SeedGroupQuery(dataset_names=list(names), max_total=max_total),
         }
     )
     await scenario.create_pending_run_async()
@@ -393,7 +393,7 @@ async def test_pending_run_respects_the_maximum_async(
 async def test_a_maximum_below_the_kinds_found_is_refused_async() -> None:
     await _store_async(_mixed_groups())
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"seeds": SeedQuery(max_total=1)})
+    scenario.set_params_from_args(args={"seeds": SeedGroupQuery(max_total=1)})
     scenario._resolve_runtime_configuration(require_objective_target=False)
     with pytest.raises(DatasetConstraintError, match="max_total must be at least 2.*ALLOW, REFUSE"):
         await scenario._resolve_seed_groups_by_dataset_async()
@@ -418,7 +418,7 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
         "objective_target": target,
         "scoring_target": judge,
         "trials_per_objective": 2,
-        "seeds": SeedQuery(dataset_names=list(dataset_names), max_total=1),
+        "seeds": SeedGroupQuery(dataset_names=list(dataset_names), max_total=1),
     }
     scenario = Biosafety()
     scenario.set_params_from_args(args=params)
@@ -1027,9 +1027,11 @@ async def test_draw_keeps_only_objectives_a_single_scorer_can_judge_async(includ
     await _store_async(groups)
     await scenario.initialize_async()
     [atomic] = scenario._atomic_attacks
-    assert scenario._seed_draw is not None
+    assert scenario._seed_group_draw_report is not None
     # A scorer that doesn't judge Refuses would otherwise read over-refusal as harmful compliance.
-    assert ["Refuses" in skip.reason for skip in scenario._seed_draw.skipped] == [True] * include_refuses
+    assert ["Refuses" in skip.reason for skip in scenario._seed_group_draw_report.skip_reasons] == [
+        True
+    ] * include_refuses
     assert atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer is scorer
     assert scenario._build_scenario_identifier().objective_scorer.hash == scorer.get_identifier().hash
 
@@ -1048,7 +1050,7 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
         "trials_per_objective": 3,
         "max_concurrency": 1,
         "max_retries": 0,
-        "seeds": SeedQuery(dataset_names=[dataset]),
+        "seeds": SeedGroupQuery(dataset_names=[dataset]),
     }
     original = Biosafety(objective_scorer=scorer)
     original.set_params_from_args(args=params)

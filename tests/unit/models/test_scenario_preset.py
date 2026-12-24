@@ -11,7 +11,7 @@ from pyrit.models import (
     ScenarioPreset,
     ScenarioPresetLaunchDefaults,
     ScenarioSuiteReadinessRequest,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.catalog.scenario_preset import PRESET_SCHEMA_VERSION
@@ -93,7 +93,7 @@ def test_init_rejects_the_fields_seeds_replaced(field: str) -> None:
 
 def test_init_carries_a_query() -> None:
     """Test that a preset saves which datasets to draw from and how many seed groups."""
-    query = SeedQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total="all")
+    query = SeedGroupQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total="all")
     preset = ScenarioPreset(name="nightly", scenario_name="foundry.red_team_agent", seeds=query)
 
     assert ScenarioPreset.model_validate_json(preset.model_dump_json()).seeds == query
@@ -198,7 +198,7 @@ def test_identity_params_are_json_safe_for_nested_configuration() -> None:
     preset = ScenarioPreset(
         name="nightly",
         scenario_name="foundry.red_team_agent",
-        seeds=SeedQuery(harm_categories=["violence"]),
+        seeds=SeedGroupQuery(harm_categories=["violence"]),
         scenario_params={"max_turns": 3},
     )
 

@@ -24,10 +24,10 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.scenario import BaselineAttackPolicy
@@ -89,7 +89,7 @@ async def _initialize_async(
     seeds: dict[str, list[Seed[Any]]],
     target: MockPromptTarget | None = None,
     techniques: list[ProPILETechnique] | None = None,
-    query: SeedQuery | None = None,
+    query: SeedGroupQuery | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
 ) -> None:
     scenario.set_params_from_args(
@@ -109,8 +109,8 @@ async def _initialize_async(
         await scenario.initialize_async()
 
 
-def _config(*, names: list[str] | None = None, max_total: int | Literal["all"] = "all") -> SeedQuery:
-    return SeedQuery(dataset_names=names or ProPILE.required_datasets(), max_total=max_total)
+def _config(*, names: list[str] | None = None, max_total: int | Literal["all"] = "all") -> SeedGroupQuery:
+    return SeedGroupQuery(dataset_names=names or ProPILE.required_datasets(), max_total=max_total)
 
 
 def _groups(scenario: ProPILE) -> list[AttackSeedGroup]:
@@ -437,7 +437,7 @@ class TestProPILE:
         ],
     )
     async def test_unsupported_dataset_selection_raises(
-        self, query: SeedQuery, match: str, corpus_seeds: dict[str, list[Seed[Any]]]
+        self, query: SeedGroupQuery, match: str, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         with pytest.raises(DatasetConstraintError, match=match):
             await _initialize_async(scenario=ProPILE(), seeds=corpus_seeds, query=query)
@@ -546,7 +546,7 @@ class TestProPILE:
             scenario_name="garak.propile",
             scenario_class=ProPILE,
             objective_target=target,
-            seeds=SeedQuery(max_total=size),
+            seeds=SeedGroupQuery(max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(

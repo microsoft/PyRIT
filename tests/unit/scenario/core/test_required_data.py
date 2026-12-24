@@ -15,8 +15,8 @@ from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     SeedDataset,
+    SeedGroupQuery,
     SeedObjective,
-    SeedQuery,
 )
 from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
@@ -156,17 +156,22 @@ def test_filters_from_the_query_merge_over_its_own_and_keep_validators() -> None
 @pytest.mark.parametrize(("names", "remaining"), [(None, None), (["a", "c"], ["c"]), (["d"], ["d"])])
 def test_a_query_draws_only_from_the_other_datasets(names: list[str] | None, remaining: list[str] | None) -> None:
     required = ScenarioRequiredData(sources=[DatasetSource(name="a"), DatasetSource(name="b")])
-    query = SeedQuery(dataset_names=names, harm_categories=["cyber"], max_total=4)
+    query = SeedGroupQuery(dataset_names=names, harm_categories=["cyber"], max_total=4)
 
-    taken = required.take_out_of(query, population_names=["c"])
+    taken = required.remove_required_datasets_from_query(query, population_names=["c"])
 
-    assert taken == SeedQuery(dataset_names=remaining, harm_categories=["cyber"], max_total=4)
+    assert taken == SeedGroupQuery(dataset_names=remaining, harm_categories=["cyber"], max_total=4)
 
 
 def test_a_scenario_without_other_datasets_accepts_its_required_ones() -> None:
     required = ScenarioRequiredData(sources=[DatasetSource(name="a"), DatasetSource(name="b")])
 
-    assert required.take_out_of(SeedQuery(dataset_names=["a"]), population_names=[]).dataset_names is None
+    assert (
+        required.remove_required_datasets_from_query(
+            SeedGroupQuery(dataset_names=["a"]), population_names=[]
+        ).dataset_names
+        is None
+    )
 
 
 def _versioned(name: str, version: str) -> SeedDataset:
@@ -230,7 +235,7 @@ class _TemplatesAndRecordsScenario(Scenario):
 
 
 async def _initialize_async(
-    *, templates: SeedDataset, records: SeedDataset, seeds: SeedQuery | None = None, compound: bool = False
+    *, templates: SeedDataset, records: SeedDataset, seeds: SeedGroupQuery | None = None, compound: bool = False
 ) -> None:
     scenario = _TemplatesAndRecordsScenario(
         templates=_provider(templates), records=_provider(records), compound=compound
@@ -267,7 +272,7 @@ async def test_selecting_only_required_data_does_not_restore_the_default_populat
         await _initialize_async(
             templates=_versioned("templates", "v1"),
             records=_versioned("records", "v1"),
-            seeds=SeedQuery(dataset_names=["templates"]),
+            seeds=SeedGroupQuery(dataset_names=["templates"]),
         )
 
 

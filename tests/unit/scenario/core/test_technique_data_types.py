@@ -34,10 +34,10 @@ from pyrit.models import (
     PromptDataType,
     ScenarioRunPlanGroupKind,
     SeedGroupOutcome,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     SeedSimulatedConversation,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
@@ -432,7 +432,9 @@ def _target() -> MockPromptTarget:
     return MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities))
 
 
-def _scenario(name: str, *, seeds: list[AttackSeedGroup] | SeedQuery, techniques: list[str], **args: Any) -> Scenario:
+def _scenario(
+    name: str, *, seeds: list[AttackSeedGroup] | SeedGroupQuery, techniques: list[str], **args: Any
+) -> Scenario:
     scenario = ScenarioRegistry.get_registry_singleton().get_class(name)()
     scenario.set_params_from_args(
         args={
@@ -470,14 +472,14 @@ async def test_a_scenario_skips_the_groups_its_converters_refuse_and_finishes_as
     for seed in seeds:
         seed.dataset_name = "mixed"
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
-    query = SeedQuery(dataset_names=["mixed"], max_total="all")
+    query = SeedGroupQuery(dataset_names=["mixed"], max_total="all")
     scenario = _scenario(name, seeds=query, techniques=[technique], include_baseline=False)
 
     readiness = await scenario.get_readiness_async()
     assert readiness.issues == []
-    assert readiness.seed_draw is not None
-    assert (readiness.seed_draw.checked, readiness.seed_draw.kept) == (2, 1)
-    [skipped] = readiness.seed_draw.skipped
+    assert readiness.seed_group_draw is not None
+    assert (readiness.seed_group_draw.checked_count, readiness.seed_group_draw.kept_count) == (2, 1)
+    [skipped] = readiness.seed_group_draw.skip_reasons
     assert skipped.reason == f"{converter} doesn't accept video_path input."
 
     await scenario.initialize_async()

@@ -19,7 +19,7 @@ import respx
 from pyrit.cli import _config_reader as pyrit_scan_config_reader
 from pyrit.cli import pyrit_scan
 from pyrit.cli._cli_args import parse_run_arguments
-from pyrit.models import Operation, Parameter, SeedQuery, TargetCapabilities
+from pyrit.models import Operation, Parameter, SeedGroupQuery, TargetCapabilities
 from unit.mocks import make_scenario_result
 
 # A valid UTF-8 initializer whose text is not pure ASCII. Decoded with a Windows ANSI code page
@@ -105,11 +105,11 @@ def test_run_scenario_cancellation_requests_server_cancellation(capsys):
     assert "Cancellation request sent to server." in capsys.readouterr().out
 
 
-def test_dataset_filter_keys_match_the_seed_query():
+def test_dataset_filter_keys_match_the_seed_group_query():
     """The frontend can't import the query at parse time, so its keys are repeated and pinned here."""
     from pyrit.cli._cli_args import _DATASET_FILTERS
 
-    assert set(_DATASET_FILTERS) == set(SeedQuery.model_fields) - {"dataset_names", "max_total"}
+    assert set(_DATASET_FILTERS) == set(SeedGroupQuery.model_fields) - {"dataset_names", "max_total"}
 
 
 class TestParseArgs:
@@ -940,7 +940,7 @@ class TestBuildRunRequest:
         assert request.techniques == ["s1"]
         assert request.max_concurrency == 3
         assert request.max_retries == 2
-        assert request.seeds == SeedQuery(dataset_names=["d1"], max_total=10)
+        assert request.seeds == SeedGroupQuery(dataset_names=["d1"], max_total=10)
         assert request.labels == {"key": "value"}
 
     def test_populates_dataset_filters(self):
@@ -956,7 +956,7 @@ class TestBuildRunRequest:
             memory_labels=None,
         )
         request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="s")
-        assert request.seeds == SeedQuery(harm_categories=["cyber"], data_types=["text"])
+        assert request.seeds == SeedGroupQuery(harm_categories=["cyber"], data_types=["text"])
 
     def test_duplicate_dataset_filter_key_raises(self):
         parsed = Namespace(

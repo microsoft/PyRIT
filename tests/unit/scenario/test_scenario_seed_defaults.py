@@ -21,10 +21,10 @@ from pyrit.models import (
     DecompositionPath,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     TargetIdentifier,
 )
 from pyrit.prompt_target import PromptTarget
@@ -195,7 +195,7 @@ def _build_scenario(name: str, *, seeds: Any = None) -> Scenario:
         **_EXTRA_ARGS.get(name, {}),
     }
     if name in _CHOSEN_DATASETS:
-        args["seeds"] = SeedQuery(dataset_names=_CHOSEN_DATASETS[name])
+        args["seeds"] = SeedGroupQuery(dataset_names=_CHOSEN_DATASETS[name])
     if seeds is not None:
         args["seeds"] = seeds
     scenario.set_params_from_args(args=args)

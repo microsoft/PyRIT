@@ -31,16 +31,16 @@ from pyrit.models.seeds.seed_prompt import SeedPrompt
 
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 _MAX_MEDIA_VALUE_LENGTH = 2_048
-SEED_DRAW_METADATA_KEY = "seed_draw"
-"""Run-metadata key of the saved ``SeedDrawReport``."""
+SEED_GROUP_DRAW_METADATA_KEY = "seed_group_draw"
+"""Run-metadata key of the saved ``SeedGroupDrawReport``."""
 STAGED_UPLOAD_PREFIX = "pyrit-upload:"
 """Prefix of a reference to a file uploaded for a later launch."""
 
-SeedMaximum = Annotated[int, Field(ge=1, strict=True)] | Literal["all"]
-"""The most seed groups a run draws, or ``all`` for every one that fits."""
+SeedGroupLimit = Annotated[int, Field(ge=1, strict=True)] | Literal["all"]
+"""The most seed groups a run draws, or ``all`` for every one it can use."""
 
 
-def _normalize_maximum(value: Any) -> Any:
+def _normalize_seed_group_limit(value: Any) -> Any:
     limit = normalize_dataset_limit(value)
     return None if limit == "default" else limit
 
@@ -76,11 +76,11 @@ class ScenarioDatasetOptions(BaseModel):
         return self
 
 
-class SeedQuery(BaseModel):
+class SeedGroupQuery(BaseModel):
     """
     Which stored datasets a run draws its seed groups from, and how many it keeps.
 
-    PyRIT draws a random sample of the seed groups that match every filter and fit the scenario, up to
+    PyRIT draws a random sample of the seed groups that match every filter and that the run can use, up to
     ``max_total``. Anything left unset comes from the scenario's default query.
     """
 
@@ -97,8 +97,8 @@ class SeedQuery(BaseModel):
     data_types: list[PromptDataType] | None = Field(
         None, max_length=MAX_ITEMS, description="Keep seed groups with a seed of any of these types; empty keeps all"
     )
-    max_total: Annotated[SeedMaximum | None, BeforeValidator(_normalize_maximum)] = Field(
-        None, description="The most seed groups to keep, or 'all' for every one that fits"
+    max_total: Annotated[SeedGroupLimit | None, BeforeValidator(_normalize_seed_group_limit)] = Field(
+        None, description="The most seed groups to keep, or 'all' for every one the run can use"
     )
 
     @field_validator("dataset_names")
@@ -111,15 +111,15 @@ class SeedQuery(BaseModel):
             raise ValueError("Duplicate dataset names are not allowed.")
         return value
 
-    def with_defaults(self, default: "SeedQuery") -> "SeedQuery":
+    def with_defaults(self, default: "SeedGroupQuery") -> "SeedGroupQuery":
         """
         Fill in what this query leaves unset.
 
         Args:
-            default (SeedQuery): The scenario's default query.
+            default (SeedGroupQuery): The scenario's default query.
 
         Returns:
-            SeedQuery: This query's values, and the default's for the rest.
+            SeedGroupQuery: This query's values, and the default's for the rest.
         """
         return default.model_copy(
             update={name: value for name in type(self).model_fields if (value := getattr(self, name)) is not None}
@@ -330,7 +330,9 @@ SeedGroupSelectionEntry = Annotated[
 """One entry of an exact selection: a stored seed group or a typed seed group."""
 
 
-ScenarioSeedsInput = SeedQuery | Annotated[list[SeedGroupSelectionEntry], Field(min_length=1, max_length=MAX_ITEMS)]
+ScenarioSeedsInput = (
+    SeedGroupQuery | Annotated[list[SeedGroupSelectionEntry], Field(min_length=1, max_length=MAX_ITEMS)]
+)
 """
 What a request runs: a query, or a list of exact seed groups.
 
@@ -338,35 +340,39 @@ All of a list runs, in request order within each dataset it was selected from; t
 """
 
 
-class SeedDrawDataset(BaseModel):
-    """What a draw kept from one chosen dataset."""
+class SeedGroupDrawDatasetReport(BaseModel):
+    """How many seed groups a draw checked and kept from one chosen dataset."""
 
     name: str
-    checked: int = Field(ge=0)
-    kept: int = Field(ge=0)
-    note: str | None = Field(None, description="Why nothing was checked, such as 'has no objectives'")
+    checked_count: int = Field(ge=0)
+    kept_count: int = Field(ge=0)
+    nothing_checked_reason: str | None = Field(None, description="Such as 'has no objectives'")
 
 
-class SeedDrawSkip(BaseModel):
-    """One reason a draw skipped seed groups."""
+class SeedGroupDrawSkipReason(BaseModel):
+    """Why a draw skipped seed groups, and how many it skipped for that reason."""
 
     reason: str
     count: int = Field(ge=1)
 
 
-class SeedDrawReport(BaseModel):
-    """What a draw kept and skipped, and why."""
+class SeedGroupDrawReport(BaseModel):
+    """How many seed groups a draw checked, kept, and skipped, and why."""
 
-    checked: int = Field(ge=0)
-    kept: int = Field(ge=0)
-    max_total: SeedMaximum
-    stopped_early: bool = Field(False, description="Whether the draw reached its check limit before its maximum")
-    datasets: list[SeedDrawDataset] = Field(default_factory=list, description="Every chosen dataset, in order")
-    skipped: list[SeedDrawSkip] = Field(default_factory=list, description="Most common reason first")
-    techniques_without_seed_groups: list[str] = Field(
+    checked_count: int = Field(ge=0)
+    kept_count: int = Field(ge=0)
+    max_total: SeedGroupLimit
+    reached_check_limit: bool = Field(
+        False, description="Whether the draw stopped at its limit on checks before it had kept its maximum"
+    )
+    datasets: list[SeedGroupDrawDatasetReport] = Field(
+        default_factory=list, description="Every chosen dataset, in order"
+    )
+    skip_reasons: list[SeedGroupDrawSkipReason] = Field(default_factory=list, description="Most common reason first")
+    techniques_without_compatible_seed_groups: list[str] = Field(
         default_factory=list, description="Techniques that can use none of the seed groups checked"
     )
-    techniques_left_out: list[str] = Field(
+    techniques_left_out_by_maximum: list[str] = Field(
         default_factory=list, description="Techniques that can use only seed groups the maximum left out"
     )
 
@@ -374,24 +380,25 @@ class SeedDrawReport(BaseModel):
     @property
     def text(self) -> str:
         """The report as every surface shows it."""
-        lines = [f"Checked {self.checked:,} seed groups and kept {self.kept:,}."]
+        lines = [f"Checked {self.checked_count:,} seed groups and kept {self.kept_count:,}."]
         width = max((len(dataset.name) for dataset in self.datasets), default=0)
         for dataset in self.datasets:
-            outcome = dataset.note or f"kept {dataset.kept:,} of {dataset.checked:,}"
+            outcome = dataset.nothing_checked_reason or f"kept {dataset.kept_count:,} of {dataset.checked_count:,}"
             lines.append(f"  {dataset.name:<{width}}  {outcome}")
-        if self.skipped:
-            lines.append(f"Skipped {sum(skip.count for skip in self.skipped):,}:")
-            lines.extend(f"  {skip.count:,}: {skip.reason}" for skip in self.skipped)
-        if self.techniques_without_seed_groups:
-            lines.append(f"No seed group for: {', '.join(self.techniques_without_seed_groups)}.")
-        if self.techniques_left_out:
+        if self.skip_reasons:
+            lines.append(f"Skipped {sum(skip.count for skip in self.skip_reasons):,}:")
+            lines.extend(f"  {skip.count:,}: {skip.reason}" for skip in self.skip_reasons)
+        if self.techniques_without_compatible_seed_groups:
+            lines.append(f"No seed group for: {', '.join(self.techniques_without_compatible_seed_groups)}.")
+        if self.techniques_left_out_by_maximum:
             lines.append(
                 f"The maximum of {self.max_total} left out every seed group for: "
-                f"{', '.join(self.techniques_left_out)}. Raise it to include them."
+                f"{', '.join(self.techniques_left_out_by_maximum)}. Raise it to include them."
             )
-        if self.stopped_early:
+        if self.reached_check_limit:
             lines.append(
-                f"Stopped after checking {self.checked:,} seed groups with {self.kept:,} of {self.max_total}. "
+                f"Stopped after checking {self.checked_count:,} seed groups with {self.kept_count:,} of "
+                f"{self.max_total}. "
                 "Try again, choose other datasets, or loosen the filters."
             )
         return "\n".join(lines)
@@ -408,4 +415,4 @@ class ScenarioDatasetSettings(BaseModel):
     dataset_names: list[str] = Field(default_factory=list)
     harm_categories: list[str] = Field(default_factory=list)
     data_types: list[str] = Field(default_factory=list)
-    max_total: SeedMaximum = "all"
+    max_total: SeedGroupLimit = "all"

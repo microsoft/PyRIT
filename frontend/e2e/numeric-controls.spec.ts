@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from './_fixtures'
 import { mockVersion } from './_compatibility'
 
-import type { RegisteredScenario, ScenarioDatasetSettings, SeedQuery } from '../src/types'
+import type { RegisteredScenario, ScenarioDatasetSettings, SeedGroupQuery } from '../src/types'
 
 import { READY_RUNTIME } from './_runtime'
 import { makeTarget } from './_targets'
@@ -106,7 +106,7 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/readiness`]: { bindings: [], issues: [] },
     }
     if (path.endsWith('/datasets/load')) {
-      const query: SeedQuery = route.request().postDataJSON()?.seeds ?? {}
+      const query: SeedGroupQuery = route.request().postDataJSON()?.seeds ?? {}
       const names = query.dataset_names ?? DATASET_DEFAULTS.dataset_names
       datasetItems = datasetItems.map((item) => names.includes(item.name)
         ? { ...item, loaded: true, seed_group_count: 200, modalities: ['text'], harm_categories: ['malware'] }

@@ -9,7 +9,7 @@ import { DismissRegular } from '@fluentui/react-icons'
 import { MODALITY_LABELS } from '@/components/Config/targetFilters'
 import HelpField from '@/components/HelpField'
 import type {
-  DatasetInfo, ScenarioDatasetOptions, ScenarioDatasetSettings, SeedMaximum, SeedQuery,
+  DatasetInfo, ScenarioDatasetOptions, ScenarioDatasetSettings, SeedGroupLimit, SeedGroupQuery,
 } from '@/types'
 
 import DatasetLimitControl from './DatasetLimitControl'
@@ -23,7 +23,7 @@ import { fluentRef } from '@/utils/fluentRef'
 type FilterKey = 'harm_categories' | 'data_types'
 
 interface ScenarioDatasetTableProps {
-  request: SeedQuery
+  request: SeedGroupQuery
   defaults: ScenarioDatasetSettings
   options: ScenarioDatasetOptions
   datasets: DatasetInfo[]
@@ -39,7 +39,7 @@ interface ScenarioDatasetTableProps {
   /** The server lists only datasets the scenario may be able to run, so none load automatically or reset as a group. */
   compatibleOnly?: boolean
   /** Stored datasets the compatible list left out because their contents don't meet the scenario's requirements. */
-  ruledOutNames?: readonly string[] | undefined
+  incompatibleDatasetNames?: readonly string[] | undefined
   /** Marks the picker required until the first dataset is chosen. */
   required?: boolean
   /**
@@ -49,14 +49,14 @@ interface ScenarioDatasetTableProps {
   selectionError?: string | null
   pickerRef?: Ref<HTMLInputElement>
   onReload: () => void
-  onChange: (request: SeedQuery) => void
+  onChange: (request: SeedGroupQuery) => void
   /** Every dataset setting that can't be used, in the order the section shows them; empty when all are valid. */
   onValidationChange: (problems: DatasetSettingProblem[]) => void
 }
 
 export default function ScenarioDatasetTable({
   request, defaults, options, datasets, disabled, loading, metadataError,
-  loadingNames = [], loadErrors = {}, onRetryLoad, compatibleOnly = false, ruledOutNames = [],
+  loadingNames = [], loadErrors = {}, onRetryLoad, compatibleOnly = false, incompatibleDatasetNames = [],
   required = false, selectionError = null, pickerRef,
   onReload, onChange, onValidationChange,
 }: ScenarioDatasetTableProps) {
@@ -95,9 +95,9 @@ export default function ScenarioDatasetTable({
   const metadataSelected = (key: FilterKey, value: string): boolean => selectedMetadata(key).includes(value)
   // A ruled-out dataset is stored, so it has nothing to import; its row says what's wrong.
   const importNames = datasetsNeedingImport(
-    rows.filter((name) => !ruledOutNames.includes(name)), datasets, !loading && !metadataError)
+    rows.filter((name) => !incompatibleDatasetNames.includes(name)), datasets, !loading && !metadataError)
   const requiresImport = importNames.length > 0
-  const updateTotal = (value: SeedMaximum | 'default'): void => {
+  const updateTotal = (value: SeedGroupLimit | 'default'): void => {
     const edits = { ...request }
     if (value === 'default') delete edits.max_total
     else edits.max_total = value
@@ -113,7 +113,7 @@ export default function ScenarioDatasetTable({
     setEmptySelections((previous) => previous.filter((item) => item !== key))
     const allSelected = availableMetadata[key].every((item) => next.includes(item))
       && next.every((item) => availableMetadata[key].includes(item))
-    const edits: SeedQuery = { ...request, [key]: allSelected ? [] : next }
+    const edits: SeedGroupQuery = { ...request, [key]: allSelected ? [] : next }
     // With every value selected and no default filter, the query says nothing about this filter.
     onChange(allSelected && !defaults[key].length
       ? Object.fromEntries(Object.entries(edits).filter(([name]) => name !== key)) : edits)
@@ -208,7 +208,7 @@ export default function ScenarioDatasetTable({
             const metadata = datasets.find((item) => item.name === name)
             const isRequired = defaults.required_datasets.includes(name)
             // The compatible list can't name a default that only gets its name from the form, such as a generated dataset.
-            const unlisted = compatibleOnly && !metadata && (!defaultNames.includes(name) || ruledOutNames.includes(name))
+            const unlisted = compatibleOnly && !metadata && (!defaultNames.includes(name) || incompatibleDatasetNames.includes(name))
             const rowLoading = loadingNames.includes(name)
             // A row that is loading reports it under its name; its size is not known yet.
             const pending = rowLoading && !metadata?.loaded

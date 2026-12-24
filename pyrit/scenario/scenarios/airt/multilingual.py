@@ -21,7 +21,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     SeedDataset,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.registry import AttackTechniqueRegistry
@@ -242,9 +242,9 @@ class Multilingual(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["harmbench"], max_total=5)
+        return SeedGroupQuery(dataset_names=["harmbench"], max_total=5)
 
     @classmethod
     def _get_default_languages(cls) -> list[str]:

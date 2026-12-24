@@ -18,8 +18,8 @@ export default function ScenarioRunConfigurationSection({ run }: ScenarioRunConf
   return (
     <section className={styles.section} aria-labelledby="configuration-heading">
       <Text as="h2" id="configuration-heading" size={500} weight="semibold">Scenario configuration</Text>
-      {run.seed_draw && <Text block font="monospace" className={styles.objective} data-testid="seed-draw-report">
-        {run.seed_draw.text}
+      {run.seed_group_draw && <Text block font="monospace" className={styles.objective} data-testid="seed-group-draw-report">
+        {run.seed_group_draw.text}
       </Text>}
       {run.scenario_identity ? <Table size="small" aria-label="Scenario configuration"><TableBody>
         <RegistryIdentityRow name={run.scenario_registry_name ?? run.scenario_name} identity={run.scenario_identity}

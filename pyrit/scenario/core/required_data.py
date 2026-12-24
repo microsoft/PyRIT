@@ -28,7 +28,7 @@ from pyrit.scenario.core.dataset_configuration import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from pyrit.models import Seed, SeedQuery
+    from pyrit.models import Seed, SeedGroupQuery
 
 
 class _RequiredDatasetConfiguration(DatasetConfiguration):
@@ -137,16 +137,18 @@ class ScenarioRequiredData:
             if name in names
         }
 
-    def take_out_of(self, query: SeedQuery, *, population_names: Sequence[str]) -> SeedQuery:
+    def remove_required_datasets_from_query(
+        self, query: SeedGroupQuery, *, population_names: Sequence[str]
+    ) -> SeedGroupQuery:
         """
         Leave the required datasets out of a query, since they are always read in full.
 
         Args:
-            query (SeedQuery): What the run asks for.
+            query (SeedGroupQuery): What the run asks for.
             population_names (Sequence[str]): The datasets the scenario draws from by default.
 
         Returns:
-            SeedQuery: The query for the datasets to draw from.
+            SeedGroupQuery: The query for the datasets to draw from.
 
         Raises:
             DatasetConstraintError: If the query names only required datasets, but the scenario draws from others.

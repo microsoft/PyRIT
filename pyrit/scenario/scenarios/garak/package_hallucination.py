@@ -229,7 +229,7 @@ class PackageHallucination(Scenario):
         """Return the combined generated-prompt cap for the selected languages."""
         return BoundedDatasetSize(value=self._max_prompts_per_language * len(self._scenario_techniques))
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def _get_required_seed_group_types(self) -> list[str]:
         return [technique.value for technique in self._scenario_techniques]
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:

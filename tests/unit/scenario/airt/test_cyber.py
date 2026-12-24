@@ -9,7 +9,14 @@ import pytest
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import RedTeamingAttack
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective, SeedPrompt, SeedQuery, TargetIdentifier
+from pyrit.models import (
+    AttackSeedGroup,
+    ComponentIdentifier,
+    SeedGroupQuery,
+    SeedObjective,
+    SeedPrompt,
+    TargetIdentifier,
+)
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
@@ -173,7 +180,7 @@ class TestCyberBasic:
         assert default_members < all_members
 
     def test_default_seeds_draw_four_from_the_malware_dataset(self):
-        assert Cyber().get_default_seeds() == SeedQuery(dataset_names=["airt_malware"], max_total=4)
+        assert Cyber().get_default_seeds() == SeedGroupQuery(dataset_names=["airt_malware"], max_total=4)
 
     def test_initialization_with_custom_scorer(self, mock_objective_scorer):
         scenario = Cyber(objective_scorer=mock_objective_scorer)

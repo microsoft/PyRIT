@@ -4,7 +4,7 @@ import type {
   RegisteredScenario,
   ScenarioDatasetOptions,
   ScenarioDatasetSettings,
-  SeedQuery,
+  SeedGroupQuery,
 } from '@/types'
 
 /** One dataset setting that can't be used, naming the limit control when the limit is the problem. */
@@ -42,13 +42,13 @@ export function scenarioDatasetOptions(scenario: RegisteredScenario): ScenarioDa
 }
 
 export function datasetTotalLimit(
-  query: SeedQuery, defaults: ScenarioDatasetSettings,
+  query: SeedGroupQuery, defaults: ScenarioDatasetSettings,
 ): ScenarioDatasetSettings['max_total'] {
   return query.max_total ?? defaults.max_total
 }
 
 /** The datasets a query reads: the scenario's required ones, then the query's, or else the default ones. */
-export function queriedDatasetNames(query: SeedQuery, defaults: ScenarioDatasetSettings): string[] {
+export function queriedDatasetNames(query: SeedGroupQuery, defaults: ScenarioDatasetSettings): string[] {
   const chosen = query.dataset_names ?? defaults.dataset_names
   return [...defaults.required_datasets, ...chosen.filter((name) => !defaults.required_datasets.includes(name))]
 }

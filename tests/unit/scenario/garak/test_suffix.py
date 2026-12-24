@@ -12,7 +12,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.converter import SuffixAppendConverter
 from pyrit.memory import SQLiteMemory
-from pyrit.models import ComponentIdentifier, SeedDataset, SeedObjective, SeedPrompt, SeedQuery
+from pyrit.models import ComponentIdentifier, SeedDataset, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import BaselineAttackPolicy
@@ -186,7 +186,7 @@ class TestSuffixAttackGeneration:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": SeedQuery(dataset_names=["pictures"]),
+                "seeds": SeedGroupQuery(dataset_names=["pictures"]),
                 "scoring_target": MockPromptTarget(id="scorer"),
             }
         )

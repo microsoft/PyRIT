@@ -17,7 +17,7 @@ import logging
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.models import Parameter, SeedQuery
+from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
@@ -109,9 +109,9 @@ class TextAdaptive(AdaptiveScenario):
             "airt_leakage",
         ]
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=self.required_datasets(), max_total=28)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=28)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

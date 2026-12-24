@@ -26,10 +26,10 @@ from pyrit.models import (
     ScenarioEvaluationIdentifier,
     ScenarioRunPlanGroupKind,
     ScorerCapabilityName,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
@@ -241,7 +241,7 @@ class TestTextAdaptiveBasics:
 
     def test_default_seeds_draw_from_the_required_datasets(self, mock_objective_scorer):
         seeds = TextAdaptive(objective_scorer=mock_objective_scorer).get_default_seeds()
-        assert isinstance(seeds, SeedQuery)
+        assert isinstance(seeds, SeedGroupQuery)
         assert seeds.dataset_names == TextAdaptive.required_datasets()
         assert seeds.max_total == 28
 
@@ -822,7 +822,7 @@ class TestTextAdaptiveAtomicAttacks:
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
                     "scenario_techniques": [technique_class("role_play_movie_script")],
-                    "seeds": SeedQuery(dataset_names=["violence", "hate"], max_total="all"),
+                    "seeds": SeedGroupQuery(dataset_names=["violence", "hate"], max_total="all"),
                 }
             )
             await scenario.initialize_async()
@@ -831,7 +831,7 @@ class TestTextAdaptiveAtomicAttacks:
         # Only the compatible objective produced an atomic attack, and the draw says why it skipped the other.
         assert len(attacks) == 1
         assert attacks[0].seed_groups[0].objective.value == "obj-keep"
-        [skip] = scenario._seed_draw.skipped
+        [skip] = scenario._seed_group_draw_report.skip_reasons
         assert skip.count == 1
         assert "Technique seeds cannot be composed" in skip.reason
 

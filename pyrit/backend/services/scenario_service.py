@@ -59,7 +59,7 @@ from pyrit.scenario.core import Scenario, override_default_adversarial_target
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
 
-    from pyrit.models import SeedQuery
+    from pyrit.models import SeedGroupQuery
 
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128
@@ -373,7 +373,7 @@ class ScenarioService:
             )
         return CompatibleDatasetListResponse(
             items=[item for item in named if item.name in compatible],
-            ruled_out_names=[item.name for item in named if item.loaded and item.name not in compatible],
+            incompatible_dataset_names=[item.name for item in named if item.loaded and item.name not in compatible],
         )
 
     async def search_seed_groups_async(
@@ -497,7 +497,7 @@ class ScenarioService:
         *,
         scenario_name: str,
         request: ScenarioRunSizeEstimateRequest | ScenarioSeedGroupSearchRequest,
-        seeds: SeedQuery | None = None,
+        seeds: SeedGroupQuery | None = None,
     ) -> AsyncGenerator[Scenario, None]:
         """
         Build a scenario configured with the request's scan settings, inside its adversarial-target scope.

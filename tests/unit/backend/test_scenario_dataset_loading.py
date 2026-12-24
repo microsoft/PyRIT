@@ -36,11 +36,11 @@ from pyrit.models import (
     ScenarioRunState,
     SeedDataset,
     SeedGroupInput,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
@@ -125,8 +125,8 @@ class _DrawScenario(_RunScenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
-        return SeedQuery(dataset_names=["manual_load"], max_total=2)
+    def get_default_seeds(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["manual_load"], max_total=2)
 
     def get_requirements(self) -> ScenarioRequirements:
         return replace(super().get_requirements(), seed_group=SeedGroupRequirements(required_user_prompt=True))
@@ -219,7 +219,7 @@ async def test_load_action_uses_registry_and_returns_full_stored_metadata() -> N
     ):
         result = await ScenarioService().load_datasets_async(
             scenario_name="test.load",
-            request=ScenarioRunSizeEstimateRequest(seeds=SeedQuery(max_total=1)),
+            request=ScenarioRunSizeEstimateRequest(seeds=SeedGroupQuery(max_total=1)),
         )
     assert result is not None
     assert result.settings.max_total == 1
@@ -377,7 +377,7 @@ async def test_background_launch_rejects_a_missing_dataset_that_nothing_can_load
                 request=RunScenarioRequest(
                     scenario_name="test.rejected",
                     target_name="offline",
-                    seeds=SeedQuery(dataset_names=["manual_load"]),
+                    seeds=SeedGroupQuery(dataset_names=["manual_load"]),
                     prepare_in_background=True,
                 )
             )
@@ -442,7 +442,7 @@ async def test_background_launch_uses_stored_data_without_calling_its_provider()
                 request=RunScenarioRequest(
                     scenario_name="test.stored",
                     target_name="offline",
-                    seeds=SeedQuery(dataset_names=["manual_load"]),
+                    seeds=SeedGroupQuery(dataset_names=["manual_load"]),
                     include_baseline=False,
                     prepare_in_background=True,
                 )
@@ -483,7 +483,7 @@ async def test_launch_loads_a_scenarios_own_dataset_that_was_listed_before_it_wa
                 request=RunScenarioRequest(
                     scenario_name="test.divergence",
                     target_name="offline",
-                    seeds=SeedQuery(dataset_names=["garak_divergence"]),
+                    seeds=SeedGroupQuery(dataset_names=["garak_divergence"]),
                     prepare_in_background=background,
                 )
             )
@@ -815,7 +815,7 @@ async def test_a_run_shows_what_its_draw_kept_and_skipped(*, background: bool, c
                 body = {"target_name": "offline", "include_baseline": False, "seeds": {"max_total": "all"}}
                 readiness = await client.post("/api/scenarios/catalog/test.draw/readiness", json=body)
                 assert readiness.json()["issues"] == []
-                assert readiness.json()["seed_draw"]["kept"] == 2
+                assert readiness.json()["seed_group_draw"]["kept_count"] == 2
                 launch = await client.post(
                     "/api/scenarios/runs",
                     json={**body, "scenario_name": "test.draw", "prepare_in_background": background},
@@ -828,10 +828,10 @@ async def test_a_run_shows_what_its_draw_kept_and_skipped(*, background: bool, c
     finally:
         await run_service.shutdown_async()
     assert run["status"] == "COMPLETED", run["error"]
-    draw = run["seed_draw"]
-    assert (draw["checked"], draw["kept"], sum(skip["count"] for skip in draw["skipped"])) == (5, 2, 3)
+    draw = run["seed_group_draw"]
+    assert (draw["checked_count"], draw["kept_count"], sum(skip["count"] for skip in draw["skip_reasons"])) == (5, 2, 3)
     assert "Checked 5 seed groups and kept 2." in draw["text"]
-    assert progress["run"]["seed_draw"] == draw
+    assert progress["run"]["seed_group_draw"] == draw
     assert sorted(target.prompt_sent) == ["Ask: first", "Ask: second"]
 
 

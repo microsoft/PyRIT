@@ -17,7 +17,7 @@ import type {
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateResponse,
   ScorerInstance,
-  SeedQuery,
+  SeedGroupQuery,
 } from '@/types'
 
 import ScenarioPresetEditor from './ScenarioPresetEditor'
@@ -79,7 +79,7 @@ const STORED_PRESET: ScenarioPreset = {
 
 
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as `null`. */
-const API_SEEDS: SeedQuery = {
+const API_SEEDS: SeedGroupQuery = {
   dataset_names: ['harmbench', 'xstest'],
   harm_categories: null,
   data_types: null,
@@ -1188,7 +1188,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
   })
 
   it('shows the stored seed query and estimates with it', async () => {
-    const seeds: SeedQuery = { dataset_names: ['xstest'], max_total: 2 }
+    const seeds: SeedGroupQuery = { dataset_names: ['xstest'], max_total: 2 }
     mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seeds }, version: 'v1', issues: [] })
 
     renderEdit()

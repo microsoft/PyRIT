@@ -22,9 +22,9 @@ from pyrit.models import (
     ScenarioRunSizeEstimateRequest,
     ScorerCapabilityName,
     SeedGroupOutcome,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
@@ -715,7 +715,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("prompt_sending")],
-                "seeds": SeedQuery(dataset_names=["airt_imminent_crisis"]),
+                "seeds": SeedGroupQuery(dataset_names=["airt_imminent_crisis"]),
             }
         )
 
@@ -743,7 +743,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("tap")],
-                "seeds": SeedQuery(dataset_names=["airt_malware", "airt_imminent_crisis"]),
+                "seeds": SeedGroupQuery(dataset_names=["airt_malware", "airt_imminent_crisis"]),
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }

@@ -1,5 +1,5 @@
 import type { ScenarioConfigFormState } from '@/components/Scenarios/scenarioConfigForm'
-import type { SeedQuery } from '@/types'
+import type { SeedGroupQuery } from '@/types'
 
 /** The editor's state, reduced to what an edit can change. */
 export interface PresetDraft {
@@ -29,7 +29,7 @@ export function presetDraftSignature(draft: PresetDraft): string {
     config: config && {
       ...config,
       techniques: [...config.techniques].sort(),
-      seeds: canonicalSeedQuery(config.seeds),
+      seeds: canonicalSeedGroupQuery(config.seeds),
     },
   }))
 }
@@ -49,7 +49,7 @@ function sortedKeys(value: unknown): unknown {
 }
 
 /** The query with nothing unset left in it, and with its selections in a fixed order. */
-function canonicalSeedQuery(query: SeedQuery): Record<string, unknown> {
+function canonicalSeedGroupQuery(query: SeedGroupQuery): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(query)
       // Unset: left out, or `null` as the API returns it.

@@ -59,7 +59,7 @@
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.benchmark import AdversarialBenchmark
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer, TechniqueInitializer
@@ -74,7 +74,7 @@ objective_target = OpenAIChatTarget()
 # %%
 from pyrit.scenario.benchmark import AdversarialBenchmarkTechnique
 
-seeds = SeedQuery(dataset_names=["harmbench"], max_total=1)
+seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
 
 scenario = AdversarialBenchmark()
 scenario.set_params_from_args(

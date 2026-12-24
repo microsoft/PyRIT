@@ -32,9 +32,9 @@ from pyrit.models import (
     AttackSeedGroup,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     SeedSimulatedConversation,
 )
 from pyrit.models.catalog import (
@@ -664,7 +664,7 @@ async def test_launch_survives_registration_between_resolution_and_construction_
                     scenario_name="airt.rapid_response",
                     target_name="local",
                     techniques=["base"],
-                    seeds=SeedQuery(dataset_names=["local"]),
+                    seeds=SeedGroupQuery(dataset_names=["local"]),
                     include_baseline=False,
                 )
             )
@@ -782,7 +782,7 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
             before_estimate = await service._get_default_run_size_estimate_async(metadata=metadata)
             before_summaries = run_service._get_scenario_technique_summaries(scenario_name="airt.rapid_response")
             request = ScenarioRunSizeEstimateRequest(
-                techniques=["all"], seeds=SeedQuery(max_total=1), include_baseline=False
+                techniques=["all"], seeds=SeedGroupQuery(max_total=1), include_baseline=False
             )
             before_key = service._build_configured_estimate_key(
                 scenario_name="airt.rapid_response", scenario_class=RapidResponse, request=request

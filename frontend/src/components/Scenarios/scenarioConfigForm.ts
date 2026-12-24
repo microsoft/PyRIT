@@ -7,7 +7,7 @@ import type {
   Parameter,
   RegisteredScenario,
   ScenarioTechniqueSummary,
-  SeedQuery,
+  SeedGroupQuery,
 } from '@/types'
 
 import { scenarioDynamicParameters } from './scenarioLaunchRequest'
@@ -28,7 +28,7 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
 export interface ScenarioConfigFormState {
   techniques: string[]
   includeBaseline: boolean
-  seeds: SeedQuery
+  seeds: SeedGroupQuery
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -36,7 +36,7 @@ export interface ScenarioConfigFormState {
 export interface ScenarioConfigFields {
   techniques: string[]
   include_baseline: boolean
-  seeds?: SeedQuery
+  seeds?: SeedGroupQuery
   scenario_params?: Record<string, unknown>
 }
 
@@ -53,7 +53,7 @@ interface TechniqueOptions {
  * Whether a query carries nothing the scenario would not already do. A preset that says
  * nothing about seed groups should stay silent about them.
  */
-function seedQueryIsEmpty(query: SeedQuery): boolean {
+function seedQueryIsEmpty(query: SeedGroupQuery): boolean {
   return (
     (query.dataset_names ?? []).length === 0 &&
     query.harm_categories == null &&
@@ -106,7 +106,7 @@ interface BuildScenarioConfigInput {
   techniques: string[]
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
-  seeds: SeedQuery
+  seeds: SeedGroupQuery
   includeBaseline: boolean
 }
 

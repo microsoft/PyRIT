@@ -11,7 +11,7 @@ from pyrit.models import (
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.scenario.core.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
@@ -23,10 +23,10 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 
 
-def apply_seed_query(
+def apply_seed_group_query(
     *,
     config: DatasetAttackConfiguration,
-    query: SeedQuery,
+    query: SeedGroupQuery,
     options: ScenarioDatasetOptions,
 ) -> DatasetAttackConfiguration:
     """
@@ -45,7 +45,7 @@ def apply_seed_query(
         for key, values in (("harm_categories", query.harm_categories), ("data_types", query.data_types))
         if values is not None
     }
-    if not options.supports_overrides and query != SeedQuery():
+    if not options.supports_overrides and query != SeedGroupQuery():
         raise DatasetConstraintError("This scenario doesn't let you choose its datasets.")
     if not options.total_limit and query.max_total is not None:
         raise DatasetConstraintError("This scenario doesn't support max_total.")

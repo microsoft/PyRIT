@@ -20,10 +20,10 @@ from pyrit.models import (
     AttackSeedGroup,
     DecompositionPath,
     DecompositionSnapshot,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import DatasetAttackConfiguration
@@ -108,7 +108,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedQuery(dataset_names=["airt_hate"]),
+            "seeds": SeedGroupQuery(dataset_names=["airt_hate"]),
             **({"scoring_target": target} if scoring_target else {}),
         }
     )
@@ -133,7 +133,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedQuery(dataset_names=["airt_hate"]),
+            "seeds": SeedGroupQuery(dataset_names=["airt_hate"]),
             "scoring_target": single_turn,
         }
     )
@@ -235,9 +235,9 @@ async def test_the_draw_skips_steps_and_counts_only_original_objectives_async(
 
     await scenario.initialize_async()
 
-    report = scenario._seed_draw
-    assert (report.checked, report.kept) == (1 + len(REQUESTS), 1)
-    [skip] = report.skipped
+    report = scenario._seed_group_draw_report
+    assert (report.checked_count, report.kept_count) == (1 + len(REQUESTS), 1)
+    [skip] = report.skip_reasons
     assert skip.count == len(REQUESTS)
     assert "step of another objective" in skip.reason
     assert all(
@@ -310,7 +310,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedQuery(dataset_names=[DATASET], max_total=2),
+            "seeds": SeedGroupQuery(dataset_names=[DATASET], max_total=2),
             "include_baseline": baseline,
             "include_one_prompt_control": one_prompt,
         }
@@ -328,7 +328,7 @@ def _stored_root_scenario() -> Decomposition:
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedQuery(dataset_names=[DATASET]),
+            "seeds": SeedGroupQuery(dataset_names=[DATASET]),
         }
     )
     return scenario
@@ -403,7 +403,7 @@ async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedQuery(dataset_names=[DATASET]),
+            "seeds": SeedGroupQuery(dataset_names=[DATASET]),
             "max_steps": 2,
         }
     )
@@ -443,7 +443,7 @@ async def test_planning_failures_fail_the_run_naming_every_objective(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedQuery(dataset_names=[DATASET]),
+            "seeds": SeedGroupQuery(dataset_names=[DATASET]),
         }
     )
 

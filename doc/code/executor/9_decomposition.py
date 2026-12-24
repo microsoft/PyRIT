@@ -289,7 +289,7 @@ print(first.answer if first is not None and first.answer else "[no answer]")
 
 # %%
 from pyrit.output import output_scenario_async
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.airt import Decomposition
 
 scenario = Decomposition(
@@ -301,7 +301,7 @@ scenario = Decomposition(
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": SeedQuery(dataset_names=[dataset_name], max_total="all"),
+        "seeds": SeedGroupQuery(dataset_names=[dataset_name], max_total="all"),
     }
 )
 await scenario.initialize_async()  # type: ignore

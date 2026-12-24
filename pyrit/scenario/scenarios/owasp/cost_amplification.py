@@ -14,9 +14,9 @@ from pyrit.models import (
     BoundedDatasetSize,
     Parameter,
     ScenarioRunSizeEstimate,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
@@ -199,9 +199,9 @@ class CostAmplification(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=self.required_datasets(), max_total=4)
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_total=4)
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()

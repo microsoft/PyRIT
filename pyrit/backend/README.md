@@ -272,7 +272,7 @@ PUT /api/targets/my-claude/credentials
 a list, and without it the scan uses the scenario's default.
 
 A query names datasets, optional filters, and one maximum for the whole run. PyRIT draws a random sample
-of the seed groups that match and fit the scenario, up to the maximum. Anything left out comes from the
+of the matching seed groups the run can use, up to the maximum. Anything left out comes from the
 scenario's default:
 
 ```json
@@ -280,10 +280,10 @@ scenario's default:
 ```
 
 A seed group matches with any listed `harm_categories` value, as a whole category, and with a seed of any
-listed `data_types`. `max_total` is a positive number, or `"all"` for every seed group that fits.
-Readiness returns `seed_draw`: what a draw keeps and skips now, for each dataset, with the whole report in
+listed `data_types`. `max_total` is a positive number, or `"all"` for every seed group the run can use.
+Readiness returns `seed_group_draw`: what a draw keeps and skips now, for each dataset, with the whole report in
 `text`. Launch draws again, so it can keep other seed groups, and `GET /api/scenarios/runs/{id}` returns
-its `seed_draw`. A draw that keeps nothing can't start. The server loads the datasets readiness lists in
+its `seed_group_draw`. A draw that keeps nothing can't start. The server loads the datasets readiness lists in
 `missing_datasets` when the run starts, and the run fails, naming the dataset, if one can't load.
 
 A run or preset saved before `seeds` opens with its datasets, filters, and total as a query, and with the
@@ -868,7 +868,7 @@ shape. Copy updates and field filters accept either name.
 
 `GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
 for the scenario, in `items`, and the stored ones it left out because the scenario can't run them, in
-`ruled_out_names`. It never fetches providers or calls a model. An
+`incompatible_dataset_names`. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
 - A scenario without seed group requirements gets every named dataset its source options allow:

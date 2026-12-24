@@ -54,7 +54,7 @@ from pyrit.models import (
     BoundedDatasetSize,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
@@ -398,9 +398,9 @@ class RedTeamAgent(Scenario):
 
         self._scenario_composites: list[FoundryComposite] = []
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["harmbench"], max_total=4)
+        return SeedGroupQuery(dataset_names=["harmbench"], max_total=4)
 
     def get_requirements(self) -> ScenarioRequirements:
         """

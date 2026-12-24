@@ -20,10 +20,10 @@ from pyrit.models import (
     AttackSeedGroup,
     SatisfiesRubric,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupQuery,
     SeedObjective,
     SeedOrigin,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import AttackTechniqueFactory
@@ -80,7 +80,7 @@ def _request(*names: str) -> ScenarioRunSizeEstimateRequest:
         target_name="offline",
         scoring_target_name="offline",
         adversarial_target_name="offline",
-        seeds=SeedQuery(dataset_names=list(names)) if names else None,
+        seeds=SeedGroupQuery(dataset_names=list(names)) if names else None,
     )
 
 
@@ -102,7 +102,7 @@ async def test_a_dataset_that_does_not_fit_is_refused_with_a_reason_whether_or_n
     listed = await compatibility_service.list_compatible_datasets_async(scenario_name="test.policy")
     assert listed is not None
     assert ("invalid" in {item.name for item in listed.items}) is listed_by_facts
-    assert ("invalid" in listed.ruled_out_names) is not listed_by_facts
+    assert ("invalid" in listed.incompatible_dataset_names) is not listed_by_facts
     body = _request("invalid").model_dump(mode="json")
     with (
         patch("pyrit.backend.routes.scenarios.get_scenario_service", return_value=compatibility_service),
@@ -173,9 +173,9 @@ async def test_launch_skips_and_reports_a_seed_group_that_changed_the_dataset_af
             )
         await run_service.shutdown_async()
     assert launch.status_code == 202, launch.text
-    draw = launch.json()["seed_draw"]
-    assert (draw["checked"], draw["kept"]) == (5, 4)
-    [skipped] = draw["skipped"]
+    draw = launch.json()["seed_group_draw"]
+    assert (draw["checked_count"], draw["kept_count"]) == (5, 4)
+    [skipped] = draw["skip_reasons"]
     assert skipped["count"] == 1
     assert "ASSERT generation metadata" in skipped["reason"]
 
@@ -209,7 +209,7 @@ async def test_listing_maps_the_scenario_decision_onto_named_catalog_entries_asy
     assert [item.name for item in result.items] == [name for name in names if name in {"other", "provider_only"}]
     assert {item.name: item.loaded for item in result.items} == {"other": True, "provider_only": False}
     # Only stored datasets are named as left out.
-    assert result.ruled_out_names == ["imported"]
+    assert result.incompatible_dataset_names == ["imported"]
     assert catalog.call_count == 1
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
 
@@ -247,7 +247,7 @@ async def test_eligible_route_is_one_read_only_request_with_encoded_names_async(
 ) -> None:
     service = MagicMock(spec=ScenarioService)
     service.list_compatible_datasets_async = AsyncMock(
-        return_value=CompatibleDatasetListResponse(items=[], ruled_out_names=["stored"])
+        return_value=CompatibleDatasetListResponse(items=[], incompatible_dataset_names=["stored"])
     )
     with patch("pyrit.backend.routes.scenarios.get_scenario_service", return_value=service):
         async with AsyncClient(
@@ -255,7 +255,7 @@ async def test_eligible_route_is_one_read_only_request_with_encoded_names_async(
         ) as client:
             response = await client.get(f"/api/scenarios/catalog/{quote(scenario_name, safe='')}/datasets")
     assert response.status_code == 200
-    assert response.json() == {"items": [], "ruled_out_names": ["stored"]}
+    assert response.json() == {"items": [], "incompatible_dataset_names": ["stored"]}
     service.list_compatible_datasets_async.assert_awaited_once()
     assert service.list_compatible_datasets_async.call_args.kwargs["scenario_name"] == scenario_name
 

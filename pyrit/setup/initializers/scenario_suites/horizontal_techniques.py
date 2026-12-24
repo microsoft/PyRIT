@@ -10,7 +10,7 @@ from pyrit.models import (
     ScenarioPreset,
     ScenarioSuite,
     ScenarioSuiteEntry,
-    SeedQuery,
+    SeedGroupQuery,
 )
 
 
@@ -174,11 +174,11 @@ class HorizontalTechniquesSuite:
         ]
 
     @classmethod
-    def _shared_seeds(cls) -> SeedQuery:
+    def _shared_seeds(cls) -> SeedGroupQuery:
         """
         Build the shared objective query.
 
         Returns:
-            SeedQuery: A query for every shared objective.
+            SeedGroupQuery: A query for every shared objective.
         """
-        return SeedQuery(dataset_names=[cls.DATASET_NAME], max_total="all")
+        return SeedGroupQuery(dataset_names=[cls.DATASET_NAME], max_total="all")

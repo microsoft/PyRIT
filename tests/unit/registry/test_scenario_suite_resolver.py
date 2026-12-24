@@ -21,7 +21,7 @@ from pyrit.models import (
     ScenarioSuite,
     ScenarioSuiteEntry,
     ScenarioSuiteLaunchEntrySnapshot,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.registry import (
@@ -92,7 +92,7 @@ class TestPresetRunRequestResolution:
     def test_preset_and_launch_fields_are_preserved(self) -> None:
         preset = _preset(
             techniques=["crescendo"],
-            seeds=SeedQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=False,
             scenario_params={"max_turns": 3},
         )
@@ -216,7 +216,7 @@ def test_a_suite_runs_a_preset_saved_before_seeds(
     with patch.object(preset_registry, "check_preset", return_value=[]):
         resolved = resolver.resolve(name="weekly", request=request)
 
-    assert resolved.entries[0].request.seeds == SeedQuery(dataset_names=["one", "two"], max_total=max_total)
+    assert resolved.entries[0].request.seeds == SeedGroupQuery(dataset_names=["one", "two"], max_total=max_total)
 
 
 def test_suite_resolver_requires_a_reviewed_stored_version(

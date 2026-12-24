@@ -209,7 +209,7 @@ export default function ScenarioPresetConfigControls({
             loading={datasetMetadata.loading}
             metadataError={datasetMetadata.error}
             compatibleOnly={usesCompatibleDatasetPicker(scenario)}
-            ruledOutNames={datasetMetadata.ruledOutNames}
+            incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
             onReload={datasetMetadata.reload}
             onChange={(seeds) => onChange({ seeds })}
             onValidationChange={reportDatasetProblems}

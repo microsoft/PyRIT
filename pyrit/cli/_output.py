@@ -439,7 +439,7 @@ def print_scenario_retry_warnings(*, run: ScenarioRunSummary, seen_attack_ids: s
             )
 
 
-def print_seed_draw_once(*, run: ScenarioRunSummary, shown: bool) -> bool:
+def print_seed_group_draw_once(*, run: ScenarioRunSummary, shown: bool) -> bool:
     """
     Print what the run's draw kept and skipped, once the server has drawn.
 
@@ -450,9 +450,9 @@ def print_seed_draw_once(*, run: ScenarioRunSummary, shown: bool) -> bool:
     Returns:
         bool: Whether it's printed by now.
     """
-    if shown or run.seed_draw is None:
+    if shown or run.seed_group_draw is None:
         return shown
-    print(f"\n{run.seed_draw.text}")
+    print(f"\n{run.seed_group_draw.text}")
     return True
 
 
@@ -537,7 +537,7 @@ async def print_scenario_result_async(
     result: ScenarioResult,
     format: OutputFormat = "pretty",  # noqa: A002
     sink: Sink | None = None,
-    show_seed_draw: bool = True,
+    show_seed_group_draw: bool = True,
 ) -> None:
     """
     Print the scenario overview — the CLI's entry to the framework ``output_scenario_async`` helper.
@@ -546,16 +546,16 @@ async def print_scenario_result_async(
         result: Deserialized ``ScenarioResult`` from the REST API.
         format: Output format — "pretty" or "json". Defaults to "pretty".
         sink: Output sink. Defaults to None (the helper's default destination).
-        show_seed_draw: Whether pretty output starts with what the draw kept and skipped. A command that already
+        show_seed_group_draw: Whether pretty output starts with what the draw kept and skipped. A command that already
             printed it while polling passes False.
     """
-    from pyrit.models import SEED_DRAW_METADATA_KEY, SeedDrawReport
+    from pyrit.models import SEED_GROUP_DRAW_METADATA_KEY, SeedGroupDrawReport
     from pyrit.output import output_scenario_async
 
-    if show_seed_draw and format == "pretty":
-        report = result.metadata.get(SEED_DRAW_METADATA_KEY)
+    if show_seed_group_draw and format == "pretty":
+        report = result.metadata.get(SEED_GROUP_DRAW_METADATA_KEY)
         if report is not None:
-            print(f"\n{SeedDrawReport.model_validate(report).text}")
+            print(f"\n{SeedGroupDrawReport.model_validate(report).text}")
     await output_scenario_async(result, format=format, sink=sink)
 
 

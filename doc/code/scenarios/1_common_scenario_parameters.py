@@ -41,7 +41,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # %% [markdown]
 # ## Dataset Configuration
 #
-# The `seeds` run parameter controls which prompts (objectives) are sent to the target. A `SeedQuery`
+# The `seeds` run parameter controls which prompts (objectives) are sent to the target. A `SeedGroupQuery`
 # names the stored datasets to draw from, optional filters, and one maximum.
 # By default, `RedTeamAgent` draws four random objectives from HarmBench [@mazeika2024harmbench].
 #
@@ -51,9 +51,9 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # that call. A list of seed groups needs no datasets, so it needs no such call.
 
 # %%
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 
-seeds = SeedQuery(dataset_names=["harmbench"], max_total=2)
+seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=2)
 
 # %% [markdown]
 # For more control, use `SeedDatasetProvider` to fetch a dataset and pass an explicit list of seed
@@ -81,14 +81,15 @@ seed_groups: list[AttackSeedGroup] = [
 # %% [markdown]
 # ### A query draws, a list runs in full
 #
-# A `SeedQuery` is drawn: each run takes a random sample of the seed groups that fit, up to
+# A `SeedGroupQuery` is drawn: each run takes a random sample of the seed groups it can use, up to
 # `max_total`. Seed groups you pass as a list all run, in the order you pass them.
 #
-# A seed group fits when it meets the scenario's requirements and a selected technique or the baseline
-# can use it (see **Incompatible techniques** below). One that doesn't fit is skipped, and the draw
-# keeps at least one seed group for each selected technique and for each kind the scenario needs.
+# A run can use a seed group that meets the scenario's requirements when a selected technique or the
+# baseline can (see **Incompatible techniques** below). The draw skips any other. It keeps at least one
+# seed group for each selected technique, and one of each type the scenario needs, such as Biosafety's
+# objectives to refuse and to answer.
 # A filter keeps a seed group that has any of the listed values, matched in full:
-# `SeedQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total=2)`.
+# `SeedGroupQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total=2)`.
 #
 # Readiness and the run show the same report. It says how many seed groups were checked and kept,
 # gives a line for each chosen dataset, and says why groups were skipped:
@@ -293,7 +294,7 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # `incompatible_technique_policy: raise` in YAML. `None` uses the scenario class default.
 #
 # This policy does not enable adaptation. Under `raise`, a seed group that any selected technique would
-# skip doesn't fit: a draw leaves it out, and a list of seed groups is refused. Initialization fails if
+# skip can't be used: a draw leaves it out, and a list that has one is refused. Initialization fails if
 # no selected technique can run any seed group, even with a baseline.
 # Readiness (`await scenario.get_readiness_async()`) runs the same checks, and the same draw, before
 # launch, on stored datasets that it never loads or downloads.

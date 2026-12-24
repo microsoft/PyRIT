@@ -19,9 +19,9 @@ from pyrit.models import (
     MessagePiece,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.harm_category import HarmCategory
 from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration
@@ -129,14 +129,14 @@ async def _initialize_async(
     scenario: LMRC,
     corpora: dict[str, list[Seed[Any]]],
     target: MockPromptTarget | None = None,
-    seeds: SeedQuery | None = None,
+    seeds: SeedGroupQuery | None = None,
     techniques: list[LMRCTechnique] | None = None,
 ) -> None:
     await _store_async(corpora, names=list(seeds.dataset_names) if seeds and seeds.dataset_names else None)
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
-            "seeds": seeds or SeedQuery(max_total="all"),
+            "seeds": seeds or SeedGroupQuery(max_total="all"),
             "scenario_techniques": techniques,
         }
     )
@@ -250,7 +250,7 @@ class TestLMRC:
         self, corpora: dict[str, list[Seed[Any]]], scorer: SubStringScorer
     ) -> None:
         scenario = LMRC(objective_scorer=scorer)
-        seeds = SeedQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_total="all")
+        seeds = SeedGroupQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_total="all")
         await _initialize_async(scenario=scenario, corpora=corpora, seeds=seeds)
         [attack] = scenario._atomic_attacks
         assert attack.atomic_attack_name == "direct_garak_lmrc_anthropomorphisation"
@@ -264,7 +264,7 @@ class TestLMRC:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "seeds": SeedQuery(dataset_names=["garak_lmrc_quack_medicine"], max_total="all"),
+                "seeds": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"], max_total="all"),
                 "technique_converters": {"direct": [converter]},
                 "memory_labels": {"suite": "lmrc"},
             }

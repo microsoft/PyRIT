@@ -79,11 +79,11 @@ for index, seed in enumerate(dataset.seeds, start=1):
 # %%
 from pyrit.datasets import load_datasets_async
 from pyrit.output import output_scenario_async, output_scenario_attacks_async
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskTrueFalseScorer
 
-seeds = SeedQuery(dataset_names=[dataset_name])
+seeds = SeedGroupQuery(dataset_names=[dataset_name])
 scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 scenario.set_params_from_args(
     args={
@@ -131,7 +131,7 @@ await load_datasets_async(  # type: ignore
 )
 automatic_params = {
     "objective_target": OpenAIChatTarget(),
-    "seeds": SeedQuery(dataset_names=[automatic_dataset_name], max_total=10),
+    "seeds": SeedGroupQuery(dataset_names=[automatic_dataset_name], max_total=10),
     "scenario_techniques": [SweepTechnique("flip")],
     "include_baseline": False,
     "max_concurrency": 2,

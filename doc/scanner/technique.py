@@ -290,7 +290,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 # ```python
 # from pyrit.output import output_scenario_async
 # from pyrit.registry import TargetRegistry
-# from pyrit.scenario import SeedQuery
+# from pyrit.scenario import SeedGroupQuery
 # from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 # from pyrit.scenario.technique import Sweep
 #
@@ -300,7 +300,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 #     scenario.set_params_from_args(
 #         args={
 #             "objective_target": targets.instances["openai_chat"],
-#             "seeds": SeedQuery(dataset_names=["airt_hate", "airt_violence"], max_total="all"),
+#             "seeds": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total="all"),
 #         }
 #     )
 #     await scenario.load_datasets_async()

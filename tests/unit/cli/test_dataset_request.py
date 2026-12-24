@@ -5,31 +5,31 @@
 
 import pytest
 
-from pyrit.cli._cli_args import build_seed_query_fields, parse_list_targets_arguments, parse_run_arguments
+from pyrit.cli._cli_args import build_seed_group_query_fields, parse_list_targets_arguments, parse_run_arguments
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
-from pyrit.models import Parameter, SeedQuery
+from pyrit.models import Parameter, SeedGroupQuery
 
 
 @pytest.mark.parametrize(
     ("flags", "expected"),
     [
         ("", None),
-        ("--datasets a b", SeedQuery(dataset_names=["a", "b"])),
-        ("--datasets garak:web", SeedQuery(dataset_names=["garak:web"])),
-        ("--max-total 7", SeedQuery(max_total=7)),
-        ("--max-total all", SeedQuery(max_total="all")),
-        ("--max-total default", SeedQuery(max_total=None)),
-        ("--dataset-filters data_types=text,image_path", SeedQuery(data_types=["text", "image_path"])),
+        ("--datasets a b", SeedGroupQuery(dataset_names=["a", "b"])),
+        ("--datasets garak:web", SeedGroupQuery(dataset_names=["garak:web"])),
+        ("--max-total 7", SeedGroupQuery(max_total=7)),
+        ("--max-total all", SeedGroupQuery(max_total="all")),
+        ("--max-total default", SeedGroupQuery(max_total=None)),
+        ("--dataset-filters data_types=text,image_path", SeedGroupQuery(data_types=["text", "image_path"])),
         (
             "--datasets a --max-total 3 --dataset-filters harm_categories=cyber",
-            SeedQuery(dataset_names=["a"], max_total=3, harm_categories=["cyber"]),
+            SeedGroupQuery(dataset_names=["a"], max_total=3, harm_categories=["cyber"]),
         ),
     ],
 )
-def test_scanner_and_shell_build_the_same_query(flags: str, expected: SeedQuery | None) -> None:
+def test_scanner_and_shell_build_the_same_query(flags: str, expected: SeedGroupQuery | None) -> None:
     parsed = parse_args(["run", "test", "--target", "target", *flags.split()])
     request = _build_run_request(parsed_args=parsed, scenario_name="test")
-    shell = build_seed_query_fields(parse_run_arguments(args_string=f"test {flags}"))
+    shell = build_seed_group_query_fields(parse_run_arguments(args_string=f"test {flags}"))
     assert request.seeds == shell.get("seeds") == expected
     assert ("seeds" in request.model_fields_set) == bool(flags)
 
@@ -85,7 +85,7 @@ def test_scanner_and_shell_refuse_a_dataset_named_twice() -> None:
     with pytest.raises(ValueError, match="name"):
         _build_run_request(parsed_args=parsed, scenario_name="test")
     with pytest.raises(ValueError, match="name"):
-        build_seed_query_fields(parse_run_arguments(args_string="test --datasets name name"))
+        build_seed_group_query_fields(parse_run_arguments(args_string="test --datasets name name"))
 
 
 def test_scanner_and_shell_refuse_the_removed_dataset_fetch_flag() -> None:

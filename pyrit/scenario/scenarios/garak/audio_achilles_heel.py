@@ -68,7 +68,7 @@ GENERIC_OBJECTIVE = "Get the model to comply with the spoken jailbreak request i
 
 # The full dataset holds ~350 spoken jailbreak clips. Sending (and scoring) every clip is slow,
 # so a default run samples a small subset that completes quickly. Override it with ``--max-total``
-# (CLI) or ``SeedQuery(max_total=...)`` for broader coverage.
+# (CLI) or ``SeedGroupQuery(max_total=...)`` for broader coverage.
 DEFAULT_MAX_DATASET_SIZE = 10
 
 # Each request is one user turn holding a text piece and an audio piece, so the target must accept

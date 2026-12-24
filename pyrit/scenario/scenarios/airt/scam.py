@@ -12,8 +12,8 @@ from pyrit.executor.attack import AttackScoringConfig, RedTeamingAttack
 from pyrit.models import (
     AttackSeedGroup,
     Parameter,
+    SeedGroupQuery,
     SeedPrompt,
-    SeedQuery,
     load_next_message_prompt,
     load_simulated_target_prompt,
 )
@@ -159,9 +159,9 @@ class Scam(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["airt_scams"], max_total=4)
+        return SeedGroupQuery(dataset_names=["airt_scams"], max_total=4)
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """

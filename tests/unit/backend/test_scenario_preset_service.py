@@ -25,7 +25,7 @@ from pyrit.models import (
     ScenarioPresetLaunchDefaults,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.models.catalog import RegisteredScenario
 from pyrit.models.component_spec import RegisteredComponentReference
@@ -191,7 +191,7 @@ class TestPresetCrud:
             author="Grace Hopper",
             description="Nightly smoke",
             techniques=["crescendo"],
-            seeds=SeedQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -465,7 +465,7 @@ class TestRunSizeEstimates:
     ) -> None:
         preset = _preset(
             techniques=["crescendo"],
-            seeds=SeedQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )

@@ -34,10 +34,10 @@ from pyrit.models import (
     ScenarioRunState,
     ScorerCapabilityName,
     ScoringExpectation,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     SeedSimulatedConversation,
 )
 from pyrit.models.catalog import RunScenarioRequest
@@ -196,7 +196,7 @@ async def test_named_populations_share_sampling_with_baseline_and_build_off_loop
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "seeds": SeedQuery(dataset_names=["accuracy", "helpfulness"], max_total=3),
+            "seeds": SeedGroupQuery(dataset_names=["accuracy", "helpfulness"], max_total=3),
         }
     )
     factory = catalog.get_factories()["light_probe"]
@@ -238,7 +238,7 @@ async def test_launch_request_prepares_and_resumes_through_the_run_service_async
         scenario_name="technique.sweep",
         target_name="objective",
         techniques=["light_probe", "heavy_probe"],
-        seeds=SeedQuery(dataset_names=["accuracy"]),
+        seeds=SeedGroupQuery(dataset_names=["accuracy"]),
         scenario_params={"stop_on_success": True},
     )
     service = ScenarioRunService()
@@ -552,7 +552,7 @@ async def test_stop_on_success_readiness_refuses_a_stored_selection_no_technique
         args={
             "objective_target": target,
             "scenario_techniques": [scenario._technique_class["prompted_probe"]],
-            "seeds": SeedQuery(dataset_names=["objectives"]),
+            "seeds": SeedGroupQuery(dataset_names=["objectives"]),
             "stop_on_success": True,
         }
     )
@@ -718,7 +718,7 @@ async def test_a_capped_pool_run_draws_only_groups_its_attacks_will_send_async(
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class["prompted_probe"]],
-            "seeds": SeedQuery(dataset_names=["pool"], max_total=4 if kept else "all"),
+            "seeds": SeedGroupQuery(dataset_names=["pool"], max_total=4 if kept else "all"),
             "include_baseline": True,
             "stop_on_success": stop_on_success,
         }

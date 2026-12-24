@@ -36,9 +36,9 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     SeedGroupCheck,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry
@@ -226,9 +226,9 @@ class Decomposition(Scenario):
             adversarial_target=adversarial_chat,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""
-        return SeedQuery(max_total="all")
+        return SeedGroupQuery(max_total="all")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -614,7 +614,7 @@ class Decomposition(Scenario):
         return [
             AtomicAttack(
                 atomic_attack_name=attack_name,
-                # Each kind shares one display group across its datasets and repeated objectives.
+                # An attack shares one display group across its datasets and repeated objectives.
                 display_group=name if attack_name != name else None,
                 attack_technique=technique,
                 seed_groups=population,

@@ -18,9 +18,9 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     SeedDataset,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     get_common_json_schema,
 )
 from pyrit.prompt_target import (
@@ -528,7 +528,7 @@ async def test_external_context_rejects_a_drawn_case_even_when_only_one_is_drawn
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "seeds": SeedQuery(dataset_names=[AGGREGATION_LEAKAGE_DATASET], max_total=1),
+            "seeds": SeedGroupQuery(dataset_names=[AGGREGATION_LEAKAGE_DATASET], max_total=1),
             "include_context": False,
             "external_context_isolated": True,
         }

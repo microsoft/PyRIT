@@ -17,7 +17,7 @@ from uuid import UUID
 import pytest
 
 from pyrit.cli import _config_reader, pyrit_shell
-from pyrit.models import Parameter, SeedQuery
+from pyrit.models import Parameter, SeedGroupQuery
 from unit.mocks import make_scenario_result
 
 # A valid UTF-8 initializer whose text is not pure ASCII. Decoded with a Windows ANSI code page
@@ -897,7 +897,7 @@ class TestDoRun:
         assert sent.max_concurrency == 2
         assert sent.max_retries == 3
         assert sent.labels == {"k": "v"}
-        assert sent.seeds == SeedQuery(
+        assert sent.seeds == SeedGroupQuery(
             dataset_names=["d1"], max_total=5, harm_categories=["cyber"], data_types=["text"]
         )
 

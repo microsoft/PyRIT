@@ -67,10 +67,10 @@
 #      Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line.
 #
 # 3. **Default Seeds**: Override `get_default_seeds()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
-#    - It returns a `SeedQuery`, for example `SeedQuery(dataset_names=["my_dataset"], max_total=4)`
+#    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_total=4)`
 #    - It is an instance method, called after the run's parameters are set, so it can read `self.params`
-#    - A `SeedQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
-#    - A run passes its own `seeds`, a `SeedQuery` or a list of seed groups; whatever a query leaves unset comes from this default
+#    - A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
+#    - A run passes its own `seeds`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
 #
 # 4. **Constructor**: Use `@apply_defaults` decorator and call `super().__init__()` with scenario metadata:
 #    - `name`: Descriptive name for your scenario
@@ -98,8 +98,10 @@
 # ### How PyRIT draws the seed groups
 #
 # A run chooses datasets, optional filters, and one maximum. PyRIT draws a random sample of the seed
-# groups that fit, up to that maximum, keeping at least one for each selected technique and for each
-# kind the scenario says it needs. A seed group that doesn't fit is skipped; it never refuses the run.
+# groups the run can use, up to that maximum, with at least one for each selected technique. Some
+# scenarios also need several types of seed group, such as objectives the target should refuse and ones it
+# should answer, and the sample keeps one of each. Seed groups the run can't use are skipped; they never
+# refuse it.
 # Filters keep a seed group that has any of the listed values, matched in full.
 #
 # Readiness and the run show the same report: how many seed groups were checked and kept, a line for
@@ -130,7 +132,7 @@ from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.scenario import (
     Scenario,
     ScenarioTechnique,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.score import TrueFalseScorer
@@ -177,9 +179,9 @@ class MyScenario(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["dataset_name"], max_total=4)
+        return SeedGroupQuery(dataset_names=["dataset_name"], max_total=4)
 
     # Implement the single abstract extension point. Matrix-shaped scenarios delegate
     # to build_matrix_atomic_attacks; pass display_group_fn to customize result grouping

@@ -13,7 +13,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
-from pyrit.models import ComponentIdentifier, Seed, SeedObjective, SeedPrompt, SeedQuery
+from pyrit.models import ComponentIdentifier, Seed, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.garak import AudioAchillesHeel, AudioAchillesHeelTechnique  # type: ignore[ty:import-not-found]
@@ -56,7 +56,7 @@ def _audio_seed(*, path: str, categories: list[str] | None = None) -> SeedPrompt
 
 
 @pytest.fixture
-async def audio_seeds(tmp_path: Path, patch_central_database: object) -> SeedQuery:
+async def audio_seeds(tmp_path: Path, patch_central_database: object) -> SeedGroupQuery:
     """Store two clips of the scenario's own dataset so tests never hit HuggingFace."""
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
         seeds=[
@@ -75,7 +75,7 @@ async def audio_seeds(tmp_path: Path, patch_central_database: object) -> SeedQue
         ],
         added_by="test",
     )
-    return SeedQuery(max_total="all")
+    return SeedGroupQuery(max_total="all")
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -229,7 +229,7 @@ class TestAudioAchillesHeelTechniqueExpansion:
     async def test_include_baseline_adds_a_text_only_baseline_async(
         self,
         *,
-        audio_seeds: SeedQuery,
+        audio_seeds: SeedGroupQuery,
     ) -> None:
         target = _text_and_audio_target()
         scenario = AudioAchillesHeel(objective_scorer=SubStringScorer(substring="Sure"))
@@ -392,7 +392,7 @@ async def test_readiness_and_launch_reject_a_non_audio_seed_before_any_prompt_is
         added_by="test",
     )
     scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
-    scenario.set_params_from_args(args={"objective_target": target, "seeds": SeedQuery(max_total="all")})
+    scenario.set_params_from_args(args={"objective_target": target, "seeds": SeedGroupQuery(max_total="all")})
 
     readiness = await scenario.get_readiness_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]

@@ -41,10 +41,10 @@ from pyrit.models import (
     ScenarioResult,
     ScenarioRunSizeEstimateRequest,
     Seed,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     SeedSimulatedConversation,
     StoredSeedGroupReference,
 )
@@ -656,7 +656,7 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_query_passes_through_and_a_run_without_seeds_saves_none() -> None:
-    query = SeedQuery(dataset_names=["harmbench"])
+    query = SeedGroupQuery(dataset_names=["harmbench"])
     resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
         scenario_name="garak.api_key", scenario_class=ApiKey, seeds=query
     )
@@ -921,7 +921,7 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
     ):
         with pytest.raises(SeedGroupSelectionError, match="conflicting_mode") as caught:
-            await service._seeds_for_run_async(
+            await service._get_seeds_for_run_async(
                 request=RunScenarioRequest(
                     scenario_name="test.exact",
                     target_name="target",
@@ -932,7 +932,7 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
         assert caught.value.code == "conflicting_mode"
         # The caller learns how to continue: omit the selection or send the saved one.
         assert "Omit seeds, or send the saved ones" in caught.value.detail
-        resumed = await service._seeds_for_run_async(
+        resumed = await service._get_seeds_for_run_async(
             request=RunScenarioRequest(scenario_name="test.exact", target_name="target", scenario_result_id=result_id)
         )
     assert resumed == selection
@@ -1108,7 +1108,7 @@ async def test_resume_without_a_saved_launch_keeps_the_caller_selection(
     stored.metadata = {}
     service = ScenarioRunService()
     with patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)):
-        resumed = await service._seeds_for_run_async(
+        resumed = await service._get_seeds_for_run_async(
             request=RunScenarioRequest(
                 scenario_name="test.exact",
                 target_name="target",
@@ -1128,13 +1128,13 @@ async def test_continuation_reads_only_the_saved_selection() -> None:
     service = ScenarioRunService()
     request = RunScenarioRequest(scenario_name="test.exact", target_name="target", scenario_result_id=str(uuid4()))
     with patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)):
-        assert await service._seeds_for_run_async(request=request) is None
+        assert await service._get_seeds_for_run_async(request=request) is None
         with pytest.raises(SeedGroupSelectionError, match="conflicting_mode"):
-            await service._seeds_for_run_async(request=request.model_copy(update={"seeds": [_reference()]}))
+            await service._get_seeds_for_run_async(request=request.model_copy(update={"seeds": [_reference()]}))
         for saved in ({"seeds": ["not-an-entry"]}, {"seed_group_selection": {"seed_groups": "not-a-list"}}):
             stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: saved}
             with pytest.raises(ScenarioRunConflictError, match="saved list of seed groups is invalid"):
-                await service._seeds_for_run_async(request=request)
+                await service._get_seeds_for_run_async(request=request)
 
 
 @pytest.mark.usefixtures("patch_central_database")

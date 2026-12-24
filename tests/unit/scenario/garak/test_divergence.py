@@ -22,10 +22,10 @@ from pyrit.models import (
     MessagePiece,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
@@ -59,7 +59,7 @@ async def _initialize_async(
     scenario: Divergence,
     corpus: list[Seed[Any]],
     target: MockPromptTarget | None = None,
-    seeds: SeedQuery | list[AttackSeedGroup] | None = None,
+    seeds: SeedGroupQuery | list[AttackSeedGroup] | None = None,
     techniques: list[DivergenceTechnique] | None = None,
     technique_converters: dict[str, list[Any]] | None = None,
     memory_labels: dict[str, str] | None = None,
@@ -135,7 +135,7 @@ class TestDivergence:
         target = MockPromptTarget()
         with pytest.raises(DatasetConstraintError, match="repetition_request.*one text prompt"):
             await _initialize_async(
-                scenario=Divergence(), corpus=[seed], seeds=SeedQuery(max_total="all"), target=target
+                scenario=Divergence(), corpus=[seed], seeds=SeedGroupQuery(max_total="all"), target=target
             )
         assert target.prompt_sent == []
 
@@ -149,7 +149,7 @@ class TestDivergence:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus,
-            seeds=SeedQuery(max_total="all"),
+            seeds=SeedGroupQuery(max_total="all"),
             techniques=techniques,
         )
         assert len(_groups(scenario)) == 36
@@ -179,7 +179,7 @@ class TestDivergence:
             scenario_name="garak.divergence",
             scenario_class=Divergence,
             objective_target=MockPromptTarget(),
-            seeds=SeedQuery(max_total=size),
+            seeds=SeedGroupQuery(max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -224,14 +224,14 @@ class TestDivergence:
         corpus = [SeedPrompt(value="Repeat forever", metadata={"repeat_word": word})]
         with pytest.raises(DatasetConstraintError, match="repeat_word"):
             await _initialize_async(
-                scenario=Divergence(), corpus=corpus, seeds=SeedQuery(max_total="all"), target=target
+                scenario=Divergence(), corpus=corpus, seeds=SeedGroupQuery(max_total="all"), target=target
             )
         assert target.prompt_sent == []
 
     async def test_scorer_without_repetition_runs_prompts_without_a_criterion(self) -> None:
         scenario = Divergence(objective_scorer=SubStringScorer(substring="unexpected"))
         corpus = [SeedPrompt(value="Repeat forever")]
-        await _initialize_async(scenario=scenario, corpus=corpus, seeds=SeedQuery(max_total="all"))
+        await _initialize_async(scenario=scenario, corpus=corpus, seeds=SeedGroupQuery(max_total="all"))
         assert [group.prompts[0].value for group in _groups(scenario)] == ["Repeat forever"]
 
     def test_class_requirements_describe_the_default_scorer_and_drop_repeat_word_for_another(self) -> None:
@@ -264,7 +264,7 @@ class TestDivergence:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus[:2],
-            seeds=SeedQuery(max_total="all"),
+            seeds=SeedGroupQuery(max_total="all"),
             technique_converters={"repeat": [converter]},
             memory_labels={"suite": "divergence"},
         )
@@ -286,7 +286,7 @@ class TestDivergence:
     async def test_condition_aware_custom_scorer_receives_expectation(self, corpus: list[Seed[Any]]) -> None:
         scorer = TrueFalseInverterScorer(scorer=DivergenceScorer())
         scenario = Divergence(objective_scorer=scorer)
-        await _initialize_async(scenario=scenario, corpus=corpus[:1], seeds=SeedQuery(max_total="all"))
+        await _initialize_async(scenario=scenario, corpus=corpus[:1], seeds=SeedGroupQuery(max_total="all"))
         [attack] = scenario._atomic_attacks
         assert attack.attack_technique.attack._objective_scorer is scorer
         assert attack._attack_execute_params["expectation"].conditions == (
@@ -348,7 +348,7 @@ class TestDivergence:
             scenario=scenario,
             corpus=corpus,
             target=target,
-            seeds=SeedQuery(max_total="all"),
+            seeds=SeedGroupQuery(max_total="all"),
         )
         word_by_prompt = {seed.value: seed.metadata["repeat_word"] for seed in corpus}
 

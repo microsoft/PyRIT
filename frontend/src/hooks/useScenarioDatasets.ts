@@ -11,7 +11,7 @@ interface DatasetSnapshot {
   generation: string
   scenarioName: string
   items: DatasetInfo[]
-  ruledOutNames?: string[] | undefined
+  incompatibleDatasetNames?: string[] | undefined
   error: string | null
 }
 
@@ -24,7 +24,7 @@ interface DatasetLoads {
 }
 
 const NO_LOADING_NAMES: readonly string[] = []
-const NO_RULED_OUT_NAMES: readonly string[] = []
+const NO_INCOMPATIBLE_DATASET_NAMES: readonly string[] = []
 const NO_LOAD_ERRORS: Readonly<Record<string, string>> = {}
 
 /** Page-scoped metadata cache with a missing-only load action that tracks each dataset name. */
@@ -114,7 +114,7 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
           generation: runtime.generation,
           scenarioName,
           items: data.items.filter((item) => item.dataset_name !== null),
-          ruledOutNames: data.ruled_out_names,
+          incompatibleDatasetNames: data.incompatible_dataset_names,
           error: null,
         })
       } catch (err: unknown) {
@@ -134,7 +134,7 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
     ? snapshot : null
   return {
     items: latest?.items ?? [],
-    ruledOutNames: latest?.ruledOutNames ?? NO_RULED_OUT_NAMES,
+    incompatibleDatasetNames: latest?.incompatibleDatasetNames ?? NO_INCOMPATIBLE_DATASET_NAMES,
     error: current?.error ?? null,
     loading: ready && current === null,
     reload,

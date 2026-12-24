@@ -24,8 +24,8 @@ from pyrit.models import (
     ScenarioSuite,
     ScenarioSuiteEntry,
     ScenarioSuiteLaunchEntrySnapshot,
+    SeedGroupQuery,
     SeedObjective,
-    SeedQuery,
 )
 from pyrit.registry import (
     AttackTechniqueRegistry,
@@ -104,7 +104,7 @@ def test_horizontal_suite_is_a_fixed_snapshot_of_packaged_catalogs() -> None:
     assert presets[1].scenario_params["translation_strategies"] == ["translation"]
     assert [preset.include_baseline for preset in presets] == [True, False, False]
     assert not any(preset.show_in_scanner for preset in presets)
-    assert all(preset.seeds == SeedQuery(dataset_names=["airt_harms"], max_total="all") for preset in presets)
+    assert all(preset.seeds == SeedGroupQuery(dataset_names=["airt_harms"], max_total="all") for preset in presets)
 
 
 @pytest.mark.usefixtures("isolated_registries")

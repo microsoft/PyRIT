@@ -9,7 +9,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from pyrit.backend.services.seed_group_selection import build_listed_seed_groups, resolve_seed_group_list_async
-from pyrit.models import SeedGroupSelectionError, SeedQuery
+from pyrit.models import SeedGroupQuery, SeedGroupSelectionError
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
@@ -43,7 +43,7 @@ class ScenarioConfigurationResolver:
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
-        seeds: SeedQuery | list[AttackSeedGroup] | None,
+        seeds: SeedGroupQuery | list[AttackSeedGroup] | None,
     ) -> Scenario:
         """
         Build configuration only, sharing the launch parameter and reference rules.
@@ -83,7 +83,7 @@ class ScenarioConfigurationResolver:
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
-        seeds: SeedQuery | list[AttackSeedGroup] | None,
+        seeds: SeedGroupQuery | list[AttackSeedGroup] | None,
     ) -> list[ScenarioRoleBinding]:
         """
         Resolve the roles a configured run binds, for identity checks, without the readiness verdict.
@@ -321,7 +321,7 @@ class ScenarioConfigurationResolver:
         scoring_target_name: str | None = None,
         techniques: list[str] | None = None,
         technique_override: TechniqueOverride | None = None,
-        seeds: SeedQuery | list[AttackSeedGroup] | None = None,
+        seeds: SeedGroupQuery | list[AttackSeedGroup] | None = None,
         include_baseline: bool | None = None,
         max_concurrency: int | None = None,
         max_retries: int | None = None,
@@ -432,7 +432,7 @@ class ScenarioConfigurationResolver:
         memory: MemoryInterface | None = None,
         resume: bool = False,
         inspect_only: bool = False,
-    ) -> SeedQuery | list[AttackSeedGroup] | None:
+    ) -> SeedGroupQuery | list[AttackSeedGroup] | None:
         """
         Resolve a request's seeds into what the scenario takes: a query as given, or a list's seed groups.
 
@@ -449,14 +449,14 @@ class ScenarioConfigurationResolver:
                 prompt template is loaded. Estimates and readiness set it.
 
         Returns:
-            SeedQuery | list[AttackSeedGroup] | None: The query, the list's seed groups, or None for the
+            SeedGroupQuery | list[AttackSeedGroup] | None: The query, the list's seed groups, or None for the
                 scenario's default.
 
         Raises:
             SeedGroupSelectionError: If the scenario doesn't run a list, or a listed seed group is stale,
                 missing, repeated, or can't be built.
         """
-        if seeds is None or isinstance(seeds, SeedQuery):
+        if seeds is None or isinstance(seeds, SeedGroupQuery):
             return seeds
         unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:

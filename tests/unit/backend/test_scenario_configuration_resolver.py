@@ -13,7 +13,7 @@ from pyrit.backend.services import ScenarioService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.models import (
     ScenarioRunSizeEstimateRequest,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
@@ -108,7 +108,7 @@ def test_named_role_scorer_issue_tells_the_user_how_to_fix_it(
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("limit", "expected"), [(None, 20), ("default", 20), ("all", "all"), (7, 7)])
 def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int | str) -> None:
-    query = SeedQuery.model_validate({"dataset_names": ApiKey.required_datasets(), "max_total": limit})
+    query = SeedGroupQuery.model_validate({"dataset_names": ApiKey.required_datasets(), "max_total": limit})
     resolved = ScenarioConfigurationResolver.resolve_configuration(
         scenario_name="garak.api_key", scenario_class=ApiKey, seeds=query
     )
@@ -194,7 +194,7 @@ async def test_total_limit_reaches_generated_objective_selection(
 ) -> None:
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
         resolved = ScenarioConfigurationResolver.resolve_configuration(
-            scenario_name="test", scenario_class=scenario_class, seeds=SeedQuery(max_total=limit)
+            scenario_name="test", scenario_class=scenario_class, seeds=SeedGroupQuery(max_total=limit)
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)
@@ -208,7 +208,7 @@ async def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenari
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
         names = scenario_class().get_default_dataset_settings().dataset_names
         resolved = ScenarioConfigurationResolver.resolve_configuration(
-            scenario_name="test", scenario_class=scenario_class, seeds=SeedQuery(dataset_names=names)
+            scenario_name="test", scenario_class=scenario_class, seeds=SeedGroupQuery(dataset_names=names)
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)

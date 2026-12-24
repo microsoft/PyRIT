@@ -89,7 +89,7 @@ class DatasetListResponse(BaseModel):
 class CompatibleDatasetListResponse(DatasetListResponse):
     """The datasets to offer for a scenario."""
 
-    ruled_out_names: list[str] = Field(
+    incompatible_dataset_names: list[str] = Field(
         default_factory=list, description="Stored datasets left out because the scenario can't run them"
     )
 

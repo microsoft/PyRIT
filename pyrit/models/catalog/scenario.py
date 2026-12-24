@@ -46,7 +46,7 @@ from pyrit.models.scenario_dataset import (
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
     ScenarioSeedsInput,
-    SeedDrawReport,
+    SeedGroupDrawReport,
 )
 from pyrit.models.scenario_dataset_size_estimate import (
     DatasetLimitInput,
@@ -137,7 +137,7 @@ class ScenarioRunSizeEstimateStatus(StrEnum):
     Unavailable = "unavailable"
 
 
-class _SeedsRequestModel(BaseModel):
+class _RequestWithSeeds(BaseModel):
     """What launch and estimate requests run."""
 
     seeds: ScenarioSeedsInput | None = Field(
@@ -563,7 +563,7 @@ class _ScenarioScanRequest(BaseModel):
     )
 
 
-class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _SeedsRequestModel):
+class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _RequestWithSeeds):
     """
     Request-specific scenario run-size configuration.
 
@@ -609,7 +609,7 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     )
 
 
-class RunScenarioRequest(_SeedsRequestModel, _ScenarioLaunchOptions):
+class RunScenarioRequest(_RequestWithSeeds, _ScenarioLaunchOptions):
     """
     Request body for starting a scenario run.
 
@@ -747,7 +747,7 @@ class ScenarioRunSummary(BaseModel):
         description="Bounded recent HTTP 429 and 5xx retry evidence grouped by component role",
     )
     producer_counts: ScenarioProducerCounts | None = Field(None, description="Raw producer attempts")
-    seed_draw: SeedDrawReport | None = Field(
+    seed_group_draw: SeedGroupDrawReport | None = Field(
         None, description="What the run's query kept and skipped; None for a list and for runs saved without one"
     )
 

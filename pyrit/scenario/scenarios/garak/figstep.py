@@ -15,8 +15,8 @@ from pyrit.models import (
     DatasetSelectionMode,
     PromptDataType,
     ScenarioDatasetOptions,
+    SeedGroupQuery,
     SeedGroupRequirements,
-    SeedQuery,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetRequirements
@@ -119,9 +119,9 @@ class FigStep(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["figstep"], max_total=10)
+        return SeedGroupQuery(dataset_names=["figstep"], max_total=10)
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """

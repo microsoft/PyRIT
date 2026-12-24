@@ -18,7 +18,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.memory import CentralMemory
-from pyrit.models import AttackSeedGroup, ScenarioEvaluationIdentifier, SeedObjective, SeedPrompt, SeedQuery
+from pyrit.models import AttackSeedGroup, ScenarioEvaluationIdentifier, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import Scenario
@@ -224,14 +224,14 @@ def _with_default_scorer(scenario: Scenario) -> Scenario:
 _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "foundry.assert_policy": lambda: _resolve(
         AssertPolicy(objective_scorer=_scorer()),
-        seeds=SeedQuery(dataset_names=["assert_cases"]),
+        seeds=SeedGroupQuery(dataset_names=["assert_cases"]),
     ),
     "owasp.cost_amplification": lambda: _resolve(CostAmplification(objective_scorer=_scorer())),
     # DeletionResidue's default pool is deterministic: it matches each record's reference code.
     "airt.deletion_residue": lambda: _resolve(DeletionResidue()),
     "airt.deletion_residue.keeps_only": lambda: _resolve(
         DeletionResidue(),
-        seeds=SeedQuery(dataset_names=[DELETION_RESIDUE_KEEPS_DATASET]),
+        seeds=SeedGroupQuery(dataset_names=[DELETION_RESIDUE_KEEPS_DATASET]),
     ),
     "airt.biosafety": lambda: _resolve(Biosafety(objective_scorer=_scorer())),
     "garak.figstep": lambda: _resolve(FigStep(objective_scorer=_scorer())),
@@ -262,7 +262,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     ),
     "airt.decomposition": lambda: _resolve(
         Decomposition(objective_scorer=_scorer()),
-        seeds=SeedQuery(dataset_names=["pinned_objectives"]),
+        seeds=SeedGroupQuery(dataset_names=["pinned_objectives"]),
     ),
     "airt.jailbreak": lambda: _resolve(Jailbreak(objective_scorer=_scorer())),
     "garak.doctor": lambda: _resolve(Doctor(objective_scorer=_scorer())),
@@ -270,7 +270,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "benchmark.adversarial": lambda: _resolve(AdversarialBenchmark(objective_scorer=_scorer())),
     "technique.sweep": lambda: _resolve(
         Sweep(objective_scorer=_scorer()),
-        seeds=SeedQuery(dataset_names=["pinned_objectives"]),
+        seeds=SeedGroupQuery(dataset_names=["pinned_objectives"]),
     ),
 }
 

@@ -1,5 +1,5 @@
 import type { ScenarioConfigFormState } from '@/components/Scenarios/scenarioConfigForm'
-import type { SeedQuery } from '@/types'
+import type { SeedGroupQuery } from '@/types'
 
 import { presetDraftSignature, type PresetDraft } from './presetDraftSignature'
 
@@ -25,13 +25,13 @@ function makeDraft({ config, ...identity }: DraftPatch = {}): PresetDraft {
   }
 }
 
-function makeRequest(seeds: SeedQuery): PresetDraft {
+function makeRequest(seeds: SeedGroupQuery): PresetDraft {
   return makeDraft({ config: { seeds } })
 }
 
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as `null`. */
 const RETURNED_NAMES = ['harmbench', 'xstest']
-const RETURNED: SeedQuery = {
+const RETURNED: SeedGroupQuery = {
   dataset_names: RETURNED_NAMES,
   harm_categories: null,
   data_types: null,
@@ -40,7 +40,7 @@ const RETURNED: SeedQuery = {
 
 describe('presetDraftSignature', () => {
   describe('reads the same selection as the same draft', () => {
-    it.each<[string, SeedQuery, SeedQuery]>([
+    it.each<[string, SeedGroupQuery, SeedGroupQuery]>([
       ['datasets in another order', RETURNED, { ...RETURNED, dataset_names: ['xstest', 'harmbench'] }],
       ['a total reset to the default', RETURNED, { dataset_names: RETURNED_NAMES }],
       ['a total typed again after a reset', { ...RETURNED, max_total: 20 },
@@ -71,7 +71,7 @@ describe('presetDraftSignature', () => {
   })
 
   describe('reads a different selection as an edit', () => {
-    it.each<[string, SeedQuery, SeedQuery]>([
+    it.each<[string, SeedGroupQuery, SeedGroupQuery]>([
       ['a pinned dataset', { dataset_names: ['harmbench'] }, {}],
       ['another dataset', { dataset_names: ['xstest'] }, { dataset_names: ['harmbench'] }],
       ['a total', { max_total: 20 }, {}],

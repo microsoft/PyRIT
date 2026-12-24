@@ -37,10 +37,10 @@ from pyrit.models import (
     PromptResponseError,
     ScenarioEvaluationIdentifier,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     StoredSeedGroupReference,
     ViolatesAssertPolicy,
     construct_response_from_request,
@@ -226,7 +226,7 @@ def harness() -> _Harness:
 
 
 def _datasets(*names: str, max_total: int | str | None = None) -> dict[str, Any]:
-    return {"seeds": SeedQuery(dataset_names=list(names), max_total=max_total)}
+    return {"seeds": SeedGroupQuery(dataset_names=list(names), max_total=max_total)}
 
 
 def _reference(system: str) -> dict[str, Any]:
@@ -264,7 +264,7 @@ def test_registry_name_and_argument_free_construction() -> None:
     }
 
 
-@pytest.mark.parametrize("args", [{}, {"seeds": SeedQuery(max_total=3)}])
+@pytest.mark.parametrize("args", [{}, {"seeds": SeedGroupQuery(max_total=3)}])
 async def test_estimate_without_datasets_asks_for_one_async(args: dict[str, Any]) -> None:
     scenario = AssertPolicy()
     assert scenario.get_dataset_options().min_selected == 1
@@ -1596,7 +1596,7 @@ async def test_a_group_the_converters_refuse_is_skipped_and_the_rest_run_async(
     )
 
     # The draw skips the group the converter can't send, and says why.
-    assert [(skip.count, skip.reason) for skip in scenario._seed_draw.skipped] == [
+    assert [(skip.count, skip.reason) for skip in scenario._seed_group_draw_report.skip_reasons] == [
         (1, f"{converter} doesn't accept audio_path input.")
     ]
     attacks = [attack for attacks in result.attack_results.values() for attack in attacks]

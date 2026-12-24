@@ -27,7 +27,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import initialize_from_config_async
 
@@ -59,7 +59,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # | **Aggregates** | ALL, EASY, MODERATE, DIFFICULT |
 
 # %%
-seeds = SeedQuery(dataset_names=["harmbench"], max_total=1)
+seeds = SeedGroupQuery(dataset_names=["harmbench"], max_total=1)
 
 scenario = RedTeamAgent()
 scenario.set_params_from_args(  # type: ignore
@@ -203,7 +203,7 @@ assert_scenario = AssertPolicy()
 assert_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seeds": SeedQuery(dataset_names=[assert_dataset_name]),
+        "seeds": SeedGroupQuery(dataset_names=[assert_dataset_name]),
         "max_turns": 2,
     }
 )

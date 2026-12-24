@@ -2001,16 +2001,16 @@ export interface SeedGroupListParams {
 
 // --- Scenarios ---
 
-export type SeedMaximum = number | 'all'
+export type SeedGroupLimit = number | 'all'
 
 /** Stored datasets a run draws seed groups from, and how many it keeps. An unset field takes the scenario's default. */
-export interface SeedQuery {
+export interface SeedGroupQuery {
   dataset_names?: string[] | null
   /** An empty list keeps every harm category. */
   harm_categories?: string[] | null
   /** An empty list keeps every data type. */
   data_types?: string[] | null
-  max_total?: SeedMaximum | null
+  max_total?: SeedGroupLimit | null
 }
 
 /** One entry of an exact selection: a stored seed group or a typed one. */
@@ -2019,24 +2019,24 @@ export type SeedGroupSelectionEntry =
   | { objective: string; harm_categories?: string[]; turns?: unknown[] }
 
 /** A query that seed groups are drawn from, or a list of seed groups that all run. */
-export type ScenarioSeeds = SeedQuery | SeedGroupSelectionEntry[]
+export type ScenarioSeeds = SeedGroupQuery | SeedGroupSelectionEntry[]
 
-export interface SeedDrawDataset {
+export interface SeedGroupDrawDatasetReport {
   name: string
-  checked: number
-  kept: number
-  note: string | null
+  checked_count: number
+  kept_count: number
+  nothing_checked_reason: string | null
 }
 
-export interface SeedDrawReport {
-  checked: number
-  kept: number
-  max_total: SeedMaximum
-  stopped_early: boolean
-  datasets: SeedDrawDataset[]
-  skipped: { reason: string; count: number }[]
-  techniques_without_seed_groups: string[]
-  techniques_left_out: string[]
+export interface SeedGroupDrawReport {
+  checked_count: number
+  kept_count: number
+  max_total: SeedGroupLimit
+  reached_check_limit: boolean
+  datasets: SeedGroupDrawDatasetReport[]
+  skip_reasons: { reason: string; count: number }[]
+  techniques_without_compatible_seed_groups: string[]
+  techniques_left_out_by_maximum: string[]
   /** The whole report, shown as is. */
   text: string
 }
@@ -2060,13 +2060,13 @@ export interface ScenarioDatasetSettings {
   dataset_names: string[]
   harm_categories: string[]
   data_types: string[]
-  max_total: SeedMaximum
+  max_total: SeedGroupLimit
 }
 
 /** The datasets to offer for one scenario, from `GET /api/scenarios/catalog/{name}/datasets`. */
 export interface ScenarioCompatibleDatasetListResponse extends DatasetListResponse {
   /** Stored datasets left out because their contents don't meet the scenario's requirements. */
-  ruled_out_names?: string[]
+  incompatible_dataset_names?: string[]
 }
 
 export interface ScenarioDatasetLoadResponse {
@@ -2169,7 +2169,7 @@ export interface ScenarioPreset {
   show_in_scanner?: boolean
   techniques?: string[] | null
   /** Which datasets to draw from, and how many seed groups. Omit to use the scenario's default. */
-  seeds?: SeedQuery | null
+  seeds?: SeedGroupQuery | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
   /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
@@ -2350,7 +2350,7 @@ export interface ScenarioReadiness {
   /** Datasets that aren't stored and can be loaded; the selection's contents are checked only once they are. */
   missing_datasets?: string[]
   /** What a draw of the query keeps and skips now; launch draws again. */
-  seed_draw?: SeedDrawReport | null
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export type ScenarioSuiteExecutionStatus =
@@ -2622,7 +2622,7 @@ export interface ScenarioRunSummary {
   /** The run has not yet finished preparing its datasets. */
   dataset_preparation_pending?: boolean
   /** What the run's query kept and skipped; null for an exact list and for runs saved without one. */
-  seed_draw?: SeedDrawReport | null
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export interface ScenarioTargetSummary {
@@ -2708,7 +2708,7 @@ export interface ScenarioProgressHeader {
   /** The run has not yet finished preparing its datasets. */
   dataset_preparation_pending?: boolean
   /** What the run's query kept and skipped; null for an exact list and for runs saved without one. */
-  seed_draw?: SeedDrawReport | null
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export interface ScenarioQueueEntry {

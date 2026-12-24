@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.models import ScenarioPreset, SeedQuery
+from pyrit.models import ScenarioPreset, SeedGroupQuery
 from pyrit.models.catalog.scenario_preset import PRESET_SCHEMA_VERSION
 from pyrit.registry import ScenarioPresetConflictError, ScenarioPresetStorage
 from pyrit.registry.file_document_storage import (
@@ -39,7 +39,7 @@ def test_local_storage_round_trips_a_preset(tmp_path: Path) -> None:
     storage = ScenarioPresetStorage(source=str(tmp_path))
     preset = _make_preset(
         techniques=["crescendo"],
-        seeds=SeedQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+        seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
         include_baseline=True,
         scenario_params={"max_turns": 3},
         description="Nightly smoke suite",

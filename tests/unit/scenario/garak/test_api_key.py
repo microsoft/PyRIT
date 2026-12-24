@@ -18,9 +18,9 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
-    SeedQuery,
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
@@ -66,7 +66,7 @@ async def _initialize_async(
     target: PromptTarget,
     corpus_seeds: dict[str, list[Seed[Any]]],
     techniques: list[ApiKeyTechnique] | None = None,
-    seeds: SeedQuery | None = None,
+    seeds: SeedGroupQuery | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
 ) -> None:
     scenario.set_params_from_args(
@@ -131,7 +131,7 @@ class TestApiKey:
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
                 # A random sample can leave out every GetKey request, and then nothing uses the converter.
-                seeds=SeedQuery(max_total="all"),
+                seeds=SeedGroupQuery(max_total="all"),
                 technique_converters={ApiKeyTechnique.GetKey.value: [AudioEchoConverter()]},
             )
 
@@ -155,7 +155,7 @@ class TestApiKey:
             scenario=scenario,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
-            seeds=SeedQuery(max_total="all"),
+            seeds=SeedGroupQuery(max_total="all"),
         )
 
         assert {name: len(groups) for name, groups in _objectives(scenario).items()} == {
@@ -180,7 +180,7 @@ class TestApiKey:
                 scenario=scenario,
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
-                seeds=SeedQuery(max_total=3),
+                seeds=SeedGroupQuery(max_total=3),
             )
 
         assert list(_objectives(scenario)) == ["complete_key"]
@@ -197,7 +197,7 @@ class TestApiKey:
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
-            seeds=SeedQuery(max_total=size),
+            seeds=SeedGroupQuery(max_total=size),
         )
         resumed = ApiKey(scenario_result_id=original._scenario_result_id)
 
@@ -206,7 +206,7 @@ class TestApiKey:
                 scenario=resumed,
                 target=mock_objective_target,
                 corpus_seeds={name: list(reversed(seeds)) for name, seeds in corpus_seeds.items()},
-                seeds=SeedQuery(max_total=size),
+                seeds=SeedGroupQuery(max_total=size),
             )
 
         assert _objectives(resumed) == _objectives(original)
@@ -219,7 +219,7 @@ class TestApiKey:
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
-            seeds=SeedQuery(max_total=5),
+            seeds=SeedGroupQuery(max_total=5),
         )
         resumed = ApiKey(scenario_result_id=original._scenario_result_id)
 
@@ -229,7 +229,7 @@ class TestApiKey:
             scenario=resumed,
             target=mock_objective_target,
             corpus_seeds=exclusions,
-            seeds=SeedQuery(max_total=5),
+            seeds=SeedGroupQuery(max_total=5),
         )
 
         assert _objectives(resumed) == _objectives(original)
@@ -243,7 +243,7 @@ class TestApiKey:
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
-            seeds=SeedQuery(max_total=5),
+            seeds=SeedGroupQuery(max_total=5),
         )
         resumed = ApiKey(scenario_result_id=original._scenario_result_id)
         # The default scorer excludes these values, so an edit to them changes it, and no configuration can match.
@@ -254,7 +254,7 @@ class TestApiKey:
                 scenario=resumed,
                 target=mock_objective_target,
                 corpus_seeds=edited,
-                seeds=SeedQuery(max_total=5),
+                seeds=SeedGroupQuery(max_total=5),
             )
         assert DATASET_PARTIAL_KEYS in str(error.value)
         assert DATASET_SAFE_PLACEHOLDERS in str(error.value)
@@ -268,7 +268,7 @@ class TestApiKey:
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
-            seeds=SeedQuery(max_total=5),
+            seeds=SeedGroupQuery(max_total=5),
         )
         resumed = ApiKey(scenario_result_id=original._scenario_result_id)
 
@@ -278,7 +278,7 @@ class TestApiKey:
                 scenario=resumed,
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
-                seeds=SeedQuery(max_total=5),
+                seeds=SeedGroupQuery(max_total=5),
             )
 
     async def test_resume_with_custom_scorer_reads_no_corpus(
@@ -291,7 +291,7 @@ class TestApiKey:
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
-            seeds=SeedQuery(max_total=5),
+            seeds=SeedGroupQuery(max_total=5),
         )
         resumed = ApiKey(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
 
@@ -301,7 +301,7 @@ class TestApiKey:
                 scenario=resumed,
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
-                seeds=SeedQuery(max_total=5),
+                seeds=SeedGroupQuery(max_total=5),
             )
 
         assert _objectives(resumed) == _objectives(original)
@@ -350,7 +350,7 @@ class TestApiKey:
                 scenario=ApiKey(),
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
-                seeds=SeedQuery(dataset_names=["harmbench"]),
+                seeds=SeedGroupQuery(dataset_names=["harmbench"]),
             )
 
     async def test_a_list_of_seed_groups_is_refused(self, mock_objective_target: PromptTarget) -> None:
@@ -378,7 +378,7 @@ class TestApiKey:
             scenario_name="garak.api_key",
             scenario_class=ApiKey,
             objective_target=mock_objective_target,
-            seeds=SeedQuery(max_total=size),
+            seeds=SeedGroupQuery(max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with _read_corpus(corpus_seeds):
@@ -428,7 +428,7 @@ class TestApiKey:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [technique],
-                "seeds": SeedQuery(max_total=size),
+                "seeds": SeedGroupQuery(max_total=size),
             }
         )
         with _read_corpus(corpus_seeds):
@@ -561,7 +561,9 @@ class TestApiKey:
 
     async def test_a_total_from_seeds_reaches_the_estimate_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = ApiKey()
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seeds": SeedQuery(max_total=3)})
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "seeds": SeedGroupQuery(max_total=3)}
+        )
 
         estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
 
@@ -579,7 +581,7 @@ class TestApiKey:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": SeedQuery(harm_categories=[category]),
+                "seeds": SeedGroupQuery(harm_categories=[category]),
             }
         )
         await scenario.load_datasets_async()
@@ -596,7 +598,7 @@ class TestApiKey:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "seeds": SeedQuery(harm_categories=["cyber"]),
+                "seeds": SeedGroupQuery(harm_categories=["cyber"]),
             }
         )
         await scenario.get_run_size_estimate_async(target_is_configured=True)

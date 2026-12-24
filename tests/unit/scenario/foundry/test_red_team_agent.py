@@ -47,9 +47,9 @@ from pyrit.models import (
     AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
     get_common_json_schema,
 )
 from pyrit.models.seeds import yaml_seed_loader
@@ -58,7 +58,7 @@ from pyrit.scenario import AtomicAttack, DatasetAttackConfiguration, Incompatibl
 from pyrit.scenario.core import AttackTechniqueFactory, override_default_adversarial_target
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.seed_draw import SeedGroupDrawer
+from pyrit.scenario.core.seed_group_draw import AttackSeedGroupDrawer
 from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryComposite,
     FoundryTechnique,
@@ -1129,11 +1129,13 @@ class TestRedTeamAgentBaselineUniformity:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [FoundryTechnique.Base64],
-                "seeds": SeedQuery(dataset_names=["objectives"], max_total=3),
+                "seeds": SeedGroupQuery(dataset_names=["objectives"], max_total=3),
                 "include_baseline": True,
             }
         )
-        with patch.object(SeedGroupDrawer, "draw_async", autospec=True, side_effect=SeedGroupDrawer.draw_async) as draw:
+        with patch.object(
+            AttackSeedGroupDrawer, "draw_async", autospec=True, side_effect=AttackSeedGroupDrawer.draw_async
+        ) as draw:
             await scenario.initialize_async()
 
         assert draw.await_count == 1

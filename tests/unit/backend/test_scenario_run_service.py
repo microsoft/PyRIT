@@ -69,8 +69,8 @@ from pyrit.models import (
     ScenarioRunState,
     ScenarioTechniqueSummary,
     ScoreStatus,
+    SeedGroupQuery,
     SeedObjective,
-    SeedQuery,
     config_hash,
 )
 from pyrit.models.catalog import RegistryEntryOrigin, RunScenarioRequest
@@ -624,7 +624,7 @@ def _make_request(
     initializers: list[str] | None = None,
     techniques: list[str] | None = None,
     scenario_result_id: str | None = None,
-    seeds: SeedQuery | None = None,
+    seeds: SeedGroupQuery | None = None,
     include_baseline: bool | None = None,
     scenario_params: dict[str, Any] | None = None,
 ) -> RunScenarioRequest:
@@ -1380,7 +1380,7 @@ class TestAdversarialRunScope:
         memory.update_scenario_run_state_and_metadata_fields_async = AsyncMock(side_effect=update_state)
         try:
             for name in ("first", "second", None, "second"):
-                request = _make_request(seeds=SeedQuery(max_total=1))
+                request = _make_request(seeds=SeedGroupQuery(max_total=1))
                 request.adversarial_target_name = name
                 await service.start_run_async(request=request)
                 assert get_default_adversarial_target() is fallback
@@ -1871,11 +1871,11 @@ class TestScenarioRunServiceStartRun:
 
     @pytest.mark.parametrize(
         "seeds",
-        [None, SeedQuery(), SeedQuery(dataset_names=["custom"], max_total=7, harm_categories=["cyber"])],
+        [None, SeedGroupQuery(), SeedGroupQuery(dataset_names=["custom"], max_total=7, harm_categories=["cyber"])],
         ids=["omitted", "empty", "query"],
     )
     async def test_start_run_passes_and_saves_the_query_as_given_async(
-        self, *, mock_all_registries: dict[str, Any], seeds: SeedQuery | None
+        self, *, mock_all_registries: dict[str, Any], seeds: SeedGroupQuery | None
     ) -> None:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(seeds=seeds))

@@ -32,9 +32,9 @@ class MyScenario(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=["my_dataset"], max_total=4)
+        return SeedGroupQuery(dataset_names=["my_dataset"], max_total=4)
 ```
 
 The default technique (what runs when the caller passes no `scenario_techniques`) is
@@ -187,44 +187,45 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 A scenario says which stored datasets it draws from, and how many seed groups it keeps, in one method:
 
 ```python
-def get_default_seeds(self) -> SeedQuery:
+def get_default_seeds(self) -> SeedGroupQuery:
     """Return the default datasets and maximum."""
-    return SeedQuery(dataset_names=["airt_hate", "airt_violence"], max_total=10)
+    return SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_total=10)
 ```
 
 That is the only dataset code a scenario writes. It is an instance method, called after the run's
 parameters are resolved, so it can read `self.params` (see `Psychosocial`, whose datasets follow its
 `sub_harm` parameter). Return a list of `AttackSeedGroup` instead to run exactly those groups
-(see `Execute`, which builds one from its `objective` parameter). A `SeedQuery` without
+(see `Execute`, which builds one from its `objective` parameter). A `SeedGroupQuery` without
 `dataset_names` means "choose a dataset", and a run without one is refused at launch
 (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
-The caller passes a `SeedQuery` or a list of `AttackSeedGroup` through the common `seeds` parameter.
+The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seeds` parameter.
 Anything the query leaves unset comes from `get_default_seeds()`. All of a list runs, and a run is
-refused if one of its groups doesn't fit; a scenario that can't run a list sets
+refused if it can't use one of its groups; a scenario that can't run a list sets
 `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses it with that reason.
 
 ### The draw
 
-PyRIT draws a random sample of the seed groups that fit, up to `max_total`, in the base
-`_resolve_seed_groups_by_dataset_async`. A seed group fits when it meets the scenario's
-`REQUIREMENTS.seed_group` and a selected technique or the baseline can use it. One that doesn't fit is
-skipped, never a reason to refuse the run. The result has an entry for every chosen dataset, even an
-empty one.
+PyRIT draws a random sample of the seed groups the run can use, up to `max_total`, in the base
+`_resolve_seed_groups_by_dataset_async`. A run can use a seed group that meets the scenario's
+`REQUIREMENTS.seed_group` when a selected technique or the baseline can. The draw skips any other; it's
+never a reason to refuse the run. The result has an entry for every chosen dataset, even an empty one.
 
-- **Seats.** The draw keeps at least one seed group for each selected technique, and for each kind
-  `_get_required_objective_keys()` names. A kind is a dataset name unless the scenario also overrides
-  `_get_objective_key(*, dataset_name, group)` (see `Biosafety`, whose kinds are its objectives with
-  and without the `Refuses` condition). A kind that isn't there gets no seat. A technique seat never
-  refuses a run: the report names a technique that got nothing. A maximum smaller than the kinds found
-  is refused.
+- **Required seed group types.** Some scenarios need several types of seed group for their results to
+  mean anything: `Biosafety` needs objectives with the `Refuses` condition and ones without, and
+  `Psychosocial` needs one for each sub-harm. `_get_required_seed_group_types()` names the types, and the
+  draw keeps at least one seed group of each type it finds. A type is a dataset name unless the scenario
+  also overrides `_get_seed_group_type(*, dataset_name, group)`. A maximum too small to keep one of each
+  type found is refused.
+- **Techniques.** The draw then keeps at least one seed group for each selected technique while the
+  maximum allows. A technique that gets none never refuses a run; the report names it.
 - **Checks.** The draw checks sets of about 50 groups through `_get_dataset_population_outcomes`, then
   runs `_check_dataset_population` once on what it drew. A `_validate_dataset_assessment_population`
   override therefore sees the drawn sample, not the whole population, so it must not refuse a sample
   for something the user can't change.
-- **The report.** Readiness and launch run the same draw and show the same `SeedDrawReport`: what was
+- **The report.** Readiness and launch run the same draw and show the same `SeedGroupDrawReport`: what was
   checked and kept, a line for each chosen dataset, and why groups were skipped. Launch saves its
-  sample with the run under `SEED_DRAW_METADATA_KEY`; readiness discards its own. They are two random
+  sample with the run under `SEED_GROUP_DRAW_METADATA_KEY`; readiness discards its own. They are two random
   samples, so they can keep different numbers.
 
 ### Loading
@@ -494,7 +495,7 @@ New scenarios must be registered in `pyrit/scenario/__init__.py` as virtual pack
 
 - Accessing `self._objective_target` or `self._scenario_techniques` before `initialize_async()`
 - Overriding `supported_parameters()` without composing against `super()` (silently drops the common run inputs)
-- Reading or sampling datasets in a scenario instead of returning a `SeedQuery` from `get_default_seeds()`
+- Reading or sampling datasets in a scenario instead of returning a `SeedGroupQuery` from `get_default_seeds()`
 - Adding arguments back onto `initialize_async` instead of declaring them via `supported_parameters()` and reading from `self.params`
 - Forgetting `@apply_defaults` on `__init__`
 - Empty `seed_groups` passed to `AtomicAttack`

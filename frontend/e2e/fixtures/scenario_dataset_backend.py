@@ -67,7 +67,7 @@ def _register_components(sent: list[str]) -> None:
         MessagePiece,
         Parameter,
         ScenarioDatasetOptions,
-        SeedQuery,
+        SeedGroupQuery,
     )
     from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
     from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
@@ -127,8 +127,8 @@ def _register_components(sent: list[str]) -> None:
                 scenario_result_id=scenario_result_id,
             )
 
-        def get_default_seeds(self) -> SeedQuery:
-            return SeedQuery(dataset_names=["acceptance_primary", "acceptance_secondary"], max_total=5)
+        def get_default_seeds(self) -> SeedGroupQuery:
+            return SeedGroupQuery(dataset_names=["acceptance_primary", "acceptance_secondary"], max_total=5)
 
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
             return await run_legacy_sync_async(
@@ -152,8 +152,8 @@ def _register_components(sent: list[str]) -> None:
         def __init__(self, *, scenario_result_id: str | None = None) -> None:
             super().__init__(scenario_result_id=scenario_result_id)
 
-        def get_default_seeds(self) -> SeedQuery:
-            return SeedQuery(dataset_names=["acceptance_background"], max_total=1)
+        def get_default_seeds(self) -> SeedGroupQuery:
+            return SeedGroupQuery(dataset_names=["acceptance_background"], max_total=1)
 
     class FixedBackgroundDatasetScenario(BackgroundDatasetScenario):
         """Named sources remain applicable without user-editable dataset inputs."""

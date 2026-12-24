@@ -24,8 +24,8 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
+    SeedGroupQuery,
     SeedGroupRequirements,
-    SeedQuery,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
 from pyrit.scenario.core import INLINE_DATASET_NAME
@@ -109,9 +109,9 @@ class Sweep(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""
-        return SeedQuery(max_total=5)
+        return SeedGroupQuery(max_total=5)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

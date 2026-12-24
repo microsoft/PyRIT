@@ -20,7 +20,7 @@ from pyrit.models import (
     ScenarioPresetLaunchDefaults,
     ScenarioSuite,
     ScenarioSuiteEntry,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.registry import (
     ConverterRegistry,
@@ -140,7 +140,7 @@ class TestPresetCrud:
             description="Nightly smoke",
             author="tester",
             techniques=["crescendo"],
-            seeds=SeedQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
+            seeds=SeedGroupQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -167,7 +167,7 @@ class TestPresetCrud:
 
         loaded = registry.get_preset(name="old")
 
-        assert loaded is not None and loaded.preset.seeds == SeedQuery(data_types=["text"], max_total=9)
+        assert loaded is not None and loaded.preset.seeds == SeedGroupQuery(data_types=["text"], max_total=9)
         assert [stored.preset for stored in registry.list_presets()] == [loaded.preset]
         scenario_registry.get_dataset_defaults.assert_called_with(SCENARIO_NAME, scenario_params={"max_turns": 3})
         assert (tmp_path / "old.json").read_text(encoding="utf-8") == content
@@ -183,7 +183,7 @@ class TestPresetCrud:
 
         loaded = registry.get_preset(name="old")
 
-        assert loaded is not None and loaded.preset.seeds == SeedQuery(dataset_names=["airt_hate"], max_total=4)
+        assert loaded is not None and loaded.preset.seeds == SeedGroupQuery(dataset_names=["airt_hate"], max_total=4)
 
     def test_a_preset_saved_before_seeds_opens_when_its_scenario_is_gone(
         self,
@@ -199,7 +199,7 @@ class TestPresetCrud:
 
         loaded = registry.get_preset(name="old")
 
-        assert loaded is not None and loaded.preset.seeds == SeedQuery(dataset_names=["one"], max_total=4)
+        assert loaded is not None and loaded.preset.seeds == SeedGroupQuery(dataset_names=["one"], max_total=4)
         assert "Could not read the default datasets of scenario 'gone'" in caplog.text
 
     def test_update_with_the_version_from_a_read_succeeds(self, registry: ScenarioPresetRegistry) -> None:

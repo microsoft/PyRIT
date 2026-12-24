@@ -2,17 +2,17 @@ import { useState } from 'react'
 
 import { Button, Checkbox, Field, Input, Popover, PopoverSurface, PopoverTrigger, Text } from '@fluentui/react-components'
 
-import type { SeedMaximum } from '@/types'
+import type { SeedGroupLimit } from '@/types'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { parseCaseLimit } from './datasetPresentation'
 
 interface DatasetLimitControlProps {
   label: string
-  value: SeedMaximum | null | undefined
-  defaultValue: SeedMaximum
+  value: SeedGroupLimit | null | undefined
+  defaultValue: SeedGroupLimit
   draft?: string | undefined
   disabled: boolean
-  onChange: (value: SeedMaximum | 'default') => void
+  onChange: (value: SeedGroupLimit | 'default') => void
   onDraftChange: (text: string | null) => void
 }
 

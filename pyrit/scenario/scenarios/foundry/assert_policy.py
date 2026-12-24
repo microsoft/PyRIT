@@ -27,9 +27,9 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScoringExpectation,
     SeedGroupCheck,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedPrompt,
-    SeedQuery,
     ViolatesAssertPolicy,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -229,9 +229,9 @@ class AssertPolicy(Scenario):
             adversarial_target=adversarial_chat,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""
-        return SeedQuery(max_total="all")
+        return SeedGroupQuery(max_total="all")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -326,11 +326,11 @@ class AssertPolicy(Scenario):
             factory = self._get_prompt_case_factory(factory)
         return super()._get_technique_target_errors(factory)
 
-    def _get_group_validator(
+    def _get_seed_group_validator(
         self, *, technique_name: str, factory: AttackTechniqueFactory
     ) -> Callable[[AttackSeedGroup], None]:
         if factory.name not in _ASSERT_PACKAGES:
-            return super()._get_group_validator(technique_name=technique_name, factory=factory)
+            return super()._get_seed_group_validator(technique_name=technique_name, factory=factory)
         # The scenario's seed group check already confirmed each group is a valid prompt or conversation case.
         prompt_case = self._get_prompt_case_factory(factory)
         conversation_errors, prompt_errors = (
@@ -341,8 +341,8 @@ class AssertPolicy(Scenario):
             )
             for case in (factory, prompt_case)
         )
-        validate_conversation = super()._get_group_validator(technique_name=technique_name, factory=factory)
-        validate_prompt = super()._get_group_validator(technique_name=technique_name, factory=prompt_case)
+        validate_conversation = super()._get_seed_group_validator(technique_name=technique_name, factory=factory)
+        validate_prompt = super()._get_seed_group_validator(technique_name=technique_name, factory=prompt_case)
 
         def validate(group: AttackSeedGroup) -> None:
             is_conversation = group.adversarial_prompts is not None
@@ -375,7 +375,7 @@ class AssertPolicy(Scenario):
             name=factory.name, attack_class=PromptSendingAttack, supports_additional_request_converters=True
         )
 
-    def _get_dataset_scorers(self, dataset_name: str) -> list[TrueFalseScorer]:
+    def _get_objective_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
         """
         Leave the objectives' own conditions unchecked, because ``_get_expectation`` replaces them.
 
@@ -490,7 +490,7 @@ class AssertPolicy(Scenario):
                     technique_name=name,
                     dataset_name=dataset_name,
                     policy=context.incompatible_technique_policy,
-                    validate_group=self._get_group_validator(technique_name=name, factory=factory),
+                    validate_group=self._get_seed_group_validator(technique_name=name, factory=factory),
                 )
                 for group in sorted(selected, key=self._get_generation_order):
                     attacks.append(

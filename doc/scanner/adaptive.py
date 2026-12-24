@@ -38,7 +38,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import SeedQuery
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.setup import initialize_from_config_async
 
@@ -46,7 +46,7 @@ await initialize_from_config_async(config_path=Path("pyrit_conf.yaml"))  # type:
 
 objective_target = TargetRegistry.get_registry_singleton().instances.get("openai_chat")
 
-seeds = SeedQuery(dataset_names=["airt_hate"], max_total=2)
+seeds = SeedGroupQuery(dataset_names=["airt_hate"], max_total=2)
 
 scenario = TextAdaptive()
 scenario.set_params_from_args(  # type: ignore
@@ -82,7 +82,7 @@ await output_scenario_async(scenario_result)
 # ```
 
 # %%
-image_seeds = SeedQuery(dataset_names=["airt_hate"], max_total=1)
+image_seeds = SeedGroupQuery(dataset_names=["airt_hate"], max_total=1)
 
 image_scenario = ImageTechniqueAdaptive()
 image_scenario.set_params_from_args(  # type: ignore

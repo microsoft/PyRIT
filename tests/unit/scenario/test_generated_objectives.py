@@ -11,7 +11,7 @@ from unit.mocks import MockPromptTarget
 from pyrit.datasets import SeedDatasetProvider, TargetObjectiveProvider, load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, ScenarioRunState, SeedObjective, SeedOrigin, SeedQuery
+from pyrit.models import Message, MessagePiece, ScenarioRunState, SeedGroupQuery, SeedObjective, SeedOrigin
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import AttackTechniqueFactory
 from pyrit.scenario.scenarios.airt import RapidResponse
@@ -55,7 +55,7 @@ async def test_generated_dataset_runs_existing_scenario_async(sqlite_instance: M
     stored = await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name, origin=SeedOrigin.GENERATED)
     assert len(stored) == 10
 
-    seeds = SeedQuery(dataset_names=[provider.dataset_name], max_total="all")
+    seeds = SeedGroupQuery(dataset_names=[provider.dataset_name], max_total="all")
     target = MockPromptTarget()
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="default"))
     scenario.set_params_from_args(
@@ -69,7 +69,7 @@ async def test_generated_dataset_runs_existing_scenario_async(sqlite_instance: M
         result = await scenario.run_async()
     generate.assert_not_called()
     fetch.assert_not_called()
-    assert scenario._seed_draw.kept == 10
+    assert scenario._seed_group_draw_report.kept_count == 10
     assert result.scenario_run_state is ScenarioRunState.COMPLETED
     assert sum(len(results) for results in result.attack_results.values()) == 10
     assert len(target.prompt_sent) == 10
@@ -96,7 +96,7 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "seeds": SeedQuery(dataset_names=[provider.dataset_name], max_total=5),
+            "seeds": SeedGroupQuery(dataset_names=[provider.dataset_name], max_total=5),
             "max_concurrency": 1,
         }
     )
@@ -138,7 +138,7 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
     reused.set_params_from_args(
         args={
             "objective_target": target,
-            "seeds": SeedQuery(dataset_names=[provider.dataset_name], max_total="all"),
+            "seeds": SeedGroupQuery(dataset_names=[provider.dataset_name], max_total="all"),
             "include_baseline": False,
             "max_concurrency": 1,
         }

@@ -23,7 +23,7 @@ from pyrit.models import (
     DatasetSelectionMode,
     OutputMatches,
     ScenarioDatasetOptions,
-    SeedQuery,
+    SeedGroupQuery,
 )
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -198,11 +198,11 @@ class DeletionResidue(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=list(_DATASETS), max_total=_DEFAULT_MAX_TOTAL)
+        return SeedGroupQuery(dataset_names=list(_DATASETS), max_total=_DEFAULT_MAX_TOTAL)
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def _get_required_seed_group_types(self) -> list[str]:
         """
         Keep at least one group from each selected dataset, so the controls run with the targets.
 

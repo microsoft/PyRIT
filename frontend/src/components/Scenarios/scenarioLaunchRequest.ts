@@ -8,7 +8,7 @@ import type {
   ScenarioDatasetSettings,
   ScenarioRunSizeEstimateRequest,
   SeedGroupSelectionEntry,
-  SeedQuery,
+  SeedGroupQuery,
   TechniqueOverride,
 } from '@/types'
 
@@ -137,7 +137,7 @@ export interface ScenarioLaunchInput {
    * control for, and rendered ones whose field is untouched.
    */
   presetScenarioParams?: Record<string, unknown>
-  seedEdits: SeedQuery
+  seedEdits: SeedGroupQuery
   /** A saved run's exact list, sent as is in place of the query; null otherwise. */
   seedList?: SeedGroupSelectionEntry[] | null
   /** Every dataset setting the table reports it can't use. */

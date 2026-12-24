@@ -61,7 +61,7 @@ import type {
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSummary,
   ScorerInstance,
-  SeedQuery,
+  SeedGroupQuery,
   TargetInstance,
 } from '@/types'
 import { findRegisteredScorer } from '@/utils/scorerPresentation'
@@ -511,7 +511,7 @@ function ScenarioLaunchForm({
     scenarioParamValues,
   } = form
   const setSeedEdits = useCallback(
-    (edits: SeedQuery) => dispatch({ type: 'setSeedEdits', edits }),
+    (edits: SeedGroupQuery) => dispatch({ type: 'setSeedEdits', edits }),
     [dispatch],
   )
   const setDatasetProblems = useCallback(
@@ -728,7 +728,7 @@ function ScenarioLaunchForm({
   )
   // The server loads these before it checks the selection, so readiness leaves their contents to launch.
   const missingDatasets = shownReadiness?.missing_datasets ?? []
-  const seedDrawReport = shownReadiness?.seed_draw?.text
+  const seedGroupDrawReport = shownReadiness?.seed_group_draw?.text
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
@@ -744,7 +744,7 @@ function ScenarioLaunchForm({
   // A load plans the whole selection, so one selected dataset that is missing and has no source fails it before
   // anything is fetched. Nothing loads, and no Retry is offered, until that dataset is imported; the table names it.
   const selectionNeedsImport = datasetsNeedingImport(
-    selectedDatasetNames.filter((name) => !datasetMetadata.ruledOutNames.includes(name)),
+    selectedDatasetNames.filter((name) => !datasetMetadata.incompatibleDatasetNames.includes(name)),
     datasetMetadata.items, !datasetMetadata.loading && datasetMetadata.error === null,
   ).length > 0
   const autoLoadNames = compatibleDatasetsOnly || staleSelection || !runtime.ready
@@ -1284,9 +1284,9 @@ function ScenarioLaunchForm({
                   {missingDatasets.length === 1 ? ' loads' : ' load'}.
                 </Text>
               )}
-              {seedDrawReport && (
-                <Text block font="monospace" size={200} className={styles.seedDraw} data-testid="seed-draw-report">
-                  {seedDrawReport}
+              {seedGroupDrawReport && (
+                <Text block font="monospace" size={200} className={styles.seedGroupDraw} data-testid="seed-group-draw-report">
+                  {seedGroupDrawReport}
                 </Text>
               )}
               {datasetIssues.map((issue) => (
@@ -1299,7 +1299,7 @@ function ScenarioLaunchForm({
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
                 {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
-                compatibleOnly={compatibleDatasetsOnly} ruledOutNames={datasetMetadata.ruledOutNames}
+                compatibleOnly={compatibleDatasetsOnly} incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
                 required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setSeedEdits} onValidationChange={setDatasetProblems}
               />

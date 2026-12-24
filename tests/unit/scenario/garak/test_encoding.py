@@ -45,9 +45,9 @@ from pyrit.models import (
     ComponentIdentifier,
     Message,
     MessagePiece,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
@@ -1302,7 +1302,7 @@ class TestEncodingBaselineUniformity:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [EncodingTechnique.ALL],
-                    "seeds": SeedQuery(max_total=3),
+                    "seeds": SeedGroupQuery(max_total=3),
                     "include_baseline": True,
                 }
             )

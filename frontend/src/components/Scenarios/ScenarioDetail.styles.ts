@@ -134,7 +134,7 @@ export const useScenarioDetailStyles = makeStyles({
   hint: {
     color: tokens.colorNeutralForeground3,
   },
-  seedDraw: {
+  seedGroupDraw: {
     color: tokens.colorNeutralForeground3,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',

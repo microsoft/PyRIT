@@ -17,9 +17,9 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     SeedDataset,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_target import (
     CapabilityName,
@@ -688,7 +688,7 @@ class TestScamBaselineUniformity:
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [single_turn_technique],
-                "seeds": SeedQuery(max_total=3),
+                "seeds": SeedGroupQuery(max_total=3),
                 "include_baseline": True,
             }
         )

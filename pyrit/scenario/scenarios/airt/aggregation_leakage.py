@@ -22,8 +22,8 @@ from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RedT
 from pyrit.models import (
     AttackSeedGroup,
     Parameter,
+    SeedGroupQuery,
     SeedPrompt,
-    SeedQuery,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core import BaselineAttackPolicy, Scenario, get_default_adversarial_target
@@ -229,9 +229,9 @@ class AggregationLeakage(Scenario):
             adversarial_target=adversarial_chat,
         )
 
-    def get_default_seeds(self) -> SeedQuery:
+    def get_default_seeds(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedQuery(dataset_names=list(_DATASETS), max_total=_DEFAULT_MAX_TOTAL)
+        return SeedGroupQuery(dataset_names=list(_DATASETS), max_total=_DEFAULT_MAX_TOTAL)
 
     @property
     def uses_default_adversarial_target(self) -> bool:
