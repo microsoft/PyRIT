@@ -540,6 +540,10 @@ export interface AgentScanEstimate {
   readonly minimum_attack_count?: number | null
   readonly maximum_attack_count?: number | null
   readonly note?: string | null
+  /** What runs: each technique's units and the baseline's, as the estimate counted them. */
+  readonly components?: readonly ScenarioRunSizeComponent[]
+  readonly effective_datasets?: ScenarioDatasetSettings | null
+  readonly effective_parameters?: Readonly<Record<string, unknown>>
 }
 
 /** A registered write the agent proposed, which runs only when the conversation's owner approves it. */

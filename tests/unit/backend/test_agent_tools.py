@@ -226,15 +226,10 @@ async def test_a_scan_is_checked_by_its_run_size_estimate_before_it_is_proposed(
             assert (is_error, json.loads(text)["status"]) == (False, "awaiting_approval")
         else:
             assert (is_error, text) == (True, json.dumps(estimate))
-    # Launch-only fields such as labels aren't part of an estimate, which returns only what the card shows.
+    # Launch-only fields such as labels aren't part of an estimate.
     estimated = {"target_name": "chat", "datasets": _SCAN["datasets"]}
-    shown = ["status", "estimated_attack_count", "minimum_attack_count", "maximum_attack_count", "note"]
     assert toolset.calls == [
-        (
-            _ESTIMATE,
-            {"scenario_name": "garak.system_prompt_extraction", "body": estimated, "response_fields": shown},
-            "Bearer alice-token",
-        )
+        (_ESTIMATE, {"scenario_name": "garak.system_prompt_extraction", "body": estimated}, "Bearer alice-token")
     ]
 
 

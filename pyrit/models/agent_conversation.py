@@ -20,9 +20,11 @@ from pydantic import (
     ValidationError,
 )
 
+from pyrit.models.catalog.scenario import ScenarioRunSizeComponent
 from pyrit.models.messages.message import Message
 from pyrit.models.messages.message_piece import MessagePiece
 from pyrit.models.messages.tool_content import FunctionArguments, FunctionCallContent, FunctionOutputContent
+from pyrit.models.scenario_dataset import ScenarioDatasetSettings
 from pyrit.models.target.tool_execution_metadata import ToolExecutionMetadata
 
 
@@ -322,13 +324,16 @@ class CoPyRITAgentTurnEnd(BaseModel):
 
 
 class CoPyRITScanEstimate(BaseModel):
-    """The count and uncertainty of a proposed scan's attacks, shown to the owner at proposal time."""
+    """What a proposed scan runs, as its run size estimate resolved it, shown to the owner at proposal time."""
 
     status: str
     estimated_attack_count: int | None = None
     minimum_attack_count: int | None = None
     maximum_attack_count: int | None = None
     note: str | None = None
+    components: list[ScenarioRunSizeComponent] = Field(default_factory=list)
+    effective_datasets: ScenarioDatasetSettings | None = None
+    effective_parameters: dict[str, Any] = Field(default_factory=dict)
 
 
 class CoPyRITAgentLookup(BaseModel):

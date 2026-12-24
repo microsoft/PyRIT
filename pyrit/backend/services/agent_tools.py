@@ -151,10 +151,12 @@ class AgentToolProvider:
             )
         return calls
 
-    async def _lookup_async(self, *, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+    async def _lookup_async(self, *, name: str, arguments: dict[str, Any], compact: bool = True) -> tuple[str, bool]:
         if not self._toolset.allows(name=name, read_only=True):
             raise ToolInputError(f"'{name}' is not available as a read-only lookup.")
-        return await self._toolset.call_async(name=name, arguments=arguments, authorization=self._authorization)
+        return await self._toolset.call_async(
+            name=name, arguments=arguments, authorization=self._authorization, compact=compact
+        )
 
     async def _prepare_scan_async(self, *, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | str:
         # Checked as the REST operation checks its body.
@@ -187,14 +189,11 @@ class AgentToolProvider:
             estimated = request.model_dump(
                 mode="json", exclude_unset=True, include=set(ScenarioRunSizeEstimateRequest.model_fields)
             )
-            # Only the fields the card shows, so an estimate with many components or datasets still fits a response.
+            # The estimate fills the owner's card, not the model's context, so it is read in full.
             text, failed = await self._lookup_async(
                 name="estimate_scenario_run_size",
-                arguments={
-                    "scenario_name": request.scenario_name,
-                    "body": estimated,
-                    RestToolset.RESPONSE_FIELDS: list(CoPyRITScanEstimate.model_fields),
-                },
+                arguments={"scenario_name": request.scenario_name, "body": estimated},
+                compact=False,
             )
             if failed:
                 failure = _json_object(text)

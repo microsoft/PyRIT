@@ -1063,16 +1063,10 @@ async def test_a_scan_proposal_reviews_an_estimate_too_large_for_a_lookup_and_th
         conversation, _, _ = await _propose_scan_async(service, agent_target, AgentRestToolset(app=app))
 
     (proposal,) = (await _read_async(service, conversation.id)).calls
-    assert proposal.review == {
-        "estimate": {
-            "status": "exact",
-            "estimated_attack_count": 300,
-            "minimum_attack_count": 300,
-            "maximum_attack_count": 300,
-            "note": None,
-        },
-        "max_concurrency": 10,
-    }
+    estimate = proposal.review["estimate"]
+    assert (estimate["status"], estimate["estimated_attack_count"]) == ("exact", 300)
+    assert [component["label"] for component in estimate["components"]] == [item.label for item in components]
+    assert proposal.review["max_concurrency"] == 10
 
 
 async def test_a_scan_the_estimate_refuses_is_saved_as_a_call_that_never_ran_and_proposes_nothing(

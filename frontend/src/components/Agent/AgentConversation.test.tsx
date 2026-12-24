@@ -191,24 +191,37 @@ describe('A scan proposal', () => {
   const actions = ownerActions()
   const SCAN = scanProposal()
 
-  it('should show the scan after the reply, with actions before the configuration and nested values on request', async () => {
+  it('should show the scan after the reply, with actions before what its estimate resolved and the request on request', async () => {
     const user = userEvent.setup()
-    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} />,
+    const components = [
+      { label: 'base64', count: 5, is_baseline: false, note: null },
+      { label: 'rot13', count: 5, is_baseline: false, note: null },
+    ]
+    const estimated = scanProposal({ review: { estimate: { status: 'exact', estimated_attack_count: 10, components } } })
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[estimated]} actions={actions} />,
       { wrapper: TestWrapper })
 
     const start = screen.getByRole('button', { name: 'Start' })
     expect(start.compareDocumentPosition(screen.getByText('Review the proposal.')) & Node.DOCUMENT_POSITION_PRECEDING)
       .toBeTruthy()
     expect(start.compareDocumentPosition(screen.getByText('Scenario')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText('base64: 5 + rot13: 5')).toBeInTheDocument()
     expect(screen.queryByText(/"max_size": 5/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Full configuration', expanded: false }))
     expect(screen.getByText(/"max_size": 5/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Full configuration', expanded: true })).toBeInTheDocument()
   })
 
+  it('should show the request as written when the scan has no estimate', () => {
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} />, { wrapper: TestWrapper })
+
+    expect(screen.getByRole('button', { name: 'Full configuration', expanded: true })).toBeInTheDocument()
+    expect(screen.getByText(/"max_size": 5/)).toBeInTheDocument()
+  })
+
   it.each([
     ['a reply runs', { responding: true }],
-    ['another decision is pending', { activeDecision: { proposalId: 'other', action: 'execute' } as const }],
+    ['another decision is pending', { activeDecision: { proposalId: 'other', action: 'start' } as const }],
   ])('should allow only asking for changes while %s', (_case: string, props: Partial<ConversationProps>) => {
     render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} {...props} />,
       { wrapper: TestWrapper })
