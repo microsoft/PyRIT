@@ -764,8 +764,6 @@ def _parse_shell_arguments(*, parts: list[str], arg_specs: list[_ArgSpec]) -> di
         matched_spec: _ArgSpec | None = flag_to_spec.get(token)
 
         if matched_spec is None:
-            if (removed := REMOVED_DATASET_FLAGS.get(token.partition("=")[0])) is not None:
-                raise ValueError(removed)
             valid = sorted(flag_to_spec.keys())
             raise ValueError(f"Unknown argument: {token}. Valid arguments: {', '.join(valid)}")
 
@@ -813,6 +811,9 @@ def parse_run_arguments(*, args_string: str, declared_params: list[Parameter] | 
 
     if not parts:
         raise ValueError("No scenario name provided")
+    for part in parts[1:]:
+        if (removed := REMOVED_DATASET_FLAGS.get(part.partition("=")[0])) is not None:
+            raise ValueError(removed)
 
     augmented_specs: list[_ArgSpec] = list(_RUN_ARG_SPECS)
     if declared_params:

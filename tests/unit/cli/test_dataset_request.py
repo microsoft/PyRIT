@@ -5,9 +5,9 @@
 
 import pytest
 
-from pyrit.cli._cli_args import build_seed_query_fields, parse_run_arguments
+from pyrit.cli._cli_args import build_seed_query_fields, parse_list_targets_arguments, parse_run_arguments
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
-from pyrit.models import SeedQuery
+from pyrit.models import Parameter, SeedQuery
 
 
 @pytest.mark.parametrize(
@@ -64,6 +64,20 @@ def test_shell_does_not_suggest_a_removed_flag() -> None:
         parse_run_arguments(args_string="test --bogus 1")
     assert "--max-total" in str(error.value)
     assert "--max-per-dataset" not in str(error.value)
+
+
+def test_scanner_and_shell_refuse_a_removed_flag_a_scenario_declares(capsys: pytest.CaptureFixture[str]) -> None:
+    declared = [Parameter(name="max_dataset_size", description="Its own.", param_type=int)]
+    with pytest.raises(SystemExit):
+        parse_args(["run", "test", "--target", "target", "--max-dataset-size", "3"])
+    assert "--max-dataset-size was replaced" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="--max-dataset-size was replaced"):
+        parse_run_arguments(args_string="test --max-dataset-size 3", declared_params=declared)
+
+
+def test_shell_list_targets_gives_no_run_advice_for_a_removed_flag() -> None:
+    with pytest.raises(ValueError, match="Unknown argument: --max-per-dataset"):
+        parse_list_targets_arguments(args_string="--max-per-dataset 3")
 
 
 def test_scanner_and_shell_refuse_a_dataset_named_twice() -> None:
