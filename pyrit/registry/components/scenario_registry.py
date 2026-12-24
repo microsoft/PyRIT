@@ -441,12 +441,12 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         return runner
 
     @staticmethod
-    async def load_missing_datasets_async(scenario: Scenario | ScenarioRunner) -> None:
+    async def load_missing_datasets_async(scenario: Scenario) -> None:
         """
         Load the datasets a new run needs that memory doesn't store, before ``initialize_async()``.
 
         Args:
-            scenario (Scenario | ScenarioRunner): The configured scenario, or a pending run of it.
+            scenario (Scenario): The configured scenario.
 
         Raises:
             DatasetFetchError: If a dataset can't be fetched, naming it and how to load it.

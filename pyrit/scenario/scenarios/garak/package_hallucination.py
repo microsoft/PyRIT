@@ -328,17 +328,6 @@ class PackageHallucination(Scenario):
             for prompt in prompts
         ]
 
-    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Read the known-package registries the scorers use, which the planned groups don't carry.
-
-        The planned groups already hold the rendered prompts, so this doesn't read the stub and task corpus.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
-        """
-        await self._load_known_packages_async()
-
     async def _load_known_packages_async(self) -> None:
         """
         Read each selected language's package registry for its scorer.
@@ -419,6 +408,7 @@ class PackageHallucination(Scenario):
         Raises:
             TypeError: If the scenario context contains a technique from another catalog.
         """
+        await self._load_known_packages_async()
         atomic_attacks: list[AtomicAttack] = []
         techniques_by_value: dict[str, PackageHallucinationTechnique] = {}
         for technique in context.scenario_techniques:

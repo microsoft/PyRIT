@@ -59,15 +59,45 @@ def build_run_plan(
     )
 
 
-def get_stored_run_plan(*, stored_result: ScenarioResult) -> ScenarioRunPlan | None:
+def get_stored_run_plan(stored_result: ScenarioResult) -> ScenarioRunPlan:
     """
-    Load and validate a stored run plan.
+    Read a saved run's plan.
+
+    Args:
+        stored_result (ScenarioResult): The saved run.
 
     Returns:
-        ScenarioRunPlan | None: The plan, or None for a legacy row.
+        ScenarioRunPlan: The plan.
+
+    Raises:
+        ValueError: If an older version saved the run without the seed groups it planned.
     """
-    raw_plan = (stored_result.metadata or {}).get(SCENARIO_RUN_PLAN_METADATA_KEY)
-    return None if raw_plan is None else ScenarioRunPlan.model_validate(raw_plan)
+    raw_plan = stored_result.metadata.get(SCENARIO_RUN_PLAN_METADATA_KEY)
+    plan = ScenarioRunPlan.model_validate(raw_plan) if raw_plan is not None else None
+    if plan is None or plan.stores_seed_groups is not True:
+        raise ValueError(
+            f"Scenario result id '{stored_result.id}' cannot resume: it was created by an older "
+            "PyRIT version that didn't store the seeds it planned. Drop scenario_result_id to start a new run."
+        )
+    return plan
+
+
+def describe_changed_dataset(*, scenario_result_id: str, reason: str) -> str:
+    """
+    Say why a run can't resume when a dataset its scenario reads is gone or changed.
+
+    Args:
+        scenario_result_id (str): The run.
+        reason (str): What is missing, without a trailing period.
+
+    Returns:
+        str: The message, ending with the two ways to recover.
+    """
+    return (
+        f"Scenario result id '{scenario_result_id}' cannot resume: {reason}. "
+        "To resume, re-import the dataset content this run used; "
+        "otherwise drop scenario_result_id to start a new run."
+    )
 
 
 def restore_planned_attacks(

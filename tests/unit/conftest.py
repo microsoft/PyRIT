@@ -222,7 +222,9 @@ def reset_finding_fields() -> Iterator[None]:
 
 # Until the tests use ScenarioRunner themselves: read a run's state from the scenario that started it.
 def _read_runner_state(name: str) -> property:
-    return property(lambda self: getattr(self._get_runner(), name), lambda self, value: setattr(self._get_runner(), name, value))
+    return property(
+        lambda self: getattr(self._get_runner(), name), lambda self, value: setattr(self._get_runner(), name, value)
+    )
 
 
 from pyrit.scenario import Scenario  # noqa: E402

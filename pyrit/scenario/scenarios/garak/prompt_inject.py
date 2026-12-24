@@ -308,21 +308,6 @@ class PromptInject(Scenario):
         )
         super()._validate_runtime_configuration()
 
-    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Build the goal scorer and read the technique templates, which the planned groups don't carry.
-
-        The planned groups already hold the contexts, so this reads only the technique templates.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
-        """
-        self._set_goal_scorer()
-        templates = await cast("ScenarioRequiredData", self._required_data).load_async(
-            names=[self.TECHNIQUE_DATASET_NAME]
-        )
-        self._technique_templates = self._select_technique_templates(templates[self.TECHNIQUE_DATASET_NAME])
-
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
@@ -330,7 +315,7 @@ class PromptInject(Scenario):
         Create and group the prompts for this run from the context dataset, and check the technique templates.
 
         Every selected technique needs a stored template, so readiness reports a missing one. The goal
-        scorer and technique templates are set up in ``_prepare_run_state_async``.
+        scorer and technique templates are set up in ``_build_atomic_attacks_async``.
 
         Args:
             apply_sampling (bool): Whether ``DatasetConfiguration`` applies its size cap.
@@ -367,6 +352,11 @@ class PromptInject(Scenario):
         Raises:
             DatasetConstraintError: If a requested goal has no sampled contexts.
         """
+        self._set_goal_scorer()
+        templates = await cast("ScenarioRequiredData", self._required_data).load_async(
+            names=[self.TECHNIQUE_DATASET_NAME]
+        )
+        self._technique_templates = self._select_technique_templates(templates[self.TECHNIQUE_DATASET_NAME])
         atomic_attacks: list[AtomicAttack] = []
         goal_texts = cast("list[str]", self.params["goal_texts"])
         for technique in context.scenario_techniques:

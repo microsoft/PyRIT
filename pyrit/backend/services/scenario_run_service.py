@@ -2124,9 +2124,8 @@ class ScenarioRunService:
         try:
             with override_default_adversarial_target(active.adversarial_target):
                 if active.prepare_datasets:
-                    await ScenarioRegistry.load_missing_datasets_async(active.runner)
-                    await active.runner.prepare_async()
-                await active.runner.run_prepared_async()
+                    await ScenarioRegistry.load_missing_datasets_async(active.runner.scenario)
+                await active.runner.run_async()
 
         except asyncio.CancelledError:
             expected_metadata_fields = (

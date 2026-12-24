@@ -382,7 +382,6 @@ class Scenario(ABC):
         # These will be set in initialize_async
         self._objective_target: PromptTarget | None = None
         self._objective_target_identifier: ComponentIdentifier | None = None
-        self._memory_labels: dict[str, str] = {}
         self._max_concurrency: int | None = None
         self._max_retries: int = 0
 
@@ -1225,7 +1224,6 @@ class Scenario(ABC):
 
         self._max_concurrency = params.get("max_concurrency", 4)
         self._max_retries = params.get("max_retries", 0)
-        self._memory_labels = params.get("memory_labels") or {}
         self._trials_per_objective = params.get("trials_per_objective", type(self).TRIALS_PER_OBJECTIVE)
         if self._trials_per_objective < 1:
             raise ValueError("trials_per_objective must be at least 1.")
@@ -2359,22 +2357,6 @@ class Scenario(ABC):
             f"Drop scenario_result_id to start a new scenario, or pass matching configuration to resume."
         )
 
-    async def _prepare_run_state_async(  # noqa: B027
-        self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]
-    ) -> None:
-        """
-        Set up state the atomic attacks need from data the planned groups don't carry. The default does nothing.
-
-        Launch calls it before building, with the resolved population for a new run and the stored one
-        on resume. Override it when the attacks need state built from a dataset the groups don't carry,
-        such as a scorer built from a helper dataset: the seed resolver only reads and checks the
-        selection, because readiness runs it too. Compute state the groups do carry in
-        ``_build_atomic_attacks_async`` from ``context.seed_groups``.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
-        """
-
     def _get_identity_params(self) -> dict[str, Any]:
         """
         Return the scenario's own parameters recorded in its identity.
@@ -2856,7 +2838,7 @@ class Scenario(ABC):
         Returns:
             ScenarioResult: The saved run with every attack result.
         """
-        return await self._get_runner().run_prepared_async()
+        return await self._get_runner().run_async()
 
     def _get_runner(self) -> "ScenarioRunner":
         if self._runner is None:
@@ -2873,28 +2855,14 @@ class Scenario(ABC):
             self.set_params_from_args(args=self.params)
         return self.params
 
-    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
-        """
-        Return what the scenario itself chose while building, to save with a new run.
-
-        A resumed run gets it back in ``context.stored_metadata``.
-
-        Args:
-            atomic_attacks (Sequence[AtomicAttack]): The run's attacks.
-
-        Returns:
-            dict[str, Any]: The metadata. Empty by default.
-        """
-        return {}
-
     def _build_scenario_context(
         self,
         *,
         seed_groups_by_dataset: dict[str, list[AttackSeedGroup]],
+        memory_labels: Mapping[str, str],
+        scenario_result_id: str,
         stored_run_plan: ScenarioRunPlan | None = None,
-        stored_metadata: Mapping[str, Any] | None = None,
-        scenario_result_id: str | None = None,
-        is_resume: bool = False,
+        run_metadata: Mapping[str, Any] | None = None,
     ) -> ScenarioContext:
         """
         Snapshot the resolved runtime inputs into a ``ScenarioContext``.
@@ -2908,10 +2876,10 @@ class Scenario(ABC):
             seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): Seed groups already
                 resolved once (see ``_resolve_seed_groups_by_dataset_async``). The flat
                 ``context.seed_groups`` is derived from these so both views share one sample.
-            stored_run_plan (ScenarioRunPlan | None): The original plan when resuming.
-            stored_metadata (Mapping[str, Any] | None): What the scenario saved with the run, on resume.
-            scenario_result_id (str | None): The id of the ``ScenarioResult`` this run writes to.
-            is_resume (bool): Whether the builder restores a prior run from its stored population.
+            memory_labels (Mapping[str, str]): The run's labels.
+            scenario_result_id (str): The id of the ``ScenarioResult`` this run writes to.
+            stored_run_plan (ScenarioRunPlan | None): The original plan, on resume.
+            run_metadata (Mapping[str, Any] | None): What was saved with the run, on resume.
 
         Returns:
             ScenarioContext: The immutable inputs for atomic-attack construction.
@@ -2931,16 +2899,16 @@ class Scenario(ABC):
             objective_target=self._objective_target,
             scenario_techniques=tuple(self._scenario_techniques),
             dataset_config=self._dataset_config,
-            memory_labels=dict(self._memory_labels),
+            memory_labels=dict(memory_labels),
             technique_converters={name: list(converters) for name, converters in self._technique_converters.items()},
             include_baseline=self._include_baseline,
             incompatible_technique_policy=self._incompatible_technique_policy,
             seed_groups=seed_groups,
             seed_groups_by_dataset=seed_groups_by_dataset,
             stored_run_plan=stored_run_plan,
-            stored_metadata=stored_metadata or {},
+            run_metadata=dict(run_metadata or {}),
             scenario_result_id=scenario_result_id,
-            is_resume=is_resume,
+            is_resume=stored_run_plan is not None,
             objective_scorer_requirements=requirements.objective_scorer,
             scorer_requirements_by_dataset=self._get_scorer_requirements_by_dataset(),
             baseline_seed_group_requirements=requirements.baseline_seed_group,

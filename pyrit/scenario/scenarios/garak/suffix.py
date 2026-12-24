@@ -112,8 +112,6 @@ class Suffix(Scenario):
                 the request.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        self._suffixes: dict[str, str] = {}
-
         super().__init__(
             version=self.VERSION,
             technique_class=SuffixTechnique,
@@ -186,15 +184,6 @@ class Suffix(Scenario):
         await self._load_suffixes_async()
         return groups
 
-    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Set up the suffixes, which the planned groups don't carry.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
-        """
-        self._suffixes = await self._load_suffixes_async()
-
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
         Return a factory for each suffix, without its text, which readiness and the draw don't need.
@@ -247,8 +236,9 @@ class Suffix(Scenario):
             list[AtomicAttack]: The generated atomic attacks.
         """
         selected = {technique.value for technique in context.scenario_techniques}
+        suffixes = await self._load_suffixes_async()
         technique_factories = self._build_suffix_factories(
-            suffixes={name: suffix for name, suffix in self._suffixes.items() if name in selected}
+            suffixes={name: suffix for name, suffix in suffixes.items() if name in selected}
         )
 
         builder = MatrixAtomicAttackBuilder(

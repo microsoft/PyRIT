@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.executor.attack import (
@@ -47,9 +47,8 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
 
-    from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -93,7 +92,6 @@ class Execute(Scenario):
         self, *, objective_scorer: TrueFalseScorer | None = None, scenario_result_id: str | None = None
     ) -> None:
         """Initialize the scenario with an optional scorer and resume ID."""
-        self._local_technique_hash: str | None = None
         super().__init__(
             version=self.VERSION,
             technique_class=_build_execute_technique(),
@@ -278,17 +276,6 @@ class Execute(Scenario):
             raise ValueError(f"Prepended conversation '{conversation_id}' contains blocked or error pieces")
         return SeedPrompt.from_messages(list(messages))
 
-    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
-        local_hash = self._local_technique_hash
-        return {self.LOCAL_TECHNIQUE_HASH_KEY: local_hash} if local_hash is not None else {}
-
-    def _validate_stored_scenario(
-        self, *, stored_result: ScenarioResult, current_identifier: ScenarioIdentifier
-    ) -> None:
-        super()._validate_stored_scenario(stored_result=stored_result, current_identifier=current_identifier)
-        if stored_result.metadata.get(self.LOCAL_TECHNIQUE_HASH_KEY) != self._local_technique_hash:
-            raise ValueError("The run-local technique does not match the saved configuration")
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         local = self.params.get("local_technique_factory")
         name, factory = next(
@@ -338,18 +325,14 @@ class Execute(Scenario):
             ),
         )
         adversarial_chat = factory.resolve_adversarial_chat()
-        self._local_technique_hash = (
-            config_hash(
-                {
-                    "configuration": local.get_configuration_identity(),
-                    "simulation_target": adversarial_chat.get_identifier().hash
-                    if adversarial_chat is not None
-                    else None,
-                }
+        if local is not None:
+            chat_hash = adversarial_chat.get_identifier().hash if adversarial_chat is not None else None
+            local_hash = config_hash(
+                {"configuration": local.get_configuration_identity(), "simulation_target": chat_hash}
             )
-            if local is not None
-            else None
-        )
+            # A resumed run gets back the hash it saved.
+            if context.run_metadata.setdefault(self.LOCAL_TECHNIQUE_HASH_KEY, local_hash) != local_hash:
+                raise ValueError("The run-local technique does not match the saved configuration")
         execution_technique = self._with_objective_retries(
             context=context, technique=technique, group=groups[0], adversarial_chat=adversarial_chat
         )

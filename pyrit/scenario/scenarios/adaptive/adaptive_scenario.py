@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import (
@@ -43,8 +43,6 @@ from pyrit.scenario.scenarios.adaptive.dispatcher import AdaptiveTechniqueDispat
 from pyrit.scenario.scenarios.adaptive.selectors import EpsilonGreedyTechniqueSelector, TechniqueSelector
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from pyrit.models import AttackSeedGroup, ScenarioRunPlanAtomicGroup
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -252,7 +250,8 @@ class AdaptiveScenario(Scenario):
                     stored_groups=stored_groups,
                 )
             )
-
+        if self._selected_seed_group_adaptations:
+            context.run_metadata["adaptive_seed_group_adaptations"] = self._selected_seed_group_adaptations
         return atomic_attacks
 
     def _validate_runtime_configuration(self) -> None:
@@ -482,16 +481,3 @@ class AdaptiveScenario(Scenario):
             )
 
         return atomics
-
-    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
-        """
-        Save how the chosen techniques reduced their seed groups.
-
-        Returns:
-            dict[str, Any]: The reductions of the run's attacks, if any.
-        """
-        group_ids = {atomic.logical_group_id for atomic in atomic_attacks}
-        adaptations = [
-            record for record in self._selected_seed_group_adaptations if record["atomic_attack_group_id"] in group_ids
-        ]
-        return {"adaptive_seed_group_adaptations": adaptations} if adaptations else {}

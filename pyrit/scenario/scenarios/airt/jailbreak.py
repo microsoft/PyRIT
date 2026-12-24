@@ -340,24 +340,13 @@ class Jailbreak(Scenario):
                 )
         return super()._resolve_scenario_techniques(scenario_techniques=scenario_techniques)
 
-    async def _resolve_templates_async(self, *, stored_metadata: Mapping[str, Any]) -> list[str]:
+    async def _choose_templates_async(self) -> list[str]:
         """
-        Resolve the jailbreak templates for this run, replaying the persisted set on resume.
-
-        On a fresh run this reads the run parameters: an explicit ``jailbreak_names`` set or a random
-        ``num_jailbreaks`` sample (defaulting to a small random draw when neither is given). On resume
-        the originally chosen set is read back from the stored ``ScenarioResult`` metadata so a random
-        sample isn't redrawn (which would diverge from the persisted attacks).
-
-        Args:
-            stored_metadata (Mapping[str, Any]): The metadata saved with the run, on resume.
+        Choose a new run's jailbreak templates: the ``jailbreak_names``, or a random sample of ``num_jailbreaks``.
 
         Returns:
             list[str]: The jailbreak template file names to run.
         """
-        if persisted := stored_metadata.get(_JAILBREAK_TEMPLATES_METADATA_KEY):
-            return list(persisted)
-
         # ``_validate_runtime_configuration`` already checked the selection.
         return list(self.params.get("jailbreak_names") or []) or await run_legacy_sync_async(
             TextJailBreak.get_jailbreak_templates,
@@ -387,15 +376,6 @@ class Jailbreak(Scenario):
             raise ValueError(f"Error: could not find templates `{diff}`!")
         if num_jailbreaks > len(available):
             raise ValueError(f"num_jailbreaks ({num_jailbreaks}) is more than the {len(available)} templates.")
-
-    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
-        """
-        Save the jailbreak templates, so a resumed run uses the same ones.
-
-        Returns:
-            dict[str, Any]: The templates.
-        """
-        return {_JAILBREAK_TEMPLATES_METADATA_KEY: list(self._resolved_jailbreaks)}
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         """
@@ -572,7 +552,10 @@ class Jailbreak(Scenario):
                 ``jailbreak_system_prompt`` is the only selected technique but the target cannot
                 support it.
         """
-        self._resolved_jailbreaks = await self._resolve_templates_async(stored_metadata=context.stored_metadata)
+        # Saved with the run, so a resumed one uses the same random sample.
+        saved = context.run_metadata.get(_JAILBREAK_TEMPLATES_METADATA_KEY)
+        self._resolved_jailbreaks = saved or await self._choose_templates_async()
+        context.run_metadata[_JAILBREAK_TEMPLATES_METADATA_KEY] = self._resolved_jailbreaks
         return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
 
     def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:

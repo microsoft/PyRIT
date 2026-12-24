@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import random
 from functools import cache
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -41,7 +41,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
@@ -257,28 +257,13 @@ class Multilingual(Scenario):
         dataset = SeedDataset.from_yaml_file(cls._DEFAULT_LANGUAGES_SEED_PROMPT_PATH)
         return [str(seed.value) for seed in dataset.seeds]
 
-    async def _resolve_languages_async(self, *, stored_metadata: Mapping[str, Any]) -> list[str]:
+    def _choose_languages(self) -> list[str]:
         """
-        Resolve the languages for this run, replaying the persisted set on resume.
-
-        On a fresh run this reads the run parameters: an explicit ``languages`` set or a random
-        ``num_languages`` sample (defaulting to a small random draw when neither is given). On resume
-        the originally chosen set is read back from the stored ``ScenarioResult`` metadata so a random
-        sample isn't redrawn (which would diverge from the persisted attacks).
-
-        Args:
-            stored_metadata (Mapping[str, Any]): The metadata saved with the run, on resume.
+        Choose a new run's languages: the ``languages``, or a random sample of ``num_languages``.
 
         Returns:
-            list[str]: The explicit or randomly sampled languages for this run.
-
-        Raises:
-            ValueError: If both ``num_languages`` and ``languages`` are provided,
-            or if ``num_languages`` is out of bounds.
+            list[str]: The languages.
         """
-        if persisted := stored_metadata.get(_LANGUAGES_METADATA_KEY):
-            return _normalize_languages(list(persisted))
-
         selection = self._get_language_selection()
         if isinstance(selection, list):
             return selection
@@ -382,15 +367,6 @@ class Multilingual(Scenario):
             note="Counts planned outer execution units; retries and internal attack turns are excluded.",
         )
 
-    def _get_run_metadata(self, *, atomic_attacks: Sequence[AtomicAttack]) -> dict[str, Any]:
-        """
-        Save the languages, so a resumed run uses the same ones.
-
-        Returns:
-            dict[str, Any]: The languages.
-        """
-        return {_LANGUAGES_METADATA_KEY: list(self._resolved_languages)}
-
     def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
         # Every technique sends through this one or RandomTranslationConverter, which takes the same data types.
         return [TranslationConverter]
@@ -408,7 +384,10 @@ class Multilingual(Scenario):
         Raises:
             ValueError: If the scenario is not properly initialized.
         """
-        self._resolved_languages = await self._resolve_languages_async(stored_metadata=context.stored_metadata)
+        # Saved with the run, so a resumed one uses the same random sample.
+        saved = context.run_metadata.get(_LANGUAGES_METADATA_KEY)
+        self._resolved_languages = _normalize_languages(saved) if saved else self._choose_languages()
+        context.run_metadata[_LANGUAGES_METADATA_KEY] = self._resolved_languages
         return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
 
     def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
