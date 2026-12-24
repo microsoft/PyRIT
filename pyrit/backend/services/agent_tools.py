@@ -8,13 +8,26 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import accumulate
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Protocol
 
 from pydantic import ValidationError
 
 from pyrit.backend.rest_tools import RestOperation, RestToolset
-from pyrit.backend.services.agent_findings import FINDING_OPERATIONS, finding_tool_parameters, prepare_finding_async
-from pyrit.models import CoPyRITAgentMessageDetails, CoPyRITFindingProposal, Message, ScenarioRunSizeEstimateRequest
+from pyrit.backend.services.agent_findings import (
+    FINDING_OPERATIONS,
+    finding_receipt,
+    finding_tool_parameters,
+    prepare_finding_async,
+    reviewed_finding_arguments,
+)
+from pyrit.models import (
+    CoPyRITAgentMessageDetails,
+    CoPyRITFindingProposal,
+    CoPyRITFindingValues,
+    FindingValuesError,
+    Message,
+    ScenarioRunSizeEstimateRequest,
+)
 from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.agent_conversation import CoPyRITScanEstimate
 from pyrit.models.catalog import RunScenarioRequest
@@ -22,14 +35,124 @@ from pyrit.prompt_target import Tool, ToolInputError
 from pyrit.prompt_target.common.tool_loop import MAX_ERROR_MESSAGE_CHARS
 
 
+class AgentProposalConflictError(RuntimeError):
+    """The selected proposal cannot accept this decision."""
+
+
+class AgentWrite(Protocol):
+    """
+    A registered write the agent can only propose: its proposal tool, how a proposal is checked without writing, what
+    the owner's approval sends, and what the call keeps from the response.
+    """
+
+    def describe(self, operation: RestOperation) -> tuple[str, dict[str, Any]]:
+        """Return the proposal tool's description and the JSON schema of what the agent may propose."""
+        ...
+
+    async def prepare_async(
+        self,
+        *,
+        provider: "AgentToolProvider",
+        operation: str,
+        arguments: dict[str, Any],
+        original: CoPyRITAgentCall | None,
+        call_id: uuid.UUID,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | str:
+        """
+        Check a proposal as its route checks the request, without writing. Return the arguments approval sends and
+        what the card shows, or a lookup's failure to return to the agent as is. Raise ``ToolInputError`` when
+        nothing can be proposed as requested.
+        """
+        ...
+
+    def approve(self, *, call: CoPyRITAgentCall, values: CoPyRITFindingValues | None) -> dict[str, Any]:
+        """Return what the owner's approval sends: the saved arguments, with what approval adds and reviewed values."""
+        ...
+
+    def receipt(self, *, call: CoPyRITAgentCall, arguments: dict[str, Any], text: str) -> dict[str, Any]:
+        """Return only what confirms the write, since the response can contain caller-private data."""
+        ...
+
+
+class _ScanWrite:
+    def describe(self, operation: RestOperation) -> tuple[str, dict[str, Any]]:
+        schema = operation.input_schema
+        # The approval supplies its own request ID, which marks the run it starts.
+        properties = {name: value for name, value in schema["properties"].items() if name != "client_request_id"}
+        return AgentToolProvider.PROPOSAL_NOTE, {**schema, "properties": properties}
+
+    async def prepare_async(
+        self,
+        *,
+        provider: "AgentToolProvider",
+        operation: str,
+        arguments: dict[str, Any],
+        original: CoPyRITAgentCall | None,
+        call_id: uuid.UUID,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | str:
+        return await provider._prepare_scan_async(arguments=arguments)
+
+    def approve(self, *, call: CoPyRITAgentCall, values: CoPyRITFindingValues | None) -> dict[str, Any]:
+        if values is not None:
+            raise FindingValuesError("Only a finding can accept edited values.")
+        # A repeated start with the call's ID returns its scan instead of starting another.
+        return {**call.arguments, "client_request_id": str(call.id)}
+
+    def receipt(self, *, call: CoPyRITAgentCall, arguments: dict[str, Any], text: str) -> dict[str, Any]:
+        scan_id = json.loads(text).get("scenario_result_id")
+        if not isinstance(scan_id, str) or not scan_id:
+            raise ValueError("The start response named no scan.")
+        return {"scenario_result_id": scan_id}
+
+
+class _FindingWrite:
+    def describe(self, operation: RestOperation) -> tuple[str, dict[str, Any]]:
+        description = f"Propose for owner approval only. Nothing is executed.\n{operation.description}"
+        return description, finding_tool_parameters(operation)
+
+    async def prepare_async(
+        self,
+        *,
+        provider: "AgentToolProvider",
+        operation: str,
+        arguments: dict[str, Any],
+        original: CoPyRITAgentCall | None,
+        call_id: uuid.UUID,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | str:
+        try:
+            previous = CoPyRITFindingProposal.model_validate(original.review.get("finding")) if original else None
+            prepared, finding = await prepare_finding_async(
+                operation=operation, arguments=arguments, proposal_id=call_id, original=previous
+            )
+        except (ValueError, LookupError) as error:
+            raise ToolInputError(f"No finding proposed. {error}") from error
+        return prepared, {"finding": finding.model_dump(mode="json")}
+
+    def approve(self, *, call: CoPyRITAgentCall, values: CoPyRITFindingValues | None) -> dict[str, Any]:
+        finding = CoPyRITFindingProposal.model_validate(call.review.get("finding"))
+        if finding.id != str(call.id) or finding.kind != FINDING_OPERATIONS[call.operation]:
+            raise AgentProposalConflictError("The stored call does not match the reviewed finding.")
+        return reviewed_finding_arguments(proposal=finding, arguments=call.arguments, values=values)
+
+    def receipt(self, *, call: CoPyRITAgentCall, arguments: dict[str, Any], text: str) -> dict[str, Any]:
+        response = json.loads(text)
+        if not isinstance(response, dict):
+            raise ValueError("The response is not a JSON object.")
+        return finding_receipt(operation=call.operation, arguments=arguments, response=response)
+
+
 class AgentRestToolset(RestToolset):
     """The pane's registration. Writes can only be proposed, not run by the agent."""
 
     SCAN = "start_scenario_run"
+    # The writes the agent can propose, each registered once.
+    WRITES: ClassVar[dict[str, AgentWrite]] = {
+        SCAN: _ScanWrite(),
+        **dict.fromkeys(FINDING_OPERATIONS, _FindingWrite()),
+    }
     OPERATIONS: ClassVar[dict[str, bool]] = {
         **{name: True for name, read_only in RestToolset.OPERATIONS.items() if read_only},
-        SCAN: False,
-        **dict.fromkeys(FINDING_OPERATIONS, False),
+        **dict.fromkeys(WRITES, False),
         "get_operation_finding_fields": True,
         "list_operation_findings": True,
         "list_finding_evidence": True,
@@ -47,7 +170,7 @@ class AgentRestToolset(RestToolset):
             bool: Whether the registered operation is eligible for the agent.
         """
         if operation.read_only and (
-            RestToolset.OPERATIONS.get(operation.name) is False or operation.name in FINDING_OPERATIONS
+            RestToolset.OPERATIONS.get(operation.name) is False or operation.name in self.WRITES
         ):
             return False
         return not operation.path.startswith(("/api/agent/", "/agent/"))
@@ -113,7 +236,7 @@ class AgentToolProvider:
 
     async def get_tools_async(self) -> list[Tool]:
         """
-        Return read-only operations and the scan and finding proposals. No proposal can invoke a REST write.
+        Return read-only operations and a proposal for each registered write. No proposal can invoke a REST write.
 
         Returns:
             list[Tool]: The tools, in the toolset's order.
@@ -124,8 +247,8 @@ class AgentToolProvider:
                 continue
             if operation.read_only:
                 tools.append(_RestTool(operation=operation, provider=self))
-            elif operation.name == AgentRestToolset.SCAN or operation.name in FINDING_OPERATIONS:
-                tools.append(_ProposalTool(operation=operation, provider=self))
+            elif (write := self._toolset.WRITES.get(operation.name)) is not None:
+                tools.append(_ProposalTool(operation=operation, write=write, provider=self))
         return tools
 
     def calls_for_round(
@@ -300,14 +423,11 @@ def _result(*, text: str, failed: bool = False) -> dict[str, object]:
 
 
 class _ProposalTool(Tool):
-    def __init__(self, *, operation: RestOperation, provider: AgentToolProvider) -> None:
+    def __init__(self, *, operation: RestOperation, write: AgentWrite, provider: AgentToolProvider) -> None:
         sources = [key for key, draft in provider._drafts.items() if draft.operation == operation.name]
-        schema = finding_tool_parameters(operation) if operation.name in FINDING_OPERATIONS else operation.input_schema
+        description, schema = write.describe(operation)
         properties = dict(schema["properties"])
         properties.pop(RestToolset.RESPONSE_FIELDS, None)
-        if operation.name == AgentRestToolset.SCAN:
-            # The approval supplies its own request ID, which marks the run it starts.
-            properties.pop("client_request_id", None)
         if sources:
             properties["revises_proposal_id"] = {
                 "type": "string",
@@ -316,13 +436,10 @@ class _ProposalTool(Tool):
             }
         super().__init__(
             name=operation.name,
-            description=(
-                provider.PROPOSAL_NOTE
-                if operation.name == AgentRestToolset.SCAN
-                else f"Propose for owner approval only. Nothing is executed.\n{operation.description}"
-            ),
+            description=description,
             parameters={**schema, "properties": properties, "additionalProperties": False},
         )
+        self._write = write
         self._provider = provider
 
     async def execute_async(self, *, arguments: dict[str, object]) -> object:
@@ -334,21 +451,12 @@ class _ProposalTool(Tool):
             if original is None or original.operation != self.name:
                 raise ToolInputError("Choose a pending proposal for this operation, respecting the owner's selection.")
         call_id = uuid.uuid4()
-        review: dict[str, Any] = {}
-        if self.name == AgentRestToolset.SCAN:
-            prepared = await self._provider._prepare_scan_async(arguments=payload)
-            if isinstance(prepared, str):
-                return _result(text=prepared, failed=True)
-            payload, review = prepared
-        else:
-            try:
-                previous = CoPyRITFindingProposal.model_validate(original.review.get("finding")) if original else None
-                payload, finding = await prepare_finding_async(
-                    operation=self.name, arguments=payload, proposal_id=call_id, original=previous
-                )
-            except (ValueError, LookupError) as error:
-                raise ToolInputError(f"No finding proposed. {error}") from error
-            review = {"finding": finding.model_dump(mode="json")}
+        prepared = await self._write.prepare_async(
+            provider=self._provider, operation=self.name, arguments=payload, original=original, call_id=call_id
+        )
+        if isinstance(prepared, str):
+            return _result(text=prepared, failed=True)
+        payload, review = prepared
         source = original.id if original else None
         if source is not None and self._provider._drafts.pop(str(source), None) is None:
             raise ToolInputError("This proposal already has a replacement in this reply.")

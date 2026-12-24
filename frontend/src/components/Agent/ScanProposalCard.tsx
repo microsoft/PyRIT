@@ -5,7 +5,7 @@ import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 import { Link } from 'react-router'
 
 import { useProposalExpansion } from '@/hooks/useProposalExpansion'
-import type { AgentCall, AgentProposalControls, TargetInstance } from '@/types'
+import type { AgentApprovalCardProps } from '@/types'
 import { proposalCompleted, proposalPending } from '@/utils/agentConversationItems'
 import { describeScanReview, scanHeadline, scanRequest } from '@/utils/agentScanProposal'
 import { scenarioRunRoutePath } from '@/utils/routeParams'
@@ -16,19 +16,13 @@ import { useProposalCardStyles } from './ProposalCard.styles'
 const SCAN_HISTORY_PATH = '/scanner/history'
 const KIND = 'Proposed scan'
 
-interface ScanProposalCardProps extends AgentProposalControls {
-  readonly proposal: AgentCall
-  /** Registered targets, to name the default target a scan without one runs on. */
-  readonly targets?: readonly TargetInstance[]
-}
-
 /**
  * A scan the agent proposed: what it runs, Start, Dismiss, and Ask for changes, and how its start went, as the
  * backend reads it. It collapses once started, dismissed, or replaced.
  */
 export default function ScanProposalCard({
-  proposal, targets, current, actions, activeDecision, responding,
-}: ScanProposalCardProps) {
+  proposal, label, targets, current, actions, activeDecision, responding,
+}: AgentApprovalCardProps) {
   const styles = useProposalCardStyles()
   const configurationId = useId()
   // Without an estimate the card has no resolved values to show, so it opens on the request as written.
@@ -81,7 +75,7 @@ export default function ScanProposalCard({
       )}
       decisions={open ? {
         actions, responding,
-        approval: { action: 'start', label: 'Start', busyLabel: 'Starting…', approve: () => actions.start(proposal.id) },
+        approval: { action: 'start', label, busyLabel: 'Starting…', approve: () => actions.start(proposal.id) },
       } : undefined}>
       <dl className={styles.details}>
         {describeScanReview(request, proposal.review, targets).map(([label, value]: readonly [string, string]) => (

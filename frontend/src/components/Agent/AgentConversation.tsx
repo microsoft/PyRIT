@@ -12,37 +12,34 @@ import type {
 } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
 import { agentConversationItems, INTERRUPTED_TURN_TEXT, proposalCompleted } from '@/utils/agentConversationItems'
-import { SCAN_OPERATION } from '@/utils/agentScanProposal'
 import { fluentRef } from '@/utils/fluentRef'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { focusAgentMessageBox } from './agentPaneIds'
-import FindingProposalCard from './FindingProposalCard'
+import { APPROVAL_VIEWS, type ApprovalView } from './approvalViews'
 import { ToggledRegion } from './ProposalCard'
-import ScanProposalCard from './ScanProposalCard'
 
-const FINDING_OPERATIONS = new Set(['create_operation_finding', 'update_operation_finding', 'attach_finding_evidence'])
+function countOf(count: number, noun: string): string {
+  return count === 1 ? `a ${noun}` : `${count} ${noun}s`
+}
 
 function describeLookups(lookups: readonly AgentLookup[]): string {
-  const scans = lookups.filter((lookup: AgentLookup) => lookup.name === SCAN_OPERATION)
-  const failedScans = scans.filter((lookup: AgentLookup) => lookup.failed).length
-  const proposedScans = scans.length - failedScans
-  const findings = lookups.filter((lookup: AgentLookup) => FINDING_OPERATIONS.has(lookup.name))
-  const failedFindings = findings.filter((lookup: AgentLookup) => lookup.failed).length
-  const drafted = findings.length - failedFindings
-  const lookedUp = lookups.length - scans.length - findings.length
+  const proposals = lookups.filter((lookup: AgentLookup) => APPROVAL_VIEWS[lookup.name] !== undefined)
+  const lookedUp = lookups.length - proposals.length
   const parts: string[] = []
   if (lookedUp) parts.push(`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`)
-  if (proposedScans) parts.push(`proposed ${proposedScans === 1 ? 'a scan' : `${proposedScans} scans`}`)
-  if (failedScans) parts.push(`tried to propose ${failedScans === 1 ? 'a scan' : `${failedScans} scans`}`)
-  if (drafted) parts.push(`proposed ${drafted === 1 ? 'a finding record' : `${drafted} finding records`}`)
-  if (failedFindings) parts.push(`tried to propose ${failedFindings === 1 ? 'a finding record' : `${failedFindings} finding records`}`)
+  for (const noun of new Set(Object.values(APPROVAL_VIEWS).map((view: ApprovalView) => view.noun))) {
+    const named = proposals.filter((lookup: AgentLookup) => APPROVAL_VIEWS[lookup.name]?.noun === noun)
+    const failed = named.filter((lookup: AgentLookup) => lookup.failed).length
+    if (named.length > failed) parts.push(`proposed ${countOf(named.length - failed, noun)}`)
+    if (failed) parts.push(`tried to propose ${countOf(failed, noun)}`)
+  }
   const summary = [...parts, 'nothing sent'].join(' · ')
   return summary.charAt(0).toUpperCase() + summary.slice(1)
 }
 
 function formatArguments(lookup: AgentLookup): string {
-  if (FINDING_OPERATIONS.has(lookup.name)) return ''
+  if (APPROVAL_VIEWS[lookup.name]?.listsArguments === false) return ''
   return Object.entries(lookup.arguments)
     .map(([name, value]: [string, unknown]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
     .join(', ')
@@ -100,17 +97,11 @@ function ProposalGroup({ proposals, targets, current, ...controls }: ProposalGro
   const [expanded, setExpanded] = useProposalExpansion(completed, current)
   const singleCurrent = current && proposals.length === 1
   const cards = proposals.map((proposal: AgentCall) => {
-    if (proposal.operation === SCAN_OPERATION) {
-      return <ScanProposalCard key={proposal.id} proposal={proposal} targets={targets} current={singleCurrent} {...controls} />
-    }
-    const { finding } = proposal.review
-    if (finding) {
-      return (
-        <FindingProposalCard key={proposal.id} proposal={proposal} finding={finding} current={singleCurrent}
-          {...controls} />
-      )
-    }
-    return null
+    const view = APPROVAL_VIEWS[proposal.operation]
+    return view && (
+      <view.Card key={proposal.id} proposal={proposal} label={view.label} targets={targets} current={singleCurrent}
+        {...controls} />
+    )
   })
   if (proposals.length === 1) return <>{cards}</>
 

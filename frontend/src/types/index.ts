@@ -633,6 +633,15 @@ export interface AgentProposalControls {
   readonly responding: boolean
 }
 
+/** What a proposal's approval card receives. */
+export interface AgentApprovalCardProps extends AgentProposalControls {
+  readonly proposal: AgentCall
+  /** The approve button's label. */
+  readonly label: string
+  /** Registered targets, to name the default target a scan without one runs on. */
+  readonly targets?: readonly TargetInstance[]
+}
+
 /** The owner's unsaved edits of a proposed finding, kept in memory until saved or dismissed. */
 export interface AgentFindingDraft {
   readonly values: AgentFindingValues

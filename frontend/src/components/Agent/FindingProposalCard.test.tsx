@@ -11,6 +11,7 @@ import { pick } from '@/test-utils/findingDialog'
 import { CONTOSO_FINDING_FIELDS } from '@/test-utils/findingFieldsFixtures'
 import type { AgentFindingReview, AgentProposalActions } from '@/types'
 
+import { APPROVAL_VIEWS } from './approvalViews'
 import FindingProposalCard from './FindingProposalCard'
 
 jest.mock('@/services/api', () => ({
@@ -25,9 +26,10 @@ const VALUES = findingReview().values
 
 function renderCard(finding: Partial<AgentFindingReview> = {}, actions: AgentProposalActions = ownerActions()) {
   const user = userEvent.setup()
+  const proposal = findingProposal(finding)
   render(
-    <FindingProposalCard proposal={findingProposal(finding)} finding={findingReview(finding)} current actions={actions}
-      activeDecision={null} responding={false} />,
+    <FindingProposalCard proposal={proposal} label={APPROVAL_VIEWS[proposal.operation]?.label ?? ''} current
+      actions={actions} activeDecision={null} responding={false} />,
     { wrapper: TestWrapper },
   )
   return { user, actions }

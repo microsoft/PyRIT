@@ -1397,9 +1397,10 @@ even when a turn stops, fails, or is interrupted. Exceeding five minutes or 10 t
 or requesting tool calls the target can't read, ends the turn as failed. The message gives
 the reason. The backend logs failures with their tracebacks, including failures to save a turn end.
 
-`AgentRestToolset.OPERATIONS` registers lookups and four writes the agent can only propose: `start_scenario_run`,
-`create_operation_finding`, `update_operation_finding`, and `attach_finding_evidence`. It never offers another write
-or the agent's own routes, even if one is registered.
+`AgentRestToolset.WRITES` registers each write the agent can only propose, `start_scenario_run`,
+`create_operation_finding`, `update_operation_finding`, and `attach_finding_evidence`, with how its proposal is
+checked, what approval adds, and what the call keeps from the response. `AgentRestToolset.OPERATIONS` adds them to the
+lookups. It never offers another write or the agent's own routes, even if one is registered.
 A scan proposal is the validated request with the conversation's
 operator label and background preparation. A new scan without initializers is checked by its read-only size
 estimate first. The card shows what the estimate resolved: the units each technique and the baseline run, the

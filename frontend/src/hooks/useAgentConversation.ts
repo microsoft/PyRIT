@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { APPROVAL_VIEWS } from '@/components/Agent/approvalViews'
 import { agentApi } from '@/services/api'
 import { apiErrorMessage, toApiError } from '@/services/errors'
 import type {
@@ -235,7 +236,9 @@ export function useAgentConversation(operator: string | null): AgentConversation
       setReadError(null)
       const executing = response.calls.find((call: AgentCall) => call.status === 'executing')
       if (deciding.current !== visit.current) {
-        setDecision(executing ? { proposalId: executing.id, action: executing.review.finding ? 'save' : 'start' } : null)
+        setDecision(executing ? {
+          proposalId: executing.id, action: APPROVAL_VIEWS[executing.operation]?.action ?? 'start',
+        } : null)
       }
       confirmCalls(response)
       firstRead = false

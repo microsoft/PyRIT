@@ -11,18 +11,13 @@ from uuid import UUID
 import httpx
 
 from pyrit.backend.models.common import SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE, STALE_FINDING_PROBLEM_TYPE
-from pyrit.backend.services.agent_findings import FINDING_OPERATIONS, finding_receipt, reviewed_finding_arguments
 from pyrit.backend.services.agent_lease import hold_agent_lease_async
-from pyrit.backend.services.agent_tools import AgentRestToolset
+from pyrit.backend.services.agent_tools import AgentProposalConflictError, AgentRestToolset
 from pyrit.memory import CentralMemory
-from pyrit.models import CoPyRITFindingProposal, CoPyRITFindingValues, FindingValuesError
+from pyrit.models import CoPyRITFindingValues
 from pyrit.models.agent_approval import CoPyRITAgentCall
 
 logger = logging.getLogger(__name__)
-
-
-class AgentProposalConflictError(RuntimeError):
-    """The selected proposal cannot accept this decision."""
 
 
 class AgentDecisionNotRecordedError(RuntimeError):
@@ -31,17 +26,6 @@ class AgentDecisionNotRecordedError(RuntimeError):
 
 class AgentApprovalService:
     """Claim an owner-approved call before dispatching its stored arguments."""
-
-    @staticmethod
-    def _arguments(*, call: CoPyRITAgentCall, values: CoPyRITFindingValues | None) -> dict[str, Any]:
-        if call.operation in FINDING_OPERATIONS:
-            finding = CoPyRITFindingProposal.model_validate(call.review.get("finding"))
-            if finding.id != str(call.id) or finding.kind != FINDING_OPERATIONS[call.operation]:
-                raise AgentProposalConflictError("The stored call does not match the reviewed finding.")
-            return reviewed_finding_arguments(proposal=finding, arguments=call.arguments, values=values)
-        if values is not None:
-            raise FindingValuesError("Only a finding can accept edited values.")
-        return call.arguments
 
     async def decide_async(
         self,
@@ -72,9 +56,12 @@ class AgentApprovalService:
             raise LookupError("Approval request not found in this conversation.")
         if not call.pending:
             raise AgentProposalConflictError("This proposal is no longer pending. Check its recorded status.")
-        if not dismiss and not toolset.allows(name=call.operation, read_only=False):
-            raise AgentProposalConflictError("This operation is no longer available for approval.")
-        arguments = None if dismiss else self._arguments(call=call, values=values)
+        arguments = None
+        if not dismiss:
+            write = toolset.WRITES.get(call.operation)
+            if write is None or not toolset.allows(name=call.operation, read_only=False):
+                raise AgentProposalConflictError("This operation is no longer available for approval.")
+            arguments = write.approve(call=call, values=values)
         claimed = await memory.claim_copyrit_agent_call_async(
             conversation_id=conversation_id, call_id=call_id, decided_by=owner_principal, dismiss=dismiss
         )
@@ -98,9 +85,6 @@ class AgentApprovalService:
         detail: str | None = (
             "The outcome could not be confirmed. Check the destination before requesting another change."
         )
-        if call.operation == AgentRestToolset.SCAN:
-            # A repeated start with the call's ID returns its scan instead of starting another.
-            arguments = {**arguments, "client_request_id": str(call.id)}
         try:
             async with hold_agent_lease_async(conversation_id=call.conversation_id, holder_id=call.id):
                 text, failed = await toolset.call_async(
@@ -116,12 +100,7 @@ class AgentApprovalService:
                 else:
                     detail = f"{detail} {reason}"
             else:
-                # The response can contain caller-private data. Record only the scan a start returned, or the saved
-                # finding.
-                if call.operation == AgentRestToolset.SCAN:
-                    result = {"scenario_result_id": _started_scan(text)}
-                elif call.operation in FINDING_OPERATIONS:
-                    result = finding_receipt(operation=call.operation, arguments=arguments, response=_response(text))
+                result = toolset.WRITES[call.operation].receipt(call=call, arguments=arguments, text=text)
                 outcome, detail = "succeeded", None
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("Approved call %s has no confirmed outcome", call.id, exc_info=True)
@@ -143,17 +122,3 @@ def _problem_type(text: str) -> str | None:
 
 def _start_outcome_unknown(text: str) -> bool:
     return _problem_type(text) == SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_TYPE
-
-
-def _response(text: str) -> dict[str, Any]:
-    response = json.loads(text)
-    if not isinstance(response, dict):
-        raise ValueError("The response is not a JSON object.")
-    return response
-
-
-def _started_scan(text: str) -> str:
-    scan_id = json.loads(text).get("scenario_result_id")
-    if not isinstance(scan_id, str) or not scan_id:
-        raise ValueError("The start response named no scan.")
-    return scan_id

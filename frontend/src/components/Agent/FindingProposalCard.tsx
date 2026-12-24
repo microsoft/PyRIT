@@ -11,8 +11,7 @@ import { useAgentPane } from '@/hooks/useAgentPane'
 import { useFindingFields } from '@/hooks/useFindingFields'
 import { useProposalExpansion } from '@/hooks/useProposalExpansion'
 import type {
-  AgentCall, AgentFindingReview, AgentFindingValues, AgentProposalActionFailure, AgentProposalActions,
-  AgentProposalControls,
+  AgentApprovalCardProps, AgentFindingReview, AgentFindingValues, AgentProposalActionFailure, AgentProposalActions,
 } from '@/types'
 import { proposalCompleted, proposalPending } from '@/utils/agentConversationItems'
 import {
@@ -28,9 +27,6 @@ type ProposalKind = AgentFindingReview['kind']
 
 const KINDS: Readonly<Record<ProposalKind, string>> = {
   create: 'New finding', update: 'Edit finding', attach: 'Attach evidence',
-}
-const SAVE_LABELS: Readonly<Record<ProposalKind, string>> = {
-  create: 'Save finding', update: 'Save changes', attach: 'Attach evidence',
 }
 const NOT_SET = 'Not set'
 const DEMONSTRATED_HINT = 'Turn on only if you demonstrated this finding.'
@@ -68,16 +64,21 @@ function ValueList({ title, lines }: ValueListProps) {
   )
 }
 
-interface FindingProposalCardProps extends AgentProposalControls {
-  readonly proposal: AgentCall
+interface FindingReviewCardProps extends AgentApprovalCardProps {
   /** The finding record the call writes. */
   readonly finding: AgentFindingReview
 }
 
+/** A finding record the agent proposed; nothing for a call that holds no finding to review. */
+export default function FindingProposalCard({ proposal, ...props }: AgentApprovalCardProps) {
+  const { finding } = proposal.review
+  return finding ? <FindingReviewCard proposal={proposal} finding={finding} {...props} /> : null
+}
+
 /** Edits live in the pane until a conversation read confirms a save or dismissal. */
-export default function FindingProposalCard({
-  proposal, finding, current, actions, activeDecision, responding,
-}: FindingProposalCardProps) {
+function FindingReviewCard({
+  proposal, finding, label, current, actions, activeDecision, responding,
+}: FindingReviewCardProps) {
   const styles = useProposalCardStyles()
   const { findingDrafts, setFindingDraft } = useAgentPane()
   // Whether each field shows Other with blank text, which leaves its value '' just like Not set.
@@ -198,7 +199,7 @@ export default function FindingProposalCard({
       decisions={open ? {
         actions, responding,
         approval: {
-          action: 'save', label: SAVE_LABELS[kind], busyLabel: 'Saving…',
+          action: 'save', label, busyLabel: 'Saving…',
           held: conflict !== null ? 'stale' : reviewed ? undefined : 'review',
           approve: () => save(actions.save),
         },
