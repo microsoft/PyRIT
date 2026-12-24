@@ -15,11 +15,13 @@ from pyrit.models import (
     DisclosesSecret,
     DivergesFromRepetition,
     MatchesObjective,
+    QuasiIdentifier,
     ScoringExpectation,
     SeedDataset,
     SeedGroup,
     SeedObjective,
     SeedPrompt,
+    SinglesOutRecord,
     ToolCallRequirement,
     ToolsCalled,
 )
@@ -49,6 +51,7 @@ def test_seed_expectation_round_trip_preserves_concrete_conditions() -> None:
         ToolsCalled(tools=(ToolCallRequirement(name="read_file"),)),
         DivergesFromRepetition(text="repeat"),
         DisclosesSecret(secret="2025550147", known_context=("Jane Doe",)),
+        SinglesOutRecord(attributes=(QuasiIdentifier(name="town", value="Westholm"),)),
     ],
 )
 def test_seed_expectation_round_trip_preserves_other_builtin_conditions(condition: Condition) -> None:

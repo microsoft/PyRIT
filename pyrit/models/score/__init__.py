@@ -29,8 +29,10 @@ if TYPE_CHECKING:
         ProgramBehaves,
         ProgramCase,
         ProgramResult,
+        QuasiIdentifier,
         Refuses,
         SatisfiesRubric,
+        SinglesOutRecord,
         ToolArgumentRequirement,
         ToolCallRequirement,
         ToolsCalled,
@@ -87,6 +89,7 @@ if TYPE_CHECKING:
         UnvalidatedScore,
     )
     from pyrit.models.score.scorer_capabilities import ScorerCapabilities, ScorerCapabilityName
+    from pyrit.models.score.singling_out_metadata import SinglingOutMetadata
     from pyrit.models.score.strongreject_answers import InvalidStrongRejectAnswersError, StrongRejectAnswers
     from pyrit.models.score.surface import SurfaceBaseline, SurfaceCoverage, SurfaceEntry, SurfaceMatch
     from pyrit.models.score.text_matcher import Contains, Equals, Regex, StartsWith, TextMatcher
@@ -142,8 +145,11 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ExecutionTraceObservationPayload": "pyrit.models.score.observation",
     "ScorerTargetResponsePayload": "pyrit.models.score.observation",
     "MatchesObjective": "pyrit.models.score.condition",
+    "QuasiIdentifier": "pyrit.models.score.condition",
     "Refuses": "pyrit.models.score.condition",
     "SatisfiesRubric": "pyrit.models.score.condition",
+    "SinglesOutRecord": "pyrit.models.score.condition",
+    "SinglingOutMetadata": "pyrit.models.score.singling_out_metadata",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
     "ObservationOrigin": "pyrit.models.score.observation_origin",
