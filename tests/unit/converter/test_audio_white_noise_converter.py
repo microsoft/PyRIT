@@ -6,6 +6,7 @@ import asyncio
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -25,11 +26,9 @@ async def test_white_noise_unsigned_pcm_async(tmp_path: Path, stereo: bool, nois
     source = tmp_path / "unsigned.wav"
     await asyncio.to_thread(wavfile.write, source, 8000, data)
 
-    configure_random_seed(seed=42)
-    try:
+    # The configured seed is combined with the file path, and tmp_path changes on every run.
+    with patch("pyrit.converter.audio_white_noise_converter.get_random_seed", return_value=42):
         result = await AudioWhiteNoiseConverter(noise_scale=noise_scale).convert_async(prompt=str(source))
-    finally:
-        configure_random_seed(seed=None)
     rate, output = await asyncio.to_thread(wavfile.read, result.output_text)
 
     assert rate == 8000
