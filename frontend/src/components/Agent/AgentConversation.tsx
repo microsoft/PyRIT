@@ -78,10 +78,11 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
 
 interface ProposalGroupProps extends AgentProposalControls {
   readonly proposals: readonly AgentCall[]
+  readonly targets: readonly TargetInstance[]
 }
 
 /** Open the latest turn's single proposal, or show compact rows when it offers several. */
-function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) {
+function ProposalGroup({ proposals, targets, current, ...controls }: ProposalGroupProps) {
   const styles = useAgentConversationStyles()
   const toggleId = useId()
   const listId = useId()
@@ -91,7 +92,7 @@ function ProposalGroup({ proposals, current, ...controls }: ProposalGroupProps) 
   const singleCurrent = current && proposals.length === 1
   const cards = proposals.map((proposal: AgentCall) => (
     proposal.operation === SCAN_OPERATION
-      ? <ScanProposalCard key={proposal.id} proposal={proposal} current={singleCurrent} {...controls} />
+      ? <ScanProposalCard key={proposal.id} proposal={proposal} targets={targets} current={singleCurrent} {...controls} />
       : null
   ))
   if (proposals.length === 1) return <>{cards}</>
@@ -120,7 +121,7 @@ interface AgentConversationProps {
   /** The last reply was cut off without a saved turn end, as after a crash. */
   readonly interrupted: boolean
   readonly follow: FollowLatest<HTMLDivElement>
-  /** Registered targets, to name the model of a target the conversation switches to. */
+  /** Registered targets, to name the model of a target the conversation switches to and a scan's default target. */
   readonly targets: readonly TargetInstance[]
   /** Shown while the conversation has nothing in it; null to show nothing. */
   readonly emptyText: string | null
@@ -168,8 +169,8 @@ export default function AgentConversation({
         return <LookupSummary key={item.key} lookups={item.lookups} />
       case 'proposals':
         return (
-          <ProposalGroup key={item.key} proposals={item.proposals} current={item === items[items.length - 1]}
-            actions={proposalActions}
+          <ProposalGroup key={item.key} proposals={item.proposals} targets={targets}
+            current={item === items[items.length - 1]} actions={proposalActions}
             activeDecision={activeDecision} responding={responding} />
         )
     }

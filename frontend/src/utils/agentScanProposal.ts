@@ -1,4 +1,6 @@
-import type { AgentCall, AgentScanEstimate, ScenarioDatasetSourceSettings, ScenarioRunSizeComponent } from '@/types'
+import type {
+  AgentCall, AgentScanEstimate, ScenarioDatasetSourceSettings, ScenarioRunSizeComponent, TargetInstance,
+} from '@/types'
 
 /** The registered operation that starts a scan; its request body is the call's `arguments.body`. */
 export const SCAN_OPERATION = 'start_scenario_run'
@@ -57,16 +59,29 @@ export function describeScanEstimate(estimate: AgentScanEstimate): string {
   return note ? `${amount} · ${note}` : amount
 }
 
+/** The target the scan runs on: the one it names, or the configured default by its registry name when registered. */
+function scanTarget(
+  request: Record<string, unknown>, review: AgentCall['review'], targets: readonly TargetInstance[],
+): string {
+  if (typeof request.target_name === 'string') return request.target_name
+  const fallback = review.default_target
+  if (!fallback) return 'Not set'
+  const registered = targets.find((target: TargetInstance) => target.identifier.hash === fallback.hash)
+  return `${registered?.target_registry_name ?? fallback.model_name ?? fallback.class_name} (default)`
+}
+
 /**
  * What a proposed scan runs, as label and value rows: its scenario and target, then what its run size estimate
  * resolved, so the card shows what the scan route will run rather than reading the request again. Without an
  * estimate, as for a scan with initializers or a resumed scan, only the scenario and target rows remain, and the
  * card shows the request as written.
  */
-export function describeScanReview(request: Record<string, unknown>, review: AgentCall['review'] = {}): Row[] {
+export function describeScanReview(
+  request: Record<string, unknown>, review: AgentCall['review'] = {}, targets: readonly TargetInstance[] = [],
+): Row[] {
   const rows: Row[] = [
     ['Scenario', typeof request.scenario_name === 'string' ? request.scenario_name : 'Not set'],
-    ['Target', typeof request.target_name === 'string' ? request.target_name : 'Not set'],
+    ['Target', scanTarget(request, review, targets)],
   ]
   const { estimate } = review
   if (!estimate) return rows

@@ -1400,7 +1400,8 @@ agent can only propose. It never offers another write or the agent's own routes,
 A scan proposal is the validated request with the conversation's
 operator label and background preparation. A new scan without initializers is checked by its read-only size
 estimate first. The card shows what the estimate resolved: the units each technique and the baseline run, the
-datasets with their limits, and the scenario parameters. A scan with initializers or a resumed scan has no estimate,
+datasets with their limits, and the scenario parameters. A scan that names no target shows the configured default
+target it runs on, which the read-only readiness check reports. A scan with initializers or a resumed scan has no estimate,
 so its card shows the request as written. A new scan that leaves `max_concurrency` out shows the route's
 default instead. Validation and estimate failures produce no proposal. Approval
 starts the scan with the call ID as its `client_request_id`, so a refusal after the run was saved reads as unknown.

@@ -212,6 +212,21 @@ describe('A scan proposal', () => {
     expect(screen.getByRole('button', { name: 'Full configuration', expanded: true })).toBeInTheDocument()
   })
 
+  it.each([
+    ['its registry name when it is registered', 'grok-hash', 'grok (default)'],
+    ['its model when it is not', 'other-hash', 'grok-4 (default)'],
+  ])('should name the default target a scan without one runs on by %s', (_case: string, hash: string, shown: string) => {
+    const scan = scanProposal({
+      arguments: { body: { scenario_name: 'airt.jailbreak' } },
+      review: { default_target: { class_name: 'OpenAIChatTarget', hash, model_name: 'grok-4' } },
+    })
+    const targets = [makeTarget({ target_registry_name: 'grok', identifier_hash: 'grok-hash' })]
+    render(<Conversation messages={PROPOSAL_MESSAGES} calls={[scan]} targets={targets} />, { wrapper: TestWrapper })
+
+    const target = within(screen.getByText('Target').parentElement as HTMLElement)
+    expect(target.getByText(shown)).toBeInTheDocument()
+  })
+
   it('should show the request as written when the scan has no estimate', () => {
     render(<Conversation messages={PROPOSAL_MESSAGES} calls={[SCAN]} actions={actions} />, { wrapper: TestWrapper })
 

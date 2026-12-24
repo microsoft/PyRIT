@@ -557,7 +557,12 @@ export interface AgentCall {
    * What a specialized review shows, such as a scan's estimate and the concurrency the route runs a new scan at when
    * the request leaves it out; empty for a write approved as saved.
    */
-  readonly review: { readonly estimate?: AgentScanEstimate | null, readonly max_concurrency?: number }
+  readonly review: {
+    readonly estimate?: AgentScanEstimate | null
+    readonly max_concurrency?: number
+    /** For a scan that names no target, the configured default it runs on, as readiness identified it. */
+    readonly default_target?: { readonly class_name: string, readonly hash: string, readonly model_name?: string }
+  }
   readonly revises_proposal_id: string | null
   readonly status: AgentCallStatus
   /** For a started scan, its scenario result ID. */

@@ -183,6 +183,7 @@ class AgentToolProvider:
         # Start runs initializers and resumes a scan before its own checks; the estimate sees neither, so it could
         # refuse a request Start accepts.
         estimate = None
+        default_target = None
         if not (request.initializers or request.initializer_args or request.scenario_result_id):
             # The estimate checks the stored contents of the datasets its scenario requires; it fetches no providers
             # and calls no model.
@@ -211,6 +212,8 @@ class AgentToolProvider:
             summary = _json_object(text)
             if "status" in summary:
                 estimate = CoPyRITScanEstimate.model_validate(summary)
+            if request.target_name is None:
+                default_target = await self._default_target_async(scenario_name=request.scenario_name, body=estimated)
         # Explicit defaults change model_fields_set, which the scenario route uses to resolve launch options.
         body = request.model_dump(mode="json", exclude_unset=True)
         labels = dict(request.labels or {})
@@ -220,12 +223,32 @@ class AgentToolProvider:
         if labels or "labels" in body:
             body["labels"] = labels
         review: dict[str, Any] = {"estimate": estimate.model_dump(mode="json")} if estimate else {}
+        if default_target is not None:
+            review["default_target"] = default_target
         if not request.scenario_result_id:
             body["prepare_in_background"] = True
             # A new scan whose scenario declares concurrency, as every built-in one does, runs at the route's default.
             if "max_concurrency" not in request.model_fields_set:
                 review["max_concurrency"] = request.max_concurrency
         return {"body": body}, review
+
+    async def _default_target_async(self, *, scenario_name: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        # Start runs a request that names no target on the configured default, which readiness binds.
+        text, failed = await self._lookup_async(
+            name="get_scenario_readiness",
+            arguments={"scenario_name": scenario_name, "body": body, RestToolset.RESPONSE_FIELDS: ["bindings"]},
+        )
+        bindings = [] if failed else _json_object(text).get("bindings", [])
+        return next(
+            (
+                binding["identifier"]
+                for binding in bindings
+                if isinstance(binding, dict)
+                and binding.get("role") == "objective_target"
+                and isinstance(binding.get("identifier"), dict)
+            ),
+            None,
+        )
 
     @classmethod
     def _refusal(cls, *, reason: dict[str, Any], errors: list[Any]) -> ToolInputError:

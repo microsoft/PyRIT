@@ -1069,6 +1069,26 @@ async def test_a_scan_proposal_reviews_an_estimate_too_large_for_a_lookup_and_th
     assert proposal.review["max_concurrency"] == 10
 
 
+async def test_a_scan_that_names_no_target_reviews_the_default_target_readiness_binds(
+    agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    default = {"class_name": "OpenAIChatTarget", "hash": "grok-hash", "model_name": "grok-4"}
+    scan_tools.results["get_scenario_readiness"] = {
+        "bindings": [
+            {"role": "objective_scorer", "component": "airt.jailbreak", "identifier": {"class_name": "J", "hash": "j"}},
+            {"role": "objective_target", "component": "airt.jailbreak", "identifier": default},
+        ]
+    }
+    request = {key: value for key, value in _PROPOSED_SCAN.items() if key != "target_name"}
+
+    conversation, _, _ = await _propose_scan_async(service, agent_target, scan_tools, request=request)
+
+    (proposal,) = (await _read_async(service, conversation.id)).calls
+    assert proposal.review["default_target"] == default
+    assert [call[0] for call in scan_tools.calls] == ["estimate_scenario_run_size", "get_scenario_readiness"]
+
+
 async def test_a_scan_the_estimate_refuses_is_saved_as_a_call_that_never_ran_and_proposes_nothing(
     agent_target: MockAgentTarget, scan_tools: MockRestToolset, sqlite_instance: MemoryInterface
 ) -> None:
