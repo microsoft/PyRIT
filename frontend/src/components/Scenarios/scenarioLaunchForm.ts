@@ -10,7 +10,7 @@ import type {
 } from '@/types'
 import { sameTarget } from '@/utils/targetIdentity'
 
-import { type DatasetSettingProblem, withScanLevelLoading } from './datasetPresentation'
+import type { DatasetSettingProblem } from './datasetPresentation'
 import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
@@ -75,6 +75,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'keepAvailableTechniques' }
   | { type: 'setBaseline', checked: boolean }
   | { type: 'toggleTag', memberNames: string[], includesBaseline: boolean, select: boolean }
+  | { type: 'clearTechniques', includesBaseline: boolean }
   | { type: 'setDatasetEdits', edits: ScenarioDatasetRequest }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'setMaxConcurrency', value: number }
@@ -112,9 +113,8 @@ function initialDatasetEdits(
   base: ScenarioDatasetRequest,
   datasetNames: readonly string[] | undefined,
 ): ScenarioDatasetRequest {
-  const saved = withScanLevelLoading(base)
-  if (datasetNames === undefined) return saved
-  return { ...saved, sources: datasetNames.map((name) => ({ name })) }
+  if (datasetNames === undefined) return base
+  return { ...base, sources: datasetNames.map((name) => ({ name })) }
 }
 
 export function initialScenarioLaunchForm({
@@ -213,6 +213,12 @@ export function reduceScenarioLaunchForm(
         baselineChecked: action.includesBaseline ? action.select : state.baselineChecked,
       }
     }
+    case 'clearTechniques':
+      return {
+        ...state,
+        selectedTechniques: [],
+        baselineChecked: action.includesBaseline ? false : state.baselineChecked,
+      }
     case 'setDatasetEdits':
       return { ...state, datasetEdits: action.edits }
     case 'setDatasetProblems':

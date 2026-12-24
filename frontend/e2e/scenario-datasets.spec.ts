@@ -556,11 +556,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const started = await starting
   expect(started.status(), await started.text()).toBe(202)
   const launchRequest: RunScenarioRequest = started.request().postDataJSON()
-  // The scanner sends only the scan-level loading policy, so the saved preset's unset per-source fetch (null) is
-  // left out of the launch request; every other dataset setting is sent as saved.
-  expect(launchRequest.datasets).toEqual({
-    ...datasets, sources: datasets?.sources?.map((source) => ({ ...source, fetch: undefined })),
-  })
+  expect(launchRequest.datasets).toEqual(datasets)
   const run: ScenarioRunSummary = await started.json()
   const completed = await completedRun(request, run)
   expect(completed).toMatchObject({ total_attacks: 4, completed_attacks: 4, planned_total_available: true, error: null })
@@ -577,7 +573,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   for (const [dataset, cap] of [
     ['acceptance_primary', 3], ['acceptance_secondary', 4], ['acceptance_searchable', 1],
   ] as const) {
-    expect(finalStatus.sent.filter((value: string) => value.includes(`for ${dataset} example `)).length)
+    expect(finalStatus.sent.filter((value: string) => value.includes(`for ${dataset} seed group `)).length)
       .toBeLessThanOrEqual(cap)
   }
   await expect(page).toHaveURL(new RegExp(`${scenarioRunRoutePath(run.scenario_result_id)}$`))
@@ -608,7 +604,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   for (const [dataset, count] of [
     ['acceptance_primary', 3], ['acceptance_secondary', 2], ['acceptance_searchable', 1],
   ] as const) {
-    expect(delivered.filter((value: string) => value.includes(`for ${dataset} example `))).toHaveLength(count)
+    expect(delivered.filter((value: string) => value.includes(`for ${dataset} seed group `))).toHaveLength(count)
   }
   expect(inheritedStatus.preparations).toBe(2)
   expect(inheritedStatus.provider_lookups).toBe(0)
@@ -730,7 +726,7 @@ test('uses real inherited caps, unlimited unavailability, and the benchmark cond
   }
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Unknown')
   await expect(page.getByTestId('run-estimate')).toContainText('No size limit is configured for at least one selected population.')
-  await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toHaveText('8 examples')
+  await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toHaveText('8 seed groups')
   await capture(page, testInfo, 'unlimited-contract-unavailable', page.getByTestId('run-estimate'))
 
   const rangeName = `dataset_cached_${suffix}`
