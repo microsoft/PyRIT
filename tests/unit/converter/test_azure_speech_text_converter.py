@@ -355,7 +355,7 @@ def test_recognize_audio_returns_transcript_at_end_of_stream(texts: list[str]) -
 
 
 def test_stop_cb_records_error_before_marking_done() -> None:
-    """The waiting thread reads the errors as soon as ``done`` is set, even if a later step fails."""
+    """The error is recorded, and ``done`` is still set, even if logging fails."""
     speechsdk = pytest.importorskip("azure.cognitiveservices.speech")
     converter = AzureSpeechAudioToTextConverter(azure_speech_region="eastus", azure_speech_key="test_key")
     event = MagicMock(spec=speechsdk.SpeechRecognitionCanceledEventArgs)
