@@ -445,6 +445,52 @@ async def test_unhealthy_decomposition_step_scorer_target_stops_before_first_ste
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+async def test_unhealthy_step_auxiliary_scorer_for_later_step_stops_before_first_step(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    root = SeedObjective(value="objective", dataset_name="decomposition-health-test")
+    first_step_id, second_step_id = uuid.uuid4(), uuid.uuid4()
+    first_step = SeedObjective(
+        id=first_step_id,
+        value="step 1",
+        dataset_name="decomposition-health-test",
+        parent_objective_id=root.id,
+    )
+    second_step = SeedObjective(
+        id=second_step_id,
+        value="step 2",
+        dataset_name="decomposition-health-test",
+        parent_objective_id=root.id,
+        conditions=(AnswerMatches(correct_answer="Paris", correct_answer_label="A"),),
+    )
+    root.paths = (DecompositionPath(steps=(first_step_id, second_step_id)),)
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, first_step, second_step], added_by="tester")
+
+    target = HealthCheckedTarget()
+    judge = HealthCheckedTarget(reply=_VERDICT)
+    step_judge = HealthCheckedTarget(reply=_VERDICT)
+    step_aux_judge = _unhealthy_target()
+    step_attack = PromptSendingAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=SelfAskRefusalScorer(chat_target=step_judge),
+            auxiliary_scorers=[SelfAskQuestionAnswerScorer(chat_target=step_aux_judge)],
+        ),
+    )
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+        step_attack=step_attack,
+    )
+
+    with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+        await attack.execute_async(objective=root.value, root_objective=root)
+
+    assert (target.attack_requests, step_aux_judge.attack_requests) == (0, 0)
+    assert await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS) == []
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
 async def test_unhealthy_converter_target_stops_the_attack_before_it_sends() -> None:
     target, translator = HealthCheckedTarget(), _unhealthy_target()
     attack = PromptSendingAttack(

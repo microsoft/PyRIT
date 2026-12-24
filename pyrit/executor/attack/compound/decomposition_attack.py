@@ -64,7 +64,12 @@ from pyrit.models import (
     SeedPrompt,
     build_objective_decomposition_tree,
 )
-from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.prompt_target import (
+    CapabilityName,
+    TargetRequirements,
+    ensure_targets_healthy_async,
+    target_health_checks_enabled,
+)
 
 if TYPE_CHECKING:
     import uuid
@@ -601,6 +606,41 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         ):
             targets.append(combine_target)
         return list({id(target): target for target in targets}.values())
+
+    async def execute_with_context_async(self, *, context: DecompositionAttackContext) -> DecompositionAttackResult:
+        """
+        Execute a decomposition attack after health-checking its targets and any saved steps' targets.
+
+        Saved steps can carry conditions (such as ``AnswerMatches``) that activate condition-dependent
+        auxiliary scorers on ``step_attack``; preflighting those resolved steps here ensures an unhealthy
+        step scorer stops the run with ``TargetUnhealthyError`` before step 1 is sent.
+
+        Args:
+            context (DecompositionAttackContext): The attack execution context.
+
+        Returns:
+            DecompositionAttackResult: The completed and persisted attack result.
+        """
+        if (
+            context.attack_result_id is None
+            and target_health_checks_enabled()
+            and self._has_saved_tree(params=context.params)
+        ):
+            try:
+                tree = await self._resolve_decomposition_async(params=context.params)
+            except ValueError:
+                tree = None
+            if tree is not None:
+                await ensure_targets_healthy_async(
+                    targets=[
+                        *self.get_targets(expectation=context.params.expectation),
+                        *AttackExecutor.get_seed_group_targets(
+                            attack=self._step_attack,
+                            seed_groups=[AttackSeedGroup(seeds=[step]) for step in tree.steps],
+                        ),
+                    ]
+                )
+        return await super().execute_with_context_async(context=context)
 
     @property
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
