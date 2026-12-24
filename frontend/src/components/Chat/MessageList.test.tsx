@@ -24,8 +24,15 @@ function mockMessageScrollHeight(this: HTMLElement): number {
   return this.dataset.testid === "message-preview" && this.textContent?.startsWith("Long") ? 400 : 80;
 }
 
-/** Replaces ResizeObserver with one the test can fire; `grow` notifies observers of the list's last message. */
-function mockResizeObservers(): { grow: (list: HTMLElement) => void; restore: () => void } {
+/**
+ * Replaces ResizeObserver with one the test can fire; `grow` notifies observers of the list's last message and
+ * `resizeList` those of the list itself, as when the composer below it grows and its viewport shrinks.
+ */
+function mockResizeObservers(): {
+  grow: (list: HTMLElement) => void;
+  resizeList: (list: HTMLElement) => void;
+  restore: () => void;
+} {
   const observers: Array<{ notify: () => void; targets: Element[] }> = [];
   const originalResizeObserver = global.ResizeObserver;
   global.ResizeObserver = class {
@@ -43,6 +50,11 @@ function mockResizeObservers(): { grow: (list: HTMLElement) => void; restore: ()
       const latest = list.lastElementChild as Element;
       for (const observer of observers) {
         if (observer.targets.includes(latest)) observer.notify();
+      }
+    },
+    resizeList: (list) => {
+      for (const observer of observers) {
+        if (observer.targets.includes(list)) observer.notify();
       }
     },
     restore: () => { global.ResizeObserver = originalResizeObserver; },
@@ -417,6 +429,72 @@ describe("MessageList", () => {
       fireEvent.scroll(list);
       resize.grow(list);
       expect(list.scrollTop).toBe(1340);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should turn off the browser's scroll anchoring on a followed transcript, which follows the end itself", () => {
+    render(<TestWrapper><MessageList messages={mockMessages} /></TestWrapper>);
+    expect(screen.getByTestId("message-list").style.getPropertyValue("overflow-anchor")).toBe("none");
+  });
+
+  it("should keep following through a scroll it did not make that ends at the end under the new geometry", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, writable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // A message settles 8 px taller and the list shows 84 px less; a scroll the list did not make lands at
+      // the new end, away from where the list last scrolled itself.
+      Object.defineProperties(list, { scrollHeight: { value: 1124 }, clientHeight: { value: 116 } });
+      list.scrollTop = 1008;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1340 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+
+      // A reader who scrolls up is not moved.
+      list.scrollTop = 300;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1400 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(300);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should stay at the end when the transcript's viewport shrinks, unless the reader scrolled up", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, writable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // The composer below grows, so the list shows 84 px less; scroll position and content height do not change.
+      list.scrollTop = 800;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "clientHeight", { value: 116 });
+      resize.resizeList(list);
+      expect(list.scrollTop).toBe(1000);
+
+      list.scrollTop = 300;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "clientHeight", { value: 60 });
+      resize.resizeList(list);
+      expect(list.scrollTop).toBe(300);
     } finally {
       resize.restore();
     }

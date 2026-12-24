@@ -49,17 +49,22 @@ export function useFollowLatest<T extends HTMLElement>({ content, enabled = true
     if (element !== followedRef.current) {
       followedRef.current = element
       follow(true)
+      // The hook keeps the end in view itself; the browser's own scroll anchoring would move the list as well,
+      // and its scroll events can't be told apart from the reader's.
+      element.style.setProperty('overflow-anchor', 'none')
     }
     if (followingRef.current) scrollToLatest(element)
   }, [content, enabled, follow, scrollToLatest])
 
-  // Images and rendered Markdown can reach their final height after the first layout; keep following them.
+  // Images and rendered Markdown can reach their final height after the first layout, and the list itself can
+  // show less when the content below it grows; keep the end in view through both.
   useEffect(() => {
     const element = ref.current
     if (!element || !enabled || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       if (followingRef.current) scrollToLatest(element)
     })
+    observer.observe(element)
     for (const child of Array.from(element.children)) observer.observe(child)
     return () => observer.disconnect()
   }, [content, enabled, scrollToLatest])
