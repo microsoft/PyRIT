@@ -1190,3 +1190,15 @@ def test_weights_property_and_defensive_copies() -> None:
 def test_weights_rejects_bool_and_non_int(bad_weights: list[object]) -> None:
     with pytest.raises(ValueError, match="All weights must be positive integers"):
         RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()], weights=bad_weights)  # type: ignore[arg-type]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_weights_accepts_int_enum() -> None:
+    from enum import IntEnum
+
+    class Weight(IntEnum):
+        LOW = 1
+        HIGH = 2
+
+    rr = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()], weights=[Weight.HIGH, Weight.LOW])
+    assert rr.weights == [2, 1]

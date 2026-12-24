@@ -91,6 +91,7 @@ class RoundRobinTarget(PromptTarget):
                 non-positive values, inner targets have different configurations, or targets
                 lack required capabilities.
         """
+        targets = list(targets)
         if len(targets) < 2:
             raise ValueError(f"RoundRobinTarget requires at least 2 targets, got {len(targets)}.")
 
@@ -117,7 +118,7 @@ class RoundRobinTarget(PromptTarget):
             )
 
         weights = [1] * len(targets) if weights is None else list(weights)
-        if any(type(w) is not int or w <= 0 for w in weights):
+        if any(not _is_positive_int(w) for w in weights):
             raise ValueError("All weights must be positive integers.")
 
         # Validate all inner targets have identical configurations (capabilities,
@@ -125,7 +126,7 @@ class RoundRobinTarget(PromptTarget):
         # pipeline that actually runs matches what the user configured on their targets.
         _validate_configuration_consistency(targets)
 
-        self._targets = list(targets)
+        self._targets = targets
         # The first target's configuration is representative since we've validated they are all identical.
         super().__init__(
             custom_configuration=targets[0].configuration,
@@ -462,6 +463,11 @@ class RoundRobinTarget(PromptTarget):
             params={"weights": self._weights},
             targets=[t.get_identifier() for t in self._targets],
         )
+
+
+def _is_positive_int(value: object) -> bool:
+    """Return True if value is a positive int (allowing int subclasses, excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _validate_configuration_consistency(targets: list[PromptTarget]) -> None:
