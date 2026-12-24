@@ -23,6 +23,7 @@ function TestWrapper({ children }: { readonly children: ReactNode }) {
 }
 
 const VALUES = findingReview().values
+const RETIRED = { ...VALUES, field_values: { ...VALUES.field_values, retired_notes: 'Old notes' } }
 
 function renderCard(finding: Partial<AgentFindingReview> = {}, actions: AgentProposalActions = ownerActions()) {
   const user = userEvent.setup()
@@ -94,6 +95,19 @@ describe('FindingProposalCard', () => {
     expect(screen.getByText('Sev 2')).toBeInTheDocument()
     expect(screen.getByText('Internal impact')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Demonstrated' })).toBeChecked()
+  })
+
+  it.each([
+    ['a new finding', {}, 'No longer configured, so not saved: retired_notes'],
+    ['an edit that keeps the saved value', { kind: 'update', finding_id: 'x1', expected_version: 3, previous: RETIRED }, null],
+  ] as const)('should name the fields no longer configured whose values saving leaves out, for %s', async (
+    _case: string, finding: Partial<AgentFindingReview>, note: string | null,
+  ) => {
+    renderCard({ ...finding, values: RETIRED })
+
+    expect(await screen.findByRole('textbox', { name: /^Steps to reproduce/ })).toBeInTheDocument()
+    if (note === null) expect(screen.queryByText(/No longer configured/)).not.toBeInTheDocument()
+    else expect(screen.getByText(note)).toBeInTheDocument()
   })
 
   it('should attach only the evidence and keep the finding available for revision if stale', async () => {

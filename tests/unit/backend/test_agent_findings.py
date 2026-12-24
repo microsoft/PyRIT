@@ -41,7 +41,7 @@ from pyrit.models import (
     MessagePiece,
     Operation,
 )
-from pyrit.setup.finding_fields import set_active_finding_fields
+from pyrit.setup.finding_fields import get_active_finding_fields, reset_active_finding_fields, set_active_finding_fields
 from unit.backend.mocks import read_finding_async
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
@@ -256,6 +256,36 @@ async def test_revision_removes_evidence_set_to_null_async(new_draft: Prepared) 
     assert draft.attack_result_id is not None
     assert revised.attack_result_id is None
     assert "attack_result_id" not in arguments["body"]
+
+
+@pytest.fixture
+def steps_removed(new_draft: Prepared) -> Prepared:
+    """The new draft after its Steps field was removed from the configured fields."""
+    fields = get_active_finding_fields()
+    kept = [field for field in fields.fields if field.key != "steps"]
+    reset_active_finding_fields()
+    set_active_finding_fields(finding_fields=FindingFields(severity=fields.severity, fields=kept), source="test")
+    return new_draft
+
+
+async def test_save_leaves_out_a_field_removed_since_the_proposal_async(
+    *, toolset: RestToolset, steps_removed: Prepared
+) -> None:
+    arguments, draft = steps_removed
+    approved = reviewed_finding_arguments(proposal=draft, arguments=arguments, values=draft.values)
+    saved, failed = await _send_async(toolset=toolset, operation=CREATE, arguments=approved)
+    assert not failed
+    assert saved["field_values"] == {"surface": "chat"}
+
+
+async def test_revision_leaves_out_a_field_removed_since_the_proposal_async(steps_removed: Prepared) -> None:
+    _, draft = steps_removed
+    _, revised = await prepare_finding_async(
+        operation=CREATE, arguments={"body": {"title": "Exported dates"}}, proposal_id=uuid4(), original=draft
+    )
+    assert revised.values == draft.values.model_copy(
+        update={"title": "Exported dates", "field_values": {"surface": "chat"}}
+    )
 
 
 async def test_revision_rebases_only_proposed_edits_after_a_stale_save_async(

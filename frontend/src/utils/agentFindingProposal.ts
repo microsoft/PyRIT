@@ -1,4 +1,6 @@
-import type { AgentCall, AgentFindingDraft, AgentFindingReview, AgentFindingValues, FindingFields } from '@/types'
+import type {
+  AgentCall, AgentFindingDraft, AgentFindingReview, AgentFindingValues, FindingField, FindingFields,
+} from '@/types'
 import { proposalPending } from '@/utils/agentConversationItems'
 import { choiceLevels, filled, findOption, levelOptions, ownValue, SEVERITY_KEY } from '@/utils/findingFields'
 
@@ -60,6 +62,19 @@ export function findingChanges(
       .filter((line: FindingValueLine) => !kept.has(line.key))
       .map(({ key, label, value }: FindingValueLine) => ({ key, label, previous: value, proposed: null })),
   ]
+}
+
+/** The fields a proposal set that are no longer configured, which saving leaves out unless the finding has them saved. */
+export function removedFields(finding: AgentFindingReview, fields: FindingFields): string[] {
+  const configured = new Set([fields.severity, ...fields.fields].flatMap(
+    (field: FindingField) => choiceLevels(field).map((level: { key: string }) => level.key),
+  ))
+  const saved = finding.previous?.field_values ?? {}
+  return Object.entries(finding.values.field_values)
+    .filter(([key, value]: [string, string]) => (
+      filled(value) !== null && !configured.has(key) && ownValue(saved, key) !== value
+    ))
+    .map(([key]: [string, string]) => key)
 }
 
 /** What the owner reviews before saving: the agent's values, except that only a person marks a new finding demonstrated. */

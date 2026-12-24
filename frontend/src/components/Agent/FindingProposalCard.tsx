@@ -15,7 +15,7 @@ import type {
 } from '@/types'
 import { proposalCompleted, proposalPending } from '@/utils/agentConversationItems'
 import {
-  findingChanges, findingValueLines, reviewValues, type FindingValueChange, type FindingValueLine,
+  findingChanges, findingValueLines, removedFields, reviewValues, type FindingValueChange, type FindingValueLine,
 } from '@/utils/agentFindingProposal'
 import { filledFindingValues, ownValue, sameFindingValues, withFieldChanges } from '@/utils/findingFields'
 import { attackRoutePath } from '@/utils/routeParams'
@@ -105,6 +105,7 @@ function FindingReviewCard({
   const headline = shown.title
   const changes = kind === 'update' && finding.previous !== null
     ? findingChanges(finding.previous, finding.values, fields) : []
+  const removed = fields === null ? [] : removedFields(finding, fields)
   const operationPath = `/operations/${encodeURIComponent(finding.operation_id)}`
 
   const edit = (values: AgentFindingValues): void => { setFindingDraft(proposal.id, { values, conflict }) }
@@ -155,12 +156,19 @@ function FindingReviewCard({
             </MessageBar>
           ) : <Spinner size="tiny" label="Loading finding fields…" />
         ) : (
-          <FindingFieldList fields={fields} values={draft} disabled={locked}
-            heading={{ as: 'h4', className: styles.sectionTitle }}
-            onChange={(changed: Record<string, string>) => { edit(withFieldChanges(draft, changed)) }}
-            onOtherBlankChange={(key: string, blank: boolean) => {
-              setBlankOther((current: Readonly<Record<string, boolean>>) => ({ ...current, [key]: blank }))
-            }} />
+          <>
+            <FindingFieldList fields={fields} values={draft} disabled={locked}
+              heading={{ as: 'h4', className: styles.sectionTitle }}
+              onChange={(changed: Record<string, string>) => { edit(withFieldChanges(draft, changed)) }}
+              onOtherBlankChange={(key: string, blank: boolean) => {
+                setBlankOther((current: Readonly<Record<string, boolean>>) => ({ ...current, [key]: blank }))
+              }} />
+            {removed.length > 0 && (
+              <Text as="p" size={200} className={styles.note}>
+                No longer configured, so not saved: {removed.join(', ')}
+              </Text>
+            )}
+          </>
         )}
         <Field hint={DEMONSTRATED_HINT}>
           <Switch label="Demonstrated" checked={draft.demonstrated} disabled={locked}

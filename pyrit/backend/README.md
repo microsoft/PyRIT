@@ -1420,6 +1420,7 @@ a replacement was recorded. Only the owner sets `demonstrated`. Edits and eviden
 the reviewed finding version at write time. A save refused as stale records `failed` with
 `result.problem_type` set to `/errors/stale-finding`, and the owner must review a fresh proposal.
 A confirmed save returns `result.finding_id` and, for a create or update, `result.values`.
+A save or revision leaves out the values of fields the proposal set that are no longer configured.
 
 The database coordinates turns and owner decisions across workers. A running turn or approval
 holds the conversation with a 60-second lease that its worker renews, so after a crash the

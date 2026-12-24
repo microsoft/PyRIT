@@ -193,7 +193,8 @@ def reviewed_finding_arguments(
     Apply the owner's reviewed values to the arguments prepared for a proposal, and check them without saving.
 
     Only the title, severity, field values and demonstrated come from the owner. The operation, finding, version,
-    evidence and parent stay as prepared. An evidence link takes no values.
+    evidence and parent stay as prepared. An evidence link takes no values. The values of fields the proposal set that
+    are no longer configured are left out.
 
     Args:
         proposal (CoPyRITFindingProposal): The proposal the owner reviewed.
@@ -215,8 +216,12 @@ def reviewed_finding_arguments(
     prepared = _rest_arguments(proposal=proposal, values=proposal.values, parent_finding_id=parent_finding_id)
     if arguments != prepared:
         raise ValueError("These arguments weren't prepared for this proposal.")
-    if values is not None:
-        prepared = _rest_arguments(proposal=proposal, values=values, parent_finding_id=parent_finding_id)
+    if proposal.kind != "attach":
+        reviewed = values if values is not None else proposal.values
+        removed = _removed_fields(proposal)
+        field_values = {key: value for key, value in reviewed.field_values.items() if key not in removed}
+        reviewed = reviewed.model_copy(update={"field_values": field_values})
+        prepared = _rest_arguments(proposal=proposal, values=reviewed, parent_finding_id=parent_finding_id)
     return _checked(proposal=proposal, arguments=prepared)
 
 
@@ -309,10 +314,11 @@ def _proposed_values(
         # silently revert unrelated edits by another operator.
         values, before = original.values, original.previous
         unchanged = before.field_values if before else defaults
+        removed = _removed_fields(original)
         field_values = field_values | {
             key: values.field_values.get(key, "")
             for key in unchanged | values.field_values
-            if unchanged.get(key) != values.field_values.get(key)
+            if unchanged.get(key) != values.field_values.get(key) and key not in removed
         }
         title = values.title if before is None or values.title != before.title else title
         severity = values.severity if before is None or values.severity != before.severity else severity
@@ -326,6 +332,18 @@ def _proposed_values(
         demonstrated=stored.demonstrated if stored else False,
     )
     return CoPyRITFindingValues.model_validate(drafted, from_attributes=True)
+
+
+def _removed_fields(proposal: CoPyRITFindingProposal) -> set[str]:
+    """
+    Name the fields the proposal set that are no longer configured, unless the saved finding has the same value.
+
+    Returns:
+        set[str]: Their keys.
+    """
+    known = get_active_finding_fields().field_keys
+    saved = proposal.previous.field_values if proposal.previous else {}
+    return {key for key, value in proposal.values.field_values.items() if key not in known and saved.get(key) != value}
 
 
 def _change(proposal: CoPyRITFindingProposal) -> tuple[object, ...]:
