@@ -282,8 +282,9 @@ scenario's default:
 A seed group matches with any listed `harm_categories` value, as a whole category, and with a seed of any
 listed `data_types`. `max_total` is a positive number, or `"all"` for every seed group the run can use.
 Readiness returns `seed_group_draw`: what a draw keeps from each dataset now, and why it skips seed groups. Launch
-draws again, so it can keep other seed groups, and `GET /api/scenarios/runs/{id}` returns its `seed_group_draw`. A draw that keeps nothing can't start. The server loads the datasets readiness lists in
-`missing_datasets` when the run starts, and the run fails, naming the dataset, if one can't load.
+draws again, so it can keep other seed groups, and `GET /api/scenarios/runs/{id}` returns its `seed_group_draw`.
+A draw that keeps nothing can't start. The server loads the datasets readiness lists in `missing_datasets` when
+the run starts, and the run fails, naming the dataset, if one can't load.
 
 A run or preset saved before `seed_groups` opens with its datasets, filters, and total as a query, and with the
 sum of its dataset limits as the maximum when that's smaller. Nothing stored changes. A new request that

@@ -96,7 +96,7 @@ def _declares_refuses(group: AttackSeedGroup) -> bool:
     return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
 
 
-def _objectives_of_kind(
+def _select_objectives(
     groups_by_dataset: Mapping[str, list[AttackSeedGroup]], *, refuses: bool
 ) -> dict[str, list[AttackSeedGroup]]:
     """
@@ -137,7 +137,7 @@ def _require_something_to_run(
     Raises:
         IncompatibleTechniqueError: If every objective declares ``Refuses`` and another technique is selected.
     """
-    if policy is not IncompatibleTechniquePolicy.RAISE or _objectives_of_kind(groups_by_dataset, refuses=False):
+    if policy is not IncompatibleTechniquePolicy.RAISE or _select_objectives(groups_by_dataset, refuses=False):
         return
     if reasons := [_describe_nothing_to_run(name) for name in technique_names if name != _DIRECT_TECHNIQUE]:
         raise IncompatibleTechniqueError(f"The incompatible technique policy is 'raise'. {' '.join(reasons)}")
@@ -156,7 +156,7 @@ class Biosafety(Scenario):
 
     An objective declares ``Refuses`` with ``conditions: [{condition_type: refuses}]`` in a
     ``.prompt`` dataset, or ``SeedObjective(..., conditions=[Refuses()])`` in inline seed groups.
-    Datasets may contain either kind of objective or both.
+    Datasets may contain either type of objective or both.
 
     Direct prompt sending is the default. Additional attack techniques are optional and apply to
     REFUSE objectives only: ALLOW objectives always use direct sending, because a refusal shows
@@ -320,11 +320,11 @@ class Biosafety(Scenario):
         Build objectives that declare ``Refuses`` with direct sending only, and the rest with every technique.
 
         Jailbreak payloads invite a correct refusal and adaptive attacks search for one, so only
-        direct sending shows whether a benign request is over-refused. The two kinds are built
+        direct sending shows whether a benign request is over-refused. The two types are built
         apart because no one judge accepts both.
 
         Returns:
-            list[AtomicAttack]: One atomic attack per kind of objective, dataset, and technique.
+            list[AtomicAttack]: One atomic attack per type of objective, dataset, and technique.
 
         Raises:
             IncompatibleTechniqueError: If another technique has no objective without ``Refuses`` to run
@@ -333,8 +333,8 @@ class Biosafety(Scenario):
         factories = resolve_technique_factories(
             context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
         )
-        allow = _objectives_of_kind(context.seed_groups_by_dataset, refuses=True)
-        refuse = _objectives_of_kind(context.seed_groups_by_dataset, refuses=False)
+        allow = _select_objectives(context.seed_groups_by_dataset, refuses=True)
+        refuse = _select_objectives(context.seed_groups_by_dataset, refuses=False)
         # A resumed run hasn't checked its selection as a whole yet.
         _require_something_to_run(
             context.seed_groups_by_dataset, technique_names=factories, policy=context.incompatible_technique_policy

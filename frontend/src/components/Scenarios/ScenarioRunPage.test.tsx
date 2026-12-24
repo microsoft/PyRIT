@@ -1196,8 +1196,8 @@ describe('ScenarioRunPage', () => {
   })
 
   it.each([
-    ['with', TECHNIQUE, ['Identity for test.scenario', 'Identity for Seed groups']],
-    ['without', null, ['Identity for Seed groups']],
+    ['with', TECHNIQUE, ['Identity for test.scenario', 'Seed groups']],
+    ['without', null, ['Seed groups']],
   ])('expands what the run kept and skipped as JSON %s a saved identity, also with a single atomic attack', async (
     _, identity, rowNames,
   ) => {
@@ -1213,9 +1213,9 @@ describe('ScenarioRunPage', () => {
 
     const rows = within(screen.getByRole('table', { name: 'Scenario configuration' })).getAllByRole('button')
     expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(rowNames)
-    expect(screen.queryByRole('region', { name: 'Identity for Seed groups' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Identity for Seed groups' }))
-    const report = screen.getByRole('region', { name: 'Identity for Seed groups' })
+    expect(screen.queryByRole('region', { name: 'Seed groups' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Seed groups' }))
+    const report = screen.getByRole('region', { name: 'Seed groups' })
     expect(JSON.parse(report.textContent ?? '')).toEqual(seedGroupDraw)
   })
 

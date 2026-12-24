@@ -353,7 +353,7 @@ def restrict_dataset_names(allowed: set[str]) -> Callable[[ResolvedDataset], Non
 
     Use when a scenario only knows how to handle a fixed set of datasets -- for example,
     one that pairs techniques with specific datasets -- so a caller-supplied
-    ``--datasets`` outside that set is rejected loudly. Inline seed groups carry no dataset
+    ``--datasets`` outside that set is rejected loudly. Inline seeds carry no dataset
     name and therefore pass; compose with ``forbid_inline_seeds`` to also require named
     datasets.
 
@@ -907,7 +907,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         Build attack groups keyed by dataset, plus the resolved seed set for validation.
 
         Passed ``seed_groups`` keep their grouping and are keyed by their objective's dataset name, or by
-        ``INLINE_DATASET_NAME`` without one. Inline ``seed_groups`` are always keyed by ``INLINE_DATASET_NAME``.
+        ``INLINE_DATASET_NAME`` without one. Inline ``seeds`` are always keyed by ``INLINE_DATASET_NAME``.
         Named datasets reuse ``_collect_named_seeds_async``
         (read-only collection) and run each dataset's seeds through
         ``_build_attack_groups``.

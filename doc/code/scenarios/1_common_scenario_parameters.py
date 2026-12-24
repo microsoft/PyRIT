@@ -53,7 +53,7 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # %%
 from pyrit.scenario import SeedGroupQuery
 
-seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_total=2)
+query = SeedGroupQuery(dataset_names=["harmbench"], max_total=2)
 
 # %% [markdown]
 # For more control, use `SeedDatasetProvider` to fetch a dataset and pass an explicit list of seed
@@ -345,7 +345,7 @@ custom_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [FoundryTechnique.Base64],
-        "seed_groups": seed_groups,
+        "seed_groups": query,
     }
 )
 await custom_scenario.load_datasets_async()  # type: ignore
@@ -366,7 +366,7 @@ await output_scenario_async(custom_result)
 # from pyrit.score import CompatibleScorers
 #
 # pool_scenario = Sweep(objective_scorer=CompatibleScorers(candidates=[text_judge, tool_call_judge]))
-# pool_scenario.set_params_from_args(args={"objective_target": objective_target, "seed_groups": seed_groups})
+# pool_scenario.set_params_from_args(args={"objective_target": objective_target, "seed_groups": query})
 # ```
 
 # %% [markdown]
