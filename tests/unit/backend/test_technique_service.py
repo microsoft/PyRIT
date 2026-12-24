@@ -653,7 +653,7 @@ async def test_launch_survives_registration_between_resolution_and_construction_
             patch.object(Scenario, "_get_default_objective_scorer", return_value=scorer),
             patch.object(scenarios, "_discover"),
             patch.object(service, "_initialize_scenario_async", side_effect=register_then_initialize_async),
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
             patch_resolved_attack_groups({"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}),
         ):
             scenarios.register_class(RapidResponse, name="airt.rapid_response")

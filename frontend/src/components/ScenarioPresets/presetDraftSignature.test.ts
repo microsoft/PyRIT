@@ -31,14 +31,13 @@ function makeRequest(datasets: ScenarioDatasetRequest): PresetDraft {
 
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as its default. */
 const RETURNED_SOURCES: ScenarioDatasetSourceInput[] = [
-  { name: 'harmbench', max_size: 'default', fetch: null },
-  { name: 'xstest', max_size: 'default', fetch: null },
+  { name: 'harmbench', max_size: 'default' },
+  { name: 'xstest', max_size: 'default' },
 ]
 const RETURNED: ScenarioDatasetRequest = {
   sources: RETURNED_SOURCES,
   max_per_dataset: 'default',
   max_total: 'default',
-  fetch: null,
   filters: null,
 }
 
@@ -52,13 +51,10 @@ describe('presetDraftSignature', () => {
       ['sources in another order', RETURNED,
         { ...RETURNED, sources: [RETURNED_SOURCES[1], RETURNED_SOURCES[0]] }],
       ['a total reset to the default', RETURNED,
-        { sources: RETURNED_SOURCES, max_per_dataset: 'default', fetch: null, filters: null }],
+        { sources: RETURNED_SOURCES, max_per_dataset: 'default', filters: null }],
       ['a total typed again after a reset', { ...RETURNED, max_total: 20 },
-        { sources: RETURNED_SOURCES, max_per_dataset: 'default', fetch: null, filters: null, max_total: 20 }],
+        { sources: RETURNED_SOURCES, max_per_dataset: 'default', filters: null, max_total: 20 }],
       ['a limit that is null, the default, or left out', { max_per_dataset: null }, { max_per_dataset: 'default' }],
-      ['a loading policy that is the default or null', { fetch: 'default' }, { fetch: null }],
-      ['a dataset policy that is the default or null',
-        { sources: [{ name: 'harmbench', fetch: 'default' }] }, { sources: [{ name: 'harmbench', fetch: null }] }],
       ['no sources, as an empty list or left out',
         { sources: [], max_total: 20 }, { max_total: 20 }],
       ['no filters, as null or left out', { sources: RETURNED_SOURCES, filters: null }, { sources: RETURNED_SOURCES }],
@@ -92,9 +88,6 @@ describe('presetDraftSignature', () => {
       ['a total', { max_total: 20 }, {}],
       ['all available against the default', { max_total: 'all' }, {}],
       ['a per dataset limit', { max_per_dataset: 5 }, {}],
-      ['a pinned loading policy', { fetch: 'always' }, {}],
-      ['a loading policy on one dataset',
-        { sources: [{ name: 'harmbench', fetch: 'never' }] }, { sources: [{ name: 'harmbench' }] }],
       ['a filter', { filters: { harm_categories: ['hate'] } }, {}],
       ['a filter value removed',
         { filters: { harm_categories: ['hate'] } }, { filters: { harm_categories: ['hate', 'violence'] } }],

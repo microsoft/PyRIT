@@ -5,9 +5,19 @@
 
 from unittest.mock import MagicMock
 
-from pyrit.executor.attack import AttackStrategy
-from pyrit.models import AttackTechniqueSeedGroup, ComponentIdentifier, SeedPrompt
-from pyrit.scenario import AttackTechnique
+import pytest
+from unit.mocks import MockPromptTarget
+
+from pyrit.executor.attack import AttackStrategy, PromptSendingAttack
+from pyrit.models import (
+    AttackSeedGroup,
+    AttackTechniqueSeedGroup,
+    ComponentIdentifier,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.scenario import AttackTechnique, TechniqueRequirements
 
 
 def _make_technique_seeds() -> AttackTechniqueSeedGroup:
@@ -158,3 +168,18 @@ class TestAttackTechniqueIdentifier:
         first = technique.get_identifier()
         second = technique.get_identifier()
         assert first is second
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_sequential_child_records_the_prompts_it_drops():
+    technique = AttackTechnique(
+        attack=PromptSendingAttack(objective_target=MockPromptTarget()),
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
+    )
+    source = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="context", role="user")])
+
+    child = technique.to_sequential_child(seed_group=source)
+
+    assert child.seed_group.prompts == []
+    adaptation = child.result_metadata["seed_group_adaptation"]
+    assert (adaptation["source_seed_group_id"], adaptation["adaptation"]) == (source.logical_id, "objective_only")

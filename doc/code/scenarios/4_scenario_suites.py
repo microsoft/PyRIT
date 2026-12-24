@@ -54,8 +54,8 @@ suite_registry = ScenarioSuiteRegistry.get_registry_singleton()
 # Only the jailbreak preset includes a baseline, and these presets are hidden from the
 # individual Scanner list. Scoring follows the existing scenario defaults.
 #
-# The presets fetch `airt_harms` only if it is missing from memory. To refresh it,
-# run the `refresh_datasets` initializer once before launch.
+# The presets fetch `airt_harms` only if it is missing from memory. To get a new copy,
+# run the `load_datasets` initializer with `dataset_names=airt_harms;reload=true` before launch.
 
 # %%
 await ScenarioSuiteInitializer().initialize_async()  # type: ignore
