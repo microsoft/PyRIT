@@ -134,10 +134,7 @@ async def _save_messages_async(
         else:
             batch = messages[start : index + 1]
             calls = tools.calls_for_round(conversation_id=conversation_id, messages=batch) if tools else {}
-            if calls:
-                await memory.add_copyrit_agent_round_async(messages=batch, calls_by_piece=calls)
-            else:
-                await memory.add_messages_to_memory_async(messages=batch)
+            await memory.add_copyrit_agent_round_async(messages=batch, calls_by_piece=calls)
         start = index + 1
 
 

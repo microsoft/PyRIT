@@ -2296,7 +2296,7 @@ class MemoryInterface(abc.ABC):
         self, *, messages: Sequence[Message], calls_by_piece: Mapping[uuid.UUID, CoPyRITAgentCall]
     ) -> None:
         """
-        Append one tool round of an agent conversation with the calls it holds for the owner, in one transaction.
+        Append one tool round of an agent conversation with any calls it holds for the owner, in one transaction.
 
         Each call is saved with its result piece's sequence. A call that revises another supersedes it, which must be
         a pending or failed call in the same conversation for the same operation.
@@ -2304,7 +2304,7 @@ class MemoryInterface(abc.ABC):
         Args:
             messages (Sequence[Message]): The round's call message and result messages, in order.
             calls_by_piece (Mapping[uuid.UUID, CoPyRITAgentCall]): Pending calls keyed by the ID of their saved
-                result piece. Their ``sequence`` is ignored.
+                result piece, or none. Their ``sequence`` is ignored.
 
         Raises:
             LookupError: If the conversation does not exist.
