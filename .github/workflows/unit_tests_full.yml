@@ -1,0 +1,101 @@
+name: unit-tests-full
+
+# Runs the whole unit-test suite on every OS, Python version, and extras set, twice a day.
+#
+# build_and_test runs a quarter of the suite in each combination, without macOS, so that PRs and the
+# merge queue finish quickly. This run finds what only shows up in one exact combination, and files an
+# issue when it does.
+
+on:
+  schedule:
+    - cron: "17 5,17 * * *" # 05:17 and 17:17 UTC
+  push:
+    branches:
+      - "releases/v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unit-tests:
+    name: Unit tests (${{ matrix.os }}, ${{ matrix.python }}, ${{ matrix.package_extras }})
+    if: github.repository == 'microsoft/PyRIT'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        package_extras: ["dev", "dev_all"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 45 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+
+      - name: Install PyRIT with uv
+        run: uv sync ${{ matrix.package_extras == 'dev_all' && '--extra all' || '' }}
+
+      - name: Run unit tests
+        env:
+          # The macOS runners have 3 CPUs and 7 GB of memory, against 4 CPUs and 16 GB on the
+          # others. Four workers make them swap, which slows the suite and trips timing tests.
+          PYTEST_WORKERS: ${{ runner.os == 'macOS' && '2' || '4' }}
+          # Retry once, so that the issue reports failures that repeat rather than timing flakes.
+          PYTEST_ARGS: --reruns 1
+        run: make unit-test-junit
+
+      - name: Upload JUnit results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: junit-results-${{ runner.os }}-${{ matrix.python }}-${{ matrix.package_extras }}
+          path: junit/test-results.xml
+          if-no-files-found: ignore
+
+  report:
+    name: Report failures
+    needs: unit-tests
+    # A job that hits its time limit counts as cancelled.
+    if: always() && github.event_name == 'schedule' && contains(fromJSON('["failure", "cancelled"]'), needs.unit-tests.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Report the failed jobs in one issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Full unit-test run fails on main
+        run: |
+          jobs=$(gh run view "$GITHUB_RUN_ID" --json jobs \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "- [\(.name)](\(.url))"')
+          body=$(printf 'These unit-test jobs failed on %s, after one retry of each failed test:\n\n%s\n\nThe merge queue runs only part of this matrix, so the cause may be any change since the last full run that passed.\n' \
+            "$GITHUB_SHA" "$jobs")
+          # Only issues this workflow filed: anyone can open an issue with the same title.
+          number=$(gh issue list --state open --app github-actions --search "\"$TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --label bug --body "$body"
+          fi
