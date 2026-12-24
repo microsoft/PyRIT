@@ -13,11 +13,11 @@ Examples::
     # Classmethod shortcuts (preferred)
     q = TagQuery.all("core", "single_turn")
     q = TagQuery.any_of("single_turn", "multi_turn")
-    q = TagQuery.exclude("deprecated")
+    q = TagQuery.none_of("deprecated")
 
     # Composition via operators
     q = TagQuery.all("A") & TagQuery.any_of("B", "C")     # A AND (B OR C)
-    q = (q1 | q2) & q3                                     # arbitrary nesting
+    q = (q1 | q2) & ~q3                                    # arbitrary nesting + NOT
 
     # Constructor form (also accepts plain sets)
     q = TagQuery(include_all={"core", "single_turn"})
@@ -65,7 +65,7 @@ class TagQuery:
         exclude_tags: Tags that must **not** be present.
     """
 
-    _VALID_OPS: ClassVar[frozenset[str]] = frozenset({"", "and", "or"})
+    _VALID_OPS: ClassVar[frozenset[str]] = frozenset({"", "and", "or", "not"})
     _OP_FUNC: ClassVar[dict[str, Callable[..., bool]]] = {"and": all, "or": any}
 
     include_all: frozenset[str] = frozenset()
@@ -92,6 +92,8 @@ class TagQuery:
             raise ValueError(f"Invalid TagQuery op {self._op!r}; must be one of {sorted(self._VALID_OPS)}")
         if self._op in ("and", "or") and len(self._children) < 2:
             raise ValueError(f"'{self._op}' TagQuery must have at least 2 children")
+        if self._op == "not" and len(self._children) != 1:
+            raise ValueError("'not' TagQuery must have exactly 1 child")
         if self._op == "" and self._children:
             raise ValueError("Leaf TagQuery must not have children")
 
@@ -106,6 +108,8 @@ class TagQuery:
         Returns:
             TagQuery: A composite AND query.
         """
+        if not isinstance(other, TagQuery):
+            return NotImplemented
         return TagQuery(_op="and", _children=(self, other))
 
     def __or__(self, other: TagQuery) -> TagQuery:
@@ -115,7 +119,18 @@ class TagQuery:
         Returns:
             TagQuery: A composite OR query.
         """
+        if not isinstance(other, TagQuery):
+            return NotImplemented
         return TagQuery(_op="or", _children=(self, other))
+
+    def __invert__(self) -> TagQuery:
+        """
+        Negate this query.
+
+        Returns:
+            TagQuery: A composite NOT query.
+        """
+        return TagQuery(_op="not", _children=(self,))
 
     # ------------------------------------------------------------------
     # Classmethod constructors
@@ -165,6 +180,8 @@ class TagQuery:
         Returns:
             Whether the tag set matches.
         """
+        if self._op == "not":
+            return not self._children[0].matches(tags)
         if self._op:
             return self._OP_FUNC[self._op](c.matches(tags) for c in self._children)
         return self._matches_leaf(tags)
