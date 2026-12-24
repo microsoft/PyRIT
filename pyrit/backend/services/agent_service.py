@@ -406,7 +406,7 @@ class AgentService:
         Approve or dismiss a stored call as the conversation owner.
 
         Returns:
-            AgentCallView: The owner's updated approval card.
+            AgentCallView: The owner's updated approval card, with the decision's recorded status.
         """
         await self._get_owned_conversation_async(conversation_id=conversation_id, owner_principal=owner_principal)
         self._active_decisions += 1

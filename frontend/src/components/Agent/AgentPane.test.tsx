@@ -809,7 +809,7 @@ describe('AgentPane', () => {
       const user = renderProposals()
       const detail = "Scan s1 started, but the conversation couldn't record it. Check Scan history."
       getConversation.mockResolvedValueOnce(updated([UNKNOWN]))
-      executeCall.mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { detail } } })
+      executeCall.mockResolvedValueOnce({ ...UNKNOWN, detail })
 
       await user.click(await screen.findByRole('button', { name: 'Start' }))
 
@@ -859,7 +859,7 @@ describe('AgentPane', () => {
 
     it('should show the recorded reason for refusal and let the owner retry a failed start', async () => {
       const user = renderProposals([scanProposal({ status: 'failed', detail: 'Missing target.' })])
-      executeCall.mockRejectedValueOnce({ isAxiosError: true, response: { status: 400, data: { detail: 'Invalid target.' } } })
+      executeCall.mockResolvedValueOnce(scanProposal({ status: 'failed', detail: 'Invalid target.' }))
         .mockResolvedValueOnce(STARTED)
       expect(await screen.findByText('The scan was refused: Missing target.')).toBeInTheDocument()
       const button = screen.getByRole('button', { name: 'Start' })

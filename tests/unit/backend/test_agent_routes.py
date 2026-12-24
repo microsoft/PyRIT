@@ -293,7 +293,8 @@ async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target:
     }
     assert toolset.calls[-1][1]["body"] == proposal["arguments"]["body"]
     assert by_another.status_code == status.HTTP_403_FORBIDDEN
-    assert (refused.status_code, refused.json()["detail"]) == (400, "Target 'chat' isn't registered.")
+    assert refused.status_code == status.HTTP_200_OK
+    assert (refused.json()["status"], refused.json()["detail"]) == ("failed", "Target 'chat' isn't registered.")
     assert first.status_code == status.HTTP_200_OK
     assert first.json() == {**proposal, "status": "succeeded", "result": {"scenario_result_id": "s1"}}
     assert again.status_code == status.HTTP_409_CONFLICT
@@ -399,7 +400,9 @@ async def test_a_start_is_retried_only_after_a_confirmed_refusal(
             page = await _read_when_done_async(owner, conversation_id)
             (proposal,) = page["calls"]
             path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}/execute"
-            assert (await owner.post(path)).status_code == (422 if status_code == 422 else 500)
+            decided = await owner.post(path)
+            assert decided.status_code == status.HTTP_200_OK
+            assert decided.json()["status"] == ("failed" if status_code == 422 else "unknown")
             (saved,) = (await _read_when_done_async(owner, conversation_id))["calls"]
             assert saved["status"] == ("failed" if status_code == 422 else "unknown")
             assert saved["detail"]

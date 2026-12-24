@@ -36,6 +36,7 @@ interface ReadFailure {
 const BLOCKED_DECISION: AgentProposalActionFailure = {
   detail: 'Wait for the last decision to finish.', uncertain: false,
 }
+const REFUSED_TEXT = 'The request was refused.'
 
 /** A call this tab ran whose outcome it hasn't read, with the conversation to read it from. */
 interface UnconfirmedCall {
@@ -348,10 +349,12 @@ export function useAgentConversation(operator: string | null): AgentConversation
       if (action === 'dismiss') {
         await agentApi.dismissCall(conversationId, callId)
       } else {
-        // Announced even if the owner switched conversations meanwhile; one still running, by the read that shows it ran.
+        // Announced even if the owner switched conversations meanwhile.
         const call = await agentApi.executeCall(conversationId, callId)
         if (call.status === 'succeeded') notifyOperationExecuted(call)
-        else if (call.status === 'executing') unconfirmedCalls.current.set(callId, unconfirmed)
+        else if (call.status === 'failed' || call.status === 'unknown') {
+          failure = { detail: call.detail ?? REFUSED_TEXT, uncertain: call.status === 'unknown' }
+        }
       }
     } catch (cause: unknown) {
       const error = toApiError(cause)

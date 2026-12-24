@@ -19,7 +19,7 @@ from pyrit.backend.models.agent import AgentCallView, AgentConversationResponse
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.routes import scenarios
 from pyrit.backend.services import ScenarioRunService, ScenarioService
-from pyrit.backend.services.agent_approval import AgentProposalConflictError, AgentProposalError
+from pyrit.backend.services.agent_approval import AgentDecisionNotRecordedError, AgentProposalConflictError
 from pyrit.backend.services.agent_service import (
     AgentService,
     AgentTurnActiveError,
@@ -1141,13 +1141,10 @@ async def test_start_preserves_the_scan_routes_dataset_fetch_error_async(
     runs = MagicMock(spec=ScenarioRunService)
     runs.start_run_async.side_effect = DatasetFetchError(reason, dataset_name="example")
 
-    with (
-        patch.object(scenarios, "get_scenario_run_service", return_value=runs),
-        pytest.raises(AgentProposalError) as not_recorded,
-    ):
-        await start(toolset=AgentRestToolset(app=app))
+    with patch.object(scenarios, "get_scenario_run_service", return_value=runs):
+        refused = await start(toolset=AgentRestToolset(app=app))
 
-    assert reason in str(not_recorded.value)
+    assert refused.detail is not None and reason in refused.detail
 
 
 async def test_start_is_refused_while_a_turn_runs(
@@ -1174,13 +1171,12 @@ async def test_a_start_the_backend_refuses_is_recorded_as_refused_and_can_be_ret
     started = scan_tools.results["start_scenario_run"]
     _refuse_scan_starts(scan_tools)
 
-    with pytest.raises(AgentProposalError) as refused:
-        await start()
+    refused = await start()
     await _send_async(service, "Why didn't it start?", conversation_id=conversation.id)
     scan_tools.results["start_scenario_run"], scan_tools.failing = started, set()
     retried = await start()
 
-    assert (refused.value.status_code, refused.value.detail) == (400, "Target 'chat' isn't registered.")
+    assert (refused.status, refused.detail) == ("failed", "Target 'chat' isn't registered.")
     assert retried.result == {"scenario_result_id": "s1"}
     told = agent_target.received[-1][-2].get_value()
     assert "Target 'chat' isn't registered." in told
@@ -1201,8 +1197,7 @@ async def test_a_read_after_a_sequence_sends_each_proposal_again_with_its_latest
     conversation, proposal_id, start = await _propose_scan_async(service, agent_target, scan_tools)
     last = (await _read_async(service, conversation.id)).message_details[-1].sequence
     _refuse_scan_starts(scan_tools)
-    with pytest.raises(AgentProposalError):
-        await start()
+    await start()
 
     own = await _read_async(service, conversation.id, after_sequence=last)
     others = await _read_async(service, conversation.id, caller_principal="someone-else", after_sequence=last)
@@ -1222,7 +1217,7 @@ async def test_a_refused_start_whose_record_cant_be_saved_is_not_repeatable(
     _refuse_scan_starts(scan_tools)
 
     with patch.object(sqlite_instance, "finish_copyrit_agent_call_async", return_value=False):
-        with pytest.raises(AgentProposalError, match="could not be recorded"):
+        with pytest.raises(AgentDecisionNotRecordedError, match="could not be recorded"):
             await start()
         with pytest.raises(AgentProposalConflictError):
             await start()
@@ -1304,8 +1299,7 @@ async def test_a_scan_that_may_have_started_without_a_recorded_start_is_not_star
         }
         scan_tools.failing.add("start_scenario_run")
 
-    with pytest.raises(AgentProposalError):
-        await start()
+    assert (await start()).status == "unknown"
     with pytest.raises(AgentProposalConflictError):
         await start()
     await _send_async(service, "Is it running?", conversation_id=conversation.id)

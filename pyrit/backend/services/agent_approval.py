@@ -23,14 +23,8 @@ class AgentProposalConflictError(RuntimeError):
     """The selected proposal cannot accept this decision."""
 
 
-class AgentProposalError(RuntimeError):
-    """A registered operation reported an error to the owner."""
-
-    def __init__(self, *, status_code: int, detail: str) -> None:
-        """Keep the refusal's HTTP status and reason for the owner."""
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
+class AgentDecisionNotRecordedError(RuntimeError):
+    """The owner's approved call ran or may have run, but its outcome could not be recorded."""
 
 
 class AgentApprovalService:
@@ -50,12 +44,13 @@ class AgentApprovalService:
         Apply a decision between turns. The database checks ownership again when claiming the call.
 
         Returns:
-            CoPyRITAgentCall: The completed or dismissed call.
+            CoPyRITAgentCall: The call with its recorded status: ``dismissed``, ``succeeded``, ``failed`` when the
+                route refused it, or ``unknown`` when its outcome could not be confirmed.
 
         Raises:
             LookupError: If the call is not in this conversation.
             AgentProposalConflictError: If a concurrent decision or turn won, or the operation is unavailable.
-            AgentProposalError: If the route refused the request or the outcome is uncertain.
+            AgentDecisionNotRecordedError: If the outcome could not be recorded.
         """
         memory = CentralMemory.get_memory_instance()
         call = await memory.get_copyrit_agent_call_async(conversation_id=conversation_id, call_id=call_id)
@@ -95,28 +90,23 @@ class AgentApprovalService:
             if failed:
                 code, reason = toolset.read_failure(text)
                 if 400 <= code < 500 and code != 408 and not _start_outcome_unknown(text):
-                    outcome = "failed"
-                    detail = reason
-                    raise AgentProposalError(status_code=code, detail=detail)
-                raise AgentProposalError(status_code=500, detail=f"{detail} {reason}")
-            # The response can contain caller-private data. Record only the scan a start returned.
-            if call.operation == AgentRestToolset.SCAN:
-                result = {"scenario_result_id": _started_scan(text)}
-            outcome = "succeeded"
-            detail = None
-        except (httpx.HTTPError, OSError, ValueError) as error:
-            raise AgentProposalError(
-                status_code=500, detail="The outcome could not be confirmed. Check the destination."
-            ) from error
+                    outcome, detail = "failed", reason
+                else:
+                    detail = f"{detail} {reason}"
+            else:
+                # The response can contain caller-private data. Record only the scan a start returned.
+                if call.operation == AgentRestToolset.SCAN:
+                    result = {"scenario_result_id": _started_scan(text)}
+                outcome, detail = "succeeded", None
+        except (httpx.HTTPError, OSError, ValueError):
+            logger.warning("Approved call %s has no confirmed outcome", call.id, exc_info=True)
         finally:
             # A lost reply or cancellation is not a refusal. Never unlock the call on that evidence.
             recorded = await memory.finish_copyrit_agent_call_async(
                 conversation_id=call.conversation_id, call_id=call.id, status=outcome, result=result, detail=detail
             )
             if not recorded:
-                raise AgentProposalError(
-                    status_code=500, detail="The decision could not be recorded. Do not repeat it."
-                )
+                raise AgentDecisionNotRecordedError("The decision could not be recorded. Do not repeat it.")
         return call.model_copy(update={"status": outcome, "result": result, "detail": detail})
 
 

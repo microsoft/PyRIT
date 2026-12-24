@@ -1363,6 +1363,9 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   reply just finished. Read the conversation again to see how it ended.
 - `POST /api/agent/conversations/{id}/calls/{call_id}/execute` - Approve the stored call through
   its registered REST route as the owner. Send no body. The operation and arguments cannot change.
+  Returns **200** with the recorded `status` once the decision is recorded: `succeeded`, `failed` with the
+  route's refusal in `detail`, or `unknown` when the outcome couldn't be confirmed. Returns **500** only when the
+  outcome couldn't be recorded. Don't repeat the decision then.
 - `POST /api/agent/conversations/{id}/calls/{call_id}/dismiss` - Keep the card in history but
   prevent further approvals. This does not execute the call.
 

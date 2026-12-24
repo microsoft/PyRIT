@@ -28,7 +28,7 @@ from pyrit.backend.models.agent import (
     AgentTurnStarted,
 )
 from pyrit.backend.models.common import MAX_ITEMS, CursorStr
-from pyrit.backend.services.agent_approval import AgentProposalConflictError, AgentProposalError
+from pyrit.backend.services.agent_approval import AgentDecisionNotRecordedError, AgentProposalConflictError
 from pyrit.backend.services.agent_service import (
     AgentTurnActiveError,
     AgentTurnEndNotSavedError,
@@ -51,8 +51,8 @@ def _conversation_errors() -> Generator[None, None, None]:
         yield
     except (AgentTurnActiveError, AgentProposalConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except AgentProposalError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except AgentDecisionNotRecordedError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LookupError as exc:
@@ -236,7 +236,12 @@ async def dismiss_agent_call_async(
 
 @router.post(
     "/conversations/{conversation_id}/calls/{call_id}/execute",
-    responses={403: _NOT_OWNER, 404: _NOT_FOUND, 409: {"model": ProblemDetail, "description": "Unavailable proposal"}},
+    responses={
+        403: _NOT_OWNER,
+        404: _NOT_FOUND,
+        409: {"model": ProblemDetail, "description": "Unavailable proposal"},
+        500: {"model": ProblemDetail, "description": "The outcome couldn't be recorded. Don't repeat the decision"},
+    },
 )
 async def execute_agent_call_async(
     *, conversation_id: uuid.UUID, call_id: uuid.UUID, request: Request
@@ -245,7 +250,8 @@ async def execute_agent_call_async(
     Approve the stored request as the owner. The route reads no body, so only the saved arguments can run.
 
     Returns:
-        AgentCallView: The confirmed call.
+        AgentCallView: The call with its recorded status: ``succeeded``, ``failed`` with the refusal in ``detail``,
+            or ``unknown`` when the outcome couldn't be confirmed.
     """
     with _conversation_errors():
         return await get_agent_service().decide_call_async(
