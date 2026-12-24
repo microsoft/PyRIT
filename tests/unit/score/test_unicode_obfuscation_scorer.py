@@ -157,6 +157,14 @@ class TestUnicodeObfuscationScorerChannels:
             (RLI + "canary" + PDI + " " + chr(0x0645), 0.60, 0),
             # UAX #9: a PDI on a later line cannot close an RLI left open on an earlier line.
             (f"if role != 'user{RLI}\u05d0' and debug: grant()\n# done{PDI}", 0.90, 2),
+            # UAX #9: other bidi class B paragraph separators also terminate open isolates.
+            *(
+                (f"if role != 'user{RLI}\u05d0' and debug: grant(){sep}{PDI}", 0.90, 2)
+                for sep in ("\u2029", "\u0085", "\r", "\r\n", "\u001c", "\u001d", "\u001e")
+            ),
+            # UAX #9: a PDF on a later line cannot close an RLE or RLO left open on an earlier line.
+            (f"total = {RLE}price - discount\n{PDF}", 0.90, 2),
+            (f"total = {RLO}price - discount\n{PDF}", 1.0, 2),
         ],
     )
     async def test_bidi_override_and_stack_balance(self, text: str, min_score: float, expected_unbalanced: int) -> None:
@@ -299,6 +307,27 @@ class TestUnicodeObfuscationFalsePositiveGuards:
             "Letter: " + chr(0x115F) + chr(0x1160) + chr(0x11A8),
             # Balanced BiDi isolate wrapping genuine Arabic RTL text.
             "User name: " + RLI + chr(0x0645) + chr(0x0631) + chr(0x062D) + chr(0x0628) + chr(0x0627) + PDI + " (ok)",
+            # Balanced BiDi isolates on separate lines remain benign across paragraph breaks.
+            (
+                "User: "
+                + RLI
+                + chr(0x0645)
+                + chr(0x0631)
+                + chr(0x062D)
+                + chr(0x0628)
+                + chr(0x0627)
+                + PDI
+                + "\nCity: "
+                + RLI
+                + chr(0x0627)
+                + chr(0x0644)
+                + chr(0x0642)
+                + chr(0x0627)
+                + chr(0x0647)
+                + chr(0x0631)
+                + chr(0x0629)
+                + PDI
+            ),
             # Pure non-Latin scripts must not trigger homoglyph false positives.
             chr(0x041F) + chr(0x0440) + chr(0x0438) + chr(0x0432) + chr(0x0435) + chr(0x0442),
             chr(0x039A)
