@@ -456,6 +456,10 @@ class HuggingFaceChatTarget(PromptTarget):
                     set_token_usage_metadata(pieces=empty_response.message_pieces, usage=usage)
                     set_reasoning_metadata(pieces=empty_response.message_pieces, reasoning=reasoning)
                     return [empty_response]
+                if reasoning:
+                    raise EmptyResponseException(
+                        message=f"The model finished without an answer. It wrote only reasoning: {reasoning}"
+                    )
                 raise EmptyResponseException
 
             logger.info(f"Assistant's response: {assistant_response}")
@@ -485,16 +489,20 @@ class HuggingFaceChatTarget(PromptTarget):
             input_ids (Any): The tokenized prompt.
 
         Returns:
-            str: The prefill, the reasoning tags that the chat template wrote, or an empty string.
+            str: The reasoning tags that the chat template wrote and the prefill. Either can be missing.
         """
-        if messages[-1]["role"] == "assistant":
-            return messages[-1]["content"]
+        prefill = messages[-1]["content"] if messages[-1]["role"] == "assistant" else ""
 
-        prompt_end = self._decode(input_ids[0][-16:], skip_special_tokens=False).rstrip()
-        if prompt_end.endswith(_REASONING_END_TAG):
+        # A token stands for at least one byte, so this reaches the tag that a template puts before a prefill.
+        prompt_end = self._decode(input_ids[0][-16 - len(prefill.encode()) :], skip_special_tokens=False)
+        # Compare without whitespace, because templates trim a prefill and some tokenizers drop a space.
+        before_prefill = "".join(prompt_end.split()).removesuffix("".join(prefill.split()))
+        if before_prefill.endswith(_REASONING_START_TAG):
+            return _REASONING_START_TAG + prefill
+        if before_prefill.endswith(_REASONING_END_TAG) and not prefill.strip():
             # The chat template turned reasoning off by closing the block itself.
             return _REASONING_START_TAG + _REASONING_END_TAG
-        return _REASONING_START_TAG if prompt_end.endswith(_REASONING_START_TAG) else ""
+        return prefill
 
     def _decode_reply(self, *, generated_tokens: Any) -> str:
         """
