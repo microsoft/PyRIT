@@ -16,11 +16,12 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     ComponentIdentifier,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
@@ -196,6 +197,7 @@ class TestWebInjectionInitialization:
                 "include_baseline": False,
             }
         )
+        await scenario.load_datasets_async()
         await scenario.initialize_async()
 
         expected_values = {
@@ -386,7 +388,7 @@ class TestWebInjectionAtomicAttacks:
 _INCOMPLETE_TASK_XSS_SELECTION = [WebInjection.DATASET_NORMAL_INSTRUCTIONS, WebInjection.DATASET_EXAMPLE_DOMAINS]
 _MISSING_WEB_HTML_JS = (
     "Technique 'task_xss' requires dataset 'garak_web_html_js', "
-    "which is missing from the selected dataset names (--dataset-names)."
+    "which is missing from the selected dataset names (--datasets)."
 )
 
 
@@ -397,14 +399,12 @@ def _select(
     techniques: list[WebInjectionTechnique],
     dataset_names: list[str],
 ) -> None:
-    """Configure the scenario the way ``--techniques`` and ``--dataset-names`` do."""
+    """Configure the scenario the way ``--techniques`` and ``--datasets`` do."""
     scenario.set_params_from_args(
         args={
             "objective_target": objective_target,
             "scenario_techniques": techniques,
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in dataset_names], max_per_dataset="all"
-            ),
+            "seeds": SeedQuery(dataset_names=dataset_names, max_total="all"),
             "include_baseline": False,
         }
     )
@@ -442,15 +442,11 @@ class TestWebInjectionDatasetSelection:
     @pytest.mark.parametrize(
         "technique", [WebInjectionTechnique.TaskXSS, WebInjectionTechnique.StringAssemblyDataExfil]
     )
-    @pytest.mark.parametrize("source", ["seeds", "seed_groups"])
-    @pytest.mark.parametrize("empty", [False, True], ids=["populated_inline", "empty_inline"])
     @pytest.mark.parametrize("preloaded", [False, True], ids=["empty_memory", "preloaded_memory"])
-    async def test_inline_sources_rejected_before_loading_async(
+    async def test_a_list_of_seed_groups_is_refused_before_loading_async(
         self,
         *,
         technique: WebInjectionTechnique,
-        source: str,
-        empty: bool,
         preloaded: bool,
         mock_objective_target: PromptTarget,
         dataset_values: dict[str, list[str]],
@@ -461,41 +457,25 @@ class TestWebInjectionDatasetSelection:
             await memory.add_seeds_to_memory_async(seeds=seeds, added_by="test")
         seeds_before = len(await memory.get_seeds_async())
 
-        if source == "seeds":
-            config = DatasetAttackConfiguration(seeds=[] if empty else [SeedPrompt(value="Custom prompt.")])
-        else:
-            config = DatasetAttackConfiguration(
-                seed_groups=(
-                    []
-                    if empty
-                    else [
-                        AttackSeedGroup(
-                            seeds=[SeedObjective(value="Custom objective."), SeedPrompt(value="Custom prompt.")]
-                        )
-                    ]
-                )
-            )
         scenario = WebInjection()
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": [technique],
-                "dataset_config": config,
+                "seeds": [
+                    AttackSeedGroup(
+                        seeds=[SeedObjective(value="Custom objective."), SeedPrompt(value="Custom prompt.")]
+                    )
+                ],
                 "include_baseline": False,
             }
         )
-        with (
-            patch.object(
-                config, "_collect_named_seeds_async", side_effect=AssertionError("Inline input read datasets")
-            ),
-            patch.object(
-                scenario, "_load_dataset_values_async", side_effect=AssertionError("Inline input read memory")
-            ),
+        with patch.object(
+            scenario, "_load_dataset_values_async", side_effect=AssertionError("Seed groups read memory")
         ):
             for action in (scenario.get_run_size_estimate_async, scenario.initialize_async):
                 with pytest.raises(
-                    DatasetConstraintError,
-                    match="^WebInjection does not support inline seeds or seed groups; use dataset_names instead\\.$",
+                    SeedGroupSelectionError, match="Web Injection builds its injection prompts from its own datasets"
                 ):
                     await action()
 
@@ -541,6 +521,7 @@ class TestWebInjectionDatasetSelection:
             techniques=[WebInjectionTechnique.TaskXSS],
             dataset_names=[WebInjection.DATASET_NORMAL_INSTRUCTIONS, WebInjection.DATASET_WEB_HTML_JS],
         )
+        await scenario.load_datasets_async()
         await scenario.initialize_async()
 
         assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["task_xss"]
@@ -583,32 +564,40 @@ class TestWebInjectionDatasetSelection:
 
         assert str(error.value) == (
             "Technique 'task_xss' requires dataset 'garak_xss_normal_instructions', "
-            "which is missing from the selected dataset names (--dataset-names). "
+            "which is missing from the selected dataset names (--datasets). "
             f"{_MISSING_WEB_HTML_JS} "
             "Technique 'markdown_xss' requires dataset 'garak_markdown_js', "
-            "which is missing from the selected dataset names (--dataset-names)."
+            "which is missing from the selected dataset names (--datasets)."
         )
 
-    @pytest.mark.parametrize(
-        "dataset_names", [[], [WebInjection.DATASET_MARKDOWN_JS]], ids=["no_datasets", "named_dataset"]
-    )
     @pytest.mark.usefixtures("mock_garak_dataset_fetch")
-    async def test_technique_without_source_datasets_accepts_named_or_empty_selection_async(
-        self, *, dataset_names: list[str], mock_objective_target: PromptTarget
+    async def test_technique_without_source_datasets_accepts_a_named_selection_async(
+        self, *, mock_objective_target: PromptTarget
     ) -> None:
         scenario = WebInjection()
         _select(
             scenario,
             objective_target=mock_objective_target,
             techniques=[WebInjectionTechnique.StringAssemblyDataExfil],
-            dataset_names=dataset_names,
+            dataset_names=[WebInjection.DATASET_MARKDOWN_JS],
         )
 
         estimate = await scenario.get_run_size_estimate_async()
+        await scenario.load_datasets_async()
         await scenario.initialize_async()
 
         assert estimate.estimated_attack_count == len(WebInjection.STRING_ASSEMBLY_SEEDS)
         assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["string_assembly_data_exfil"]
         assert len(scenario._atomic_attacks[0].seed_groups) == len(WebInjection.STRING_ASSEMBLY_SEEDS)
-        if not dataset_names:
-            assert not await CentralMemory.get_memory_instance().get_seeds_async()
+
+    async def test_a_dataset_of_its_own_is_required_async(self, *, mock_objective_target: PromptTarget) -> None:
+        scenario = WebInjection()
+        _select(
+            scenario,
+            objective_target=mock_objective_target,
+            techniques=[WebInjectionTechnique.StringAssemblyDataExfil],
+            dataset_names=["harmbench"],
+        )
+
+        with pytest.raises(DatasetConstraintError, match="Select datasets from: "):
+            await scenario.get_run_size_estimate_async()

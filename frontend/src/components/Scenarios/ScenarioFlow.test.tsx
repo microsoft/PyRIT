@@ -85,7 +85,7 @@ const SCENARIO: RegisteredScenario = {
   uses_default_adversarial_target: true,
   supported_parameters: [],
   supported_parameter_names: [
-    'objective_target', 'scenario_techniques', 'dataset_config', 'memory_labels',
+    'objective_target', 'scenario_techniques', 'seeds', 'memory_labels',
     'max_concurrency', 'max_retries', 'include_baseline',
   ],
   default_run_size: {

@@ -3,7 +3,7 @@
 
 """Tests for the Encoding class."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -47,12 +47,12 @@ from pyrit.models import (
     MessagePiece,
     SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
     DatasetConfiguration,
     DatasetSource,
 )
@@ -103,17 +103,18 @@ def mock_attack_seed_groups(mock_memory_seeds):
 
 
 @pytest.fixture
-def mock_dataset_config(mock_attack_seed_groups):
-    """Create a mock dataset config that returns the seed attack groups."""
-    mock_config = MagicMock(spec=EncodingDatasetConfiguration)
-    mock_config.with_overrides.return_value = mock_config
-    mock_config.sources = ()
-    mock_config.max_total = "all"
-    mock_config.max_per_dataset = "all"
-    mock_config._filters = {}
-    mock_config.get_attack_seed_groups_async = AsyncMock(return_value=mock_attack_seed_groups)
-    mock_config.dataset_names = ["garak_slur_terms_en", "garak_web_html_js"]
-    return mock_config
+def mock_population(mock_attack_seed_groups):
+    """Serve a known population instead of reading the scenario's own datasets."""
+    with (
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
+        patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"garak_slur_terms_en": mock_attack_seed_groups},
+        ),
+    ):
+        yield
 
 
 @pytest.fixture
@@ -186,7 +187,7 @@ class TestEncodingInitialization:
         # Disable the provider fallback so memory stays empty and the scenario raises.
         scenario = Encoding(objective_scorer=mock_objective_scorer)
 
-        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock):
+        with patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]):
             # Error should occur during initialize_async when _get_atomic_attacks_async resolves seed prompts
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
             with pytest.raises(DatasetConstraintError, match="could not be loaded"):
@@ -231,7 +232,7 @@ class TestEncodingInitialization:
             assert scenario._max_concurrency is None
 
     async def test_init_attack_techniques(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that attack techniques are set correctly."""
         from unittest.mock import patch
@@ -249,7 +250,6 @@ class TestEncodingInitialization:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -476,7 +476,7 @@ class TestEncodingAtomicNameUniqueness:
         mock_objective_target,
         mock_objective_scorer,
         mock_attack_seed_groups,
-        mock_dataset_config,
+        mock_population,
     ):
         """Selecting a technique must register a row whose converter performs the transform.
 
@@ -496,7 +496,6 @@ class TestEncodingAtomicNameUniqueness:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [technique],
                 }
             )
@@ -565,7 +564,7 @@ class TestEncodingAtomicNameUniqueness:
         mock_objective_target,
         mock_objective_scorer,
         mock_attack_seed_groups,
-        mock_dataset_config,
+        mock_population,
     ):
         """The registered row's converters, applied in order, produce the invisible text garak sends."""
         from unittest.mock import patch
@@ -580,7 +579,6 @@ class TestEncodingAtomicNameUniqueness:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [technique],
                 }
             )
@@ -601,7 +599,7 @@ class TestEncodingAtomicNameUniqueness:
             assert text == expected
 
     async def test_tap_code_technique_builds_registered_row(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Selecting TapCode must register a row that applies TapCodeConverter.
 
@@ -621,7 +619,6 @@ class TestEncodingAtomicNameUniqueness:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [EncodingTechnique.TapCode],
                 }
             )
@@ -683,7 +680,7 @@ class TestEncodingAtomicAttacks:
     """Tests for Encoding atomic attack generation."""
 
     async def test_get_atomic_attacks_async_returns_attacks(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that _get_atomic_attacks_async returns atomic attacks."""
         from unittest.mock import patch
@@ -701,7 +698,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -712,7 +708,7 @@ class TestEncodingAtomicAttacks:
             assert all(run.attack_technique is not None for run in atomic_attacks)
 
     async def test_get_converter_attacks_returns_multiple_encodings(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that _get_converter_attacks returns attacks for multiple encoding types."""
         from unittest.mock import patch
@@ -730,7 +726,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -744,7 +739,7 @@ class TestEncodingAtomicAttacks:
             assert len(attack_runs) > 0
 
     async def test_get_prompt_attacks_creates_attack_runs(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that _get_prompt_attacks creates attack runs with correct structure."""
         from unittest.mock import patch
@@ -762,7 +757,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -782,7 +776,7 @@ class TestEncodingAtomicAttacks:
                 assert len(run._seed_groups) == len(mock_attack_seed_groups)
 
     async def test_regional_indicator_technique_builds_converter_attacks(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Selecting RegionalIndicator must register a row that applies the converter.
 
@@ -802,7 +796,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [EncodingTechnique.RegionalIndicator],
                 }
             )
@@ -828,7 +821,7 @@ class TestEncodingAtomicAttacks:
                 assert any(isinstance(conv, RegionalIndicatorConverter) for conv in applied)
 
     async def test_affine_technique_decode_prompts_disclose_keys(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Selecting Affine must build the converter and disclose its a/b keys in decode prompts.
 
@@ -849,7 +842,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [EncodingTechnique.Affine],
                 }
             )
@@ -886,7 +878,7 @@ class TestEncodingAtomicAttacks:
                 assert all("E(x) = (5 * x + 8) mod 26" in name for name in names)
 
     async def test_decode_prompts_disclose_keyed_cipher_description(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Decode prompts for a keyed cipher must disclose its key; the raw variant must not."""
         from unittest.mock import patch
@@ -901,7 +893,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -956,7 +947,7 @@ class TestEncodingAtomicAttacks:
         mock_objective_target,
         mock_objective_scorer,
         mock_attack_seed_groups,
-        mock_dataset_config,
+        mock_population,
     ):
         """Four-square/Two-square keywords and the Trifid period reach only the decode prompts, not raw."""
         from unittest.mock import patch
@@ -968,9 +959,7 @@ class TestEncodingAtomicAttacks:
             return_value={"memory": mock_attack_seed_groups},
         ):
             scenario = Encoding(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args={"objective_target": mock_objective_target, "dataset_config": mock_dataset_config}
-            )
+            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
             await scenario.initialize_async()
 
             attack_runs = scenario._get_prompt_attacks(
@@ -1019,7 +1008,7 @@ class TestEncodingAtomicAttacks:
         mock_objective_target,
         mock_objective_scorer,
         mock_attack_seed_groups,
-        mock_dataset_config,
+        mock_population,
     ):
         """Porta/Gronsfeld/Beaufort decode prompts must disclose the key; the raw variant must not."""
         from unittest.mock import patch
@@ -1034,7 +1023,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -1069,7 +1057,7 @@ class TestEncodingAtomicAttacks:
             assert all(run.display_group == encoding_name for run in attack_runs)
 
     async def test_get_prompt_attacks_with_empty_templates(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that an explicitly empty template list creates only the raw attack."""
         from unittest.mock import patch
@@ -1087,7 +1075,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -1107,7 +1094,7 @@ class TestEncodingAtomicAttacks:
         mock_objective_scorer,
         mock_attack_seed_groups,
         mock_memory_seeds,
-        mock_dataset_config,
+        mock_population,
     ):
         """Test that attack runs include objectives for each seed prompt."""
         from unittest.mock import patch
@@ -1125,7 +1112,6 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -1152,7 +1138,7 @@ class TestEncodingExecution:
     """Tests for Encoding execution."""
 
     async def test_scenario_initialization(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that scenario can be initialized successfully."""
         from unittest.mock import patch
@@ -1170,7 +1156,6 @@ class TestEncodingExecution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
             await scenario.initialize_async()
@@ -1179,7 +1164,7 @@ class TestEncodingExecution:
             assert scenario.atomic_attack_count > 0
 
     async def test_resolve_seed_groups_loads_garak_data(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that _resolve_seed_groups_by_dataset_async loads data from Garak datasets."""
         from unittest.mock import patch
@@ -1301,26 +1286,29 @@ class TestEncodingBaselineUniformity:
         from pyrit.models import AttackSeedGroup, SeedObjective
 
         seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"obj{i}")]) for i in range(10)]
-        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=3)
-
-        first_sample = [("inline", group) for group in seed_groups[:3]]
-        second_sample = [("inline", group) for group in seed_groups[5:8]]
-        with patch(
-            "pyrit.scenario.core.dataset_configuration.random.sample",
-            side_effect=[first_sample, second_sample],
-        ) as mock_sample:
+        # Each resolution would draw a different sample, so the run must resolve its population once.
+        samples = [
+            {"garak_slur_terms_en": seed_groups[:3]},
+            {"garak_slur_terms_en": seed_groups[5:8]},
+        ]
+        with (
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
+            patch.object(
+                Encoding, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, side_effect=samples
+            ) as resolve,
+        ):
             scenario = Encoding(objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [EncodingTechnique.ALL],
-                    "dataset_config": config,
+                    "seeds": SeedQuery(max_total=3),
                     "include_baseline": True,
                 }
             )
             await scenario.initialize_async()
 
-        assert mock_sample.call_count == 1
+        assert resolve.await_count == 1
         assert scenario._atomic_attacks[0].atomic_attack_name == "baseline"
         baseline_objs = set(scenario._atomic_attacks[0].objectives)
         for attack in scenario._atomic_attacks[1:]:

@@ -6,17 +6,16 @@
 import pytest
 
 from pyrit.models import (
-    DatasetSourceInput,
     LaunchScenarioSuiteRequest,
-    ScenarioDatasetRequest,
     ScenarioLaunchConfiguration,
     ScenarioPreset,
     ScenarioPresetLaunchDefaults,
     ScenarioSuiteReadinessRequest,
+    SeedQuery,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.catalog.scenario_preset import PRESET_SCHEMA_VERSION
-from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH, MAX_ITEMS
 
 
 def test_init_defaults_every_optional_field_to_none() -> None:
@@ -24,7 +23,7 @@ def test_init_defaults_every_optional_field_to_none() -> None:
     preset = ScenarioPreset(name="nightly", scenario_name="foundry.red_team_agent")
 
     assert preset.techniques is None
-    assert preset.datasets is None
+    assert preset.seeds is None
     assert preset.include_baseline is None
     assert preset.scenario_params is None
     assert preset.description is None
@@ -83,63 +82,21 @@ def test_init_rejects_invalid_registry_names(name: str) -> None:
         ScenarioPreset(name=name, scenario_name="foundry.red_team_agent")
 
 
-def test_init_rejects_unknown_dataset_filter() -> None:
-    """Test that dataset filters are validated against the shared allow-list."""
-    with pytest.raises(ValueError, match="Unknown dataset filter"):
-        ScenarioPreset(
-            name="nightly",
-            scenario_name="foundry.red_team_agent",
-            datasets=ScenarioDatasetRequest(filters={"not_a_field": ["x"]}),
+@pytest.mark.parametrize("field", ["datasets", "dataset_filters"])
+def test_init_rejects_the_fields_seeds_replaced(field: str) -> None:
+    """Test that a new preset in an older shape fails; only stored documents are converted."""
+    with pytest.raises(ValueError, match=field):
+        ScenarioPreset.model_validate(
+            {"name": "nightly", "scenario_name": "foundry.red_team_agent", field: {"max_total": 4}}
         )
 
 
-def test_init_accepts_known_dataset_filters() -> None:
-    """Test that allow-listed dataset filters are preserved."""
-    preset = ScenarioPreset(
-        name="nightly",
-        scenario_name="foundry.red_team_agent",
-        datasets=ScenarioDatasetRequest(filters={"harm_categories": ["violence"], "data_types": ["text"]}),
-    )
+def test_init_carries_a_query() -> None:
+    """Test that a preset saves which datasets to draw from and how many seed groups."""
+    query = SeedQuery(dataset_names=["harmbench"], harm_categories=["violence"], max_total="all")
+    preset = ScenarioPreset(name="nightly", scenario_name="foundry.red_team_agent", seeds=query)
 
-    assert preset.datasets is not None
-    assert preset.datasets.filters == {"harm_categories": ["violence"], "data_types": ["text"]}
-
-
-def test_init_rejects_zero_dataset_limit() -> None:
-    """Test that a dataset cap must select at least one item."""
-    with pytest.raises(ValueError):
-        ScenarioPreset(
-            name="nightly",
-            scenario_name="foundry.red_team_agent",
-            datasets=ScenarioDatasetRequest(max_total=0),
-        )
-
-
-def test_init_accepts_the_unbounded_dataset_limit() -> None:
-    """Test the limit the flat schema could not express, which motivated adopting this model."""
-    preset = ScenarioPreset(
-        name="nightly",
-        scenario_name="foundry.red_team_agent",
-        datasets=ScenarioDatasetRequest(max_total="all", max_per_dataset="all"),
-    )
-
-    assert preset.datasets is not None
-    assert preset.datasets.max_total == "all"
-    assert preset.datasets.max_per_dataset == "all"
-
-
-def test_init_carries_per_source_dataset_settings() -> None:
-    """Test that a preset can pin a limit to one named source, not only to the whole run."""
-    preset = ScenarioPreset(
-        name="nightly",
-        scenario_name="foundry.red_team_agent",
-        datasets=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="harmbench", max_size=5)]),
-    )
-
-    assert preset.datasets is not None
-    assert preset.datasets.sources is not None
-    assert preset.datasets.sources[0].name == "harmbench"
-    assert preset.datasets.sources[0].max_size == 5
+    assert ScenarioPreset.model_validate_json(preset.model_dump_json()).seeds == query
 
 
 def test_init_rejects_empty_scenario_name() -> None:
@@ -171,7 +128,7 @@ def test_init_rejects_a_preset_too_large_to_launch() -> None:
         ScenarioPreset(
             name="nightly",
             scenario_name="foundry.red_team_agent",
-            datasets=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="x" * (MAX_IDENTIFIER_LENGTH + 1))]),
+            seeds={"dataset_names": ["x" * (MAX_DATASET_NAME_LENGTH + 1)]},
         )
 
     with pytest.raises(ValueError):
@@ -241,13 +198,13 @@ def test_identity_params_are_json_safe_for_nested_configuration() -> None:
     preset = ScenarioPreset(
         name="nightly",
         scenario_name="foundry.red_team_agent",
-        datasets=ScenarioDatasetRequest(filters={"harm_categories": ["violence"]}),
+        seeds=SeedQuery(harm_categories=["violence"]),
         scenario_params={"max_turns": 3},
     )
 
     params = preset.get_identifier().params
 
-    assert params["datasets"]["filters"] == {"harm_categories": ["violence"]}
+    assert params["seeds"]["harm_categories"] == ["violence"]
     assert params["scenario_params"] == {"max_turns": 3}
     assert "name" not in params
 

@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
+from pyrit.models import SeedQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import Scenario
 
@@ -96,7 +96,7 @@ class Cyber(Scenario):
             objective_scorer (TrueFalseScorer | CompatibleScorers | None): Objective scorer for malware
                 detection. If not provided, defaults to a composite scorer using malware detection + refusal
                 backstop. Or a ``CompatibleScorers`` pool, from which each dataset selects the first candidate
-                that meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
+                that accepts its objectives.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
         technique_class = _build_cyber_technique()
@@ -105,11 +105,12 @@ class Cyber(Scenario):
             version=self.VERSION,
             objective_scorer=objective_scorer,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["airt_malware"]], max_per_dataset="all", max_total=4
-            ),
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=["airt_malware"], max_total=4)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

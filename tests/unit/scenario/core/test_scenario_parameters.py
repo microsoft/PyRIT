@@ -111,10 +111,10 @@ class TestSupportedParametersDefault:
         class _RemoveCommonScenario(Scenario):
             @classmethod
             def supported_parameters(cls) -> list[Parameter]:
-                return [p for p in super().supported_parameters() if p.name != "dataset_config"]
+                return [p for p in super().supported_parameters() if p.name != "seeds"]
 
         names = [p.name for p in _RemoveCommonScenario.supported_parameters()]
-        assert "dataset_config" not in names
+        assert "seeds" not in names
         assert "objective_target" in names
 
 

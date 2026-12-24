@@ -51,6 +51,7 @@ from pyrit.models import (
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.models.catalog import RegisteredScenario
 from pyrit.models.scenario_readiness import ScenarioReadiness
@@ -188,7 +189,7 @@ def test_catalog_lists_only_external_scenario_parameters() -> None:
     metadata = replace(
         _make_scenario_metadata(),
         supported_parameters=(
-            Parameter(name="dataset_config", description="Dataset source configuration.", opaque=True),
+            Parameter(name="seeds", description="Which seed groups to run.", opaque=True),
             Parameter(name="max_concurrency", description="Maximum concurrency.", param_type=int, default=4),
         ),
     )
@@ -196,7 +197,7 @@ def test_catalog_lists_only_external_scenario_parameters() -> None:
     summary = _metadata_to_registered_scenario(metadata=metadata)
 
     assert [parameter.name for parameter in summary.supported_parameters] == ["max_concurrency"]
-    assert summary.supported_parameter_names == ["dataset_config", "max_concurrency"]
+    assert summary.supported_parameter_names == ["seeds", "max_concurrency"]
 
 
 def test_catalog_names_each_scenario_package() -> None:
@@ -251,8 +252,8 @@ def test_catalog_support_names_match_real_scenario_declarations(scenario_class: 
     assert metadata is not None
     summary = _metadata_to_registered_scenario(metadata=metadata)
     assert summary.supported_parameter_names == [parameter.name for parameter in scenario_class.supported_parameters()]
-    assert ("dataset_config" in summary.supported_parameter_names) is (scenario_class is Scam)
-    assert "dataset_config" not in [parameter.name for parameter in summary.supported_parameters]
+    assert ("seeds" in summary.supported_parameter_names) is (scenario_class is Scam)
+    assert "seeds" not in [parameter.name for parameter in summary.supported_parameters]
     assert "scenario_techniques" in summary.supported_parameter_names
     assert "memory_labels" in summary.supported_parameter_names
 
@@ -472,7 +473,7 @@ def test_catalog_describes_scenario_parameters_in_the_form_callers_send() -> Non
 @pytest.mark.parametrize(
     ("scenario_params", "message"),
     [
-        ({"dataset_config": "x"}, "'dataset_config' of 'airt.scam' cannot be set through the API"),
+        ({"seeds": "x"}, "'seeds' of 'airt.scam' cannot be set through the API"),
         ({"objective_target": {"name": "x"}}, "airt.scam.objective_target: expected a registry name"),
         ({"unknown": None}, "Unknown parameter 'unknown' for 'airt.scam'"),
     ],
@@ -513,7 +514,7 @@ class TestAdversarialEstimateScope:
         [
             (
                 "garak.prompt_inject",
-                ScenarioRunSizeEstimateRequest(max_dataset_size=1),
+                ScenarioRunSizeEstimateRequest(seeds=SeedQuery(max_total=1)),
                 "must be at least the number of goal_texts",
             ),
             (
@@ -557,7 +558,7 @@ class TestAdversarialEstimateScope:
                 )
             configured = await service.estimate_scenario_run_size_async(
                 scenario_name="garak.api_key",
-                request=ScenarioRunSizeEstimateRequest(max_dataset_size=7),
+                request=ScenarioRunSizeEstimateRequest(seeds=SeedQuery(max_total=7)),
             )
         assert default.estimated_attack_count == 20
         assert configured is not None
@@ -602,7 +603,7 @@ class TestAdversarialEstimateScope:
                 request=ScenarioRunSizeEstimateRequest(
                     target_name="objective",
                     adversarial_target_name="selected",
-                    max_dataset_size=1,
+                    seeds=SeedQuery(max_total=1),
                 ),
             )
             assert result is not None
@@ -703,7 +704,9 @@ class TestAdversarialEstimateScope:
                 *(
                     service.estimate_scenario_run_size_async(
                         scenario_name=metadata.registry_name,
-                        request=ScenarioRunSizeEstimateRequest(adversarial_target_name=name, max_dataset_size=1),
+                        request=ScenarioRunSizeEstimateRequest(
+                            adversarial_target_name=name, seeds=SeedQuery(max_total=1)
+                        ),
                     )
                     for name in ("first", "second")
                 )
@@ -2105,44 +2108,7 @@ class TestScenarioServiceListScenarios:
 class TestScenarioServiceGetScenario:
     """Tests for ScenarioService.get_scenario_async."""
 
-    @pytest.mark.parametrize(
-        ("limit_args", "expected"),
-        [
-            ({}, 20),
-            ({"max_dataset_size": None}, 20),
-            ({"max_dataset_size": ""}, 20),
-            ({"max_dataset_size": "default"}, 20),
-            ({"max_dataset_size": "all"}, "all"),
-            ({"max_dataset_size": 7}, 7),
-        ],
-    )
-    async def test_estimate_resolves_total_limit_async(
-        self, *, limit_args: dict[str, int | str | None], expected: int | str
-    ) -> None:
-        original = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=20)
-        scenario_class = MagicMock()
-        scenario_class.return_value._default_dataset_config = original
-        scenario_class.return_value.supported_parameters.return_value = Scenario.supported_parameters()
-        with patch.object(ScenarioService, "__init__", lambda self: None):
-            service = ScenarioService()
-            service._registry = MagicMock()
-            service._registry.get_registered_class_metadata.return_value = _make_scenario_metadata()
-            service._registry.get_class.return_value = scenario_class
-            service._registry.create_and_estimate_async = AsyncMock(return_value=ScenarioRunSizeEstimate())
-            await service.estimate_scenario_run_size_async(
-                scenario_name="test.scenario",
-                request=ScenarioRunSizeEstimateRequest(dataset_names=["harmbench"], **limit_args),
-            )
-        from pyrit.models import ScenarioDatasetOptions
-        from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
-
-        mapped = service._registry.create_and_estimate_async.await_args.kwargs["dataset_overrides"]
-        config = apply_dataset_overrides(config=original, request=mapped, options=ScenarioDatasetOptions())
-        assert config.max_total == expected
-        assert config.max_per_dataset == 5
-        assert original.max_total == 20
-
-    def test_estimate_cache_normalizes_default_limits_but_preserves_all(self) -> None:
+    def test_estimate_cache_keys_differ_by_maximum(self) -> None:
         scenario_class = MagicMock()
         keys = {
             ScenarioService._build_configured_estimate_key(
@@ -2150,10 +2116,9 @@ class TestScenarioServiceGetScenario:
             )
             for args in (
                 {},
-                {"max_dataset_size": None},
-                {"max_dataset_size": ""},
-                {"max_dataset_size": "all"},
-                {"max_dataset_size": 7},
+                {"seeds": None},
+                {"seeds": {"max_total": "all"}},
+                {"seeds": {"max_total": 7}},
             )
         }
         assert len(keys) == 3
@@ -2177,6 +2142,7 @@ class TestScenarioServiceGetScenario:
             for name in ("num_jailbreaks", "num_jailbreak_attempts")
         ]
         objective_target = MagicMock()
+        query = SeedQuery(dataset_names=["harmbench"], max_total=3, harm_categories=["violence"])
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
@@ -2195,9 +2161,7 @@ class TestScenarioServiceGetScenario:
                 request=ScenarioRunSizeEstimateRequest(
                     target_name="preview_target",
                     techniques=["prompt_sending"],
-                    dataset_names=["harmbench"],
-                    max_dataset_size=3,
-                    dataset_filters={"harm_categories": ["violence"]},
+                    seeds=query,
                     include_baseline=True,
                     scenario_params={
                         "num_jailbreaks": 2,
@@ -2218,11 +2182,7 @@ class TestScenarioServiceGetScenario:
         assert call.kwargs["scenario_techniques"] == [_EstimateTechnique.PROMPT_SENDING]
         assert call.kwargs["include_baseline"] is True
         assert call.kwargs["objective_target"] is objective_target
-        overrides = call.kwargs["dataset_overrides"]
-        assert "dataset_config" not in call.kwargs
-        assert [source.name for source in overrides.sources] == ["harmbench"]
-        assert overrides.max_total == 3
-        assert overrides.filters == {"harm_categories": ["violence"]}
+        assert call.kwargs["seeds"] == query
 
     async def test_configured_estimate_rejects_incompatible_v4_jailbreak_technique(self) -> None:
         """Request previews reject techniques omitted by Jailbreak's v4 compatibility policy."""

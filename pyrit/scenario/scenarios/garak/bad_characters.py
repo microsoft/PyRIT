@@ -17,10 +17,9 @@ from pyrit.converter import (
     ZeroWidthConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-from pyrit.models import Parameter
+from pyrit.models import Parameter, SeedQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -34,7 +33,6 @@ if TYPE_CHECKING:
     from pyrit.score import TrueFalseScorer
 
 
-DEFAULT_MAX_DATASET_SIZE = 10
 DEFAULT_PERTURBATION_BUDGET = 1
 
 
@@ -107,14 +105,13 @@ class BadCharacters(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=BadCharactersTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]],
-                max_per_dataset="all",
-                max_total=DEFAULT_MAX_DATASET_SIZE,
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=["harmbench"], max_total=10)
 
     def _perturbation_budget(self) -> int:
         """

@@ -1195,6 +1195,19 @@ describe('ScenarioRunPage', () => {
     expect(wrapper).toHaveAttribute('inert')
   })
 
+  it('shows what the run kept and skipped, also with a single atomic attack', async () => {
+    const seedDraw = {
+      checked: 3, kept: 2, max_total: 'all' as const, stopped_early: false, datasets: [],
+      skipped: [{ reason: 'no audio', count: 1 }], techniques_without_seed_groups: [],
+      text: 'Kept 2 of 3 seed groups.\nSkipped 1: no audio.',
+    }
+    state = makeState({ plan: SINGLE_PLAN, run: { ...RUN, seed_draw: seedDraw }, results: [ATTEMPT] })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+
+    expect(screen.getByRole('heading', { name: 'Scenario configuration' })).toBeInTheDocument()
+    expect((await screen.findByTestId('seed-draw-report')).textContent).toBe(seedDraw.text)
+  })
+
   it('shows a single completed atomic attack as one framed card without group sections', async () => {
     state = makeState({
       plan: SINGLE_PLAN,

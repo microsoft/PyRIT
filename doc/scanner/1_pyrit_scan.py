@@ -135,21 +135,21 @@
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #
-# Dataset-backed scenarios can also select a supported dataset. Requested datasets are fetched
-# on demand, so a full dataset preload is not required:
+# Dataset-backed scenarios can also select a supported dataset. The server loads selected datasets
+# that aren't stored, so a full dataset preload is not required:
 #
 # ```shell
 # pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1
 # ```
 #
-# Scanner and shell share `--datasets name[:N|:all]`, `--max-per-dataset`, and `--max-total`.
-# Source limits apply before the combined total.
-# Omitted, empty, or `default` keeps the scenario setting; `all` removes only its own cap.
-# `list-scenarios` displays allowed sources and defaults. Ingredient/compound scenarios
-# restrict controls to preserve their shaping. `--dataset-filters` works with either form.
-# Deprecated `--dataset-names` and `--max-dataset-size` cannot be mixed with the new flags.
-# Discovery, estimates, and resume never fetch. A new run loads selected datasets that aren't stored
-# and never changes stored ones. To get a new copy of a stored dataset, choose **Reload** on its page in
+# Scanner and shell share `--datasets`, `--dataset-filters`, and `--max-total`. Choose datasets,
+# optional filters, and one maximum. PyRIT draws a random sample of the seed groups that fit, up to
+# that maximum, and says what it kept and skipped. Anything you leave out comes from the scenario's
+# default, and `--max-total all` keeps every seed group that fits.
+# `list-scenarios` shows the datasets you can choose and the default maximum. Scenarios that build
+# their prompts from their own datasets limit what you can choose.
+# Discovery, estimates, and resume never load datasets. A new run loads selected datasets that aren't
+# stored and never changes stored ones. To get a new copy of a stored dataset, choose **Reload** on its page in
 # the GUI, call `pyrit.datasets.load_datasets_async` with `reload=True`, or reload it before the scan with the
 # `load_datasets` initializer:
 #
@@ -211,7 +211,7 @@
 
 from pyrit.common import apply_defaults
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario, ScenarioTechnique
+from pyrit.scenario import Scenario, ScenarioTechnique, SeedQuery
 from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 from pyrit.setup import initialize_pyrit_async
 
@@ -235,11 +235,13 @@ class MyCustomScenario(Scenario):
             version=1,
             objective_scorer=TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget())),
             technique_class=MyCustomTechnique,
-            # Named sources default to 5 groups each; use max_per_dataset and max_total to set caps.
-            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")]),
             scenario_result_id=scenario_result_id,
         )
         # ... your scenario-specific initialization code
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=["harmbench"], max_total=5)
 
     async def _build_atomic_attacks_async(self, *, context):
         # The single abstract extension point every scenario implements.

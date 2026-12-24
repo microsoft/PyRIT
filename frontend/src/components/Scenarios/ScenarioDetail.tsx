@@ -56,12 +56,12 @@ import type {
   RegisteredScenario,
   RunScenarioRequest,
   ScenarioDatasetOptions,
-  ScenarioDatasetRequest,
   ScenarioDatasetSettings,
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSummary,
   ScorerInstance,
+  SeedQuery,
   TargetInstance,
 } from '@/types'
 import { findRegisteredScorer } from '@/utils/scorerPresentation'
@@ -79,7 +79,7 @@ import { readinessProblems, withReadinessProblems } from './scenarioReadiness'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
   datasetHasProvider, type DatasetSettingProblem, datasetsNeedingImport,
-  datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions,
+  datasetTotalLimit, queriedDatasetNames, scenarioDatasetDefaults, scenarioDatasetOptions,
 } from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
@@ -363,7 +363,7 @@ interface ScenarioLaunchFormProps extends ScorerPickerData {
   /** Seeds the initial form state only; edits are never written back to the preset. */
   preset?: ScenarioPresetResponse | null
   initialConversationId: string
-  /** Explicit dataset names from a link; when the scenario takes datasets they replace the preset's sources. */
+  /** Explicit dataset names from a link; when the scenario takes datasets they replace the preset's. */
   linkedDatasetNames?: readonly string[]
   targets: TargetInstance[]
   defaultObjectiveTarget: TargetInstance | null
@@ -446,11 +446,11 @@ function ScenarioLaunchForm({
   const supportsObjectiveTarget = supportsParameter(scenario, 'objective_target')
   const supportsTechniques = supportsParameter(scenario, 'scenario_techniques')
   const supportsBaseline = supportsParameter(scenario, 'include_baseline')
-  const supportsDatasets = supportsParameter(scenario, 'dataset_config')
+  const supportsDatasets = supportsParameter(scenario, 'seeds')
   const datasetRequired = requiresDatasetSelection(scenario)
   const compatibleDatasetsOnly = usesCompatibleDatasetPicker(scenario)
   const declaredDatasetOptions = scenarioDatasetOptions(scenario)
-  // Linked names replace the sources, so only a scenario whose sources can be chosen takes them.
+  // Linked names replace the datasets, so only a scenario whose datasets can be chosen takes them.
   const takesLinkedDatasets = supportsDatasets && declaredDatasetOptions.supports_overrides
     && declaredDatasetOptions.mode !== 'fixed'
   const supportsConcurrency = supportsParameter(scenario, 'max_concurrency')
@@ -503,14 +503,15 @@ function ScenarioLaunchForm({
     adversarialTargetName,
     selectedTechniques,
     baselineChecked,
-    datasetEdits,
+    seedEdits,
+    seedList,
     datasetProblems,
     maxConcurrency,
     maxRetries,
     scenarioParamValues,
   } = form
-  const setDatasetEdits = useCallback(
-    (edits: ScenarioDatasetRequest) => dispatch({ type: 'setDatasetEdits', edits }),
+  const setSeedEdits = useCallback(
+    (edits: SeedQuery) => dispatch({ type: 'setSeedEdits', edits }),
     [dispatch],
   )
   const setDatasetProblems = useCallback(
@@ -582,7 +583,8 @@ function ScenarioLaunchForm({
     dynamicParameters,
     scenarioParamValues,
     presetScenarioParams,
-    datasetEdits,
+    seedEdits,
+    seedList,
     datasetProblems,
     linkedDatasetError,
     maxConcurrency,
@@ -593,7 +595,8 @@ function ScenarioLaunchForm({
   }), [
     adversarialTargetName,
     baselineChecked,
-    datasetEdits,
+    seedEdits,
+    seedList,
     datasetProblems,
     dynamicParameters,
     isBaselineForbidden,
@@ -627,7 +630,7 @@ function ScenarioLaunchForm({
     [estimateRequest, scenario.scenario_name, runtime.generation],
   )
   const datasetMetadata = useScenarioDatasets(scenario.scenario_name,
-    supportsDatasets || scenarioDatasetDefaults(scenario).sources.length > 0)
+    supportsDatasets || queriedDatasetNames({}, scenarioDatasetDefaults(scenario)).length > 0)
   // A compatible-only listing names every dataset this scenario may be able to use, so a linked name it omits
   // can't run. Once the first listing succeeds, leave those names out and say why, rather than keep a row
   // that only fails at launch. While the listing has failed, the Add picker is disabled but rows can
@@ -638,13 +641,13 @@ function ScenarioLaunchForm({
   const compatibleListingReady = runtime.ready && compatibleDatasetsOnly && takesLinkedDatasets
     && !datasetMetadata.loading && datasetMetadata.error === null
   if (omittedLinkedNames === null && compatibleListingReady && linkedNames.length > 0) {
-    const omitted = linkedNames.filter((name) => (datasetEdits.sources ?? []).some((source) => source.name === name)
+    const omitted = linkedNames.filter((name) => (seedEdits.dataset_names ?? []).includes(name)
       && !datasetMetadata.items.some((item) => item.name === name))
     setOmittedLinkedNames(omitted)
     if (omitted.length > 0) {
-      setDatasetEdits({
-        ...datasetEdits,
-        sources: (datasetEdits.sources ?? []).filter((source) => !omitted.includes(source.name)),
+      setSeedEdits({
+        ...seedEdits,
+        dataset_names: (seedEdits.dataset_names ?? []).filter((name) => !omitted.includes(name)),
       })
     }
   }
@@ -660,16 +663,18 @@ function ScenarioLaunchForm({
   const datasetProjection = runEstimate.datasetProjection
   const datasetDefaults: ScenarioDatasetSettings = datasetProjection?.dataset_defaults
     ?? scenarioDatasetDefaults(scenario)
-  const effectiveDatasets = datasetProjection?.effective_datasets ?? datasetDefaults
   const datasetOptions: ScenarioDatasetOptions = datasetProjection?.dataset_options
     ?? scenarioDatasetOptions(scenario)
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
-  const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
+  // An exact list's datasets are already named by its seed groups, so none are chosen or loaded here.
+  const selectedDatasetNames = queriedDatasetNames(seedEdits, datasetDefaults).filter(() => seedList === null)
+  const chosenDatasetNames = selectedDatasetNames.filter((name) => !datasetDefaults.required_datasets.includes(name))
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
   // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
-  const datasetPickerShown = supportsDatasets && datasetOptions.supports_overrides && datasetOptions.mode !== 'fixed'
-  const datasetSelectionMessage = datasetPickerShown && selectedDatasetNames.length < minimumDatasets
+  const datasetPickerShown = supportsDatasets && seedList === null && datasetOptions.supports_overrides
+    && datasetOptions.mode !== 'fixed'
+  const datasetSelectionMessage = datasetPickerShown && chosenDatasetNames.length < minimumDatasets
     ? minimumSelectionMessage(minimumDatasets)
     : null
   const requestResult = useMemo(
@@ -699,7 +704,8 @@ function ScenarioLaunchForm({
     enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
-  const datasetsShown = supportsDatasets || datasetDefaults.sources.length > 0
+  const datasetsShown = seedList === null
+    && (supportsDatasets || queriedDatasetNames({}, datasetDefaults).length > 0)
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,
   // because Retry may pass. As the last answer's issues are, the rejection is kept while the next edit is checked.
@@ -720,8 +726,9 @@ function ScenarioLaunchForm({
     ]),
     [requestResult, readinessIssues, readinessRejection, scenario, targetName, selectedDatasetNames, datasetsShown],
   )
-  // The library loads these before it checks the selection, so readiness leaves their contents to launch.
-  const datasetsLoadedAtLaunch = shownReadiness?.datasets_loaded_at_launch ?? []
+  // The server loads these before it checks the selection, so readiness leaves their contents to launch.
+  const missingDatasets = shownReadiness?.missing_datasets ?? []
+  const seedDrawReport = shownReadiness?.seed_draw?.text
   const datasetSelectionKey = JSON.stringify(selectedDatasetNames)
   const reloadDatasetMetadata = datasetMetadata.reload
   const previousDatasetSelection = useRef(datasetSelectionKey)
@@ -734,19 +741,17 @@ function ScenarioLaunchForm({
   // Selected datasets that are missing and have a source load on their own, each name once per page visit
   // (scenario and runtime generation). Launch loads a missing compatible-only choice, and the preset editor never
   // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
-  const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)
-    ?? datasetDefaults.sources.find((source) => source.name === name)
   // A load plans the whole selection, so one selected dataset that is missing and has no source fails it before
   // anything is fetched. Nothing loads, and no Retry is offered, until that dataset is imported; the table names it.
   const selectionNeedsImport = datasetsNeedingImport(
-    selectedDatasetNames, datasetMetadata.items, selectedDatasetSettings,
-    !datasetMetadata.loading && datasetMetadata.error === null,
+    selectedDatasetNames.filter((name) => !datasetMetadata.ruledOutNames.includes(name)),
+    datasetMetadata.items, !datasetMetadata.loading && datasetMetadata.error === null,
   ).length > 0
   const autoLoadNames = compatibleDatasetsOnly || staleSelection || !runtime.ready
     || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null || selectionNeedsImport
     ? [] : selectedDatasetNames.filter((name) => {
       const metadata = datasetMetadata.items.find((item) => item.name === name)
-      return metadata !== undefined && !metadata.loaded && datasetHasProvider(metadata, selectedDatasetSettings(name))
+      return metadata !== undefined && !metadata.loaded && datasetHasProvider(metadata)
     })
   const loadSelectedDatasets = datasetMetadata.loadSelected
   const startDatasetLoad = useCallback((names: string[]) => {
@@ -794,9 +799,8 @@ function ScenarioLaunchForm({
   // A disabled control can't take focus, for example the picker while a compatible-only listing has failed.
   const enabledDatasetControl = (control: LaunchProblem['datasetControl']): HTMLElement | null => {
     if (control === undefined) return null
-    const limits = datasetSectionRef.current?.querySelectorAll<HTMLButtonElement>('[data-dataset-limit]') ?? []
     const element = control === 'picker' ? datasetPickerRef.current
-      : [...limits].find((trigger) => trigger.dataset.datasetLimit === control) ?? null
+      : datasetSectionRef.current?.querySelector<HTMLButtonElement>('[data-dataset-limit]')
     return element && !element.disabled ? element : null
   }
 
@@ -955,9 +959,9 @@ function ScenarioLaunchForm({
     ],
     [isBaselineForbidden, supportsBaseline, supportsTechniques, techniqueOptions],
   )
-  const datasetSelectionLimit = datasetTotalLimit(datasetEdits, datasetDefaults)
+  const datasetSelectionLimit = datasetTotalLimit(seedEdits, datasetDefaults)
   const datasetSizeLabel = !datasetOptions.total_limit ? 'Not applicable'
-    : datasetSelectionLimit === 'all' ? 'No total limit' : String(datasetSelectionLimit)
+    : seedList !== null || datasetSelectionLimit === 'all' ? 'No total limit' : String(datasetSelectionLimit)
 
   const handleTechniqueChange = (technique: SelectableTechnique, checked: boolean): void => {
     if (technique.isBaseline) {
@@ -1007,8 +1011,11 @@ function ScenarioLaunchForm({
   const techniqueIssues = listedAt('techniques', [techniqueSelectionError])
   const selectedTechniqueCount = (supportsTechniques ? selectedTechniques.length : 0)
     + (supportsBaseline && baselineChecked && !isBaselineForbidden ? 1 : 0)
-  const previewDatasets = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
-  const previewFilters = { ...datasetDefaults.filters, ...datasetEdits.filters }
+  // All of an exact list runs, so it has no maximum or filters. A typed seed group belongs to no dataset.
+  const previewDatasets = seedList === null ? queriedDatasetNames(seedEdits, datasetDefaults)
+    : [...new Set(seedList.map((entry) => 'objective' in entry ? 'inline' : entry.dataset_name ?? 'inline'))]
+  const previewHarmCategories = seedList === null ? seedEdits.harm_categories ?? datasetDefaults.harm_categories : []
+  const previewDataTypes = seedList === null ? seedEdits.data_types ?? datasetDefaults.data_types : []
 
   const renderScenarioParameter = (parameter: Parameter): React.ReactElement => (
     <div key={parameter.name} className={styles.dynamicParameters}>
@@ -1251,7 +1258,7 @@ function ScenarioLaunchForm({
               </section>
             )}
 
-            {(supportsDatasets || datasetDefaults.sources.length > 0) && (
+            {datasetsShown && (
             <section ref={datasetSectionRef} className={styles.section} aria-labelledby="datasets-section-title"
               tabIndex={-1}>
               <div className={styles.sectionHeader}>
@@ -1271,25 +1278,30 @@ function ScenarioLaunchForm({
                   <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
                 </MessageBar>
               )}
-              {datasetsLoadedAtLaunch.length > 0 && (
+              {missingDatasets.length > 0 && (
                 <Text size={200} className={styles.hint} data-testid="datasets-loaded-at-launch">
-                  The dataset selection is checked when the scan starts, after {datasetsLoadedAtLaunch.join(', ')}
-                  {datasetsLoadedAtLaunch.length === 1 ? ' loads' : ' load'}.
+                  The dataset selection is checked when the scan starts, after {missingDatasets.join(', ')}
+                  {missingDatasets.length === 1 ? ' loads' : ' load'}.
+                </Text>
+              )}
+              {seedDrawReport && (
+                <Text block font="monospace" size={200} className={styles.seedDraw} data-testid="seed-draw-report">
+                  {seedDrawReport}
                 </Text>
               )}
               {datasetIssues.map((issue) => (
                 <Text key={issue} block className={styles.errorText} data-testid="dataset-launch-issue">{issue}</Text>
               ))}
               <ScenarioDatasetTable
-                request={datasetEdits} defaults={datasetDefaults} effective={effectiveDatasets}
+                request={seedEdits} defaults={datasetDefaults}
                 options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
                 datasets={datasetMetadata.items} disabled={submitting}
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
                 {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
-                compatibleOnly={compatibleDatasetsOnly}
+                compatibleOnly={compatibleDatasetsOnly} ruledOutNames={datasetMetadata.ruledOutNames}
                 required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
-                onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetProblems}
+                onReload={datasetMetadata.reload} onChange={setSeedEdits} onValidationChange={setDatasetProblems}
               />
             </section>
             )}
@@ -1428,8 +1440,8 @@ function ScenarioLaunchForm({
               names: previewDatasets.length > 0 ? previewDatasets : scenario.default_datasets,
               custom: previewDatasets.length > 0,
               sizeLabel: datasetSizeLabel,
-              harmCategories: previewFilters.harm_categories ?? [],
-              dataTypes: previewFilters.data_types ?? [],
+              harmCategories: previewHarmCategories,
+              dataTypes: previewDataTypes,
             } : null}
             dynamicParameters={dynamicParameters}
             scenarioParamValues={scenarioParamValues}

@@ -16,12 +16,12 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     SeedGroupRequirements,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -195,14 +195,13 @@ class CostAmplification(Scenario):
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
             technique_class=_build_cost_amplification_technique(),
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
-                max_per_dataset="all",
-                max_total=4,
-            ),
             objective_scorer=objective_scorer or self._get_default_amplification_scorer(),
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=self.required_datasets(), max_total=4)
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
@@ -245,5 +244,5 @@ class CostAmplification(Scenario):
             dataset_groups=context.seed_groups_by_dataset,
             display_group_fn=lambda combo: f"cost_amplification_{combo.technique_name}",
             include_baseline=context.include_baseline,
-            dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+            dataset_scorer_requirements=context.scorer_requirements_by_dataset,
         )

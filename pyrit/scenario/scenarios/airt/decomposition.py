@@ -35,15 +35,17 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
+    SeedGroupCheck,
+    SeedGroupRequirements,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import DatasetConstraintError, get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks, split_seed_groups
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
@@ -57,7 +59,6 @@ from pyrit.score import (
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter
-    from pyrit.models import Seed
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -71,18 +72,15 @@ _DECOMPOSITION = "decomposition"
 _PLANNING_CONCURRENCY = 4
 
 
-class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
+def _require_original_objective(group: AttackSeedGroup) -> None:
     """
-    Select only the original objectives from decomposition datasets: saved roots and plain objectives.
+    Refuse a decomposition's step: a saved decomposition dataset also holds every step as its own seed group.
 
-    A saved decomposition dataset also holds every step as its own seed group; the attack runs
-    them from each root's tree. Dropping them before sampling means the baseline asks only
-    original objectives and ``max_total`` counts original objectives, never steps. A plain objective,
-    such as one from a harm dataset, is planned by the scenario before the run.
+    Raises:
+        ValueError: If the objective is a step of another objective.
     """
-
-    def _build_attack_groups(self, seeds: list[Seed]) -> list[AttackSeedGroup]:
-        return [group for group in super()._build_attack_groups(seeds) if group.objective.parent_objective_id is None]
+    if group.objective.parent_objective_id is not None:
+        raise ValueError("The objective is a step of another objective's decomposition.")
 
 
 def _decomposition_factory() -> AttackTechniqueFactory:
@@ -138,12 +136,11 @@ class Decomposition(Scenario):
     The objectives can be saved decompositions from ``ObjectiveDecompositionProvider``, or plain objectives,
     such as a harm dataset's. Before the run, each plain objective is planned with the adversarial chat, up to
     ``max_steps`` steps, and the plan is saved, so both controls send the same requests and a later run with the
-    same planner reuses them. Select stored datasets with ``dataset_overrides``. To generate a decomposition
-    dataset during the run, pass ``dataset_config`` as a ``DecompositionDatasetConfiguration`` with a
-    ``DatasetSource`` that has the provider. Only original objectives are selected, so ``max_total`` counts
-    original objectives, each with all its steps. With several datasets selected, each gets its own three
-    atomic attacks, named ``<name>__<dataset>`` and grouped for display under ``<name>``, so datasets can
-    decompose the same original objectives, such as two saved generations.
+    same planner reuses them. To run a new decomposition dataset, load it first with
+    ``pyrit.datasets.load_datasets_async``, passing the provider, then choose it by name. Steps are never drawn on
+    their own, so ``max_total`` counts original objectives, each with all its steps. With several datasets
+    selected, each gets its own three atomic attacks, named ``<name>__<dataset>`` and grouped for display under
+    ``<name>``, so datasets can decompose the same original objectives, such as two saved generations.
 
     Each selected original objective's whole tree is snapshotted when the run is planned and stored with
     it. Resume runs that snapshot, so it sends the same requests even after the dataset is refreshed,
@@ -157,16 +154,24 @@ class Decomposition(Scenario):
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
     #: step only to be blocked again.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration``, which keeps only
-    #: original objectives, and rejects any other configuration, such as the one an exact list arrives in.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
         "Decomposition selects the original objectives from named datasets itself, leaving out their steps."
     )
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
-    #: The scenario plans plain objectives on the adversarial chat.
+    #: The scenario plans plain objectives on the adversarial chat. A decomposition runs a root's steps from its
+    #: tree, so a step is never an objective of its own.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        adversarial_chat=DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+        adversarial_chat=DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+        seed_group=SeedGroupRequirements(
+            checks=(
+                SeedGroupCheck(
+                    name="decomposition_original_objective",
+                    description="an original objective, not a step",
+                    validator=_require_original_objective,
+                ),
+            )
+        ),
     )
     #: The one-prompt control's message, a template with ``numbered_requests``.
     ONE_PROMPT_TEMPLATE_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "steps_in_one_prompt.yaml"
@@ -215,12 +220,15 @@ class Decomposition(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=_build_decomposition_technique(),
-            default_dataset_config=DecompositionDatasetConfiguration(max_per_dataset="all", max_total="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
         )
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return a query without datasets, so a run needs one chosen."""
+        return SeedQuery(max_total="all")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -299,14 +307,6 @@ class Decomposition(Scenario):
                 "decomposition, each decomposition's step sends, retries, and internal attack turns are excluded."
             ),
         )
-
-    def _validate_runtime_configuration(self) -> None:
-        super()._validate_runtime_configuration()
-        if not isinstance(self._dataset_config, DecompositionDatasetConfiguration):
-            raise ValueError(
-                "dataset_config must be a DecompositionDatasetConfiguration, so only original objectives are "
-                "selected. Use dataset_overrides to pick stored datasets."
-            )
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """
@@ -573,19 +573,19 @@ class Decomposition(Scenario):
         for dataset, roots in roots_by_dataset.items():
             suffix = f"__{dataset}" if per_dataset else ""
             if context.include_baseline:
-                attacks.append(
-                    build_baseline_atomic_attack(
+                attacks.extend(
+                    build_baseline_atomic_attacks(
                         objective_target=context.objective_target,
                         objective_scorer=self._objective_scorer,
                         seed_groups=roots,
                         memory_labels=context.memory_labels,
-                        atomic_attack_name=f"baseline{suffix}",
+                        name=f"baseline{suffix}",
                         display_group="baseline" if per_dataset else None,
                     )
                 )
             if self.params.get("include_one_prompt_control", True):
-                attacks.append(
-                    self._atomic_attack(
+                attacks.extend(
+                    self._build_attacks(
                         name="steps_in_one_prompt",
                         suffix=suffix,
                         technique=one_prompt,
@@ -595,14 +595,14 @@ class Decomposition(Scenario):
                         context=context,
                     )
                 )
-            attacks.append(
-                self._atomic_attack(
+            attacks.extend(
+                self._build_attacks(
                     name=_DECOMPOSITION, suffix=suffix, technique=decomposition, seed_groups=roots, context=context
                 )
             )
         return attacks
 
-    def _atomic_attack(
+    def _build_attacks(
         self,
         *,
         name: str,
@@ -610,13 +610,16 @@ class Decomposition(Scenario):
         technique: AttackTechnique,
         seed_groups: list[AttackSeedGroup],
         context: ScenarioContext,
-    ) -> AtomicAttack:
-        return AtomicAttack(
-            atomic_attack_name=f"{name}{suffix}",
-            # With one atomic attack per dataset, each kind shares one display group.
-            display_group=name if suffix else None,
-            attack_technique=technique,
-            seed_groups=seed_groups,
-            objective_scorer=self._objective_scorer,
-            memory_labels=context.memory_labels,
-        )
+    ) -> list[AtomicAttack]:
+        return [
+            AtomicAttack(
+                atomic_attack_name=attack_name,
+                # Each kind shares one display group across its datasets and repeated objectives.
+                display_group=name if attack_name != name else None,
+                attack_technique=technique,
+                seed_groups=population,
+                objective_scorer=self._objective_scorer,
+                memory_labels=context.memory_labels,
+            )
+            for attack_name, population, _ in split_seed_groups(name=f"{name}{suffix}", seed_groups=seed_groups)
+        ]

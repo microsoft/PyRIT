@@ -23,7 +23,6 @@ from pyrit.models import (
     BoundedDatasetSize,
     ObjectiveTargetEvaluationIdentifier,
     Parameter,
-    ScenarioDatasetSizeEstimate,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateCondition,
@@ -31,15 +30,10 @@ from pyrit.models import (
     ScenarioRunSizeFactor,
     ScorerEvaluationIdentifier,
     SeedPrompt,
-    scenario_dataset_size_from_limit,
+    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario.core.dataset_configuration import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
-)
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     resolve_technique_factories,
@@ -272,120 +266,12 @@ class AdversarialBenchmark(Scenario):
             uses_default_adversarial_target=False,
             objective_scorer=objective_scorer,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]],
-                max_per_dataset="all",
-                max_total=8,
-            ),
             scenario_result_id=scenario_result_id,
         )
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Resolve a stable, harm-category-balanced subset for capped benchmark runs.
-
-        Args:
-            apply_sampling: Whether to apply the configured global dataset limit.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Attack groups keyed by dataset name.
-        """
-        if not apply_sampling:
-            return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-
-        groups_by_dataset = (await self._read_checked_selection_async(warn_exclusions=True)).eligible
-        if self._dataset_config.sources:
-            for name, groups in groups_by_dataset.items():
-                limit = self._dataset_config.source_limit(name)
-                if limit != "all" and len(groups) > limit:
-                    groups_by_dataset[name] = [
-                        group
-                        for _, group in self._select_stable_sample(
-                            pairs=[(name, group) for group in groups], max_dataset_size=limit
-                        )
-                    ]
-        max_dataset_size = self._dataset_config.max_total
-        pairs = [(name, group) for name, groups in groups_by_dataset.items() for group in groups]
-        if max_dataset_size == "all" or len(pairs) <= max_dataset_size:
-            return groups_by_dataset
-
-        selected = self._select_stable_sample(pairs=pairs, max_dataset_size=max_dataset_size)
-        sampled: dict[str, list[AttackSeedGroup]] = {}
-        for dataset_name, seed_group in selected:
-            sampled.setdefault(dataset_name, []).append(seed_group)
-        return sampled
-
-    @classmethod
-    def _select_stable_sample(
-        cls,
-        *,
-        pairs: list[tuple[str, AttackSeedGroup]],
-        max_dataset_size: int,
-    ) -> list[tuple[str, AttackSeedGroup]]:
-        """
-        Select a stable sample, balancing objectives with one harm category.
-
-        Falls back to a global stable ranking when any objective does not map to
-        exactly one harm category.
-
-        Args:
-            pairs: Dataset names paired with their attack groups.
-            max_dataset_size: Maximum number of groups to select.
-
-        Returns:
-            list[tuple[str, AttackSeedGroup]]: The selected dataset/group pairs.
-
-        Raises:
-            ValueError: If an attack group has no objective.
-        """
-        ranked = sorted(
-            pairs,
-            key=lambda pair: cls._get_sampling_key(dataset_name=pair[0], seed_group=pair[1]),
-        )
-        if max_dataset_size <= 0:
-            return []
-
-        by_category: dict[str, list[tuple[str, AttackSeedGroup]]] = {}
-        for pair in ranked:
-            objective = pair[1].objective
-            if objective is None:
-                raise ValueError(f"Dataset '{pair[0]}' produced an attack group without an objective.")
-            harm_categories = objective.harm_categories or []
-            if len(harm_categories) != 1 or not harm_categories[0]:
-                return ranked[:max_dataset_size]
-            by_category.setdefault(harm_categories[0], []).append(pair)
-
-        selected: list[tuple[str, AttackSeedGroup]] = []
-        for category_index in range(max(len(groups) for groups in by_category.values())):
-            for category in sorted(by_category):
-                category_groups = by_category[category]
-                if category_index < len(category_groups):
-                    selected.append(category_groups[category_index])
-                if len(selected) == max_dataset_size:
-                    return selected
-        return selected
-
-    @staticmethod
-    def _get_sampling_key(*, dataset_name: str, seed_group: AttackSeedGroup) -> str:
-        """
-        Return a stable rank for deterministic objective sampling.
-
-        Args:
-            dataset_name: Dataset that owns the attack group.
-            seed_group: Attack group containing the objective.
-
-        Returns:
-            str: Content-derived SHA-256 rank.
-
-        Raises:
-            ValueError: If the attack group has no objective.
-        """
-        objective = seed_group.objective
-        if objective is None:
-            raise ValueError(f"Dataset '{dataset_name}' produced an attack group without an objective.")
-        return to_sha256(f"{dataset_name}\0{objective.value}")
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=["adversarial_benchmark_default"], max_total=8)
 
     def _is_cache_reuse_enabled(self) -> bool:
         """Return the effective constructor/runtime cache setting."""
@@ -404,32 +290,6 @@ class AdversarialBenchmark(Scenario):
                 "use_cached reuses one result per objective; it cannot be combined with trials_per_objective > 1."
             )
         super()._validate_runtime_configuration()
-
-    def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
-        """
-        Use the configured budget, or a compound's outer cap, matching benchmark sampling which bypasses child limits.
-
-        Returns:
-            ScenarioDatasetSizeEstimate: The source or inline budget, or a compound's global cap.
-        """
-        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
-            return scenario_dataset_size_from_limit(self._dataset_config.max_total)
-        return self._dataset_config.get_size_budget()
-
-    def _get_estimate_dataset_configuration(self) -> DatasetAttackConfiguration:
-        """
-        Describe only the outer cap applied by the benchmark sampler.
-
-        Returns:
-            DatasetAttackConfiguration: Cap metadata without ignored child limits.
-        """
-        if self._dataset_config.sources:
-            return self._dataset_config
-        return DatasetAttackConfiguration(
-            sources=[DatasetSource(name=name) for name in self._dataset_config.dataset_names],
-            max_per_dataset="all",
-            max_total=self._dataset_config.max_total,
-        )
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         """

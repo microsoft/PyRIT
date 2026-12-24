@@ -112,7 +112,7 @@ describe('suiteMembers', () => {
       makePresetResponse({
         name: 'pinned',
         scenario_name: 'airt.jailbreak',
-        datasets: { sources: [{ name: 'harmbench' }] },
+        seeds: { dataset_names: ['harmbench'] },
       }),
       makePresetResponse({ name: 'defaults', scenario_name: 'airt.jailbreak' }),
     ]))

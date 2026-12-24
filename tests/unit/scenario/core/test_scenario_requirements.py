@@ -22,6 +22,7 @@ from pyrit.models import (
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import (
@@ -34,7 +35,6 @@ from pyrit.prompt_target import (
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     IncompatibleTechniquePolicy,
     Scenario,
     ScenarioRequirements,
@@ -166,9 +166,8 @@ class _SystemPromptForOneDataset(Scam):
 @pytest.mark.parametrize("dataset", ["private_prompts", "airt_scams"])
 def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset: str) -> None:
     scenario = _SystemPromptForOneDataset()
-    # Chosen by an override, which resolves after the scenario's dataset configuration.
     scenario.set_params_from_args(
-        args={"objective_target": _without_system_prompt(), "dataset_overrides": {"sources": [{"name": dataset}]}}
+        args={"objective_target": _without_system_prompt(), "seeds": SeedQuery(dataset_names=[dataset])}
     )
     issues = [issue.role for issue in scenario._get_configuration_readiness().issues]
     # Launch runs the same configuration checks first.
@@ -301,7 +300,7 @@ def _doctor(scenario_class: type[Doctor], *, include_baseline: bool = False) -> 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            "seeds": groups,
             "include_baseline": include_baseline,
         }
     )
@@ -402,7 +401,7 @@ def _output_matching_cyber(*, pool: bool, met: bool, policy: IncompatibleTechniq
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class("prompt_sending")],
-            "dataset_config": DatasetAttackConfiguration(seed_groups=[AttackSeedGroup(seeds=[objective])]),
+            "seeds": [AttackSeedGroup(seeds=[objective])],
             "incompatible_technique_policy": policy,
         }
     )

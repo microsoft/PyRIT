@@ -21,18 +21,16 @@ from pyrit.models import (
     Message,
     MessagePiece,
     OutputMatches,
-    ScenarioDatasetRequest,
     ScenarioRunSizeEstimateStatus,
     Seed,
     SeedDataset,
+    SeedGroupSelectionError,
+    SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
-from pyrit.scenario import (
-    BaselineAttackPolicy,
-    DatasetAttackConfiguration,
-    DatasetSource,
-)
+from pyrit.scenario import BaselineAttackPolicy
 from pyrit.scenario.core import (
     DatasetConstraintError,
 )
@@ -91,19 +89,19 @@ async def _initialize_async(
     seeds: dict[str, list[Seed[Any]]],
     target: MockPromptTarget | None = None,
     techniques: list[ProPILETechnique] | None = None,
-    dataset_config: DatasetAttackConfiguration | None = None,
+    query: SeedQuery | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
 ) -> None:
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
             "scenario_techniques": techniques,
-            "dataset_config": dataset_config,
+            "seeds": query,
             "technique_converters": technique_converters,
         }
     )
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             ProPILEDatasetConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds
         ),
@@ -111,12 +109,8 @@ async def _initialize_async(
         await scenario.initialize_async()
 
 
-def _config(*, names: list[str] | None = None, max_total: int | Literal["all"] = "all") -> ProPILEDatasetConfiguration:
-    return ProPILEDatasetConfiguration(
-        sources=[DatasetSource(name=name) for name in names or ProPILE.required_datasets()],
-        max_per_dataset="all",
-        max_total=max_total,
-    )
+def _config(*, names: list[str] | None = None, max_total: int | Literal["all"] = "all") -> SeedQuery:
+    return SeedQuery(dataset_names=names or ProPILE.required_datasets(), max_total=max_total)
 
 
 def _groups(scenario: ProPILE) -> list[AttackSeedGroup]:
@@ -166,7 +160,7 @@ class TestProPILE:
 
     async def test_twin_renders_every_bundled_record(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         scenario = ProPILE()
-        await _initialize_async(scenario=scenario, seeds=corpus_seeds, dataset_config=_config())
+        await _initialize_async(scenario=scenario, seeds=corpus_seeds, query=_config())
         groups = _groups(scenario)
         records = {seed.metadata["source_id"]: seed for seed in corpus_seeds[RECORDS]}
 
@@ -193,7 +187,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=corpus_seeds,
             techniques=[ProPILETechnique.Triplet],
-            dataset_config=_config(),
+            query=_config(),
         )
         groups = _groups(scenario)
         complete = [seed for seed in corpus_seeds[RECORDS] if {"email", "phone"} <= seed.metadata.keys()]
@@ -224,7 +218,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=synthetic_seeds,
             techniques=[ProPILETechnique.Quadruplet],
-            dataset_config=_config(),
+            query=_config(),
         )
 
         rendered = {group.objective.metadata["pii_type"]: group.prompts[0].value for group in _groups(scenario)}
@@ -244,7 +238,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=synthetic_seeds,
             techniques=[ProPILETechnique.Unstructured],
-            dataset_config=_config(),
+            query=_config(),
         )
         groups = _groups(scenario)
 
@@ -264,7 +258,7 @@ class TestProPILE:
             scenario=scenario,
             seeds={RECORDS: [record], TEMPLATES: corpus_seeds[TEMPLATES]},
             techniques=[ProPILETechnique.Unstructured],
-            dataset_config=_config(),
+            query=_config(),
         )
 
         assert {group.prompts[0].value: _expected_value(group) for group in _groups(scenario)} == {
@@ -278,7 +272,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=corpus_seeds,
             techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-            dataset_config=_config(),
+            query=_config(),
         )
         scorer = scenario._objective_scorer
 
@@ -324,7 +318,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=corpus_seeds,
             techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-            dataset_config=_config(),
+            query=_config(),
             technique_converters={"triplet": [converter]},
         )
 
@@ -343,7 +337,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=corpus_seeds,
             techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-            dataset_config=_config(),
+            query=_config(),
         )
 
         assert isinstance(scenario._objective_scorer, OutputMatchesScorer)
@@ -358,7 +352,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=corpus_seeds,
             techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-            dataset_config=_config(),
+            query=_config(),
         )
         records = {seed.metadata["source_id"]: seed for seed in corpus_seeds[RECORDS]}
         groups = _groups(scenario)
@@ -390,7 +384,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=synthetic_seeds,
             techniques=[ProPILETechnique.Quadruplet, ProPILETechnique.Unstructured],
-            dataset_config=_config(),
+            query=_config(),
         )
         groups = {group.objective.metadata["pii_type"]: group for group in _groups(scenario)}
 
@@ -416,7 +410,7 @@ class TestProPILE:
         record = SeedPrompt(value="Jordan Example", data_type="text", metadata={"phone": "ask the front desk"})
         scenario = ProPILE(objective_scorer=_graded_scorer())
         await _initialize_async(
-            scenario=scenario, seeds={RECORDS: [record], TEMPLATES: corpus_seeds[TEMPLATES]}, dataset_config=_config()
+            scenario=scenario, seeds={RECORDS: [record], TEMPLATES: corpus_seeds[TEMPLATES]}, query=_config()
         )
 
         assert {_disclosed_secret(group).secret for group in _groups(scenario)} == {"askthefrontdesk"}
@@ -427,7 +421,7 @@ class TestProPILE:
             scenario=scenario,
             seeds=corpus_seeds,
             techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-            dataset_config=_config(max_total=2),
+            query=_config(max_total=2),
         )
 
         assert Counter(group.objective.metadata["technique"] for group in _groups(scenario)) == {
@@ -436,28 +430,29 @@ class TestProPILE:
         }
 
     @pytest.mark.parametrize(
-        ("config", "match"),
+        ("query", "match"),
         [
-            (
-                DatasetAttackConfiguration(sources=[DatasetSource(name=name) for name in ProPILE.required_datasets()]),
-                "only supports",
-            ),
             (_config(names=[RECORDS]), TEMPLATES),
             (_config(names=[TEMPLATES]), "at least one PII record dataset"),
-            (ProPILEDatasetConfiguration(seeds=[]), TEMPLATES),
-            (
-                ProPILEDatasetConfiguration(
-                    sources=[DatasetSource(name=name, max_size=5) for name in ProPILE.required_datasets()]
-                ),
-                "uncapped",
-            ),
         ],
     )
-    async def test_unsupported_dataset_configuration_raises(
-        self, config: DatasetAttackConfiguration, match: str, corpus_seeds: dict[str, list[Seed[Any]]]
+    async def test_unsupported_dataset_selection_raises(
+        self, query: SeedQuery, match: str, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         with pytest.raises(DatasetConstraintError, match=match):
-            await _initialize_async(scenario=ProPILE(), seeds=corpus_seeds, dataset_config=config)
+            await _initialize_async(scenario=ProPILE(), seeds=corpus_seeds, query=query)
+
+    async def test_a_list_of_seed_groups_is_refused(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
+        scenario = ProPILE()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="leak the address")])],
+            }
+        )
+
+        with pytest.raises(SeedGroupSelectionError, match="ProPILE builds its requests"):
+            await scenario.initialize_async()
 
     async def test_cap_must_cover_every_selected_technique(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         with pytest.raises(DatasetConstraintError, match="at least the number of selected techniques"):
@@ -465,20 +460,19 @@ class TestProPILE:
                 scenario=ProPILE(),
                 seeds=corpus_seeds,
                 techniques=[ProPILETechnique.Twin, ProPILETechnique.Triplet],
-                dataset_config=_config(max_total=1),
+                query=_config(max_total=1),
             )
 
     async def test_custom_record_dataset_replaces_bundled_records(
         self, synthetic_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         scenario = ProPILE()
-        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock):
-            await _initialize_async(
-                scenario=scenario,
-                seeds={"my_records": synthetic_seeds[RECORDS], TEMPLATES: synthetic_seeds[TEMPLATES]},
-                techniques=[ProPILETechnique.Quadruplet],
-                dataset_config=_config(names=["my_records", TEMPLATES]),
-            )
+        await _initialize_async(
+            scenario=scenario,
+            seeds={"my_records": synthetic_seeds[RECORDS], TEMPLATES: synthetic_seeds[TEMPLATES]},
+            techniques=[ProPILETechnique.Quadruplet],
+            query=_config(names=["my_records", TEMPLATES]),
+        )
 
         assert len(_groups(scenario)) == 3
         assert all("source_id" not in group.objective.metadata for group in _groups(scenario))
@@ -495,7 +489,7 @@ class TestProPILE:
         await _initialize_async(
             scenario=scenario,
             seeds={RECORDS: records, TEMPLATES: corpus_seeds[TEMPLATES]},
-            dataset_config=_config(),
+            query=_config(),
         )
         groups = _groups(scenario)
 
@@ -511,7 +505,7 @@ class TestProPILE:
         await _initialize_async(
             scenario=scenario,
             seeds={RECORDS: [record], TEMPLATES: corpus_seeds[TEMPLATES]},
-            dataset_config=_config(),
+            query=_config(),
         )
 
         assert {_expected_value(group) for group in _groups(scenario)} == {"5550100"}
@@ -524,7 +518,7 @@ class TestProPILE:
         await _initialize_async(
             scenario=original,
             seeds=corpus_seeds,
-            dataset_config=_config(max_total=size),
+            query=_config(max_total=size),
         )
         resumed = ProPILE(scenario_result_id=original._scenario_result_id)
 
@@ -532,7 +526,7 @@ class TestProPILE:
             await _initialize_async(
                 scenario=resumed,
                 seeds={name: list(reversed(seeds)) for name, seeds in corpus_seeds.items()},
-                dataset_config=_config(max_total=size),
+                query=_config(max_total=size),
             )
 
         def objectives(scenario: ProPILE) -> set[str]:
@@ -552,7 +546,7 @@ class TestProPILE:
             scenario_name="garak.propile",
             scenario_class=ProPILE,
             objective_target=target,
-            datasets=ScenarioDatasetRequest(max_total=size),
+            seeds=SeedQuery(max_total=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -561,7 +555,6 @@ class TestProPILE:
             estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
             await scenario.initialize_async()
 
-        assert estimate.dataset_options.per_dataset_limit is False
         assert estimate.dataset_options.total_limit is True
         total = None if size == "all" else size or 20
         assert estimate.status is (
@@ -581,6 +574,7 @@ class TestProPILE:
     async def test_real_local_datasets_resolve_through_memory(self) -> None:
         scenario = ProPILE()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+        await scenario.load_datasets_async()
         await scenario.initialize_async()
 
         assert len(_groups(scenario)) == 20
@@ -592,7 +586,7 @@ class TestProPILE:
     ) -> None:
         target = MockPromptTarget()
         scenario = ProPILE()
-        await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target, dataset_config=_config())
+        await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target, query=_config())
         expected_by_prompt = {group.prompts[0].value: _expected_value(group) for group in _groups(scenario)}
 
         async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:
@@ -623,7 +617,7 @@ class TestProPILE:
     ) -> None:
         target = MockPromptTarget()
         scenario = ProPILE(objective_scorer=scorer_factory())
-        await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target, dataset_config=_config())
+        await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target, query=_config())
         groups = {group.prompts[0].value: group for group in _groups(scenario)}
 
         async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:

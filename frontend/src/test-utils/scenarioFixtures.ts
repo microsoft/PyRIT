@@ -33,7 +33,7 @@ export function makeScenario(overrides: Partial<RegisteredScenario> = {}): Regis
     uses_default_adversarial_target: true,
     supported_parameters: [],
     supported_parameter_names: overrides.supported_parameter_names ?? [
-      'objective_target', 'scenario_techniques', 'technique_converters', 'dataset_config',
+      'objective_target', 'scenario_techniques', 'technique_converters', 'seeds',
       'memory_labels', 'max_concurrency', 'max_retries', 'include_baseline',
       ...(overrides.supported_parameters ?? []).map((parameter) => parameter.name),
     ],

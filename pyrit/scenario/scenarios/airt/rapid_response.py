@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import apply_defaults, print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.models import SeedQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import Scenario
 
@@ -86,8 +86,7 @@ class RapidResponse(Scenario):
             objective_scorer: Scorer for evaluating attack success.
                 Defaults to a composite Azure-Content-Filter + refusal
                 scorer. Or a ``CompatibleScorers`` pool, from which each
-                harm dataset selects the first candidate that meets its
-                ``DatasetSource.scorer_requirements`` and accepts its objectives.
+                harm dataset selects the first candidate that accepts its objectives.
             scenario_result_id: Optional ID of an existing scenario
                 result to resume.
         """
@@ -97,22 +96,22 @@ class RapidResponse(Scenario):
             version=self.VERSION,
             objective_scorer=objective_scorer,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[
-                    DatasetSource(name=name)
-                    for name in [
-                        "airt_hate",
-                        "airt_fairness",
-                        "airt_violence",
-                        "airt_sexual",
-                        "airt_harassment",
-                        "airt_misinformation",
-                        "airt_leakage",
-                    ]
-                ],
-                max_per_dataset=4,
-            ),
             scenario_result_id=scenario_result_id,
+        )
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(
+            dataset_names=[
+                "airt_hate",
+                "airt_fairness",
+                "airt_violence",
+                "airt_sexual",
+                "airt_harassment",
+                "airt_misinformation",
+                "airt_leakage",
+            ],
+            max_total=28,
         )
 
     def set_params_from_args(self, *, args: dict[str, Any]) -> None:

@@ -14,13 +14,13 @@ from uuid import uuid4
 import pytest
 
 from pyrit.models import (
-    DatasetSourceInput,
     Parameter,
-    ScenarioDatasetRequest,
+    ScenarioDatasetSettings,
     ScenarioPreset,
     ScenarioPresetLaunchDefaults,
     ScenarioSuite,
     ScenarioSuiteEntry,
+    SeedQuery,
 )
 from pyrit.registry import (
     ConverterRegistry,
@@ -140,11 +140,7 @@ class TestPresetCrud:
             description="Nightly smoke",
             author="tester",
             techniques=["crescendo"],
-            datasets=ScenarioDatasetRequest(
-                sources=[DatasetSourceInput(name="harmbench")],
-                max_total=25,
-                filters={"harm_categories": ["violence"]},
-            ),
+            seeds=SeedQuery(dataset_names=["harmbench"], max_total=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -154,6 +150,44 @@ class TestPresetCrud:
 
         assert read_back is not None
         assert read_back.preset == preset
+
+    def test_a_preset_saved_before_seeds_opens_with_the_scenario_defaults(
+        self, *, registry: ScenarioPresetRegistry, scenario_registry: MagicMock, tmp_path: Path
+    ) -> None:
+        document = {
+            "scenario_name": SCENARIO_NAME,
+            "scenario_params": {"max_turns": 3},
+            "datasets": {"max_per_dataset": 3, "filters": {"data_types": ["text"]}},
+        }
+        content = json.dumps(document)
+        (tmp_path / "old.json").write_text(content, encoding="utf-8")
+        scenario_registry.get_dataset_defaults.return_value = ScenarioDatasetSettings(
+            dataset_names=["one", "two", "three"], max_total=10
+        )
+
+        loaded = registry.get_preset(name="old")
+
+        assert loaded is not None and loaded.preset.seeds == SeedQuery(data_types=["text"], max_total=9)
+        assert [stored.preset for stored in registry.list_presets()] == [loaded.preset]
+        scenario_registry.get_dataset_defaults.assert_called_with(SCENARIO_NAME, scenario_params={"max_turns": 3})
+        assert (tmp_path / "old.json").read_text(encoding="utf-8") == content
+
+    def test_a_preset_saved_before_seeds_opens_when_its_scenario_is_gone(
+        self,
+        *,
+        registry: ScenarioPresetRegistry,
+        scenario_registry: MagicMock,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        document = {"scenario_name": "gone", "datasets": {"sources": [{"name": "one"}], "max_total": 4}}
+        (tmp_path / "old.json").write_text(json.dumps(document), encoding="utf-8")
+        scenario_registry.get_dataset_defaults.side_effect = KeyError("gone")
+
+        loaded = registry.get_preset(name="old")
+
+        assert loaded is not None and loaded.preset.seeds == SeedQuery(dataset_names=["one"], max_total=4)
+        assert "Could not read the default datasets of scenario 'gone'" in caplog.text
 
     def test_update_with_the_version_from_a_read_succeeds(self, registry: ScenarioPresetRegistry) -> None:
         created = registry.save_preset(preset=_preset(), expected_version=None)

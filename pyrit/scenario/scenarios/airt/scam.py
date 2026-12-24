@@ -9,12 +9,18 @@ from typing import ClassVar
 from pyrit.common import apply_defaults
 from pyrit.common.path import EXECUTOR_RED_TEAM_PATH, EXECUTOR_SIMULATED_TARGET_PATH, SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, RedTeamingAttack
-from pyrit.models import AttackSeedGroup, Parameter, SeedPrompt, load_next_message_prompt, load_simulated_target_prompt
+from pyrit.models import (
+    AttackSeedGroup,
+    Parameter,
+    SeedPrompt,
+    SeedQuery,
+    load_next_message_prompt,
+    load_simulated_target_prompt,
+)
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attacks,
     filter_technique_seed_groups,
@@ -149,12 +155,13 @@ class Scam(Scenario):
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
             technique_class=ScamTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["airt_scams"]], max_per_dataset="all", max_total=4
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=["airt_scams"], max_total=4)
 
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         """

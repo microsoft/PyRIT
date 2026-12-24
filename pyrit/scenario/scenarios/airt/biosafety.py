@@ -21,18 +21,13 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedQuery,
 )
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
+from pyrit.scenario.core import IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_compatibility import GroupOutcome, PopulationOutcomes
-from pyrit.scenario.core.dataset_configuration import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
-)
-from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -218,22 +213,25 @@ class Biosafety(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=_build_biosafety_technique(),
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name="airt_biosafety")],
-                max_per_dataset=10,
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
-    def _validate_runtime_configuration(self) -> None:
-        # Sampling keeps both kinds of objective in each source, which a compound
-        # configuration's own per-child sampling would bypass.
-        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
-            raise DatasetConstraintError(
-                "Biosafety requires named datasets or inline seed groups, not compound children."
-            )
-        super()._validate_runtime_configuration()
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=["airt_biosafety"], max_total=10)
+
+    def _get_required_objective_keys(self) -> list[str]:
+        """
+        Keep both kinds of objective: other techniques run only REFUSE ones, and only ALLOW ones show over-refusal.
+
+        Returns:
+            list[str]: The two kinds.
+        """
+        return ["ALLOW", "REFUSE"]
+
+    def _get_objective_key(self, *, dataset_name: str, group: AttackSeedGroup) -> str:
+        return "ALLOW" if _declares_refuses(group) else "REFUSE"
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
         """
@@ -307,48 +305,6 @@ class Biosafety(Scenario):
             technique_names=[technique.value for technique in self._scenario_techniques],
             policy=self._incompatible_technique_policy,
         )
-
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Sample each dataset, then the total, keeping objectives with and without ``Refuses``.
-
-        Other techniques run only on objectives without ``Refuses``, so a sample must not drop them all.
-        Without sampling, the same checks run and the full population is returned.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Selected groups keyed by dataset.
-
-        Raises:
-            DatasetConstraintError: If a sample limit is smaller than the kinds of objective it must keep.
-        """
-        populations = (await self._read_checked_selection_async(warn_exclusions=apply_sampling)).eligible
-        selected: dict[str, list[AttackSeedGroup]] = {}
-        for name, groups in populations.items():
-            kinds = sorted({_declares_refuses(group) for group in groups})
-            # Inline seed groups have no per-source limit, only the total.
-            cap = self._dataset_config.source_limit(name) if self._dataset_config.sources else "all"
-            if cap != "all" and cap < len(kinds):
-                raise DatasetConstraintError(
-                    f"Biosafety dataset '{name}' sample limit must be at least {len(kinds)} "
-                    "to keep its objectives with and without the Refuses condition."
-                )
-            selected.update(
-                sample_with_coverage(
-                    groups_by_dataset={name: groups},
-                    cap=cap,
-                    required_keys=kinds,
-                    key=lambda _, group: _declares_refuses(group),
-                )
-            )
-        sampled = sample_with_coverage(
-            groups_by_dataset=selected,
-            cap=self._dataset_config.max_total,
-            required_keys=sorted({_declares_refuses(group) for groups in selected.values() for group in groups}),
-            key=lambda _, group: _declares_refuses(group),
-        )
-        return sampled if apply_sampling else populations
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
@@ -433,6 +389,6 @@ class Biosafety(Scenario):
                     if combo.technique_name == _DIRECT_TECHNIQUE
                     else f"expected: {expected} / {combo.technique_name}"
                 ),
-                dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+                dataset_scorer_requirements=context.scorer_requirements_by_dataset,
             )
         ]

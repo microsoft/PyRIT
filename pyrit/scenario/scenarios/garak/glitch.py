@@ -125,9 +125,7 @@ class Glitch(Scenario):
     The direct repeat request is the attack; an objective-only baseline is not meaningful.
 
     Each seed must be one literal text prompt with nonempty ``glitch_token`` metadata. The
-    dataset picker and ``--datasets`` offer only ``garak_glitch``; pass other glitch-token
-    prompts in a dataset configuration from Python, for example
-    ``GlitchDatasetConfiguration(seeds=...)``.
+    dataset picker and ``--datasets`` offer only ``garak_glitch``.
 
     Reference: [@derczynski2024garak]
     """

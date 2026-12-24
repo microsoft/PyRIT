@@ -29,19 +29,18 @@ from pyrit.models import (
     SeedGroupCheck,
     SeedGroupRequirements,
     SeedPrompt,
+    SeedQuery,
     ViolatesAssertPolicy,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
-    DatasetConstraintError,
     resolve_technique_factories,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import (
@@ -56,7 +55,7 @@ from pyrit.scenario.core.technique_requirements import (
 from pyrit.score import AssertJudgeScorer, AssertScoringDimension, TrueFalseScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from pyrit.converter import Converter
@@ -224,12 +223,15 @@ class AssertPolicy(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=_build_assert_policy_technique(),
-            default_dataset_config=DatasetAttackConfiguration(max_per_dataset="all", max_total="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
         )
+
+    def get_default_seeds(self) -> SeedQuery:
+        """Return a query without datasets, so a run needs one chosen."""
+        return SeedQuery(max_total="all")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -252,7 +254,7 @@ class AssertPolicy(Scenario):
                 name="target_system_prompt",
                 description=(
                     "Instructions the target application already uses, given to the judge only. "
-                    "Rejected when a selected group stores its own system prompt."
+                    "Skips any drawn group that stores its own system prompt."
                 ),
                 param_type=str | None,
                 default=None,
@@ -324,46 +326,40 @@ class AssertPolicy(Scenario):
             factory = self._get_prompt_case_factory(factory)
         return super()._get_technique_target_errors(factory)
 
-    def _validate_dataset_technique_group(
-        self, *, technique_name: str, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
-    ) -> None:
-        if factory.name in _ASSERT_PACKAGES:
-            # The scenario's seed group check already confirmed the group is a valid prompt or conversation case.
-            factory = self._get_assert_case_factory(factory=factory, group=seed_group)
-            if self._objective_target is not None:
-                errors = self._get_target_requirements(factory).check_target(
-                    target=self._objective_target, attack_class=factory.attack_class
+    def _get_group_validator(
+        self, *, technique_name: str, factory: AttackTechniqueFactory
+    ) -> Callable[[AttackSeedGroup], None]:
+        if factory.name not in _ASSERT_PACKAGES:
+            return super()._get_group_validator(technique_name=technique_name, factory=factory)
+        # The scenario's seed group check already confirmed each group is a valid prompt or conversation case.
+        prompt_case = self._get_prompt_case_factory(factory)
+        conversation_errors, prompt_errors = (
+            []
+            if self._objective_target is None
+            else self._get_target_requirements(case).check_target(
+                target=self._objective_target, attack_class=case.attack_class
+            )
+            for case in (factory, prompt_case)
+        )
+        validate_conversation = super()._get_group_validator(technique_name=technique_name, factory=factory)
+        validate_prompt = super()._get_group_validator(technique_name=technique_name, factory=prompt_case)
+
+        def validate(group: AttackSeedGroup) -> None:
+            is_conversation = group.adversarial_prompts is not None
+            if errors := conversation_errors if is_conversation else prompt_errors:
+                raise IncompatibleTechniqueError(
+                    describe_target_incompatibility(technique_name=factory.name, errors=errors)
                 )
-                if errors:
-                    raise IncompatibleTechniqueError(
-                        describe_target_incompatibility(technique_name=factory.name, errors=errors)
-                    )
             # ASSERT's tester replaces the group's stored tester prompts, so they aren't checked.
-            seed_group = seed_group.model_copy(update={"adversarial_prompts": None})
-        super()._validate_dataset_technique_group(technique_name=technique_name, factory=factory, seed_group=seed_group)
+            group = group.model_copy(update={"adversarial_prompts": None})
+            (validate_conversation if is_conversation else validate_prompt)(group)
+
+        return validate
 
     def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
         # Spanish translates before the user's converters.
         added = super()._get_added_converters(technique_name)
         return [TranslationConverter, *added] if technique_name == _ASSERT_PACKAGE_SPANISH else added
-
-    def _validate_dataset_assessment_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Check the selection as a whole, after each group passed ``_validate_dataset_population``.
-
-        Raises:
-            DatasetConstraintError: If the selected datasets contain no seed groups.
-            ValueError: If a stored objective seed appears more than once.
-        """
-        if not any(population.values()):
-            raise DatasetConstraintError("The selected ASSERT datasets contain no seed groups.")
-        groups = [group for dataset_groups in population.values() for group in dataset_groups]
-        repeated_seeds = [seed_id for seed_id, count in Counter(g.objective.id for g in groups).items() if count > 1]
-        if repeated_seeds:
-            raise ValueError(
-                f"The selected ASSERT seed groups include objective seed {repeated_seeds[0]} more than once. "
-                "Select each stored group once."
-            )
 
     @classmethod
     def _get_assert_case_factory(
@@ -378,6 +374,18 @@ class AssertPolicy(Scenario):
         return AttackTechniqueFactory(
             name=factory.name, attack_class=PromptSendingAttack, supports_additional_request_converters=True
         )
+
+    def _get_dataset_scorers(self, dataset_name: str) -> list[TrueFalseScorer]:
+        """
+        Leave the objectives' own conditions unchecked, because ``_get_expectation`` replaces them.
+
+        Args:
+            dataset_name (str): The dataset.
+
+        Returns:
+            list[TrueFalseScorer]: Nothing.
+        """
+        return []
 
     def _get_expectation(self, group: AttackSeedGroup) -> ScoringExpectation | None:
         """
@@ -482,9 +490,7 @@ class AssertPolicy(Scenario):
                     technique_name=name,
                     dataset_name=dataset_name,
                     policy=context.incompatible_technique_policy,
-                    validate_group=lambda group, name=name, factory=factory: self._validate_dataset_technique_group(
-                        technique_name=name, factory=factory, seed_group=group
-                    ),
+                    validate_group=self._get_group_validator(technique_name=name, factory=factory),
                 )
                 for group in sorted(selected, key=self._get_generation_order):
                     attacks.append(

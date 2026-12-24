@@ -25,7 +25,6 @@ from pydantic import (
     ConfigDict,
     Field,
     computed_field,
-    field_validator,
     model_validator,
 )
 
@@ -44,13 +43,10 @@ from pyrit.models.requirement_summary import ScenarioRequirementsSummary
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_dataset import (
-    DATASET_FILTERS,
-    DatasetLimitInputValue,
-    DatasetSourceInput,
     ScenarioDatasetOptions,
-    ScenarioDatasetRequest,
     ScenarioDatasetSettings,
-    SeedGroupSelection,
+    ScenarioSeedsInput,
+    SeedDrawReport,
 )
 from pyrit.models.scenario_dataset_size_estimate import (
     DatasetLimitInput,
@@ -66,7 +62,6 @@ _RequestNames = Annotated[list[_RequestName], Field(max_length=MAX_ITEMS)]
 _RequestTechniques = Annotated[
     list[Annotated[str, Field(max_length=_MAX_REQUEST_TECHNIQUE_LENGTH)]], Field(max_length=MAX_ITEMS)
 ]
-_RequestFilters = Annotated[dict[_RequestName, _RequestNames], Field(max_length=MAX_ITEMS)]
 _RequestParams = Annotated[dict[_RequestName, Any], Field(max_length=MAX_ITEMS)]
 _RequestLabels = Annotated[
     dict[
@@ -79,22 +74,9 @@ _RequestMaxConcurrency = Annotated[int, Field(ge=1, le=100)]
 _RequestMaxRetries = Annotated[int, Field(ge=0, le=20)]
 
 
-def _validate_dataset_filter_mapping(
-    value: dict[str, list[str]] | None,
-) -> dict[str, list[str]] | None:
-    """
-    Validate dataset filter keys shared by launch and estimate requests.
-
-    Returns:
-        dict[str, list[str]] | None: Validated filters.
-
-    Raises:
-        ValueError: If a filter key is not supported.
-    """
-    for key in value or {}:
-        if key not in DATASET_FILTERS:
-            raise ValueError(f"Unknown dataset filter '{key}'. Allowed: {', '.join(sorted(DATASET_FILTERS))}.")
-    return value
+_REPLACED_DATASET_FIELDS = frozenset(
+    {"datasets", "seed_group_selection", "dataset_names", "max_dataset_size", "dataset_filters"}
+)
 
 
 class _ScenarioLaunchOptions(BaseModel):
@@ -155,50 +137,27 @@ class ScenarioRunSizeEstimateStatus(StrEnum):
     Unavailable = "unavailable"
 
 
-class _DatasetRequestModel(BaseModel):
-    """Dataset selection shared by launch and estimate requests."""
+class _SeedsRequestModel(BaseModel):
+    """What launch and estimate requests run."""
 
-    datasets: ScenarioDatasetRequest | None = Field(
-        None, description="Dataset sources, limits, and filters. Omit to use scenario defaults."
-    )
-    seed_group_selection: SeedGroupSelection | None = Field(
+    seeds: ScenarioSeedsInput | None = Field(
         None,
         description=(
-            "Exact seed groups: stored seed group references and typed seed groups. Omit for named-dataset behavior. "
-            "Cannot be combined with sources, filters, limits, or deprecated dataset fields."
+            "A query (dataset_names, harm_categories, data_types, max_total) that seed groups are drawn from, or a "
+            "list of stored seed group references and typed seed groups that all run. Omit for the scenario's default."
         ),
     )
-    dataset_names: _RequestNames | None = Field(None, description="Deprecated; use datasets.sources.")
-    max_dataset_size: DatasetLimitInputValue = Field("default", description="Deprecated; use datasets.max_total.")
-    dataset_filters: _RequestFilters | None = Field(
-        None, description="Deprecated; use datasets.filters. Accepted keys: harm_categories, data_types."
-    )
 
-    @property
-    def dataset_request(self) -> ScenarioDatasetRequest | None:
-        """The dataset edits, converted from the deprecated fields when they are used."""
-        if self.datasets is not None or not self._uses_deprecated_dataset_fields():
-            return self.datasets
-        return ScenarioDatasetRequest(
-            sources=[DatasetSourceInput(name=name) for name in self.dataset_names] if self.dataset_names else None,
-            max_total=self.max_dataset_size,
-            filters=self.dataset_filters or None,
-        )
-
-    @field_validator("dataset_filters")
+    @model_validator(mode="before")
     @classmethod
-    def _validate_dataset_filters(cls, value: dict[str, list[str]] | None) -> dict[str, list[str]] | None:
-        return _validate_dataset_filter_mapping(value)
-
-    @model_validator(mode="after")
-    def _validate_dataset_form(self) -> Self:
-        if self.datasets is not None and self._uses_deprecated_dataset_fields():
-            raise ValueError("Use either 'datasets' or the deprecated dataset fields, not both.")
-        self.dataset_request  # noqa: B018 - converts deprecated fields so invalid values fail here
-        return self
-
-    def _uses_deprecated_dataset_fields(self) -> bool:
-        return bool(self.dataset_names) or self.max_dataset_size != "default" or bool(self.dataset_filters)
+    def _refuse_replaced_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict) and (replaced := sorted(_REPLACED_DATASET_FIELDS & data.keys())):
+            raise ValueError(
+                f"{', '.join(replaced)} was replaced by seeds. Send a query, such as "
+                '{"seeds": {"dataset_names": ["airt_hate"], "harm_categories": ["hate"], "max_total": 20}}, '
+                'or a list of seed groups, such as {"seeds": [{"dataset_name": "airt_hate", "group_id": "..."}]}.'
+            )
+        return data
 
 
 class ScenarioRunSizeEstimateCondition(StrEnum):
@@ -547,7 +506,7 @@ class RegisteredScenario(BaseModel):
     dataset_defaults: ScenarioDatasetSettings = Field(default_factory=ScenarioDatasetSettings)
     exact_selection: ScenarioExactSelection = Field(
         default_factory=ScenarioExactSelection,
-        description="Whether the scenario runs an exact list of seed groups (seed_group_selection), and why not",
+        description="Whether the scenario runs an exact list of seed groups, and why not",
     )
     baseline_policy: Literal["enabled", "disabled", "forbidden"] = Field(
         "enabled", description="Whether baseline execution is enabled, disabled, or forbidden"
@@ -603,7 +562,7 @@ class _ScenarioScanRequest(BaseModel):
     )
 
 
-class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _DatasetRequestModel):
+class ScenarioRunSizeEstimateRequest(_ScenarioScanRequest, _SeedsRequestModel):
     """
     Request-specific scenario run-size configuration.
 
@@ -649,7 +608,7 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
     )
 
 
-class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
+class RunScenarioRequest(_SeedsRequestModel, _ScenarioLaunchOptions):
     """
     Request body for starting a scenario run.
 
@@ -787,6 +746,9 @@ class ScenarioRunSummary(BaseModel):
         description="Bounded recent HTTP 429 and 5xx retry evidence grouped by component role",
     )
     producer_counts: ScenarioProducerCounts | None = Field(None, description="Raw producer attempts")
+    seed_draw: SeedDrawReport | None = Field(
+        None, description="What the run's query kept and skipped; None for a list and for runs saved without one"
+    )
 
 
 class ScenarioRunListItem(BaseModel):

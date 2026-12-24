@@ -3,10 +3,10 @@
 
 """Shared scenario dataset inputs and selection capabilities."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from pydantic import (
@@ -16,36 +16,33 @@ from pydantic import (
     Discriminator,
     Field,
     Tag,
+    computed_field,
     field_validator,
     model_validator,
 )
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
+from pyrit.models.literals import PromptDataType
 from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH, MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
 from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
 from pyrit.models.seeds.seed_objective import SeedObjective
 from pyrit.models.seeds.seed_origin import SeedOrigin
 from pyrit.models.seeds.seed_prompt import SeedPrompt
 
-if TYPE_CHECKING:
-    from pyrit.models.literals import PromptDataType
-
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 _MAX_MEDIA_VALUE_LENGTH = 2_048
+SEED_DRAW_METADATA_KEY = "seed_draw"
+"""Run-metadata key of the saved ``SeedDrawReport``."""
 STAGED_UPLOAD_PREFIX = "pyrit-upload:"
 """Prefix of a reference to a file uploaded for a later launch."""
 
-# Dataset seed filters exposed to clients. Each key is a list-valued ``MemoryInterface.get_seeds``
-# keyword argument. Comma-list semantics differ per key because ``get_seeds`` treats each field
-# differently (see ``MemoryInterface.get_seeds`` / ``_add_list_conditions``):
-#   - harm_categories -> AND + substring: a seed must be tagged with EVERY value, and each value
-#     is a substring match (``cyber`` matches ``cyber_harm``).
-#   - data_types -> OR + exact: a seed matches ANY value, compared for exact equality.
-DATASET_FILTERS: frozenset[str] = frozenset({"harm_categories", "data_types"})
-DatasetLimitInputValue = Annotated[
-    Annotated[int, Field(ge=1, strict=True)] | Literal["all", "default"],
-    BeforeValidator(normalize_dataset_limit),
-]
+SeedMaximum = Annotated[int, Field(ge=1, strict=True)] | Literal["all"]
+"""The most seed groups a run draws, or ``all`` for every one that fits."""
+
+
+def _normalize_maximum(value: Any) -> Any:
+    limit = normalize_dataset_limit(value)
+    return None if limit == "default" else limit
 
 
 class DatasetSelectionMode(StrEnum):
@@ -65,11 +62,9 @@ class ScenarioDatasetOptions(BaseModel):
     allowed_names: list[str] = Field(default_factory=list)
     min_selected: int | None = Field(None, ge=1)
     max_selected: int | None = Field(None, ge=1)
-    per_dataset_limit: bool = True
     total_limit: bool = True
     supports_overrides: bool = True
     filters: bool = True
-    source_settings: bool = True
     #: Whether the scenario checks dataset contents against its requirements, so only its own datasets
     #: and stored datasets that may meet them are offered.
     compatible_only: bool = False
@@ -81,20 +76,54 @@ class ScenarioDatasetOptions(BaseModel):
         return self
 
 
-class DatasetSourceInput(BaseModel):
-    """A named source and optional limit."""
+class SeedQuery(BaseModel):
+    """
+    Which stored datasets a run draws its seed groups from, and how many it keeps.
 
-    model_config = ConfigDict(extra="forbid")
+    PyRIT draws a random sample of the seed groups that match every filter and fit the scenario, up to
+    ``max_total``. Anything left unset comes from the scenario's default query.
+    """
 
-    name: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH, strict=True)
-    max_size: DatasetLimitInputValue = "default"
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-    @field_validator("name")
+    dataset_names: list[Annotated[str, Field(min_length=1, max_length=MAX_DATASET_NAME_LENGTH)]] | None = Field(
+        None, min_length=1, max_length=MAX_ITEMS, description="Stored datasets to draw from"
+    )
+    harm_categories: list[Annotated[str, Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)]] | None = Field(
+        None,
+        max_length=MAX_ITEMS,
+        description="Keep seed groups with any of these whole harm categories, ignoring case; empty keeps all",
+    )
+    data_types: list[PromptDataType] | None = Field(
+        None, max_length=MAX_ITEMS, description="Keep seed groups with a seed of any of these types; empty keeps all"
+    )
+    max_total: Annotated[SeedMaximum | None, BeforeValidator(_normalize_maximum)] = Field(
+        None, description="The most seed groups to keep, or 'all' for every one that fits"
+    )
+
+    @field_validator("dataset_names")
     @classmethod
-    def _validate_name(cls, value: str) -> str:
-        if not value.strip():
+    def _validate_names(cls, value: list[str] | None) -> list[str] | None:
+        names = value or []
+        if any(not name.strip() for name in names):
             raise ValueError("Dataset names must be non-empty.")
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate dataset names are not allowed.")
         return value
+
+    def with_defaults(self, default: "SeedQuery") -> "SeedQuery":
+        """
+        Fill in what this query leaves unset.
+
+        Args:
+            default (SeedQuery): The scenario's default query.
+
+        Returns:
+            SeedQuery: This query's values, and the default's for the rest.
+        """
+        return default.model_copy(
+            update={name: value for name in type(self).model_fields if (value := getattr(self, name)) is not None}
+        )
 
 
 SeedGroupSelectionErrorCode = Literal[
@@ -106,7 +135,7 @@ SeedGroupSelectionErrorCode = Literal[
 class SeedGroupSelectionProblem(BaseModel):
     """One entry of an exact selection that can't be used as given."""
 
-    index: int = Field(ge=0, description="Position of the entry in seed_group_selection.seed_groups")
+    index: int = Field(ge=0, description="Position of the entry in the seeds list")
     code: SeedGroupSelectionErrorCode
     dataset_name: str | None = None
     group_id: UUID | None = None
@@ -301,91 +330,72 @@ SeedGroupSelectionEntry = Annotated[
 """One entry of an exact selection: a stored seed group or a typed seed group."""
 
 
-class SeedGroupSelection(BaseModel):
-    """
-    Exact seed groups to estimate and launch. Empty and oversized lists are rejected.
+ScenarioSeedsInput = SeedQuery | Annotated[list[SeedGroupSelectionEntry], Field(min_length=1, max_length=MAX_ITEMS)]
+"""
+What a request runs: a query, or a list of exact seed groups.
 
-    Entries run in request order within each dataset they were selected from; typed groups run under inline.
-
-    Each entry is a stored seed group reference or a typed seed group, told apart by the fields present.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    seed_groups: list[SeedGroupSelectionEntry] = Field(min_length=1, max_length=MAX_ITEMS)
+All of a list runs, in request order within each dataset it was selected from; typed seed groups run under inline.
+"""
 
 
-class ScenarioDatasetRequest(BaseModel):
-    """Serializable dataset overrides shared by all application surfaces."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    sources: list[DatasetSourceInput] | None = Field(None, min_length=1, max_length=MAX_ITEMS)
-    max_per_dataset: DatasetLimitInputValue = "default"
-    max_total: DatasetLimitInputValue = "default"
-    filters: dict[str, list[str]] | None = Field(None, max_length=MAX_ITEMS)
-
-    @field_validator("sources")
-    @classmethod
-    def _validate_sources(cls, value: list[DatasetSourceInput] | None) -> list[DatasetSourceInput] | None:
-        names = [source.name for source in value or []]
-        if len(names) != len(set(names)):
-            raise ValueError("Duplicate dataset source names are not allowed.")
-        return value
-
-    @field_validator("filters")
-    @classmethod
-    def _validate_filters(cls, value: dict[str, list[str]] | None) -> dict[str, list[str]] | None:
-        for key, values in (value or {}).items():
-            if key not in DATASET_FILTERS:
-                raise ValueError(f"Unknown dataset filter '{key}'. Allowed: {', '.join(sorted(DATASET_FILTERS))}.")
-            if len(values) > MAX_ITEMS or any(len(item) > MAX_IDENTIFIER_LENGTH for item in values):
-                raise ValueError("Dataset filter values exceed the request limits.")
-        return value
-
-
-def drop_saved_dataset_fetch(document: Mapping[str, Any]) -> dict[str, Any]:
-    """
-    Drop the ``fetch`` settings that runs and presets saved before scans stopped refreshing datasets.
-
-    Call this only on a stored document. A new request that sets ``fetch`` is refused.
-
-    Args:
-        document (Mapping[str, Any]): The stored JSON, with its ``ScenarioDatasetRequest`` under ``datasets``.
-
-    Returns:
-        dict[str, Any]: A copy without ``fetch`` on the dataset request or its sources.
-    """
-    result = dict(document)
-    datasets = result.get("datasets")
-    if not isinstance(datasets, dict):
-        return result
-    datasets = {key: value for key, value in datasets.items() if key != "fetch"}
-    if isinstance(datasets.get("sources"), list):
-        datasets["sources"] = [
-            {key: value for key, value in source.items() if key != "fetch"} if isinstance(source, dict) else source
-            for source in datasets["sources"]
-        ]
-    result["datasets"] = datasets
-    return result
-
-
-class ScenarioDatasetSourceSettings(BaseModel):
-    """Effective source settings, not editable request fields."""
-
-    model_config = ConfigDict(extra="forbid")
+class SeedDrawDataset(BaseModel):
+    """What a draw kept from one chosen dataset."""
 
     name: str
-    max_size: Annotated[int, Field(ge=1, strict=True)] | Literal["all"]
-    configured_provider: bool = False
+    checked: int = Field(ge=0)
+    kept: int = Field(ge=0)
+    note: str | None = Field(None, description="Why nothing was checked, such as 'has no objectives'")
+
+
+class SeedDrawSkip(BaseModel):
+    """One reason a draw skipped seed groups."""
+
+    reason: str
+    count: int = Field(ge=1)
+
+
+class SeedDrawReport(BaseModel):
+    """What a draw kept and skipped, and why."""
+
+    checked: int = Field(ge=0)
+    kept: int = Field(ge=0)
+    max_total: SeedMaximum
+    stopped_early: bool = Field(False, description="Whether the draw reached its check limit before its maximum")
+    datasets: list[SeedDrawDataset] = Field(default_factory=list, description="Every chosen dataset, in order")
+    skipped: list[SeedDrawSkip] = Field(default_factory=list, description="Most common reason first")
+    techniques_without_seed_groups: list[str] = Field(default_factory=list)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def text(self) -> str:
+        """The report as every surface shows it."""
+        lines = [f"Checked {self.checked:,} seed groups and kept {self.kept:,}."]
+        width = max((len(dataset.name) for dataset in self.datasets), default=0)
+        for dataset in self.datasets:
+            outcome = dataset.note or f"kept {dataset.kept:,} of {dataset.checked:,}"
+            lines.append(f"  {dataset.name:<{width}}  {outcome}")
+        if self.skipped:
+            lines.append(f"Skipped {sum(skip.count for skip in self.skipped):,}:")
+            lines.extend(f"  {skip.count:,}: {skip.reason}" for skip in self.skipped)
+        if self.techniques_without_seed_groups:
+            lines.append(f"No seed group for: {', '.join(self.techniques_without_seed_groups)}.")
+        if self.stopped_early:
+            lines.append(
+                f"Stopped after checking {self.checked:,} seed groups with {self.kept:,} of {self.max_total}. "
+                "Try again, choose other datasets, or loosen the filters."
+            )
+        return "\n".join(lines)
 
 
 class ScenarioDatasetSettings(BaseModel):
-    """Resolved defaults or effective settings for display and persistence."""
+    """A scenario's resolved default query, or the one a configured run uses, for display."""
 
     model_config = ConfigDict(extra="forbid")
 
-    sources: list[ScenarioDatasetSourceSettings] = Field(default_factory=list)
-    max_per_dataset: Annotated[int, Field(ge=1, strict=True)] | Literal["all"] = "all"
-    max_total: Annotated[int, Field(ge=1, strict=True)] | Literal["all"] = "all"
-    filters: dict[str, list[str]] = Field(default_factory=dict)
+    required_datasets: list[str] = Field(
+        default_factory=list, description="Datasets the scenario reads in full, whatever is selected"
+    )
+    dataset_names: list[str] = Field(default_factory=list)
+    harm_categories: list[str] = Field(default_factory=list)
+    data_types: list[str] = Field(default_factory=list)
+    max_total: SeedMaximum = "all"

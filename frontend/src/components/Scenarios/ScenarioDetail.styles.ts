@@ -134,6 +134,11 @@ export const useScenarioDetailStyles = makeStyles({
   hint: {
     color: tokens.colorNeutralForeground3,
   },
+  seedDraw: {
+    color: tokens.colorNeutralForeground3,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
   dynamicParameters: {
     display: 'flex',
     flexDirection: 'column',

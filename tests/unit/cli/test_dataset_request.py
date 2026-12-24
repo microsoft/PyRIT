@@ -1,55 +1,68 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Scanner and shell share strict edit-only dataset parsing."""
-
-from contextlib import nullcontext
+"""Scanner and shell read the dataset flags the same way."""
 
 import pytest
 
-from pyrit.cli._cli_args import build_dataset_request_fields, parse_run_arguments
+from pyrit.cli._cli_args import build_seed_query_fields, parse_run_arguments
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
+from pyrit.models import SeedQuery
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "expected"),
     [
-        "--datasets harmbench --dataset-names other",
-        "--max-per-dataset 2 --max-dataset-size 4",
-        "--max-total all --dataset-names harmbench",
+        ("", None),
+        ("--datasets a b", SeedQuery(dataset_names=["a", "b"])),
+        ("--datasets garak:web", SeedQuery(dataset_names=["garak:web"])),
+        ("--max-total 7", SeedQuery(max_total=7)),
+        ("--max-total all", SeedQuery(max_total="all")),
+        ("--max-total default", SeedQuery(max_total=None)),
+        ("--dataset-filters data_types=text,image_path", SeedQuery(data_types=["text", "image_path"])),
+        (
+            "--datasets a --max-total 3 --dataset-filters harm_categories=cyber",
+            SeedQuery(dataset_names=["a"], max_total=3, harm_categories=["cyber"]),
+        ),
     ],
 )
-def test_scanner_and_shell_reject_mixed_dataset_flags(flags: str) -> None:
+def test_scanner_and_shell_build_the_same_query(flags: str, expected: SeedQuery | None) -> None:
     parsed = parse_args(["run", "test", "--target", "target", *flags.split()])
-    with pytest.raises(ValueError, match="Do not mix"):
-        _build_run_request(parsed_args=parsed, scenario_name="test")
-    with pytest.raises(ValueError, match="Do not mix"):
-        build_dataset_request_fields(parse_run_arguments(args_string="test " + flags))
+    request = _build_run_request(parsed_args=parsed, scenario_name="test")
+    shell = build_seed_query_fields(parse_run_arguments(args_string=f"test {flags}"))
+    assert request.seeds == shell.get("seeds") == expected
+    assert ("seeds" in request.model_fields_set) == bool(flags)
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "message"),
     [
-        "--datasets name:0",
-        "--datasets name:4:all",
-        "--datasets name name",
-        "--max-total -1",
+        ("--dataset-names harmbench", "--dataset-names was replaced by --datasets NAME"),
+        ("--max-dataset-size 4", "--max-dataset-size was replaced by --max-total N"),
+        ("--max-per-dataset 2", "--max-per-dataset was removed. Use --max-total N"),
+        ("--datasets harmbench:5", "Use '--datasets harmbench', and '--max-total N' for the whole run"),
+        ("--datasets harmbench:all", "Use '--datasets harmbench', and '--max-total N' for the whole run"),
+        ("--max-total 0", "positive"),
+        ("--max-total -1", "positive"),
+        ("--dataset-filters authors=me", "Unknown dataset filter 'authors'"),
     ],
 )
-def test_shell_rejects_malformed_datasets(flags: str) -> None:
-    with pytest.raises(ValueError):
-        build_dataset_request_fields(parse_run_arguments(args_string="test " + flags))
+def test_scanner_and_shell_refuse_bad_and_removed_dataset_flags(
+    *, flags: str, message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["run", "test", "--target", "target", *flags.split()])
+    assert message in " ".join(capsys.readouterr().err.split())
+    with pytest.raises(ValueError, match=message.replace("(", r"\(")):
+        parse_run_arguments(args_string=f"test {flags}")
 
 
-@pytest.mark.parametrize("source_flags", ["--datasets harmbench:all", "--dataset-names harmbench"])
-def test_common_filters_work_with_either_form(source_flags: str) -> None:
-    flags = source_flags + " --dataset-filters data_types=text,image_path"
-    with pytest.warns(DeprecationWarning) if "--dataset-names" in flags else nullcontext():
-        fields = build_dataset_request_fields(parse_run_arguments(args_string="test " + flags))
-    if "datasets" in fields:
-        assert fields["datasets"].filters == {"data_types": ["text", "image_path"]}
-    else:
-        assert fields["dataset_filters"] == {"data_types": ["text", "image_path"]}
+def test_scanner_and_shell_refuse_a_dataset_named_twice() -> None:
+    parsed = parse_args(["run", "test", "--target", "target", "--datasets", "name", "name"])
+    with pytest.raises(ValueError, match="name"):
+        _build_run_request(parsed_args=parsed, scenario_name="test")
+    with pytest.raises(ValueError, match="name"):
+        build_seed_query_fields(parse_run_arguments(args_string="test --datasets name name"))
 
 
 def test_scanner_and_shell_refuse_the_removed_dataset_fetch_flag() -> None:

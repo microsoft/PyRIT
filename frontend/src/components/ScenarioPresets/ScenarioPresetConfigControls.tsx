@@ -59,7 +59,7 @@ interface ScenarioPresetConfigControlsProps {
 }
 
 /**
- * The techniques, parameters, and dataset limits of one scenario configuration, shared by the
+ * The techniques, parameters, datasets, and maximum of one scenario configuration, shared by the
  * scenario editor and the dialogs that configure a new scenario for a preset.
  */
 export default function ScenarioPresetConfigControls({
@@ -201,17 +201,17 @@ export default function ScenarioPresetConfigControls({
             </MessageBar>
           )}
           <ScenarioDatasetTable
-            request={config.datasets}
+            request={config.seeds}
             defaults={datasetBaseline.defaults}
-            effective={datasetProjection?.effective_datasets ?? datasetBaseline.defaults}
             options={datasetBaseline.options}
             datasets={datasetMetadata.items}
             disabled={disabled}
             loading={datasetMetadata.loading}
             metadataError={datasetMetadata.error}
             compatibleOnly={usesCompatibleDatasetPicker(scenario)}
+            ruledOutNames={datasetMetadata.ruledOutNames}
             onReload={datasetMetadata.reload}
-            onChange={(datasets) => onChange({ datasets })}
+            onChange={(seeds) => onChange({ seeds })}
             onValidationChange={reportDatasetProblems}
           />
           <DatasetActions

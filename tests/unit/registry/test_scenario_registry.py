@@ -13,6 +13,7 @@ import pytest
 
 import pyrit.scenario.scenarios as scenarios_package
 import pyrit.scenario.scenarios.garak as garak_package
+from pyrit.datasets import DatasetFetchError
 from pyrit.models import (
     ComponentIdentifier,
     DatasetSelectionMode,
@@ -377,6 +378,7 @@ async def test_create_and_initialize_async_creates_sets_params_and_initializes()
     )
 
     assert result is scenario
+    scenario.load_datasets_async.assert_not_called()
     registry.create_instance.assert_called_once_with("my.scenario", scenario_result_id="sr-1")
     scenario.set_scenario_registry_name.assert_called_once_with(scenario_registry_name="my.scenario")
     scenario.set_initial_metadata.assert_called_once_with(metadata={"scheduler_managed_by": "test"})
@@ -420,6 +422,7 @@ async def test_create_and_initialize_async_omits_result_id_when_none() -> None:
     registry = ScenarioRegistry()
 
     scenario = MagicMock()
+    scenario.load_datasets_async = AsyncMock()
     scenario.initialize_async = AsyncMock()
     registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
 
@@ -430,3 +433,44 @@ async def test_create_and_initialize_async_omits_result_id_when_none() -> None:
     scenario.set_scenario_registry_name.assert_called_once_with(scenario_registry_name="my.scenario")
     scenario.set_params_from_args.assert_called_once_with(args={"objective_target": target})
     scenario.initialize_async.assert_awaited_once_with()
+
+
+async def test_create_and_initialize_async_loads_missing_datasets_before_initializing() -> None:
+    """A new run loads what memory doesn't store, since initialization only reads memory."""
+    registry = ScenarioRegistry()
+    calls = MagicMock()
+    calls.load_datasets_async = AsyncMock()
+    calls.initialize_async = AsyncMock()
+    registry.create_instance = MagicMock(return_value=calls)  # type: ignore[method-assign]
+
+    await registry.create_and_initialize_async("my.scenario", objective_target=MagicMock())
+
+    names = [call[0] for call in calls.mock_calls]
+    assert names.index("load_datasets_async") < names.index("initialize_async")
+
+
+async def test_create_and_initialize_async_loads_nothing_without_a_target() -> None:
+    """Initialization refuses a run without a target, so nothing is downloaded for it."""
+    registry = ScenarioRegistry()
+    scenario = MagicMock()
+    scenario.load_datasets_async = AsyncMock()
+    scenario.initialize_async = AsyncMock(side_effect=ValueError("objective_target"))
+    scenario.has_objective_target.return_value = False
+    registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="objective_target"):
+        await registry.create_and_initialize_async("my.scenario")
+    scenario.load_datasets_async.assert_not_awaited()
+
+
+async def test_create_and_initialize_async_says_how_to_load_a_dataset_that_failed() -> None:
+    """A failed load stops the run and names the dataset and the ways to load it."""
+    registry = ScenarioRegistry()
+    scenario = MagicMock()
+    scenario.load_datasets_async = AsyncMock(side_effect=DatasetFetchError("no route", dataset_name="harmbench"))
+    scenario.initialize_async = AsyncMock()
+    registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
+
+    with pytest.raises(DatasetFetchError, match="no route The run needs this dataset. Load it from the Datasets page"):
+        await registry.create_and_initialize_async("my.scenario", objective_target=MagicMock())
+    scenario.initialize_async.assert_not_awaited()

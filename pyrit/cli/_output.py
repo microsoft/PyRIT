@@ -167,9 +167,7 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
         if options.allowed_names:
             print(_wrap(text="Options: " + ", ".join(options.allowed_names), indent="      "))
         defaults = sc.dataset_defaults
-        print(f"    Dataset defaults: per-source={defaults.max_per_dataset}, total={defaults.max_total}")
-        for source in defaults.sources:
-            print(f"      {source.name}: limit={source.max_size}")
+        print(f"    Maximum seed groups: {defaults.max_total}")
         requirement_lines = [
             f"{label}: " + "; ".join(entry.description for entry in entries)
             for label, entries in _requirement_roles(requirements=sc.requirements)
@@ -441,6 +439,23 @@ def print_scenario_retry_warnings(*, run: ScenarioRunSummary, seen_attack_ids: s
             )
 
 
+def print_seed_draw_once(*, run: ScenarioRunSummary, shown: bool) -> bool:
+    """
+    Print what the run's draw kept and skipped, once the server has drawn.
+
+    Args:
+        run: ``ScenarioRunSummary`` from ``GET /api/scenarios/runs/{id}``.
+        shown: Whether an earlier poll printed it.
+
+    Returns:
+        bool: Whether it's printed by now.
+    """
+    if shown or run.seed_draw is None:
+        return shown
+    print(f"\n{run.seed_draw.text}")
+    return True
+
+
 def print_scenario_run_progress(*, run: ScenarioRunSummary) -> None:
     """
     Print a single-line progress update (overwrites the current line).
@@ -522,6 +537,7 @@ async def print_scenario_result_async(
     result: ScenarioResult,
     format: OutputFormat = "pretty",  # noqa: A002
     sink: Sink | None = None,
+    show_seed_draw: bool = True,
 ) -> None:
     """
     Print the scenario overview — the CLI's entry to the framework ``output_scenario_async`` helper.
@@ -530,9 +546,16 @@ async def print_scenario_result_async(
         result: Deserialized ``ScenarioResult`` from the REST API.
         format: Output format — "pretty" or "json". Defaults to "pretty".
         sink: Output sink. Defaults to None (the helper's default destination).
+        show_seed_draw: Whether pretty output starts with what the draw kept and skipped. A command that already
+            printed it while polling passes False.
     """
+    from pyrit.models import SEED_DRAW_METADATA_KEY, SeedDrawReport
     from pyrit.output import output_scenario_async
 
+    if show_seed_draw and format == "pretty":
+        report = result.metadata.get(SEED_DRAW_METADATA_KEY)
+        if report is not None:
+            print(f"\n{SeedDrawReport.model_validate(report).text}")
     await output_scenario_async(result, format=format, sink=sink)
 
 

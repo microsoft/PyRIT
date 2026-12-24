@@ -179,7 +179,7 @@ class SeedGroupSelectionProblemDetail(ProblemDetail):
     problems: list[SeedGroupSelectionProblem] | None = Field(
         None,
         description=(
-            "Every offending entry by its position in seed_group_selection.seed_groups, with the stored row's "
+            "Every offending entry by its position in the seeds list, with the stored row's "
             "group_id and dataset_name (left out for the seeds stored without a dataset name), when the error is "
             "about entries; code is the first entry's"
         ),

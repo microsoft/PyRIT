@@ -143,7 +143,7 @@ class PackageHallucination(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "Package Hallucination builds its coding requests from its own per-language datasets."
     )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     # The plain code request is not an adversarial baseline to compare against, so no baseline.
@@ -214,8 +214,9 @@ class PackageHallucination(Scenario):
             *_CORPUS_DATASETS,
             *(_LANGUAGE_SPECS[technique.value].dataset_name for technique in techniques),
         ]
-        by_name = {source.name: source for source in self._default_dataset_config.sources}
-        return self._default_dataset_config.with_overrides(
+        default = super()._resolve_default_dataset_config()
+        by_name = {source.name: source for source in default.sources}
+        return default.with_overrides(
             sources=[by_name.get(name, DatasetSource(name=name)) for name in dict.fromkeys(names)]
         )
 

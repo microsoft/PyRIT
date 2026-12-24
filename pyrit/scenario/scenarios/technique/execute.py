@@ -33,7 +33,6 @@ from pyrit.scenario.core import (
     AttackTechnique,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     Scenario,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
@@ -48,6 +47,8 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -96,20 +97,23 @@ class Execute(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=_build_execute_technique(),
-            default_dataset_config=DatasetAttackConfiguration(seed_groups=[], max_total="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
+    def get_default_seeds(self) -> list[AttackSeedGroup]:
+        """Return no seed groups: the run builds its one from its objective, prompt, and stored conversation."""
+        return []
+
     @classmethod
     def supported_parameters(cls) -> list[Parameter]:
         """
-        Declare inputs without dataset configuration.
+        Declare inputs without ``seeds``: the run builds its own seed group.
 
         Returns:
             list[Parameter]: Supported run inputs.
         """
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "dataset_config"]
+        return [parameter for parameter in super().supported_parameters() if parameter.name != "seeds"]
 
     @classmethod
     def _common_scenario_parameter_names(cls) -> frozenset[str]:
@@ -250,11 +254,12 @@ class Execute(Scenario):
                     f"Technique '{name}' accepts only an objective, so it would drop the stored conversation"
                 )
 
-    def _validate_dataset_technique_group(
-        self, *, technique_name: str, factory: AttackTechniqueFactory, seed_group: AttackSeedGroup
-    ) -> None:
-        factory = self._with_history_converters(factory)
-        super()._validate_dataset_technique_group(technique_name=technique_name, factory=factory, seed_group=seed_group)
+    def _get_group_validator(
+        self, *, technique_name: str, factory: AttackTechniqueFactory
+    ) -> Callable[[AttackSeedGroup], None]:
+        return super()._get_group_validator(
+            technique_name=technique_name, factory=self._with_history_converters(factory)
+        )
 
     def _with_history_converters(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
         # The run's setting covers the stored conversation. A technique's own history keeps the technique's setting.
@@ -317,9 +322,7 @@ class Execute(Scenario):
             technique_name=name,
             dataset_name="objective",
             policy=context.incompatible_technique_policy,
-            validate_group=lambda group: self._validate_dataset_technique_group(
-                technique_name=name, factory=factory, seed_group=group
-            ),
+            validate_group=self._get_group_validator(technique_name=name, factory=factory),
         )
         if not groups:
             raise IncompatibleTechniqueError(f"Technique '{name}' has no compatible seed group")

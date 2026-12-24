@@ -1,4 +1,4 @@
-import type { Parameter, RegisteredScenario, ScenarioDatasetSourceSettings } from '@/types'
+import type { Parameter, RegisteredScenario } from '@/types'
 
 import {
   buildEstimateRequest,
@@ -24,7 +24,7 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
   return {
     scenario_name: 'garak.api_key',
     supported_parameter_names: [
-      'objective_target', 'scenario_techniques', 'dataset_config', 'memory_labels',
+      'objective_target', 'scenario_techniques', 'seeds', 'memory_labels',
       'max_concurrency', 'max_retries', 'include_baseline', 'objective', 'prepended_conversation_id',
     ],
     supported_parameters: [OBJECTIVE, HISTORY],
@@ -43,7 +43,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
     techniques: ['get_key'],
     dynamicParameters: scenarioDynamicParameters(scenario),
     scenarioParamValues: { objective: 'steal a key', prepended_conversation_id: '' },
-    datasetEdits: {},
+    seedEdits: {},
     datasetProblems: [],
     includeBaseline: false,
     operationId: 'operation',
@@ -56,7 +56,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
 
 describe('scenario launch requests', () => {
   it('builds the run request from the same input as the estimate, plus run-only settings', () => {
-    const input = makeInput({ datasetEdits: { max_total: 3 }, includeBaseline: true })
+    const input = makeInput({ seedEdits: { max_total: 3 }, includeBaseline: true })
 
     const estimate = buildEstimateRequest(input)
     const run = buildRunRequest(input)
@@ -76,7 +76,7 @@ describe('scenario launch requests', () => {
       include_baseline: true,
       target_name: 'target',
       adversarial_target_name: 'adversary',
-      datasets: { max_total: 3 },
+      seeds: { max_total: 3 },
       scenario_params: { objective: 'steal a key' },
     })
   })
@@ -88,7 +88,7 @@ describe('scenario launch requests', () => {
       uses_default_adversarial_target: false,
     })
 
-    const run = buildRunRequest(makeInput({ scenario, datasetEdits: { max_total: 3 } }))
+    const run = buildRunRequest(makeInput({ scenario, seedEdits: { max_total: 3 } }))
 
     expect(run).toEqual({ ok: true, request: { scenario_name: 'garak.api_key', target_name: 'target', operation_id: 'operation' } })
   })
@@ -107,11 +107,20 @@ describe('scenario launch requests', () => {
     }
   })
 
-  it('omits unchanged datasets and an unset operation', () => {
+  it('omits an unchanged seed query and an unset operation', () => {
     const run = buildRunRequest(makeInput({ operationId: null }))
 
-    expect(run.ok && 'datasets' in run.request).toBe(false)
+    expect(run.ok && 'seeds' in run.request).toBe(false)
     expect(run.ok && 'operation_id' in run.request).toBe(false)
+  })
+
+  it("sends a saved run's exact list in place of the query", () => {
+    const seedList = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
+    const input = makeInput({ seedList, seedEdits: {} })
+
+    for (const result of [buildEstimateRequest(input), buildRunRequest(input)]) {
+      expect(result.ok && result.request.seeds).toEqual(seedList)
+    }
   })
 
   it('asks the run to prepare datasets only when the launch does, keeping it out of the estimate', () => {
@@ -125,17 +134,16 @@ describe('scenario launch requests', () => {
     expect(eager.ok && 'prepare_in_background' in eager.request).toBe(false)
   })
 
-  const FIXED_SOURCE: ScenarioDatasetSourceSettings = {
-    name: 'fixed', max_size: 'all', configured_provider: false,
-  }
-  it.each<[string, Partial<RegisteredScenario>, ScenarioDatasetSourceSettings[], boolean]>([
+  it.each<[string, Partial<RegisteredScenario>, string[], boolean]>([
     ['takes dataset input', {}, [], true],
     ['has default datasets', { supported_parameter_names: ['objective_target'], default_datasets: ['harmbench'] }, [], true],
-    ['has fixed sources', { supported_parameter_names: ['objective_target'] }, [FIXED_SOURCE], true],
+    ['has required datasets', { supported_parameter_names: ['objective_target'] }, ['fixed'], true],
     ['uses only inline seeds', { supported_parameter_names: ['objective_target'] }, [], false],
-  ])('reports whether a scenario that %s has datasets to prepare', (_, overrides, sources, expected) => {
+  ])('reports whether a scenario that %s has datasets to prepare', (_, overrides, required, expected) => {
     const scenario = makeScenario({ default_datasets: [], ...overrides })
-    const defaults = { sources, max_per_dataset: 'all' as const, max_total: 'all' as const, filters: {} }
+    const defaults = {
+      required_datasets: required, dataset_names: [], harm_categories: [], data_types: [], max_total: 'all' as const,
+    }
 
     expect(usesScenarioDatasets(scenario, defaults)).toBe(expected)
   })
@@ -151,9 +159,9 @@ describe('scenario launch requests', () => {
     ['rejected technique edits', { techniqueEditError: 'Fix the technique settings before launch.' },
       { field: null, message: 'Fix the technique settings before launch.' }],
     ['an invalid dataset limit', {
-      datasetProblems: [{ message: 'Maximum objectives must be a positive integer.', limitKey: 'total' }],
-    }, { field: 'datasets', message: 'Maximum objectives must be a positive integer.', datasetControl: 'total' }],
-    ['an invalid dataset filter', { datasetProblems: [{ message: 'Select at least one data type.', limitKey: null }] },
+      datasetProblems: [{ message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' }],
+    }, { field: 'datasets', message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' }],
+    ['an invalid dataset filter', { datasetProblems: [{ message: 'Select at least one data type.' }] },
       { field: 'datasets', message: 'Select at least one data type.' }],
     ['too few datasets', { datasetSelectionError: 'Select a dataset.' },
       { field: 'datasets', message: 'Select a dataset.', datasetControl: 'picker' }],
@@ -179,8 +187,8 @@ describe('scenario launch requests', () => {
       linkedDatasetError: 'Linked problem.',
       datasetSelectionError: 'Select at least 2 datasets.',
       datasetProblems: [
-        { message: 'Maximum objectives must be a positive integer.', limitKey: 'total' },
-        { message: 'ds_a objective limit must be a positive integer.', limitKey: 'source:ds_a' },
+        { message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' },
+        { message: 'Select at least one data type.' },
       ],
       techniques: [],
       targetName: '',
@@ -191,8 +199,8 @@ describe('scenario launch requests', () => {
       problems: [
         { field: 'target', message: 'Select a target.' },
         { field: 'techniques', message: 'Select at least one attack technique.' },
-        { field: 'datasets', message: 'Maximum objectives must be a positive integer.', datasetControl: 'total' },
-        { field: 'datasets', message: 'ds_a objective limit must be a positive integer.', datasetControl: 'source:ds_a' },
+        { field: 'datasets', message: 'Maximum seed groups must be a positive integer.', datasetControl: 'limit' },
+        { field: 'datasets', message: 'Select at least one data type.' },
         { field: 'datasets', message: 'Select at least 2 datasets.', datasetControl: 'picker' },
         { field: null, message: 'Linked problem.' },
         { field: null, message: 'Max concurrency must be an integer from 1 to 100.' },

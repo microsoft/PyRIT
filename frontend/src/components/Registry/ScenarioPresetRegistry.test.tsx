@@ -1086,7 +1086,7 @@ describe('ScenarioPresetRegistry', () => {
       await user.click(within(dialog).getByRole('checkbox', { name: 'baseline' }))
       await user.click(within(dialog).getByRole('combobox', { name: 'Add dataset' }))
       await user.click(screen.getByRole('option', { name: 'xstest (Unknown)' }))
-      await editLimit(user, 'Maximum objectives', '25')
+      await editLimit(user, 'Maximum seed groups', '25')
       await setMaxTurns(user, dialog, '9')
       expect(mockCreatePreset).not.toHaveBeenCalled()
       await user.click(within(dialog).getByRole('button', { name: 'Add' }))
@@ -1099,8 +1099,7 @@ describe('ScenarioPresetRegistry', () => {
         include_baseline: false,
         scenario_params: { max_turns: 9 },
       }))
-      expect(savedPreset().datasets?.sources?.map((source) => source.name)).toEqual(['harmbench', 'xstest'])
-      expect(savedPreset().datasets?.max_total).toBe(25)
+      expect(savedPreset().seeds).toEqual({ dataset_names: ['harmbench', 'xstest'], max_total: 25 })
       expect(updatedSuite().entries.map((entry) => entry.preset_name)).toEqual([
         'weekly_smoke', 'leak_check', 'release_gate_airt_jailbreak',
       ])
@@ -1129,8 +1128,8 @@ describe('ScenarioPresetRegistry', () => {
       ['a parameter that is not an integer', 'max_turns must be an integer.', async (user: User, dialog: HTMLElement) => {
         await setMaxTurns(user, dialog, '2.5')
       }],
-      ['an invalid dataset limit', 'Maximum objectives must be a positive integer.', async (user: User) => {
-        await editLimit(user, 'Maximum objectives', '0')
+      ['an invalid dataset limit', 'Maximum seed groups must be a positive integer.', async (user: User) => {
+        await editLimit(user, 'Maximum seed groups', '0')
       }],
     ])('refuses to add a scenario with %s and says why', async (_, message, configure) => {
       const user = userEvent.setup()

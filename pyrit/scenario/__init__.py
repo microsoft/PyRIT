@@ -16,6 +16,7 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.models.parameter import Parameter
+    from pyrit.models.scenario_dataset import SeedQuery
     from pyrit.scenario.core import (
         AtomicAttack,
         AttackTechnique,
@@ -106,6 +107,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScenarioRequiredData": "pyrit.scenario.core.required_data",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",
+    "SeedQuery": "pyrit.models.scenario_dataset",
     "TechniqueRequirements": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniqueError": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniquePolicy": "pyrit.scenario.core.technique_requirements",

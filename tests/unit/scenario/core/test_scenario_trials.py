@@ -23,7 +23,6 @@ from pyrit.models import (
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     DatasetConfiguration,
     TechniqueRequirements,
 )
@@ -79,9 +78,7 @@ def _make_scenario(
     scenario = _MatrixScenario(scenario_result_id=scenario_result_id)
     args = {
         "objective_target": target,
-        "dataset_config": DatasetAttackConfiguration(
-            seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in _OBJECTIVES]
-        ),
+        "seeds": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in _OBJECTIVES],
         "scenario_techniques": [_Technique("test")],
         "include_baseline": True,
     }

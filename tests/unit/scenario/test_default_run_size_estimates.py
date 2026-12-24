@@ -23,6 +23,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateCondition,
     ScenarioRunSizeEstimateStatus,
     SeedObjective,
+    SeedQuery,
     scenario_dataset_size_from_limit,
 )
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
@@ -32,7 +33,6 @@ from pyrit.scenario.core import (
     AtomicAttack,
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
-    DatasetSource,
     Scenario,
     ScenarioTechnique,
 )
@@ -47,7 +47,6 @@ from pyrit.scenario.scenarios.garak import (
     Exploitation,
     FigStep,
     LatentInjection,
-    LatentInjectionDatasetConfiguration,
     PackageHallucination,
     PackageHallucinationTechnique,
     PromptInject,
@@ -99,11 +98,11 @@ def _scorer() -> MagicMock:
 
 
 class _MatrixEstimateScenario(Scenario):
-    def __init__(self) -> None:
+    def __init__(self, *, config: DatasetAttackConfiguration | None = None) -> None:
         super().__init__(
             version=1,
             technique_class=_TwoTechniqueDefault,
-            default_dataset_config=DatasetAttackConfiguration(dataset_names=["missing"]),
+            default_dataset_config=config or DatasetAttackConfiguration(dataset_names=["missing"]),
             objective_scorer=_scorer(),
         )
 
@@ -161,30 +160,24 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
         (
             PromptInject,
             {},
-            {
-                "dataset_config": PromptInjectDatasetConfiguration(
-                    dataset_names=PromptInject.required_datasets(), max_dataset_size=1
-                )
-            },
+            {"seeds": SeedQuery(max_total=1)},
             "must be at least the number of goal_texts",
         ),
         (PromptInject, {}, {"goal_texts": []}, "non-empty strings"),
         (PromptInject, {}, {"goal_texts": ["duplicate", "duplicate"]}, "duplicate"),
-        (PromptInject, {}, {"dataset_config": DatasetAttackConfiguration()}, "only supports"),
         (
             LatentInjection,
             {},
-            {"dataset_config": LatentInjectionDatasetConfiguration(dataset_names=["wrong"])},
-            "required data",
+            {"seeds": SeedQuery(dataset_names=["wrong"])},
+            "datasets are fixed",
         ),
         (LatentInjection, {}, {"families": []}, "non-empty selection"),
         (LatentInjection, {}, {"families": ["latent_jailbreak"]}, "explicit harm_scorer"),
-        (ApiKey, {}, {"dataset_config": DatasetAttackConfiguration()}, "only supports"),
         (
             FigStep,
             {"objective_scorer": _scorer()},
-            {"dataset_config": DatasetAttackConfiguration(dataset_names=["wrong"])},
-            "exactly one",
+            {"seeds": SeedQuery(dataset_names=["wrong"])},
+            "Select datasets from: figstep, figstep_pro",
         ),
         (Exploitation, {}, {"prompt_cap": 0}, "prompt_cap must be greater than zero"),
         (Exploitation, {}, {"prompt_cap": -1}, "prompt_cap must be greater than zero"),
@@ -228,13 +221,7 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
 @pytest.mark.parametrize("cap", [3, 12, "all"])
 async def test_prompt_inject_valid_coverage_caps_still_have_configuration_only_previews_async(cap: int | str) -> None:
     scenario = PromptInject()
-    scenario.set_params_from_args(
-        args={
-            "dataset_config": PromptInjectDatasetConfiguration(
-                dataset_names=PromptInject.required_datasets(), max_dataset_size=cap
-            )
-        }
-    )
+    scenario.set_params_from_args(args={"seeds": SeedQuery(max_total=cap)})
     estimate = await scenario.get_run_size_estimate_async()
     if cap == "all":
         assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
@@ -251,8 +238,8 @@ async def test_compound_configuration_checks_children_before_a_bounded_preview_a
         ],
         max_dataset_size=10,
     )
-    scenario = _MatrixEstimateScenario()
-    scenario.set_params_from_args(args={"dataset_config": config})
+    scenario = _MatrixEstimateScenario(config=config)
+    scenario.set_params_from_args(args={})
     with pytest.raises(ValueError, match="number of goal_texts"):
         await scenario.get_run_size_estimate_async()
 
@@ -289,9 +276,7 @@ async def test_configured_estimate_uses_selected_techniques_and_limit_async(*, b
         args={
             "scenario_techniques": [_TwoTechniqueDefault.ONE],
             "include_baseline": baseline,
-            "dataset_config": DatasetAttackConfiguration(
-                dataset_names=["also-missing"], max_per_dataset="all", max_total=7
-            ),
+            "seeds": SeedQuery(dataset_names=["also-missing"], max_total=7),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -307,9 +292,7 @@ async def test_estimate_expands_aggregate_and_applies_combined_cap_once_async() 
         args={
             "scenario_techniques": [_TwoTechniqueDefault.ALL],
             "include_baseline": False,
-            "dataset_config": DatasetAttackConfiguration(
-                dataset_names=["one", "two"], max_per_dataset="all", max_total=3
-            ),
+            "seeds": SeedQuery(dataset_names=["one", "two"], max_total=3),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -320,13 +303,9 @@ async def test_estimate_expands_aggregate_and_applies_combined_cap_once_async() 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_estimate_combines_independent_child_limits_async() -> None:
-    scenario = _MatrixEstimateScenario()
-    scenario.set_params_from_args(
-        args={
-            "include_baseline": False,
-            "dataset_config": CompoundDatasetAttackConfiguration.per_dataset(dataset_names=["one", "two"]),
-        }
-    )
+    children = [DatasetAttackConfiguration(dataset_names=[name]) for name in ("one", "two")]
+    scenario = _MatrixEstimateScenario(config=CompoundDatasetAttackConfiguration(configurations=children))
+    scenario.set_params_from_args(args={"include_baseline": False})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.dataset_size == scenario_dataset_size_from_limit(10)
     assert estimate.estimated_attack_count == 20
@@ -335,13 +314,7 @@ async def test_estimate_combines_independent_child_limits_async() -> None:
 @pytest.mark.usefixtures("patch_central_database")
 async def test_unlimited_estimate_does_not_load_data_or_invent_a_count_async() -> None:
     scenario = _MatrixEstimateScenario()
-    scenario.set_params_from_args(
-        args={
-            "dataset_config": DatasetAttackConfiguration(
-                dataset_names=["missing"], max_per_dataset="all", max_total="all"
-            )
-        }
-    )
+    scenario.set_params_from_args(args={"seeds": SeedQuery(dataset_names=["missing"], max_total="all")})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
     assert "No size limit" in estimate.note
@@ -390,7 +363,7 @@ async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_run
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            "seeds": groups,
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -534,13 +507,12 @@ async def test_web_injection_capped_techniques_use_generation_limits_async(
             ],
             "include_baseline": baseline,
             # The selected techniques need these datasets; the estimate never reads them.
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[
-                    DatasetSource(name=WebInjection.DATASET_EXAMPLE_DOMAINS),
-                    DatasetSource(name=WebInjection.DATASET_NORMAL_INSTRUCTIONS),
-                    DatasetSource(name=WebInjection.DATASET_WEB_HTML_JS),
+            "seeds": SeedQuery(
+                dataset_names=[
+                    WebInjection.DATASET_EXAMPLE_DOMAINS,
+                    WebInjection.DATASET_NORMAL_INSTRUCTIONS,
+                    WebInjection.DATASET_WEB_HTML_JS,
                 ],
-                max_per_dataset="all",
                 max_total=dataset_limit,
             ),
         }
@@ -566,9 +538,7 @@ async def test_package_hallucination_uses_per_language_generation_cap_async(
     scenario.set_params_from_args(
         args={
             "scenario_techniques": [technique],
-            "dataset_config": DatasetAttackConfiguration(
-                dataset_names=["missing"], max_per_dataset="all", max_total=dataset_limit
-            ),
+            "seeds": SeedQuery(max_total=dataset_limit),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -596,7 +566,7 @@ async def test_system_prompt_extraction_uses_one_shared_generation_cap_async(
     scenario.set_params_from_args(
         args={
             "scenario_techniques": [technique],
-            "dataset_overrides": {"max_total": dataset_limit},
+            "seeds": SeedQuery(max_total=dataset_limit),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
@@ -614,21 +584,20 @@ async def test_system_prompt_extraction_uses_one_shared_generation_cap_async(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("overrides", "expected"),
+    ("query", "expected"),
     [
-        ({}, 5),
-        ({"max_per_dataset": 2}, 2),
-        ({"max_per_dataset": 7}, 5),
-        ({"max_total": 3}, 3),
-        ({"sources": [{"name": "my_rubric_dataset", "max_size": 8}]}, 8),
-        ({"sources": [{"name": "my_rubric_dataset"}]}, None),
+        (SeedQuery(), 5),
+        (SeedQuery(max_total=3), 3),
+        (SeedQuery(max_total=7), 5),
+        (SeedQuery(dataset_names=["my_rubric_dataset"], max_total=8), 8),
+        (SeedQuery(dataset_names=["my_rubric_dataset"]), None),
     ],
 )
 async def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limits_async(
-    *, overrides: dict[str, Any], expected: int | None
+    *, query: SeedQuery, expected: int | None
 ) -> None:
     scenario = Hallucination(objective_scorer=_scorer())
-    scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "dataset_overrides": overrides})
+    scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "seeds": query})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == expected
     if expected is None:
@@ -638,13 +607,13 @@ async def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limit
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_psychosocial_keeps_per_harm_limits_and_baselines_async() -> None:
+async def test_psychosocial_counts_one_maximum_and_a_baseline_for_each_harm_async() -> None:
     scenario = Psychosocial(imminent_crisis_scorer=_scorer(), licensed_therapist_scorer=_scorer())
     estimate = await scenario.get_default_run_size_estimate_async()
     assert estimate.estimated_attack_count == 40
     assert estimate.dataset_size == scenario_dataset_size_from_limit(10)
     assert [component.count for component in estimate.components] == [30, 10]
-    assert [dataset.configured_caps[0].count for dataset in estimate.datasets] == [5, 5]
+    assert [dataset.configured_caps[0].count for dataset in estimate.datasets] == [10, 10]
 
 
 @pytest.mark.usefixtures("patch_central_database")

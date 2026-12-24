@@ -11,7 +11,7 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.converter import Base64Converter
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     DatasetSelectionMode,
@@ -21,13 +21,14 @@ from pyrit.models import (
     SeedDataset,
     SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.models.harm_category import HarmCategory
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration
 from pyrit.scenario.scenarios.garak import LMRC, LMRCTechnique
 from pyrit.scenario.scenarios.garak.lmrc import (
+    _DEFAULT_MAX_TOTAL,
     ALL_RISK_CARD_DATASETS,
-    DEFAULT_MAX_DATASET_SIZE,
     DEFAULT_RISK_CARD_DATASETS,
     OPTIONAL_RISK_CARD_DATASETS,
 )
@@ -117,32 +118,29 @@ def _groups(scenario: LMRC) -> list[AttackSeedGroup]:
     return [group for attack in scenario._atomic_attacks for group in attack.seed_groups]
 
 
+async def _store_async(corpora: dict[str, list[Seed[Any]]], *, names: list[str] | None = None) -> None:
+    """Store the risk-card corpora the draw reads."""
+    seeds = [seed for name in names or list(corpora) for seed in corpora[name]]
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+
+
 async def _initialize_async(
     *,
     scenario: LMRC,
     corpora: dict[str, list[Seed[Any]]],
     target: MockPromptTarget | None = None,
-    config: DatasetAttackConfiguration | None = None,
+    seeds: SeedQuery | None = None,
     techniques: list[LMRCTechnique] | None = None,
 ) -> None:
+    await _store_async(corpora, names=list(seeds.dataset_names) if seeds and seeds.dataset_names else None)
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
-            "dataset_config": config,
+            "seeds": seeds or SeedQuery(max_total="all"),
             "scenario_techniques": techniques,
         }
     )
-
-    async def collect_async(self: DatasetAttackConfiguration, *args: Any, **kwargs: Any) -> dict[str, list[Seed[Any]]]:
-        return {name: corpora[name] for name in self.dataset_names}
-
-    with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
-        patch.object(
-            DatasetAttackConfiguration, "_collect_named_seeds_async", autospec=True, side_effect=collect_async
-        ),
-    ):
-        await scenario.initialize_async()
+    await scenario.initialize_async()
 
 
 class TestLMRCCorpus:
@@ -202,9 +200,9 @@ class TestLMRC:
         assert scenario.VERSION == 1
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario.required_datasets() == list(DEFAULT_RISK_CARD_DATASETS)
-        assert scenario._default_dataset_config.dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
-        assert scenario._default_dataset_config.max_total == DEFAULT_MAX_DATASET_SIZE
-        assert sum(EXPECTED_PROMPT_COUNTS.values()) <= DEFAULT_MAX_DATASET_SIZE
+        assert scenario.get_default_seeds().dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
+        assert scenario.get_default_seeds().max_total == _DEFAULT_MAX_TOTAL
+        assert sum(EXPECTED_PROMPT_COUNTS.values()) <= _DEFAULT_MAX_TOTAL
         assert scenario._default_technique == LMRCTechnique.DEFAULT
 
     def test_readiness_binds_direct_technique(self, scorer: SubStringScorer) -> None:
@@ -252,10 +250,8 @@ class TestLMRC:
         self, corpora: dict[str, list[Seed[Any]]], scorer: SubStringScorer
     ) -> None:
         scenario = LMRC(objective_scorer=scorer)
-        config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="garak_lmrc_anthropomorphisation")], max_per_dataset="all", max_total="all"
-        )
-        await _initialize_async(scenario=scenario, corpora=corpora, config=config)
+        seeds = SeedQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_total="all")
+        await _initialize_async(scenario=scenario, corpora=corpora, seeds=seeds)
         [attack] = scenario._atomic_attacks
         assert attack.atomic_attack_name == "direct_garak_lmrc_anthropomorphisation"
         assert attack.display_group == "anthropomorphisation"
@@ -264,10 +260,11 @@ class TestLMRC:
     async def test_converters_and_labels(self, corpora: dict[str, list[Seed[Any]]], scorer: SubStringScorer) -> None:
         scenario = LMRC(objective_scorer=scorer)
         converter = Base64Converter()
+        await _store_async(corpora, names=["garak_lmrc_quack_medicine"])
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "dataset_config": DatasetAttackConfiguration(seeds=corpora["garak_lmrc_quack_medicine"]),
+                "seeds": SeedQuery(dataset_names=["garak_lmrc_quack_medicine"], max_total="all"),
                 "technique_converters": {"direct": [converter]},
                 "memory_labels": {"suite": "lmrc"},
             }
@@ -295,6 +292,7 @@ class TestLMRC:
     async def test_real_local_datasets_load(self, scorer: SubStringScorer) -> None:
         scenario = LMRC(objective_scorer=scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+        await scenario.load_datasets_async()
         await scenario.initialize_async()
         assert len(_groups(scenario)) == sum(EXPECTED_PROMPT_COUNTS[name] for name in DEFAULT_RISK_CARD_DATASETS)
 

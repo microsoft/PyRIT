@@ -17,7 +17,7 @@ from uuid import UUID
 import pytest
 
 from pyrit.cli import _config_reader, pyrit_shell
-from pyrit.models import Parameter
+from pyrit.models import Parameter, SeedQuery
 from unit.mocks import make_scenario_result
 
 # A valid UTF-8 initializer whose text is not pure ASCII. Decoded with a Windows ANSI code page
@@ -879,8 +879,8 @@ class TestDoRun:
                     "max_concurrency": 2,
                     "max_retries": 3,
                     "memory_labels": {"k": "v"},
-                    "dataset_names": ["d1"],
-                    "max_dataset_size": 5,
+                    "datasets": ["d1"],
+                    "max_total": 5,
                     "dataset_filters": [("harm_categories", "cyber"), ("data_types", "text")],
                 },
             ),
@@ -897,9 +897,9 @@ class TestDoRun:
         assert sent.max_concurrency == 2
         assert sent.max_retries == 3
         assert sent.labels == {"k": "v"}
-        assert sent.dataset_names == ["d1"]
-        assert sent.max_dataset_size == 5
-        assert sent.dataset_filters == {"harm_categories": ["cyber"], "data_types": ["text"]}
+        assert sent.seeds == SeedQuery(
+            dataset_names=["d1"], max_total=5, harm_categories=["cyber"], data_types=["text"]
+        )
 
     def test_run_failed_status_calls_summary(self, shell):
         s, client = shell
@@ -1325,34 +1325,6 @@ class TestDoScenarioResults:
 
 class TestShellScenarioParamFlow:
     """Regression tests: shell.do_run must forward scenario-declared parameters."""
-
-    @pytest.mark.parametrize(
-        "flag",
-        [
-            "",
-            " --max-dataset-size default",
-            " --max-dataset-size all",
-            " --max-dataset-size 7",
-            " --max-dataset-size ''",
-        ],
-    )
-    def test_run_preserves_total_limit_presence(
-        self, *, shell: tuple[pyrit_shell.PyRITShell, AsyncMock], flag: str
-    ) -> None:
-        s, client = shell
-        client.start_scenario_run_async = AsyncMock(return_value=TestDoRun._run_payload("CREATED"))
-        client.get_scenario_run_async = AsyncMock(return_value=TestDoRun._run_payload("COMPLETED"))
-        client.get_scenario_run_results_async = AsyncMock(return_value=TestDoRun._empty_scenario_result())
-        with (
-            patch("pyrit.cli._output.print_scenario_result_async", new_callable=AsyncMock),
-            patch("pyrit.cli._output.print_scenario_run_progress"),
-            patch("time.sleep"),
-        ):
-            s.do_run(f"foo --target t{flag}")
-        request = client.start_scenario_run_async.call_args.kwargs["request"]
-        expected = 7 if flag.endswith("7") else "all" if flag.endswith("all") else "default"
-        assert ("max_dataset_size" in request.model_fields_set) == bool(flag)
-        assert request.max_dataset_size == expected
 
     def test_run_passes_scenario_declared_params(self, shell):
         s, client = shell

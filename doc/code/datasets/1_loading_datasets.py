@@ -76,6 +76,9 @@
 # Transphobia Awareness [@scheuerman2025transphobia],
 # Red Team Social Bias [@vantaylor2024socialbias],
 # and PromptIntel [@roccia2024promptintel].
+# Two bundled datasets are small ready-made selections: `adversarial_benchmark_default`, the eight
+# HarmBench behaviors `AdversarialBenchmark` runs by default, and `adversarial_benchmark_quick`,
+# the 24 objectives of `adversarial_benchmark_v1` that the benchmark pipeline's quick profile runs.
 # Some datasets also originate from tools like garak [@derczynski2024garak]
 # and AdvBench [@zou2023gcg].
 # The garak family includes per-language package-hallucination registries

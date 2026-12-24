@@ -82,7 +82,7 @@ describe('checkPresets', () => {
 
     const result = await checkPresets([makeItem({
       name: 'nightly_probe',
-      datasets: { sources: [{ name: 'harmbench' }], max_per_dataset: 3, max_total: 12 },
+      seeds: { dataset_names: ['harmbench'], max_total: 12 },
       include_baseline: false,
       scenario_params: { max_turns: 4 },
     })], controller.signal)
@@ -92,7 +92,7 @@ describe('checkPresets', () => {
     expect(scenarioName).toBe('foundry.red_team_agent')
     expect(request).toEqual({
       techniques: ['crescendo'],
-      datasets: { sources: [{ name: 'harmbench' }], max_per_dataset: 3, max_total: 12 },
+      seeds: { dataset_names: ['harmbench'], max_total: 12 },
       include_baseline: false,
       scenario_params: { max_turns: 4 },
     })
@@ -100,20 +100,20 @@ describe('checkPresets', () => {
     // Readiness gets the same fields and nothing else: the server refuses a field its request doesn't declare.
     expect(mockGetReadiness).toHaveBeenCalledWith('foundry.red_team_agent', request, controller.signal)
     expect(Object.keys(mockGetReadiness.mock.calls[0][1]).sort())
-      .toEqual(['datasets', 'include_baseline', 'scenario_params', 'techniques'])
+      .toEqual(['include_baseline', 'scenario_params', 'seeds', 'techniques'])
     expect(result.runSizes.get('nightly_probe')).toBe(estimate)
     expect(result.problems).toEqual([])
   })
 
-  it('omits null datasets so the scenario defaults apply', async () => {
+  it('omits null seeds so the scenario defaults apply', async () => {
     mockEstimateRun.mockResolvedValueOnce(makeRunSize(12))
 
     await checkPresets(
-      [makeItem({ name: 'nightly_probe', datasets: null })],
+      [makeItem({ name: 'nightly_probe', seeds: null })],
       new AbortController().signal,
     )
 
-    expect(mockEstimateRun.mock.calls[0][1].datasets).toBeUndefined()
+    expect(mockEstimateRun.mock.calls[0][1].seeds).toBeUndefined()
   })
 
   it('skips presets with advisory issues without requesting an estimate', async () => {

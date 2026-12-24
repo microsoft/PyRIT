@@ -55,9 +55,7 @@ from pyrit.models import (
     Operation,
     RetryEvent,
     ScenarioAttackResultDelta,
-    ScenarioDatasetOptions,
     ScenarioDatasetPreparation,
-    ScenarioDatasetRequest,
     ScenarioIdentifier,
     ScenarioObjectiveScorerMetrics,
     ScenarioProgressResult,
@@ -72,6 +70,7 @@ from pyrit.models import (
     ScenarioTechniqueSummary,
     ScoreStatus,
     SeedObjective,
+    SeedQuery,
     config_hash,
 )
 from pyrit.models.catalog import RegistryEntryOrigin, RunScenarioRequest
@@ -91,17 +90,13 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetSource,
     IncompatibleTechniquePolicy,
     Scenario,
     ScenarioTechnique,
 )
 from pyrit.scenario.core import (
-    DatasetAttackConfiguration,
-    DatasetConfiguration,
     get_default_adversarial_target,
 )
-from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
 from pyrit.scenario.scenarios.airt import Jailbreak, Scam
 from pyrit.setup.finding_fields import get_active_finding_fields
 from pyrit.setup.initializers import ConverterInitializer, FindingsInitializer, ToolsInitializer
@@ -124,16 +119,6 @@ from unit.mocks import (
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
-
-
-def _apply_mapped_datasets(registries: dict[str, Any]) -> DatasetAttackConfiguration:
-    call = registries["scenario_registry"].create_and_initialize_async.await_args
-    assert "dataset_config" not in call.kwargs
-    return apply_dataset_overrides(
-        config=registries["scenario_instance"]._default_dataset_config,
-        request=call.kwargs.get("dataset_overrides", ScenarioDatasetRequest()),
-        options=ScenarioDatasetOptions(),
-    )
 
 
 class _StubTechnique(ScenarioTechnique):
@@ -639,9 +624,7 @@ def _make_request(
     initializers: list[str] | None = None,
     techniques: list[str] | None = None,
     scenario_result_id: str | None = None,
-    dataset_names: list[str] | None = None,
-    max_dataset_size: int | None = None,
-    dataset_filters: dict[str, list[str]] | None = None,
+    seeds: SeedQuery | None = None,
     include_baseline: bool | None = None,
     scenario_params: dict[str, Any] | None = None,
 ) -> RunScenarioRequest:
@@ -652,9 +635,7 @@ def _make_request(
         initializers=initializers,
         techniques=techniques,
         scenario_result_id=scenario_result_id,
-        dataset_names=dataset_names,
-        **({"max_dataset_size": max_dataset_size} if max_dataset_size is not None else {}),
-        dataset_filters=dataset_filters,
+        seeds=seeds,
         include_baseline=include_baseline,
         scenario_params=scenario_params,
     )
@@ -797,11 +778,11 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
         patch.object(service._configuration_resolver, "resolve_role_bindings", return_value=bindings) as resolve,
     ):
         if current_hash == "launch-scorer":
-            service._validate_rerun_references(stored=stored, request=request)
+            service._validate_rerun_references(stored=stored, request=request, seeds=None)
         else:
             with pytest.raises(ScenarioRunConflictError, match="dependencies changed"):
-                service._validate_rerun_references(stored=stored, request=request)
-    resolve.assert_called_once_with(scenario_name="test", request=request, dataset_config=None)
+                service._validate_rerun_references(stored=stored, request=request, seeds=None)
+    resolve.assert_called_once_with(scenario_name="test", request=request, seeds=None)
     registry.create_and_initialize_async.assert_not_called()
 
 
@@ -841,7 +822,7 @@ def test_rerun_validation_uses_saved_launch_scorer_not_effective_scorer() -> Non
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service, "_launch_uses_default_adversarial_target", return_value=False),
     ):
-        service._validate_rerun_references(stored=stored, request=request)
+        service._validate_rerun_references(stored=stored, request=request, seeds=None)
 
     scenario_class.assert_not_called()
     registry.create_and_initialize_async.assert_not_called()
@@ -877,7 +858,7 @@ def test_rerun_validation_uses_explicit_scorer_hash_without_resolving_provider()
             return_value={"objective_scorer": scorer},
         ) as resolve_scorer,
     ):
-        service._validate_rerun_references(stored=stored, request=request)
+        service._validate_rerun_references(stored=stored, request=request, seeds=None)
 
     resolve_scorer.assert_called_once_with(scenario_class=scenario_class, objective_scorer=request.objective_scorer)
     scorer.score_async.assert_not_called()
@@ -915,7 +896,7 @@ def test_rerun_validation_rejects_changed_explicit_scorer_source() -> None:
         ),
         pytest.raises(ScenarioRunConflictError, match="objective scorer changed"),
     ):
-        service._validate_rerun_references(stored=stored, request=request)
+        service._validate_rerun_references(stored=stored, request=request, seeds=None)
 
     scorer.score_async.assert_not_called()
 
@@ -944,7 +925,7 @@ def test_rerun_validation_rejects_changed_launch_scorer() -> None:
         patch.object(service, "_launch_uses_default_adversarial_target", return_value=False),
         pytest.raises(ScenarioRunConflictError, match="objective scorer changed"),
     ):
-        service._validate_rerun_references(stored=stored, request=request)
+        service._validate_rerun_references(stored=stored, request=request, seeds=None)
 
 
 @pytest.mark.parametrize("supports_common_inputs", [True, False])
@@ -992,7 +973,7 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
             assert restored.max_retries is None
             assert restored.include_baseline is None
             assert restored.techniques is None
-            assert restored.dataset_names is None
+            assert restored.seeds is None
             assert restored.labels is None
             registry.create_and_initialize_async.reset_mock()
             await service._prepare_run_async(request=restored)
@@ -1109,7 +1090,7 @@ async def test_prepare_requires_target_for_scenarios_that_declare_it_async(
 @pytest.mark.parametrize(
     ("scenario_params", "rejected"),
     [
-        ({"dataset_config": "x"}, "'dataset_config' of 'airt.scam' cannot be set through the API"),
+        ({"seeds": "x"}, "'seeds' of 'airt.scam' cannot be set through the API"),
         ({"objective_target": {"name": "x"}}, "airt.scam.objective_target: expected a registry name"),
         ({"unknown": None}, "Unknown parameter 'unknown' for 'airt.scam'"),
         ({"max_concurrency": 2}, None),
@@ -1399,7 +1380,7 @@ class TestAdversarialRunScope:
         memory.update_scenario_run_state_and_metadata_fields_async = AsyncMock(side_effect=update_state)
         try:
             for name in ("first", "second", None, "second"):
-                request = _make_request(max_dataset_size=1)
+                request = _make_request(seeds=SeedQuery(max_total=1))
                 request.adversarial_target_name = name
                 await service.start_run_async(request=request)
                 assert get_default_adversarial_target() is fallback
@@ -1888,210 +1869,21 @@ class TestScenarioRunServiceStartRun:
         init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         assert init_call.kwargs["include_baseline"] is False
 
-    async def test_start_run_max_dataset_size_uses_default_config(self, mock_all_registries) -> None:
-        """A total override copies the default configuration without mutating it."""
-        default_config = DatasetAttackConfiguration(sources=[DatasetSource(name="original")], max_total=100)
-        scenario_instance = mock_all_registries["scenario_instance"]
-        scenario_instance._default_dataset_config = default_config
-
-        service = ScenarioRunService()
-        await service.start_run_async(request=_make_request(max_dataset_size=5))
-
-        assert default_config.max_total == 100
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
-        assert init_call.kwargs["dataset_overrides"].max_total == 5
-        assert "dataset_config" not in init_call.kwargs
-
     @pytest.mark.parametrize(
-        ("limit_args", "expected"),
-        [
-            ({}, 20),
-            ({"max_dataset_size": None}, 20),
-            ({"max_dataset_size": ""}, 20),
-            ({"max_dataset_size": "default"}, 20),
-            ({"max_dataset_size": "all"}, "all"),
-            ({"max_dataset_size": 7}, 7),
-        ],
+        "seeds",
+        [None, SeedQuery(), SeedQuery(dataset_names=["custom"], max_total=7, harm_categories=["cyber"])],
+        ids=["omitted", "empty", "query"],
     )
-    async def test_start_run_resolves_total_limit_async(
-        self, *, mock_all_registries: dict[str, Any], limit_args: dict[str, Any], expected: int | str
+    async def test_start_run_passes_and_saves_the_query_as_given_async(
+        self, *, mock_all_registries: dict[str, Any], seeds: SeedQuery | None
     ) -> None:
-        default_config = DatasetAttackConfiguration(sources=[DatasetSource(name="original")], max_total=20)
-        mock_all_registries["scenario_instance"]._default_dataset_config = default_config
         service = ScenarioRunService()
-        await service.start_run_async(
-            request=RunScenarioRequest(scenario_name="test", target_name="my_target", **limit_args)
-        )
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
-        config = _apply_mapped_datasets(mock_all_registries)
-        assert config.max_total == expected
-        saved = init_call.kwargs["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]
-        assert saved["max_dataset_size"] == (limit_args.get("max_dataset_size") or "default")
+        await service.start_run_async(request=_make_request(seeds=seeds))
 
-    async def test_start_run_dataset_names_preserves_subclass_config_type(self, mock_all_registries) -> None:
-        """``dataset_names`` rebuilds the config using the scenario's own DatasetConfiguration subclass.
-
-        Regression: passing ``dataset_names`` via the backend used to construct
-        a plain ``DatasetConfiguration``, silently losing subclass behavior
-        (e.g. ``EncodingDatasetConfiguration``'s objective shaping).
-        """
-
-        # Create a marker subclass so we can verify type preservation without
-        # depending on any concrete scenario implementation.
-        class _MarkerDatasetConfiguration(DatasetConfiguration):
-            pass
-
-        default_config = _MarkerDatasetConfiguration(sources=[DatasetSource(name="original")], max_total=100)
-        scenario_instance = mock_all_registries["scenario_instance"]
-        scenario_instance._default_dataset_config = default_config
-
-        service = ScenarioRunService()
-        await service.start_run_async(request=_make_request(dataset_names=["custom_a", "custom_b"], max_dataset_size=3))
-
-        built_config = _apply_mapped_datasets(mock_all_registries)
-
-        # Type is preserved (this is the regression assertion)
-        assert type(built_config) is _MarkerDatasetConfiguration
-        # And carries the caller-supplied values, not the scenario defaults
-        assert built_config.dataset_names == ["custom_a", "custom_b"]
-        assert built_config.max_total == 3
-        # The original default config is not mutated when a fresh dataset_names is supplied
-        assert default_config.dataset_names == ["original"]
-        assert default_config.max_total == 100
-
-    async def test_start_run_dataset_names_without_max_dataset_size_preserves_subclass(
-        self, mock_all_registries
-    ) -> None:
-        """``dataset_names`` alone (no ``max_dataset_size``) still preserves the subclass type."""
-
-        class _MarkerDatasetConfiguration(DatasetConfiguration):
-            pass
-
-        scenario_instance = mock_all_registries["scenario_instance"]
-        scenario_instance._default_dataset_config = _MarkerDatasetConfiguration(
-            sources=[DatasetSource(name="original")]
-        )
-
-        service = ScenarioRunService()
-        await service.start_run_async(request=_make_request(dataset_names=["only_this"]))
-
-        built_config = _apply_mapped_datasets(mock_all_registries)
-        assert type(built_config) is _MarkerDatasetConfiguration
-        assert built_config.dataset_names == ["only_this"]
-        assert built_config.max_total == "all"
-
-    async def test_start_run_dataset_names_preserves_custom_constructor_state_async(
-        self, mock_all_registries: dict[str, Any]
-    ) -> None:
-        """Copy overrides without calling a subclass constructor again."""
-
-        class _RequiresExtraArgConfiguration(DatasetConfiguration):
-            def __init__(self, *, required_extra: str, **kwargs: Any) -> None:
-                super().__init__(**kwargs)
-                self._required_extra = required_extra
-
-        scenario_instance = mock_all_registries["scenario_instance"]
-        # Build the default with the required kwarg so introspection succeeds.
-        scenario_instance._default_dataset_config = _RequiresExtraArgConfiguration(
-            required_extra="seeded", sources=[DatasetSource(name="original")]
-        )
-
-        service = ScenarioRunService()
-        await service.start_run_async(request=_make_request(dataset_names=["custom"]))
-        config = _apply_mapped_datasets(mock_all_registries)
-        assert isinstance(config, _RequiresExtraArgConfiguration)
-        assert config._required_extra == "seeded"
-        assert config.dataset_names == ["custom"]
-
-    async def test_start_run_dataset_filters_new_config(self, mock_all_registries) -> None:
-        """``dataset_filters`` with ``dataset_names`` builds a config carrying the filters."""
-
-        class _MarkerDatasetConfiguration(DatasetConfiguration):
-            pass
-
-        scenario_instance = mock_all_registries["scenario_instance"]
-        scenario_instance._default_dataset_config = _MarkerDatasetConfiguration(
-            sources=[DatasetSource(name="original")]
-        )
-
-        service = ScenarioRunService()
-        await service.start_run_async(
-            request=_make_request(
-                dataset_names=["custom"],
-                max_dataset_size=7,
-                dataset_filters={"harm_categories": ["cyber"]},
-            )
-        )
-
-        built_config = _apply_mapped_datasets(mock_all_registries)
-        assert built_config.dataset_names == ["custom"]
-        assert built_config.max_total == 7
-        assert built_config.filters == {"harm_categories": ["cyber"]}
-
-    async def test_start_run_dataset_filters_updates_default_config(self, mock_all_registries) -> None:
-        """``dataset_filters`` with no ``dataset_names`` merges filters into the default config."""
-        default_config = DatasetAttackConfiguration(sources=[DatasetSource(name="original")])
-        scenario_instance = mock_all_registries["scenario_instance"]
-        scenario_instance._default_dataset_config = default_config
-
-        service = ScenarioRunService()
-        await service.start_run_async(request=_make_request(dataset_filters={"harm_categories": ["cyber"]}))
-
-        built_config = _apply_mapped_datasets(mock_all_registries)
-        assert built_config is not default_config
-        assert default_config.filters == {}
-        assert built_config.filters == {"harm_categories": ["cyber"]}
-
-    async def test_start_run_dataset_names_introspection_failure_raises(self, mock_memory) -> None:
-        """Passing ``dataset_names`` against a non-no-arg-instantiable scenario fails fast."""
-        # Mirrors test_start_run_scenario_not_no_arg_instantiable_raises but for the dataset_names path.
-        mock_scenario_class = MagicMock(
-            side_effect=[
-                TypeError("missing 1 required positional argument: 'objective_target'"),
-            ]
-        )
-        mock_sr = MagicMock()
-        mock_sr.get_class.return_value = mock_scenario_class
-
-        mock_tr = MagicMock()
-        mock_tr.instances.get.return_value = MagicMock()
-        mock_tr.instances.get_names.return_value = ["my_target"]
-
-        mock_ir = MagicMock()
-
-        with (
-            patch(f"{_REGISTRY_PATCH_BASE}.ScenarioRegistry.get_registry_singleton", return_value=mock_sr),
-            patch(f"{_REGISTRY_PATCH_BASE}.TargetRegistry.get_registry_singleton", return_value=mock_tr),
-            patch(f"{_REGISTRY_PATCH_BASE}.InitializerRegistry.get_registry_singleton", return_value=mock_ir),
-        ):
-            mapped = _svc_mod.ScenarioConfigurationResolver.resolve_configuration(
-                scenario_name="test",
-                scenario_class=mock_scenario_class,
-                datasets=_make_request(dataset_names=["custom"]).dataset_request,
-            )
-            assert mapped["dataset_overrides"].sources[0].name == "custom"
-            mock_scenario_class.assert_not_called()
-
-    async def test_start_run_max_dataset_size_with_dataset_names_uses_subclass_with_both(
-        self, mock_all_registries
-    ) -> None:
-        """When both ``dataset_names`` and ``max_dataset_size`` are supplied, both flow into the subclass instance."""
-
-        class _MarkerDatasetConfiguration(DatasetConfiguration):
-            pass
-
-        scenario_instance = mock_all_registries["scenario_instance"]
-        scenario_instance._default_dataset_config = _MarkerDatasetConfiguration(
-            sources=[DatasetSource(name="original")], max_total=99
-        )
-
-        service = ScenarioRunService()
-        await service.start_run_async(request=_make_request(dataset_names=["a", "b"], max_dataset_size=7))
-
-        built_config = _apply_mapped_datasets(mock_all_registries)
-        assert type(built_config) is _MarkerDatasetConfiguration
-        assert built_config.dataset_names == ["a", "b"]
-        assert built_config.max_total == 7
+        call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args.kwargs
+        assert call.get("seeds") == seeds
+        saved = call["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]["seeds"]
+        assert saved == (None if seeds is None else seeds.model_dump(mode="json"))
 
     @pytest.mark.parametrize(
         "watchdog_expires",

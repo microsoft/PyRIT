@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type { DatasetInfo, DatasetListResponse, ScenarioRunSizeEstimateRequest } from '@/types'
+import type { DatasetInfo, ScenarioCompatibleDatasetListResponse, ScenarioRunSizeEstimateRequest } from '@/types'
 
 import { useRuntime } from './useRuntime'
 
@@ -11,6 +11,7 @@ interface DatasetSnapshot {
   generation: string
   scenarioName: string
   items: DatasetInfo[]
+  ruledOutNames?: string[] | undefined
   error: string | null
 }
 
@@ -23,6 +24,7 @@ interface DatasetLoads {
 }
 
 const NO_LOADING_NAMES: readonly string[] = []
+const NO_RULED_OUT_NAMES: readonly string[] = []
 const NO_LOAD_ERRORS: Readonly<Record<string, string>> = {}
 
 /** Page-scoped metadata cache with a missing-only load action that tracks each dataset name. */
@@ -37,7 +39,7 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
   const listingRef = useRef<{
     key: string
     controller: AbortController
-    response: Promise<DatasetListResponse>
+    response: Promise<ScenarioCompatibleDatasetListResponse>
   } | null>(null)
   const ready = runtime.ready && enabled && scenarioName !== ''
   const reload = useCallback(() => { setReloadCount((count) => count + 1) }, [])
@@ -112,6 +114,7 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
           generation: runtime.generation,
           scenarioName,
           items: data.items.filter((item) => item.dataset_name !== null),
+          ruledOutNames: data.ruled_out_names,
           error: null,
         })
       } catch (err: unknown) {
@@ -127,9 +130,11 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
   }, [key, ready, scenarioName, runtime.generation])
 
   const current = ready && snapshot?.key === key ? snapshot : null
+  const latest = ready && snapshot?.generation === runtime.generation && snapshot.scenarioName === scenarioName
+    ? snapshot : null
   return {
-    items: ready && snapshot?.generation === runtime.generation && snapshot.scenarioName === scenarioName
-      ? snapshot.items : [],
+    items: latest?.items ?? [],
+    ruledOutNames: latest?.ruledOutNames ?? NO_RULED_OUT_NAMES,
     error: current?.error ?? null,
     loading: ready && current === null,
     reload,

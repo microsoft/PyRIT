@@ -66,7 +66,7 @@ export function presetToConfigState(
     includeBaseline: scenario.baseline_policy === 'forbidden'
       ? false
       : preset.include_baseline ?? defaults.includeBaseline,
-    datasets: preset.datasets ?? defaults.datasets,
+    seeds: preset.seeds ?? defaults.seeds,
     scenarioParamValues: getInitialFormValues(
       scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,
@@ -92,7 +92,7 @@ export function buildPresetScenarioConfig(
       (parameter) => !Object.prototype.hasOwnProperty.call(untouched, parameter.name),
     ),
     scenarioParamValues: state.scenarioParamValues,
-    datasets: state.datasets,
+    seeds: state.seeds,
     includeBaseline: state.includeBaseline,
   })
   if (!result.ok || Object.keys(untouched).length === 0) {
@@ -256,8 +256,8 @@ export function configToPresetSettings(
   ) {
     preset.include_baseline = includeBaseline
   }
-  if (config.datasets) {
-    preset.datasets = config.datasets
+  if (config.seeds) {
+    preset.seeds = config.seeds
   }
   const scenarioParams = presetScenarioParams(config, context, defaults.scenarioParams)
   if (scenarioParams) {

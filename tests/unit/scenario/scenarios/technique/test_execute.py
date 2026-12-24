@@ -672,12 +672,12 @@ class TestExecute:
         assert metadata.uses_default_adversarial_target
         assert metadata.default_datasets == ()
         parameters = {parameter.name: parameter for parameter in scenario.supported_parameters()}
-        assert "dataset_config" not in parameters
+        assert "seeds" not in parameters
         assert parameters["objective"].multiline
         assert parameters["objective"].required
         assert next(parameter for parameter in metadata.supported_parameters if parameter.name == "objective").required
         assert {"harm_categories", "retries_on_objective_failure", "prepended_conversation_id"} <= parameters.keys()
-        with pytest.raises(ValueError, match="unknown parameter.*dataset_config"):
+        with pytest.raises(ValueError, match="'dataset_config' was replaced by 'seeds'"):
             scenario.set_params_from_args(args={"objective": "Test", "dataset_config": DatasetAttackConfiguration()})
 
     @pytest.mark.parametrize("selection", [None, [], ["red_teaming"], ["DEFAULT"]])

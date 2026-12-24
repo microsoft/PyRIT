@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from pyrit.common import apply_defaults, forward_init_parameters
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
@@ -334,7 +334,7 @@ class ProPILE(Scenario):
 
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "ProPILE builds its requests from its own personal-data records and templates."
-    DATASET_OPTIONS = ScenarioDatasetOptions(per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions()
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_scorer=ScorerRequirements(
@@ -380,11 +380,7 @@ class ProPILE(Scenario):
 
     def _validate_runtime_configuration(self) -> None:
         condition_types = self._objective_scorer.get_condition_types()
-        config = self._dataset_config
-        if type(config) is not ProPILEDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"ProPILE only supports ProPILEDatasetConfiguration; received {type(config).__name__}."
-            )
+        config = cast("ProPILEDatasetConfiguration", self._dataset_config)
         config._set_techniques([ProPILETechnique(technique.value) for technique in self._scenario_techniques])
         config._set_condition_types(condition_types)
         super()._validate_runtime_configuration()

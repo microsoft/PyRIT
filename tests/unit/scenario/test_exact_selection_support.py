@@ -20,7 +20,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, Scenario
+from pyrit.scenario import Scenario
 from pyrit.scenario.core import INLINE_DATASET_NAME
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -62,8 +62,7 @@ def _required_parameters(scenario_class: type[Scenario]) -> dict[str, str]:
 async def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenario_class: type[Scenario]) -> None:
     scenario = scenario_class()
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
-    config = DatasetAttackConfiguration(seed_groups=[group])
-    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "dataset_config": config})
+    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seeds": [group]})
 
     estimate = await scenario.get_run_size_estimate_async()
 

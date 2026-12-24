@@ -12,7 +12,7 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PackageHallucination,
@@ -129,18 +129,24 @@ class TestPackageHallucinationTechnique:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestPackageHallucinationAtomicAttacks:
-    async def _initialize(self, scenario, target, techniques, memory, dataset_config=None):
-        with patch(
-            "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
-            return_value=memory,
+    async def _initialize(self, scenario, target, techniques, memory, seeds=None, load=True):
+        with (
+            patch(
+                "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+                return_value=memory,
+            ),
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         ):
             scenario.set_params_from_args(
                 args={
                     "objective_target": target,
                     "scenario_techniques": techniques,
-                    "dataset_config": dataset_config,
+                    "seeds": seeds,
                 }
             )
+            # A resumed run reads the seed groups stored with it, so it never loads a dataset.
+            if load:
+                await scenario.load_datasets_async()
             await scenario.initialize_async()
 
     async def test_readiness_reads_the_prompt_corpus_but_no_package_registry(
@@ -162,7 +168,7 @@ class TestPackageHallucinationAtomicAttacks:
             )
             readiness = await scenario.get_readiness_async()
 
-        assert (readiness.issues, readiness.datasets_loaded_at_launch) == ([], [])
+        assert (readiness.issues, readiness.missing_datasets) == ([], [])
         read = {call.kwargs["dataset_name"] for call in fake_registry_memory.get_seeds_async.call_args_list}
         assert "garak_package_hallucination_stubs" in read
         assert "garak_crates_packages" not in read
@@ -307,7 +313,7 @@ class TestPackageHallucinationAtomicAttacks:
             del fake_registry_memory.packages_by_dataset[name]
 
         resumed = PackageHallucination(scenario_result_id=original._scenario_result_id)
-        await self._initialize(resumed, mock_objective_target, techniques, fake_registry_memory)
+        await self._initialize(resumed, mock_objective_target, techniques, fake_registry_memory, load=False)
 
         def prompts(scenario):
             return [group.seeds[1].value for group in scenario._atomic_attacks[0].seed_groups]
@@ -339,30 +345,20 @@ class TestPackageHallucinationAtomicAttacks:
                 mock_objective_target,
                 [PackageHallucinationTechnique.Rust, PackageHallucinationTechnique.Dart],
                 fake_registry_memory,
+                load=False,
             )
         assert "no longer in memory" not in str(error.value)
 
-    async def test_resume_names_a_deleted_registry_the_configuration_does_not_list(
-        self, mock_objective_target, fake_registry_memory
-    ):
-        corpus = [
-            "garak_package_hallucination_stubs",
-            "garak_package_hallucination_real_tasks",
-            "garak_package_hallucination_unreal_tasks",
-        ]
-
-        def corpus_only():
-            return DatasetAttackConfiguration(max_per_dataset="all", sources=[DatasetSource(name=n) for n in corpus])
-
+    async def test_resume_names_a_deleted_registry(self, mock_objective_target, fake_registry_memory):
         techniques = [PackageHallucinationTechnique.Rust]
         original = PackageHallucination()
-        await self._initialize(original, mock_objective_target, techniques, fake_registry_memory, corpus_only())
-        # The scorer reads the Rust registry even though the configuration doesn't list it.
+        await self._initialize(original, mock_objective_target, techniques, fake_registry_memory)
+        # The scorer reads the Rust registry, so resume stops when it is gone.
         del fake_registry_memory.packages_by_dataset["garak_crates_packages"]
 
         resumed = PackageHallucination(scenario_result_id=original._scenario_result_id)
         with pytest.raises(ValueError, match="dataset 'garak_crates_packages'.* is no longer in memory"):
-            await self._initialize(resumed, mock_objective_target, techniques, fake_registry_memory, corpus_only())
+            await self._initialize(resumed, mock_objective_target, techniques, fake_registry_memory, load=False)
 
     async def test_max_prompts_per_language_caps_output(self, mock_objective_target, fake_registry_memory):
         scenario = PackageHallucination(max_prompts_per_language=3)
@@ -380,7 +376,7 @@ class TestPackageHallucinationAtomicAttacks:
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=empty_memory,
             ),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         ):
             with pytest.raises(ValueError):
                 scenario.set_params_from_args(
@@ -411,7 +407,7 @@ class TestPackageHallucinationAtomicAttacks:
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=corpus_only,
             ),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         ):
             with pytest.raises(ValueError):
                 scenario.set_params_from_args(

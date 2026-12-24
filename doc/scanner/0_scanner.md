@@ -41,7 +41,9 @@ from ambient environment variables. A configured deterministic objective scorer
 needs no scoring model; techniques without generation need no adversarial model.
 See [scan targets](../code/setup/0_setup.md#scan-targets) for setup options.
 
-Select named datasets with `--datasets <name> [<name> ...]`. For example,
+Select named datasets with `--datasets <name> [<name> ...]`, and set one maximum for the run with
+`--max-total`. PyRIT draws a random sample of the seed groups that fit, up to that maximum, and says
+what it kept and skipped. Some scenarios need you to choose a dataset. For example,
 `foundry.assert_policy` has no default datasets: if it reports "Select a dataset.",
 pass the names of stored ASSERT datasets with `--datasets`. Create groups with
 `AssertGenerator` and store them with `AssertProvider` as shown in the

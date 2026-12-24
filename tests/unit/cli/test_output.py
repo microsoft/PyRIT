@@ -27,6 +27,9 @@ from pyrit.models import (
     ScenarioRequirementsSummary,
     ScenarioRunListItem,
     ScenarioRunState,
+    SeedDrawDataset,
+    SeedDrawReport,
+    SeedDrawSkip,
     TargetCapabilities,
     TargetHealth,
     TargetHealthProblem,
@@ -778,6 +781,22 @@ def test_print_scenario_run_summary_hides_retry_line_when_zero(capsys):
     assert "Retries:" not in capsys.readouterr().out
 
 
+def test_print_seed_draw_once_prints_the_report_when_the_server_has_drawn(capsys):
+    draw = SeedDrawReport(
+        checked=3,
+        kept=1,
+        max_total=5,
+        datasets=[SeedDrawDataset(name="harmbench", checked=3, kept=1)],
+        skipped=[SeedDrawSkip(reason="has a system prompt", count=2)],
+    )
+    assert _output.print_seed_draw_once(run=_make_run(), shown=False) is False
+    assert capsys.readouterr().out == ""
+    assert _output.print_seed_draw_once(run=_make_run(seed_draw=draw), shown=False) is True
+    assert draw.text in capsys.readouterr().out
+    assert _output.print_seed_draw_once(run=_make_run(seed_draw=draw), shown=True) is True
+    assert capsys.readouterr().out == ""
+
+
 # ---------------------------------------------------------------------------
 # print_scenario_result_async
 # ---------------------------------------------------------------------------
@@ -791,6 +810,24 @@ async def test_print_scenario_result_async_delegates_to_output_helper():
         await _output.print_scenario_result_async(result=fake_scenario, format="json")
 
     mock_output.assert_awaited_once_with(fake_scenario, format="json", sink=None)
+
+
+@pytest.mark.parametrize(
+    ("output_format", "show_seed_draw", "printed"),
+    [("pretty", True, True), ("pretty", False, False), ("json", True, False)],
+)
+async def test_print_scenario_result_async_prints_the_draw_only_in_pretty_output(
+    *,
+    capsys,
+    output_format: Literal["pretty", "json"],
+    show_seed_draw: bool,
+    printed: bool,
+):
+    draw = SeedDrawReport(checked=3, kept=1, max_total=5)
+    result = make_scenario_result(attack_results={}, metadata={"seed_draw": draw.model_dump(mode="json")})
+    with patch("pyrit.output.output_scenario_async", new_callable=AsyncMock):
+        await _output.print_scenario_result_async(result=result, format=output_format, show_seed_draw=show_seed_draw)
+    assert (draw.text in capsys.readouterr().out) == printed
 
 
 # ---------------------------------------------------------------------------

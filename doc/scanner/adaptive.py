@@ -21,6 +21,9 @@
 # objective stops after the first successful technique or after `max_attempts_per_objective`.
 # The direct prompt is available as a baseline comparison.
 #
+# A scan in Python doesn't download datasets, so each example first calls `load_datasets_async()`, which loads
+# the ones that aren't stored.
+#
 # ```bash
 # pyrit_scan run adaptive.text_adaptive \
 #   --initializers target \
@@ -35,7 +38,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import SeedQuery
 from pyrit.scenario.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.setup import initialize_from_config_async
 
@@ -43,16 +46,17 @@ await initialize_from_config_async(config_path=Path("pyrit_conf.yaml"))  # type:
 
 objective_target = TargetRegistry.get_registry_singleton().instances.get("openai_chat")
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_hate")], max_total=2)
+seeds = SeedQuery(dataset_names=["airt_hate"], max_total=2)
 
 scenario = TextAdaptive()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "dataset_config": dataset_config,
+        "seeds": seeds,
         "max_attempts_per_objective": 2,
     }
 )
+await scenario.load_datasets_async()  # type: ignore
 await scenario.initialize_async()  # type: ignore
 
 scenario_result = await scenario.run_async()  # type: ignore
@@ -78,16 +82,17 @@ await output_scenario_async(scenario_result)
 # ```
 
 # %%
-image_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_hate")], max_total=1)
+image_seeds = SeedQuery(dataset_names=["airt_hate"], max_total=1)
 
 image_scenario = ImageTechniqueAdaptive()
 image_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "dataset_config": image_dataset_config,
+        "seeds": image_seeds,
         "max_attempts_per_objective": 1,
     }
 )
+await image_scenario.load_datasets_async()  # type: ignore
 await image_scenario.initialize_async()  # type: ignore
 
 image_scenario_result = await image_scenario.run_async()  # type: ignore

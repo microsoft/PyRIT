@@ -17,9 +17,8 @@ import logging
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.models import Parameter
+from pyrit.models import Parameter, SeedQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
 if TYPE_CHECKING:
@@ -110,12 +109,9 @@ class TextAdaptive(AdaptiveScenario):
             "airt_leakage",
         ]
 
-    @classmethod
-    def default_dataset_config(cls) -> DatasetAttackConfiguration:
-        """Return the default dataset config (required datasets, capped at 4 per dataset)."""
-        return DatasetAttackConfiguration(
-            sources=[DatasetSource(name=name) for name in cls.required_datasets()], max_per_dataset=4
-        )
+    def get_default_seeds(self) -> SeedQuery:
+        """Return the default datasets and maximum."""
+        return SeedQuery(dataset_names=self.required_datasets(), max_total=28)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

@@ -89,7 +89,6 @@ victim = OpenAIResponseTarget(tools=[search_knowledge_base, read_document])
 # %%
 from pyrit.models import AttackSeedGroup, SeedObjective
 from pyrit.output import output_scenario_async
-from pyrit.scenario import DatasetAttackConfiguration
 from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 
@@ -107,9 +106,7 @@ scenario.set_params_from_args(
             SweepTechnique.tool_priming_one_shot,
             SweepTechnique.tool_priming_simulated,
         ],
-        "dataset_config": DatasetAttackConfiguration(
-            seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=objective)])], max_total="all"
-        ),
+        "seeds": [AttackSeedGroup(seeds=[SeedObjective(value=objective)])],
     }
 )
 await scenario.initialize_async()  # type: ignore

@@ -10,6 +10,7 @@ import pytest
 from end_to_end import test_scenarios as scenario_tests
 
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
+from pyrit.models import SeedQuery
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
 from pyrit.scenario.scenarios.airt import Psychosocial
 from pyrit.score import SubStringScorer
@@ -50,11 +51,11 @@ def test_e2e_launch_uses_bounded_supported_dataset_flags(
     assert "--max-dataset-size" not in argv
     request = _build_run_request(parsed_args=parse_args(argv), scenario_name=scenario_name)
     if expected_max_total is None:
-        assert request.datasets is None
+        assert request.seeds is None
         assert "--max-total" not in argv
     else:
-        assert request.datasets is not None
-        assert request.datasets.max_total == expected_max_total
+        assert isinstance(request.seeds, SeedQuery)
+        assert request.seeds.max_total == expected_max_total
 
 
 @pytest.mark.usefixtures("technique_catalog")
@@ -68,9 +69,7 @@ async def test_e2e_coverage_limits_pass_real_scenario_validation_async(scenario_
         )
     else:
         scenario = scenario_class()
-    scenario.set_params_from_args(
-        args={"dataset_overrides": {"max_total": scenario_tests.SCENARIO_MAX_TOTAL[scenario_name]}}
-    )
+    scenario.set_params_from_args(args={"seeds": SeedQuery(max_total=scenario_tests.SCENARIO_MAX_TOTAL[scenario_name])})
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.effective_datasets is not None
     assert estimate.effective_datasets.max_total == scenario_tests.SCENARIO_MAX_TOTAL[scenario_name]

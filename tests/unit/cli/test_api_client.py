@@ -24,6 +24,7 @@ from pyrit.models import (
     Operation,
     ScenarioRunListItem,
     ScenarioRunState,
+    SeedQuery,
     TargetCapabilities,
 )
 from pyrit.models.catalog import (
@@ -886,28 +887,15 @@ async def test_start_scenario_run_async(client, mock_httpx_client):
     assert "scenario_params" not in kwargs["json"]
 
 
-@pytest.mark.parametrize(
-    "limit_args",
-    [
-        {},
-        {"max_dataset_size": None},
-        {"max_dataset_size": ""},
-        {"max_dataset_size": "default"},
-        {"max_dataset_size": "all"},
-        {"max_dataset_size": 7},
-    ],
-)
-async def test_start_run_preserves_explicit_all_async(
-    *, client: PyRITApiClient, mock_httpx_client: MagicMock, limit_args: dict[str, int | str | None]
+async def test_start_run_sends_only_the_query_fields_that_were_set_async(
+    client: PyRITApiClient, mock_httpx_client: MagicMock
 ) -> None:
     mock_httpx_client.post.return_value = _make_response(json_data=_run_summary_payload())
-    await client.start_scenario_run_async(
-        request=RunScenarioRequest(scenario_name="test", target_name="target", **limit_args)
-    )
-    payload = mock_httpx_client.post.call_args.kwargs["json"]
-    expected = limit_args.get("max_dataset_size") or "default"
-    assert "max_dataset_size" in payload
-    assert payload.get("max_dataset_size") == expected
+    request = RunScenarioRequest(scenario_name="test", target_name="target", seeds=SeedQuery(max_total="all"))
+    await client.start_scenario_run_async(request=request)
+    sent = mock_httpx_client.post.call_args.kwargs["json"]
+    assert RunScenarioRequest.model_validate(sent) == request
+    assert {name: value for name, value in sent["seeds"].items() if value is not None} == {"max_total": "all"}
 
 
 async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_async(transport_client) -> None:
@@ -921,13 +909,13 @@ async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_as
 
     reference = {"dataset_name": None, "group_id": str(uuid4()), "fingerprint": "ab" * 32}
     request = RunScenarioRequest.model_validate(
-        {"scenario_name": "test", "target_name": "target", "seed_group_selection": {"seed_groups": [reference]}}
+        {"scenario_name": "test", "target_name": "target", "seeds": [reference]}
     )
     transport_client(handler)
     async with PyRITApiClient(base_url="http://localhost:8000") as client:
         await client.start_scenario_run_async(request=request)
 
-    assert sent[0]["seed_group_selection"] == {"seed_groups": [reference]}
+    assert sent[0]["seeds"] == [reference]
     assert RunScenarioRequest.model_validate(sent[0]) == request
 
 

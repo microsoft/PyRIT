@@ -52,11 +52,14 @@
 
 # %% [markdown]
 # ## Setup
+#
+# A scan in Python doesn't download datasets, so the example first calls `load_datasets_async()`, which loads
+# the ones that aren't stored.
 
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import SeedQuery
 from pyrit.scenario.benchmark import AdversarialBenchmark
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer, TechniqueInitializer
@@ -71,7 +74,7 @@ objective_target = OpenAIChatTarget()
 # %%
 from pyrit.scenario.benchmark import AdversarialBenchmarkTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+seeds = SeedQuery(dataset_names=["harmbench"], max_total=1)
 
 scenario = AdversarialBenchmark()
 scenario.set_params_from_args(
@@ -79,9 +82,10 @@ scenario.set_params_from_args(
         "adversarial_targets": ["adversarial_chat"],
         "objective_target": objective_target,
         "scenario_techniques": [AdversarialBenchmarkTechnique.role_play_video_game],
-        "dataset_config": dataset_config,
+        "seeds": seeds,
     }
 )
+await scenario.load_datasets_async()  # type: ignore
 await scenario.initialize_async()  # type: ignore
 
 scenario_result = await scenario.run_async()  # type: ignore

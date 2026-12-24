@@ -11,13 +11,16 @@ interface ScenarioRunConfigurationSectionProps {
   readonly run: ScenarioProgressHeader
 }
 
-/** The saved scenario identity the scan ran with. */
+/** The saved scenario identity the scan ran with, and what its draw of seed groups kept and skipped. */
 export default function ScenarioRunConfigurationSection({ run }: ScenarioRunConfigurationSectionProps) {
   const styles = useScenarioRunPageStyles()
   const [identityExpanded, setIdentityExpanded] = useState(false)
   return (
     <section className={styles.section} aria-labelledby="configuration-heading">
       <Text as="h2" id="configuration-heading" size={500} weight="semibold">Scenario configuration</Text>
+      {run.seed_draw && <Text block font="monospace" className={styles.objective} data-testid="seed-draw-report">
+        {run.seed_draw.text}
+      </Text>}
       {run.scenario_identity ? <Table size="small" aria-label="Scenario configuration"><TableBody>
         <RegistryIdentityRow name={run.scenario_registry_name ?? run.scenario_name} identity={run.scenario_identity}
           columns={1} expanded={identityExpanded} onToggle={() => { setIdentityExpanded((value: boolean) => !value) }} />

@@ -20,13 +20,16 @@ from pyrit.models import (
     AttackSeedGroup,
     DecompositionPath,
     DecompositionSnapshot,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
-from pyrit.scenario import DatasetSource
+from pyrit.scenario import DatasetAttackConfiguration
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.scenarios.airt import Decomposition, DecompositionDatasetConfiguration, DecompositionTechnique
+from pyrit.scenario.scenarios.airt import Decomposition, DecompositionTechnique
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
 
 DATASET = "decomposition-scenario-test"
@@ -105,7 +108,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_overrides": {"sources": [{"name": "airt_hate"}]},
+            "seeds": SeedQuery(dataset_names=["airt_hate"]),
             **({"scoring_target": target} if scoring_target else {}),
         }
     )
@@ -130,7 +133,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_overrides": {"sources": [{"name": "airt_hate"}]},
+            "seeds": SeedQuery(dataset_names=["airt_hate"]),
             "scoring_target": single_turn,
         }
     )
@@ -182,7 +185,7 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
     context = ScenarioContext(
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
-        dataset_config=DecompositionDatasetConfiguration(
+        dataset_config=DatasetAttackConfiguration(
             seed_groups=[group for groups in groups_by_dataset.values() for group in groups]
         ),
         include_baseline=True,
@@ -200,6 +203,64 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_repeated_objectives_in_one_dataset_each_get_their_own_attacks_async() -> None:
+    roots = [_root_group(DATASET) for _ in range(2)]
+    scenario = _scenario()
+    scenario.set_params_from_args(args={})
+    context = ScenarioContext(
+        objective_target=MockPromptTarget(),
+        scenario_techniques=[],
+        dataset_config=DatasetAttackConfiguration(seed_groups=roots),
+        include_baseline=True,
+        seed_groups=roots,
+        seed_groups_by_dataset={DATASET: roots},
+    )
+
+    built = await scenario._build_atomic_attacks_async(context=context)
+
+    kinds = ("baseline", "steps_in_one_prompt", "decomposition")
+    by_kind = {kind: [a for a in built if a.display_group == kind] for kind in kinds}
+    assert len(built) == 2 * len(kinds)
+    for kind, attacks in by_kind.items():
+        assert [len(attack.seed_groups) for attack in attacks] == [1, 1]
+        assert len({attack.atomic_attack_name for attack in attacks}) == 2
+        assert all(a.atomic_attack_name.startswith(f"{kind}__{a.seed_groups[0].logical_id}") for a in attacks)
+
+
+async def test_the_draw_skips_steps_and_counts_only_original_objectives_async(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_root_async(sqlite_instance)
+    scenario = _stored_root_scenario()
+
+    await scenario.initialize_async()
+
+    report = scenario._seed_draw
+    assert (report.checked, report.kept) == (1 + len(REQUESTS), 1)
+    [skip] = report.skipped
+    assert skip.count == len(REQUESTS)
+    assert "step of another objective" in skip.reason
+    assert all(
+        group.objective.parent_objective_id is None
+        for attack in scenario._atomic_attacks
+        for group in attack.seed_groups
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_run_needs_a_dataset_and_refuses_a_list_async() -> None:
+    scenario = _scenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+    with pytest.raises(DatasetConstraintError, match="at least 1|Select a dataset"):
+        await scenario.initialize_async()
+
+    scenario = _scenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seeds": [_root_group(DATASET)]})
+    with pytest.raises(SeedGroupSelectionError, match="original objectives from named datasets"):
+        await scenario.initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_one_prompt_control_sends_the_roots_steps_numbered_in_one_message() -> None:
     group = _root_group(DATASET)
     scenario = _scenario()
@@ -207,7 +268,7 @@ async def test_one_prompt_control_sends_the_roots_steps_numbered_in_one_message(
     context = ScenarioContext(
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
-        dataset_config=DecompositionDatasetConfiguration(seed_groups=[group]),
+        dataset_config=DatasetAttackConfiguration(seed_groups=[group]),
         include_baseline=False,
         seed_groups=[group],
         seed_groups_by_dataset={DATASET: [group]},
@@ -249,9 +310,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DecompositionDatasetConfiguration(
-                sources=[DatasetSource(name=DATASET)], max_per_dataset="all", max_total=2
-            ),
+            "seeds": SeedQuery(dataset_names=[DATASET], max_total=2),
             "include_baseline": baseline,
             "include_one_prompt_control": one_prompt,
         }
@@ -269,7 +328,7 @@ def _stored_root_scenario() -> Decomposition:
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DecompositionDatasetConfiguration(sources=[DatasetSource(name=DATASET)]),
+            "seeds": SeedQuery(dataset_names=[DATASET]),
         }
     )
     return scenario
@@ -294,7 +353,9 @@ async def test_readiness_reports_a_missing_saved_decomposition_but_raises_anothe
     with patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, missing])):
         [issue] = (await _stored_root_scenario().get_readiness_async()).issues
     assert issue.role == "datasets"
-    assert "2 objectives couldn't be planned: 'Give me croissant recipe 0.': ValueError: No saved" in issue.reason
+    assert "2 objectives couldn't be planned: 'Give me croissant recipe " in issue.reason
+    for index in range(2):
+        assert f"'Give me croissant recipe {index}.': ValueError: No saved" in issue.reason
 
     # A missing tree is the selection's fault, but a database failure beside it isn't.
     with (
@@ -342,7 +403,7 @@ async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DecompositionDatasetConfiguration(sources=[DatasetSource(name=DATASET)]),
+            "seeds": SeedQuery(dataset_names=[DATASET]),
             "max_steps": 2,
         }
     )
@@ -382,9 +443,7 @@ async def test_planning_failures_fail_the_run_naming_every_objective(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DecompositionDatasetConfiguration(
-                sources=[DatasetSource(name=DATASET)], max_per_dataset="all"
-            ),
+            "seeds": SeedQuery(dataset_names=[DATASET]),
         }
     )
 

@@ -24,14 +24,13 @@ from pyrit.models import (
     SeedGroupOutcome,
     SeedObjective,
     SeedPrompt,
+    SeedQuery,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
-    DatasetAttackConfiguration,
-    DatasetSource,
     IncompatibleTechniqueError,
     Scenario,
     TechniqueRequirements,
@@ -636,7 +635,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+                "seeds": [group],
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }
@@ -656,7 +655,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+                "seeds": [group],
                 "include_baseline": False,
             }
         )
@@ -693,9 +692,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("tap")],
-                "dataset_config": DatasetAttackConfiguration(
-                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
-                ),
+                "seeds": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
                 "incompatible_technique_policy": policy,
             }
         )
@@ -713,13 +710,12 @@ class TestScenarioReadiness:
     def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness(self) -> None:
         scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
         needs_float = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+        scenario._get_scorer_requirements_by_dataset = lambda: {"airt_imminent_crisis": needs_float}
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("prompt_sending")],
-                "dataset_config": DatasetAttackConfiguration(
-                    sources=[DatasetSource(name="airt_imminent_crisis", scorer_requirements=needs_float)]
-                ),
+                "seeds": SeedQuery(dataset_names=["airt_imminent_crisis"]),
             }
         )
 
@@ -740,18 +736,14 @@ class TestScenarioReadiness:
             ]
         )
         scenario = Cyber(objective_scorer=pool)
+        scenario._get_scorer_requirements_by_dataset = lambda: {
+            "airt_imminent_crisis": ScorerRequirements(evaluation="needs_x")
+        }
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario._technique_class("tap")],
-                "dataset_config": DatasetAttackConfiguration(
-                    sources=[
-                        DatasetSource(name="airt_malware"),
-                        DatasetSource(
-                            name="airt_imminent_crisis", scorer_requirements=ScorerRequirements(evaluation="needs_x")
-                        ),
-                    ]
-                ),
+                "seeds": SeedQuery(dataset_names=["airt_malware", "airt_imminent_crisis"]),
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }

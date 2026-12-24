@@ -8,12 +8,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from pyrit.backend.services.seed_group_selection import (
-    resolve_seed_group_selection_async,
-    selection_conflicts_with_datasets,
-    selection_dataset_configuration,
-)
-from pyrit.models import SeedGroupSelectionError
+from pyrit.backend.services.seed_group_selection import build_listed_seed_groups, resolve_seed_group_list_async
+from pyrit.models import SeedGroupSelectionError, SeedQuery
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
@@ -26,12 +22,12 @@ if TYPE_CHECKING:
 
     from pyrit.converter import Converter
     from pyrit.memory import MemoryInterface
-    from pyrit.models import ScenarioDatasetRequest, ScenarioRunSizeEstimateRequest, SeedGroupSelection
+    from pyrit.models import AttackSeedGroup, ScenarioRunSizeEstimateRequest, ScenarioSeedsInput
     from pyrit.models.catalog import RunScenarioRequest
     from pyrit.models.component_spec import RegisteredComponentReference
     from pyrit.models.technique_edit import TechniqueOverride
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario import DatasetAttackConfiguration, Scenario
+    from pyrit.scenario import Scenario
 
 
 #: Readiness reads whole dataset selections, so a server runs only this many checks at once.
@@ -47,7 +43,7 @@ class ScenarioConfigurationResolver:
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
-        dataset_config: DatasetAttackConfiguration | None = None,
+        seeds: SeedQuery | list[AttackSeedGroup] | None,
     ) -> Scenario:
         """
         Build configuration only, sharing the launch parameter and reference rules.
@@ -55,11 +51,7 @@ class ScenarioConfigurationResolver:
         Args:
             scenario_name: Registry name of the scenario.
             request: Launch or estimate inputs.
-            dataset_config: Population an exact seed-group selection resolved to, built by
-                ``resolve_exact_dataset_configuration_async`` from stored inspection data.
-                Readiness must read the same population the run receives: its size,
-                per-dataset scorer requirements, and pool scorer binding all come from the
-                dataset configuration.
+            seeds: The request's seeds, resolved by ``resolve_seeds_async``.
 
         Returns:
             Scenario: Configured, uninitialized scenario.
@@ -72,8 +64,7 @@ class ScenarioConfigurationResolver:
             scoring_target_name=request.scoring_target_name,
             techniques=request.techniques,
             technique_override=request.technique_override,
-            datasets=request.dataset_request if dataset_config is None else None,
-            dataset_config=dataset_config,
+            seeds=seeds,
             include_baseline=request.include_baseline,
             scenario_params=request.scenario_params,
         )
@@ -92,7 +83,7 @@ class ScenarioConfigurationResolver:
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
-        dataset_config: DatasetAttackConfiguration | None = None,
+        seeds: SeedQuery | list[AttackSeedGroup] | None,
     ) -> list[ScenarioRoleBinding]:
         """
         Resolve the roles a configured run binds, for identity checks, without the readiness verdict.
@@ -102,8 +93,7 @@ class ScenarioConfigurationResolver:
         Args:
             scenario_name: Registry name of the scenario.
             request: Launch or estimate inputs.
-            dataset_config: Population an exact seed-group selection resolved to, as for
-                ``create_configured_scenario``.
+            seeds: The request's seeds, resolved by ``resolve_seeds_async``.
 
         Returns:
             list[ScenarioRoleBinding]: The effective bindings.
@@ -114,9 +104,7 @@ class ScenarioConfigurationResolver:
         issues, updates, target = cls.resolve_named_roles(scenario_name=scenario_name, request=request)
         configured = request.model_copy(update=updates)
         with override_default_adversarial_target(target):
-            scenario = cls.create_configured_scenario(
-                scenario_name=scenario_name, request=configured, dataset_config=dataset_config
-            )
+            scenario = cls.create_configured_scenario(scenario_name=scenario_name, request=configured, seeds=seeds)
             bindings = scenario.get_role_bindings()
         invalid_roles = {issue.role for issue in issues}
         return [binding for binding in bindings if binding.role not in invalid_roles]
@@ -130,34 +118,25 @@ class ScenarioConfigurationResolver:
         memory: MemoryInterface | None = None,
     ) -> ScenarioReadiness:
         """
-        Check whether a configured run can start, with the dataset population the run would use.
-
-        An exact seed-group selection replaces the population, so it is resolved first and readiness runs on
-        the same dataset configuration a launch receives.
+        Check whether a configured run can start, with the seeds the run would receive.
 
         Returns:
             ScenarioReadiness: Effective bindings and actionable issues.
 
         Raises:
-            SeedGroupSelectionError: If the exact selection is stale, missing,
-                conflicting, or unsupported.
+            SeedGroupSelectionError: If a listed seed group is stale, missing, or repeated, or the
+                scenario doesn't run a list.
         """
         async with _READINESS_CAPACITY:
-            dataset_config = None
-            if request.seed_group_selection is not None:
-                try:
-                    scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
-                except ValueError:
-                    # Configuring the scenario below reports the unknown scenario as a configuration issue.
-                    scenario_class = None
-                if scenario_class is not None:
-                    dataset_config = await cls.resolve_exact_dataset_configuration_async(
-                        scenario_class=scenario_class,
-                        datasets=request.dataset_request,
-                        seed_group_selection=request.seed_group_selection,
-                        memory=memory,
-                        inspect_only=True,
-                    )
+            try:
+                scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
+            except ValueError:
+                # Configuring the scenario below reports the unknown scenario as a configuration issue.
+                seeds = None
+            else:
+                seeds = await cls.resolve_seeds_async(
+                    scenario_class=scenario_class, seeds=request.seeds, memory=memory, inspect_only=True
+                )
             issues, updates, target = await asyncio.to_thread(
                 cls.resolve_named_roles, scenario_name=scenario_name, request=request
             )
@@ -174,7 +153,7 @@ class ScenarioConfigurationResolver:
                         cls.create_configured_scenario,
                         scenario_name=scenario_name,
                         request=configured,
-                        dataset_config=dataset_config,
+                        seeds=seeds,
                     )
                     readiness = await scenario.get_readiness_async()
                 except ValueError as exc:
@@ -342,8 +321,7 @@ class ScenarioConfigurationResolver:
         scoring_target_name: str | None = None,
         techniques: list[str] | None = None,
         technique_override: TechniqueOverride | None = None,
-        datasets: ScenarioDatasetRequest | None = None,
-        dataset_config: DatasetAttackConfiguration | None = None,
+        seeds: SeedQuery | list[AttackSeedGroup] | None = None,
         include_baseline: bool | None = None,
         max_concurrency: int | None = None,
         max_retries: int | None = None,
@@ -353,14 +331,13 @@ class ScenarioConfigurationResolver:
         """
         Resolve shared launch and estimate fields into scenario parameters.
 
-        Dataset edits pass through unchanged; the scenario applies and validates them.
-        An exact selection is supplied as ``dataset_config`` by ``resolve_configuration_async``.
+        ``seeds`` passes through unchanged; the scenario validates it.
 
         Returns:
             dict[str, Any]: Values accepted by ``Scenario.set_params_from_args``.
 
         Raises:
-            ValueError: If techniques or dataset overrides are invalid.
+            ValueError: If techniques are invalid.
         """
         resolved: dict[str, Any] = {}
         if scoring_target_name is not None:
@@ -376,10 +353,8 @@ class ScenarioConfigurationResolver:
         if memory_labels:
             resolved["memory_labels"] = memory_labels
 
-        if dataset_config is not None:
-            resolved["dataset_config"] = dataset_config
-        elif datasets is not None:
-            resolved["dataset_overrides"] = datasets
+        if seeds is not None:
+            resolved["seeds"] = seeds
         if not techniques and technique_override is None:
             return resolved
 
@@ -449,68 +424,47 @@ class ScenarioConfigurationResolver:
         return resolution.techniques, resolution.technique_converters
 
     @classmethod
-    async def resolve_exact_dataset_configuration_async(
+    async def resolve_seeds_async(
         cls,
         *,
         scenario_class: type[Scenario],
-        datasets: ScenarioDatasetRequest | None = None,
-        seed_group_selection: SeedGroupSelection | None = None,
+        seeds: ScenarioSeedsInput | None,
         memory: MemoryInterface | None = None,
-        reject_exact_selection: bool = False,
         resume: bool = False,
         inspect_only: bool = False,
-    ) -> DatasetAttackConfiguration | None:
+    ) -> SeedQuery | list[AttackSeedGroup] | None:
         """
-        Resolve an exact seed-group selection into the dataset configuration a run receives.
+        Resolve a request's seeds into what the scenario takes: a query as given, or a list's seed groups.
 
-        Launch, estimates, the readiness preview, and rerun-reference validation all
-        resolve the selection through here, so they agree on what a selection means and
-        on which population dataset-dependent checks read. The configuration passes the
-        selected seed groups inline, and all of them run: a technique that
-        can't run one skips or adapts it under the scenario's incompatible-technique policy.
-
-        A resumed run passes ``resume``. It runs the seed groups stored with it, so the
-        selection is not resolved again and an edited or deleted row doesn't stop it. Its
-        configuration holds no seed groups; an inline configuration has the identity the
-        run was planned with.
+        Launch, estimates, readiness, and rerun validation all resolve a list here, so they agree on what
+        it means.
 
         Args:
-            scenario_class: The scenario the selection runs in.
-            datasets: Named-dataset fields of the same request, which a selection replaces.
-            seed_group_selection: The selected seed groups and the fingerprints they were shown.
+            scenario_class: The scenario that runs them.
+            seeds: The request's query or list.
             memory: Memory to read. Defaults to the central memory instance.
-            reject_exact_selection: Reject any selection, for the explicit dataset load route.
-            resume: Pass the configuration of a resumed run.
+            resume: Return an empty list for a list. A resumed run sends the seed groups stored with it, so an
+                edited or deleted row doesn't stop it.
             inspect_only: Build simulated conversations from stored inspection data, so no
-                prompt template is loaded. Estimates and readiness previews set it.
+                prompt template is loaded. Estimates and readiness set it.
 
         Returns:
-            DatasetAttackConfiguration | None: The selected seed groups, or None without a selection.
+            SeedQuery | list[AttackSeedGroup] | None: The query, the list's seed groups, or None for the
+                scenario's default.
 
         Raises:
-            SeedGroupSelectionError: If the selection is rejected here, combined
-                with dataset sources, unsupported by the scenario, stale, missing, or
-                can't be built into seed groups.
+            SeedGroupSelectionError: If the scenario doesn't run a list, or a listed seed group is stale,
+                missing, repeated, or can't be built.
         """
-        if seed_group_selection is None:
-            return None
-        if reject_exact_selection:
-            raise SeedGroupSelectionError(
-                code="conflicting_mode",
-                detail="Exact seed-group selection has nothing to fetch.",
-            )
-        if selection_conflicts_with_datasets(datasets):
-            raise SeedGroupSelectionError(
-                code="conflicting_mode",
-                detail="Exact seed-group selection cannot be combined with dataset sources, filters, or limits.",
-            )
+        if seeds is None or isinstance(seeds, SeedQuery):
+            return seeds
         unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:
             raise SeedGroupSelectionError(code="unsupported", detail=unsupported_reason)
         if resume:
-            return selection_dataset_configuration(())
-        resolved_entries = await resolve_seed_group_selection_async(selection=seed_group_selection, memory=memory)
-        return await asyncio.to_thread(selection_dataset_configuration, resolved_entries, inspect_only=inspect_only)
+            return []
+        entries = await resolve_seed_group_list_async(entries=seeds, memory=memory)
+        return await asyncio.to_thread(build_listed_seed_groups, entries, inspect_only=inspect_only)
 
     @classmethod
     async def resolve_configuration_async(
@@ -522,48 +476,31 @@ class ScenarioConfigurationResolver:
         scoring_target_name: str | None = None,
         techniques: list[str] | None = None,
         technique_override: TechniqueOverride | None = None,
-        datasets: ScenarioDatasetRequest | None = None,
-        seed_group_selection: SeedGroupSelection | None = None,
+        seeds: ScenarioSeedsInput | None = None,
         include_baseline: bool | None = None,
         max_concurrency: int | None = None,
         max_retries: int | None = None,
         memory_labels: dict[str, str] | None = None,
         memory: MemoryInterface | None = None,
-        reject_exact_selection: bool = False,
         scenario_params: Mapping[str, Any] | None = None,
-        inspect_exact_selection: bool = False,
+        inspect_only: bool = False,
         resume: bool = False,
     ) -> dict[str, Any]:
         """
-        Resolve launch and estimate fields, including an exact seed-group selection.
+        Resolve launch and estimate fields, including a list of seed groups.
 
-        Named-dataset requests keep today's override behavior. An exact selection replaces
-        the population and is rejected by the explicit dataset load route. Estimates pass
-        ``inspect_exact_selection`` so its seed groups are built from stored inspection data
-        and no prompt template is loaded; launch leaves it off and builds the executable seeds.
-
-        Estimates and launch resolve the selection against memory and reject a
-        seed group whose fingerprint changed. A resumed run passes ``resume``: the scenario
-        rebuilds its population from the seed groups stored with the run, so the selection
-        is not resolved again and an edited or deleted row doesn't stop the run.
+        ``memory``, ``inspect_only``, and ``resume`` apply to a list, as ``resolve_seeds_async`` describes.
 
         Returns:
             dict[str, Any]: Values accepted by ``Scenario.set_params_from_args``.
 
         Raises:
-            SeedGroupSelectionError: If the exact selection is stale, missing, or unsupported.
-            ValueError: If techniques or dataset overrides are invalid.
+            SeedGroupSelectionError: If a listed seed group can't be used.
+            ValueError: If techniques are invalid.
         """
-        dataset_config = await cls.resolve_exact_dataset_configuration_async(
-            scenario_class=scenario_class,
-            datasets=datasets,
-            seed_group_selection=seed_group_selection,
-            memory=memory,
-            reject_exact_selection=reject_exact_selection,
-            resume=resume,
-            inspect_only=inspect_exact_selection,
+        resolved_seeds = await cls.resolve_seeds_async(
+            scenario_class=scenario_class, seeds=seeds, memory=memory, resume=resume, inspect_only=inspect_only
         )
-        datasets_for_named_mode = datasets if dataset_config is None else None
         return await asyncio.to_thread(
             cls.resolve_configuration,
             scenario_name=scenario_name,
@@ -572,8 +509,7 @@ class ScenarioConfigurationResolver:
             scoring_target_name=scoring_target_name,
             techniques=techniques,
             technique_override=technique_override,
-            datasets=datasets_for_named_mode,
-            dataset_config=dataset_config,
+            seeds=resolved_seeds,
             include_baseline=include_baseline,
             max_concurrency=max_concurrency,
             max_retries=max_retries,

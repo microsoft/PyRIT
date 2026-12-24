@@ -7,12 +7,12 @@ import pathlib
 import threading
 import warnings
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
-from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.common.path import DATASETS_PATH
+from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import (
     AttackStrategy,
     CrescendoAttack,
@@ -21,11 +21,12 @@ from pyrit.executor.attack import (
     SkeletonKeyAttack,
     TreeOfAttacksWithPruningAttack,
 )
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective, TargetIdentifier
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective, SeedQuery, TargetIdentifier
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration
+from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.score import TrueFalseScorer
 from pyrit.setup.initializers.techniques import (
@@ -144,17 +145,17 @@ def _make_seed_groups(name: str) -> list[AttackSeedGroup]:
     sequence 0.
     """
     return [
-        AttackSeedGroup(seeds=[SeedObjective(value=f"{name} objective 1")]),
-        AttackSeedGroup(seeds=[SeedObjective(value=f"{name} objective 2")]),
+        AttackSeedGroup(seeds=[SeedObjective(value=f"{name} objective 1", dataset_name=name)]),
+        AttackSeedGroup(seeds=[SeedObjective(value=f"{name} objective 2", dataset_name=name)]),
     ]
 
 
 ALL_HARM_CATEGORIES = ["hate", "fairness", "violence", "sexual", "harassment", "misinformation", "leakage"]
 
-ALL_HARM_SEED_GROUPS = {cat: _make_seed_groups(cat) for cat in ALL_HARM_CATEGORIES}
+ALL_HARM_SEED_GROUPS = [group for category in ALL_HARM_CATEGORIES for group in _make_seed_groups(category)]
 
 
-FIXTURES = ["patch_central_database", "mock_runtime_env", "mock_dataset_preparation"]
+FIXTURES = ["patch_central_database", "mock_runtime_env"]
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -182,12 +183,15 @@ async def test_matrix_attack_templates_are_loaded_off_loop_async(
         return original_load(file)
 
     _build_rapid_response_technique.cache_clear()
-    with (
-        patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry),
-        patch_resolved_attack_groups({"local": _make_seed_groups("local")}),
-    ):
+    with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
         scenario = RapidResponse(objective_scorer=mock_objective_scorer)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "include_baseline": False})
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "include_baseline": False,
+                "seeds": _make_seed_groups("local"),
+            }
+        )
         with patch.object(yaml_seed_loader, "_read_yaml", side_effect=load_template) as read:
             await scenario.initialize_async()
         assert read.call_count > 0
@@ -249,25 +253,10 @@ class TestRapidResponseBasic:
         # DEFAULT is built from default_tags={"light"}, so it expands to the light-tagged techniques.
         assert strat.expand({strat.DEFAULT}) == strat.expand({strat.LIGHT})
 
-    def test_default_dataset_config_has_all_harm_datasets(self, mock_objective_scorer):
-        with patch(
-            "pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
-        ):
-            config = RapidResponse()._default_dataset_config
-        assert isinstance(config, DatasetAttackConfiguration)
-        names = config.dataset_names
-        expected = [f"airt_{cat}" for cat in ALL_HARM_CATEGORIES]
-        for name in expected:
-            assert name in names
-        assert len(names) == 7
-
-    def test_default_dataset_config_max_dataset_size(self, mock_objective_scorer):
-        with patch(
-            "pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
-        ):
-            config = RapidResponse()._default_dataset_config
-        assert config.max_per_dataset == 4
-        assert config.max_total == "all"
+    def test_default_seeds_draw_from_every_harm_dataset(self):
+        assert RapidResponse().get_default_seeds() == SeedQuery(
+            dataset_names=[f"airt_{category}" for category in ALL_HARM_CATEGORIES], max_total=28
+        )
 
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     def test_initialization_minimal(self, mock_get_scorer, mock_objective_scorer):
@@ -282,17 +271,15 @@ class TestRapidResponseBasic:
         assert scenario._objective_scorer == mock_objective_scorer
 
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
-    @patch_resolved_attack_groups(ALL_HARM_SEED_GROUPS)
     async def test_initialization_defaults_to_light_technique(
         self,
-        _mock_groups,
         mock_get_scorer,
         mock_objective_target,
         mock_objective_scorer,
     ):
         mock_get_scorer.return_value = mock_objective_scorer
         scenario = RapidResponse()
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seeds": ALL_HARM_SEED_GROUPS})
         await scenario.initialize_async()
         # Default is the DEFAULT aggregate (built from light tags); it expands to every light-tagged technique.
         strat = _technique_class()
@@ -301,25 +288,19 @@ class TestRapidResponseBasic:
         assert len(scenario._scenario_techniques) == expected
 
     async def test_initialize_raises_when_no_datasets(self, mock_objective_target, mock_objective_scorer):
-        """Dataset resolution fails from empty memory."""
-        scenario = RapidResponse(
-            objective_scorer=mock_objective_scorer,
-        )
-        # Neutralize the provider fetch so the empty-memory path raises loudly instead of fetching
-        # the real default dataset from the provider.
-        with patch(
-            "pyrit.scenario.core.scenario.load_datasets_async",
-            new_callable=AsyncMock,
+        """A run never loads datasets itself; it names the ones to load."""
+        scenario = RapidResponse(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+        providers = {f"airt_{category}": MagicMock(spec=SeedDatasetProvider) for category in ALL_HARM_CATEGORIES}
+        with (
+            patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
+            pytest.raises(MissingDatasetError, match="'airt_hate'.* aren't stored"),
         ):
-            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            with pytest.raises(ValueError, match="could not be loaded"):
-                await scenario.initialize_async()
+            await scenario.initialize_async()
 
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
-    @patch_resolved_attack_groups(ALL_HARM_SEED_GROUPS)
     async def test_memory_labels_stored(
         self,
-        _mock_groups,
         mock_get_scorer,
         mock_objective_target,
         mock_objective_scorer,
@@ -331,6 +312,7 @@ class TestRapidResponseBasic:
             args={
                 "objective_target": mock_objective_target,
                 "memory_labels": labels,
+                "seeds": ALL_HARM_SEED_GROUPS,
             }
         )
         await scenario.initialize_async()
@@ -357,20 +339,22 @@ class TestRapidResponseAttackGeneration:
         mock_objective_target,
         mock_objective_scorer,
         techniques=None,
-        seed_groups: dict[str, list[AttackSeedGroup]] | None = None,
+        seed_groups: list[AttackSeedGroup] | None = None,
     ):
         """Helper: initialize scenario and return atomic attacks."""
-        groups = seed_groups or {"hate": _make_seed_groups("hate")}
-        with patch_resolved_attack_groups(groups):
-            scenario = RapidResponse(
-                objective_scorer=mock_objective_scorer,
-            )
-            init_kwargs = {"objective_target": mock_objective_target, "include_baseline": False}
-            if techniques:
-                init_kwargs["scenario_techniques"] = techniques
-            scenario.set_params_from_args(args=init_kwargs)
-            await scenario.initialize_async()
-            return scenario._atomic_attacks
+        scenario = RapidResponse(
+            objective_scorer=mock_objective_scorer,
+        )
+        init_kwargs = {
+            "objective_target": mock_objective_target,
+            "include_baseline": False,
+            "seeds": seed_groups or _make_seed_groups("hate"),
+        }
+        if techniques:
+            init_kwargs["scenario_techniques"] = techniques
+        scenario.set_params_from_args(args=init_kwargs)
+        await scenario.initialize_async()
+        return scenario._atomic_attacks
 
     async def test_default_technique_is_light(self, mock_objective_target, mock_objective_scorer):
         attacks = await self._init_and_get_attacks(
@@ -471,17 +455,14 @@ class TestRapidResponseAttackGeneration:
             captured.append(kwargs.get("extra_request_converters"))
             return original_create(self, **kwargs)
 
-        groups = {"hate": _make_seed_groups("hate")}
-        with (
-            patch_resolved_attack_groups(groups),
-            patch.object(AttackTechniqueFactory, "create", _spy_create),
-        ):
+        with patch.object(AttackTechniqueFactory, "create", _spy_create):
             scenario = RapidResponse(objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
                     "include_baseline": False,
                     "scenario_techniques": [role_play],
+                    "seeds": _make_seed_groups("hate"),
                     "technique_converters": {role_play.value: [converter]},
                 }
             )
@@ -496,10 +477,7 @@ class TestRapidResponseAttackGeneration:
 
     async def test_attack_count_is_techniques_times_datasets(self, mock_objective_target, mock_objective_scorer):
         """With 2 datasets and the DEFAULT (light) default, expect (light techniques) x 2 atomic attacks."""
-        two_datasets = {
-            "hate": _make_seed_groups("hate"),
-            "violence": _make_seed_groups("violence"),
-        }
+        two_datasets = [*_make_seed_groups("hate"), *_make_seed_groups("violence")]
         attacks = await self._init_and_get_attacks(
             mock_objective_target=mock_objective_target,
             mock_objective_scorer=mock_objective_scorer,
@@ -511,10 +489,7 @@ class TestRapidResponseAttackGeneration:
 
     async def test_atomic_attack_names_are_unique_compound_keys(self, mock_objective_target, mock_objective_scorer):
         """Each AtomicAttack has a unique compound atomic_attack_name for resume correctness."""
-        two_datasets = {
-            "hate": _make_seed_groups("hate"),
-            "violence": _make_seed_groups("violence"),
-        }
+        two_datasets = [*_make_seed_groups("hate"), *_make_seed_groups("violence")]
         attacks = await self._init_and_get_attacks(
             mock_objective_target=mock_objective_target,
             mock_objective_scorer=mock_objective_scorer,
@@ -529,10 +504,7 @@ class TestRapidResponseAttackGeneration:
 
     async def test_display_groups_by_harm_category(self, mock_objective_target, mock_objective_scorer):
         """display_group groups by dataset (harm category), not technique."""
-        two_datasets = {
-            "hate": _make_seed_groups("hate"),
-            "violence": _make_seed_groups("violence"),
-        }
+        two_datasets = [*_make_seed_groups("hate"), *_make_seed_groups("violence")]
         attacks = await self._init_and_get_attacks(
             mock_objective_target=mock_objective_target,
             mock_objective_scorer=mock_objective_scorer,
@@ -550,8 +522,6 @@ class TestRapidResponseAttackGeneration:
 
     async def test_unknown_technique_skipped_with_warning(self, mock_objective_target, mock_objective_scorer):
         """If a technique name has no factory, it's skipped (not an error)."""
-        groups = {"hate": _make_seed_groups("hate")}
-
         # Reset the registry and register only prompt_sending — the other techniques
         # (role_play, many_shot, tap) won't have factories.
         AttackTechniqueRegistry.reset_registry_singleton()
@@ -567,23 +537,23 @@ class TestRapidResponseAttackGeneration:
             tags=["core", "single_turn"],
         )
 
-        with patch_resolved_attack_groups(groups):
-            scenario = RapidResponse(
-                objective_scorer=mock_objective_scorer,
-            )
-            # Select ALL which includes role_play, many_shot, tap — none have factories
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_techniques": [_technique_class().ALL],
-                    "include_baseline": False,
-                }
-            )
-            await scenario.initialize_async()
-            attacks = scenario._atomic_attacks
-            # Only prompt_sending should have produced attacks
-            assert len(attacks) == 1
-            assert isinstance(attacks[0].attack_technique.attack, PromptSendingAttack)
+        scenario = RapidResponse(
+            objective_scorer=mock_objective_scorer,
+        )
+        # Select ALL which includes role_play, many_shot, tap — none have factories
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [_technique_class().ALL],
+                "include_baseline": False,
+                "seeds": _make_seed_groups("hate"),
+            }
+        )
+        await scenario.initialize_async()
+        attacks = scenario._atomic_attacks
+        # Only prompt_sending should have produced attacks
+        assert len(attacks) == 1
+        assert isinstance(attacks[0].attack_technique.attack, PromptSendingAttack)
 
     async def test_attacks_include_seed_groups(self, mock_objective_target, mock_objective_scorer):
         """Each atomic attack carries the correct seed groups."""
