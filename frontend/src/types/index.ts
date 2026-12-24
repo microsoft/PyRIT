@@ -557,7 +557,6 @@ export interface AgentCall {
    */
   readonly review: { readonly estimate?: AgentScanEstimate | null, readonly max_concurrency?: number }
   readonly revises_proposal_id: string | null
-  readonly superseded_by: string | null
   readonly status: AgentCallStatus
   /** For a started scan, its scenario result ID. */
   readonly result: { readonly scenario_result_id?: string } | null
@@ -633,11 +632,12 @@ export interface AgentConversationResponse {
   readonly messages: BackendMessage[]
   /** One per message in `messages`, in order. */
   readonly message_details: AgentMessageDetails[]
-  /** Every call the agent proposed in the conversation, on every read, however it ended. */
-  readonly pending_calls: AgentCall[]
+  /**
+   * Every call the agent proposed in the conversation, on every read, however it ended. One that is `executing` is
+   * the owner's action the backend is still processing, independently of a chat turn.
+   */
+  readonly calls: AgentCall[]
   readonly active_turn: ActiveAgentTurn | null
-  /** Present only while the backend is processing an owner action, independently of a chat turn. */
-  readonly active_decision?: { readonly proposal_id: string; readonly action: 'execute' | 'start' } | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
   /** Whether the caller owns the conversation, so can send and stop. */

@@ -276,7 +276,7 @@ async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target:
             started = await _start_async(owner_client, "Plan a jailbreak scan on chat")
             conversation_path = f"/api/agent/conversations/{started['conversation_id']}"
             read = await _read_when_done_async(owner_client, started["conversation_id"])
-            (proposal,) = read["pending_calls"]
+            (proposal,) = read["calls"]
             start_path = f"{conversation_path}/calls/{proposal['id']}/execute"
             by_another = await other_client.post(start_path)
             refused = await owner_client.post(start_path)
@@ -303,7 +303,7 @@ async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target:
         "start_scenario_run",
         "start_scenario_run",
     ]
-    assert others["pending_calls"] == [first.json()]
+    assert others["calls"] == [first.json()]
 
 
 async def test_registered_write_requires_owner_approval_of_the_saved_arguments(agent_target: MockAgentTarget) -> None:
@@ -314,7 +314,7 @@ async def test_registered_write_requires_owner_approval_of_the_saved_arguments(a
         async with _client_async(_ALICE) as owner, _client_async(_ALICE_ELSEWHERE) as reader:
             conversation_id = (await _start_async(owner, "Draft a note"))["conversation_id"]
             page = await _read_when_done_async(owner, conversation_id)
-            (proposal,) = page["pending_calls"]
+            (proposal,) = page["calls"]
             assert proposal["operation"] == "save_note"
             assert proposal["arguments"] == arguments
             assert [item["sequence"] for item in page["message_details"]] == [
@@ -337,7 +337,7 @@ async def test_registered_write_requires_owner_approval_of_the_saved_arguments(a
             after = page["messages"][-1]["turn_number"]
             updated = await _read_when_done_async(reader, conversation_id, after=after)
             assert updated["messages"] == updated["message_details"] == []
-            assert updated["pending_calls"] == [decision.json()]
+            assert updated["calls"] == [decision.json()]
             assert "not for readers" not in json.dumps(updated)
 
 
@@ -350,7 +350,7 @@ async def test_explicit_revision_replaces_only_the_selected_call_and_dismissal_i
         async with _client_async(_ALICE) as owner:
             conversation_id = (await _start_async(owner, "Draft notes"))["conversation_id"]
             path = f"/api/agent/conversations/{conversation_id}"
-            first, second = (await _read_when_done_async(owner, conversation_id))["pending_calls"]
+            first, second = (await _read_when_done_async(owner, conversation_id))["calls"]
             selected = _turn("Revise the second", revises_proposal_id=second["id"])
             agent_target.calls = [
                 ("save_note", {"title": "Wrong", "revises_proposal_id": first["id"]}),
@@ -358,10 +358,10 @@ async def test_explicit_revision_replaces_only_the_selected_call_and_dismissal_i
                 ("save_note", {"title": "Revised", "revises_proposal_id": second["id"]}),
             ]
             assert (await owner.post(f"{path}/turns", json=selected)).status_code == 202
-            kept, old, independent, replacement = (await _read_when_done_async(owner, conversation_id))["pending_calls"]
+            kept, old, independent, replacement = (await _read_when_done_async(owner, conversation_id))["calls"]
             assert kept == first
             assert independent["revises_proposal_id"] is None
-            assert old["status"] == "superseded" and old["superseded_by"] == replacement["id"]
+            assert old["status"] == "superseded" and replacement["revises_proposal_id"] == old["id"]
             assert replacement["revises_proposal_id"] == second["id"]
             assert replacement["arguments"] == {"title": "Revised"}
             assert (await owner.post(f"{path}/turns", json=selected)).status_code == 409
@@ -386,13 +386,13 @@ async def test_registered_write_retry_requires_a_confirmed_refusal(
         async with _client_async(_ALICE) as owner, _client_async(_ALICE_ELSEWHERE) as reader:
             conversation_id = (await _start_async(owner, "Draft a note"))["conversation_id"]
             page = await _read_when_done_async(owner, conversation_id)
-            (proposal,) = page["pending_calls"]
+            (proposal,) = page["calls"]
             path = f"/api/agent/conversations/{conversation_id}/calls/{proposal['id']}/execute"
             assert (await owner.post(path)).status_code == (422 if status_code == 422 else 500)
-            (saved,) = (await _read_when_done_async(owner, conversation_id))["pending_calls"]
+            (saved,) = (await _read_when_done_async(owner, conversation_id))["calls"]
             assert saved["status"] == ("failed" if status_code == 422 else "unknown")
             assert saved["detail"]
-            (public,) = (await _read_when_done_async(reader, conversation_id))["pending_calls"]
+            (public,) = (await _read_when_done_async(reader, conversation_id))["calls"]
             assert public["detail"] is None
             toolset.failing.clear()
             retry = await owner.post(path)

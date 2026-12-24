@@ -1355,9 +1355,9 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
   and `can_continue`. `interrupted` is true if the last turn is no longer running and has
   neither a final reply nor a saved turn end, even if it has completed lookups. `can_continue`
-  is true when the caller owns the conversation. `active_decision` identifies an owner action
-  in progress by `proposal_id` and `action`. `wait_ms` (0-1000) waits for a reply or decision
-  without cancelling it. Keep reading until both `active_turn` and `active_decision` are null.
+  is true when the caller owns the conversation. A call whose `status` is `executing` is an owner
+  action in progress. `wait_ms` (0-1000) waits for a reply or decision without cancelling it. Keep
+  reading until `active_turn` is null and no call is `executing`.
 - `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
@@ -1368,11 +1368,12 @@ must be able to copy it. The status endpoint lists each target that can't, with 
 
 `message_details` has one entry per returned message, in order, with its sequence, agent target
 name, turn outcome, whether it follows an unanswered turn, and `lookups` as applicable. Each read also returns
-the full `pending_calls` list, including completed calls. Replace the previous list even when
+the full `calls` list, including completed calls. Replace the previous list even when
 `after` returns no new messages. Each call's `sequence` identifies its tool result. Only
 `pending` and `failed` calls can be approved, dismissed, or replaced. A call in `executing`
 awaits confirmation. Never repeat an `unknown` outcome. Check the destination first.
-The remaining states are `succeeded`, `dismissed`, and `superseded`.
+The remaining states are `succeeded`, `dismissed`, and `superseded`. A superseded call's replacement is the call
+whose `revises_proposal_id` names it.
 
 Each lookup contains the tool `name`, its `arguments`, and `failed`, which is true if the call didn't run, has no
 matching result, or returned an error. `proposed_write` marks a generic proposal, not a completed

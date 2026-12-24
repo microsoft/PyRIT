@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from pyrit.backend.rest_tools import RestOperation, RestToolset
 from pyrit.models import CoPyRITAgentMessageDetails, Message, ScenarioRunSizeEstimateRequest
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.agent_conversation import CoPyRITScanEstimate
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.prompt_target import Tool, ToolInputError
@@ -80,7 +80,7 @@ class AgentToolProvider:
         *,
         toolset: AgentRestToolset,
         authorization: str | None,
-        drafts: Sequence[CoPyRITPendingCall] = (),
+        drafts: Sequence[CoPyRITAgentCall] = (),
         operator: str | None = None,
     ) -> None:
         """
@@ -89,7 +89,7 @@ class AgentToolProvider:
         Args:
             toolset (AgentRestToolset): The REST operations registered for the agent.
             authorization (str | None): The caller's Authorization header, sent with every call.
-            drafts (Sequence[CoPyRITPendingCall]): Pending calls in scope for this turn.
+            drafts (Sequence[CoPyRITAgentCall]): Pending calls in scope for this turn.
             operator (str | None): The conversation's operator label, which a proposed scan is labeled with.
         """
         self._toolset = toolset
@@ -122,12 +122,12 @@ class AgentToolProvider:
 
     def calls_for_round(
         self, *, conversation_id: uuid.UUID, messages: Sequence[Message]
-    ) -> dict[uuid.UUID, CoPyRITPendingCall]:
+    ) -> dict[uuid.UUID, CoPyRITAgentCall]:
         """
         Bind only this provider's drafts to the completed round, never arguments replayed from chat.
 
         Returns:
-            dict[uuid.UUID, CoPyRITPendingCall]: New calls keyed by the result piece saved with each one.
+            dict[uuid.UUID, CoPyRITAgentCall]: New calls keyed by the result piece saved with each one.
         """
         if not self._held:
             return {}
@@ -138,7 +138,7 @@ class AgentToolProvider:
             draft = self._held.pop(reference, None)
             if draft is None or draft.operation != name:
                 raise ValueError("The approval reference does not match a draft from this turn.")
-            calls[piece_id] = CoPyRITPendingCall(
+            calls[piece_id] = CoPyRITAgentCall(
                 id=uuid.UUID(reference),
                 conversation_id=conversation_id,
                 tool_call_id=tool_id,

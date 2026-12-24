@@ -43,7 +43,6 @@ def upgrade() -> None:
         sa.Column("result", sa.JSON(), nullable=True),
         sa.Column("detail", sa.Unicode(), nullable=True),
         sa.Column("revises_proposal_id", CustomUUID(), nullable=True),
-        sa.Column("superseded_by", CustomUUID(), nullable=True),
         sa.Column("decided_by", sa.Unicode(128), nullable=True),
         sa.Column("created_at", UTCDateTime(), nullable=False),
         sa.Column("decided_at", UTCDateTime(), nullable=True),

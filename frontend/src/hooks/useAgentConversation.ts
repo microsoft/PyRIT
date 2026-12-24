@@ -17,6 +17,7 @@ import type {
   AgentTurnStarted,
   BackendMessage,
 } from '@/types'
+import { SCAN_OPERATION } from '@/utils/agentScanProposal'
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
 import { useAgentPane } from './useAgentPane'
@@ -26,6 +27,11 @@ const READ_RETRY_DELAY_MS = 2_000
 // Read failures that mean the backend itself is down or restarting, as opposed to refusing the read.
 const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504])
 const UNREACHABLE_TEXT = "Can't reach the backend. Retrying…"
+
+/** The button that approves a proposal of this operation, whose decision an executing call shows. */
+function approvalAction(operation: string): Exclude<AgentProposalAction, 'dismiss'> {
+  return operation === SCAN_OPERATION ? 'start' : 'execute'
+}
 
 interface ReadFailure {
   readonly detail: string
@@ -140,9 +146,8 @@ export function useAgentConversation(operator: string | null): AgentConversation
   const lifetime = useRef<AbortController | null>(null)
 
   const confirmCalls = useCallback((response: AgentConversationResponse): void => {
-    const active = response.active_decision
-    for (const call of response.pending_calls) {
-      if (call.status === 'executing' || (active?.proposal_id === call.id && call.status !== 'succeeded')) continue
+    for (const call of response.calls) {
+      if (call.status === 'executing') continue
       if (unconfirmedCalls.current.delete(call.id) && call.status === 'succeeded') notifyOperationExecuted(call)
     }
   }, [])
@@ -227,9 +232,9 @@ export function useAgentConversation(operator: string | null): AgentConversation
       }
       if (isAborted()) return
       setReadError(null)
-      const active = response.active_decision
+      const executing = response.calls.find((call: AgentCall) => call.status === 'executing')
       if (deciding.current !== visit.current) {
-        setDecision(active ? { proposalId: active.proposal_id, action: active.action } : null)
+        setDecision(executing ? { proposalId: executing.id, action: approvalAction(executing.operation) } : null)
       }
       confirmCalls(response)
       firstRead = false
@@ -238,13 +243,12 @@ export function useAgentConversation(operator: string | null): AgentConversation
         conversation: response.conversation,
         messages,
         messageDetails,
-        calls: response.pending_calls,
+        calls: response.calls,
         activeTurn: response.active_turn,
         interrupted: response.interrupted,
         canContinue: response.can_continue,
       })
-      const executing = response.pending_calls.some((call: AgentCall) => call.status === 'executing')
-      if (response.active_turn === null && active == null && !executing) return
+      if (response.active_turn === null && executing === undefined) return
     }
   }, [confirmCalls, leave])
 

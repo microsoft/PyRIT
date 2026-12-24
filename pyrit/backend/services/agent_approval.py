@@ -14,7 +14,7 @@ from pyrit.backend.models.common import SCENARIO_START_OUTCOME_UNKNOWN_PROBLEM_T
 from pyrit.backend.services.agent_lease import hold_agent_lease_async
 from pyrit.backend.services.agent_tools import AgentRestToolset
 from pyrit.memory import CentralMemory
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 
 logger = logging.getLogger(__name__)
 
@@ -45,12 +45,12 @@ class AgentApprovalService:
         dismiss: bool,
         toolset: AgentRestToolset,
         authorization: str | None,
-    ) -> CoPyRITPendingCall:
+    ) -> CoPyRITAgentCall:
         """
         Apply a decision between turns. The database checks ownership again when claiming the call.
 
         Returns:
-            CoPyRITPendingCall: The completed or dismissed call.
+            CoPyRITAgentCall: The completed or dismissed call.
 
         Raises:
             LookupError: If the call is not in this conversation.
@@ -75,8 +75,8 @@ class AgentApprovalService:
         return await self._execute_async(call=call, toolset=toolset, authorization=authorization)
 
     async def _execute_async(
-        self, *, call: CoPyRITPendingCall, toolset: AgentRestToolset, authorization: str | None
-    ) -> CoPyRITPendingCall:
+        self, *, call: CoPyRITAgentCall, toolset: AgentRestToolset, authorization: str | None
+    ) -> CoPyRITAgentCall:
         memory = CentralMemory.get_memory_instance()
         outcome: Literal["succeeded", "failed", "unknown"] = "unknown"
         result: dict[str, Any] | None = None

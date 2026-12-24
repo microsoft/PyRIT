@@ -15,7 +15,7 @@ from sqlalchemy import update
 from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.memory.memory_models import AgentConversationEntry
 from pyrit.models import CoPyRITAgentConversation, MessagePiece
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 
 OPERATION = "create_operation"
 
@@ -33,7 +33,7 @@ async def _conversation_async(
 
 async def _round_async(
     memory: MemoryInterface, *, conversation_id: uuid.UUID, revises: list[uuid.UUID | None], operation: str = OPERATION
-) -> list[CoPyRITPendingCall]:
+) -> list[CoPyRITAgentCall]:
     """Save one tool round with a result and pending call for each revision target."""
 
     def piece(role: str, text: str) -> MessagePiece:
@@ -41,7 +41,7 @@ async def _round_async(
 
     results = [piece("tool", f"held {index}") for index in range(len(revises))]
     calls = [
-        CoPyRITPendingCall(
+        CoPyRITAgentCall(
             id=uuid.uuid4(),
             conversation_id=conversation_id,
             tool_call_id=f"call-{index}",
@@ -98,7 +98,7 @@ async def test_replacement_supersedes_its_pending_original(sqlite_instance: Memo
 
     saved = await sqlite_instance.get_copyrit_agent_call_async(conversation_id=conversation_id, call_id=original.id)
     assert saved is not None
-    assert (saved.status, saved.superseded_by, saved.pending) == ("superseded", replacement.id, False)
+    assert (saved.status, saved.pending, replacement.revises_proposal_id) == ("superseded", False, saved.id)
     assert (
         await sqlite_instance.claim_copyrit_agent_call_async(
             conversation_id=conversation_id, call_id=original.id, decided_by="local", dismiss=True
@@ -136,7 +136,7 @@ async def test_unavailable_replacement_rolls_back_the_whole_round(
 
 async def test_round_rejects_a_call_without_a_saved_result_piece(sqlite_instance: MemoryInterface) -> None:
     conversation_id = await _conversation_async(sqlite_instance)
-    call = CoPyRITPendingCall(
+    call = CoPyRITAgentCall(
         id=uuid.uuid4(),
         conversation_id=conversation_id,
         tool_call_id="c",

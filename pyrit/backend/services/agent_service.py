@@ -25,7 +25,6 @@ from typing import ClassVar
 from pyrit.backend.mappers import pyrit_messages_to_dto_async
 from pyrit.backend.models import PaginationInfo
 from pyrit.backend.models.agent import (
-    ActiveAgentDecisionView,
     ActiveAgentTurnView,
     AgentCallView,
     AgentConversationListItem,
@@ -56,7 +55,7 @@ from pyrit.models import (
     ToolLoopStop,
     ToolLoopStopReason,
 )
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
 from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
@@ -148,21 +147,22 @@ def _page_notes(*, conversation_id: str, message: Message) -> list[Message]:
 
 
 def _decision_notes(
-    *, conversation_id: str, calls: Sequence[CoPyRITPendingCall]
+    *, conversation_id: str, calls: Sequence[CoPyRITAgentCall]
 ) -> list[tuple[datetime | None, Message]]:
     # Each decided call's current outcome, with when it was decided, oldest first. A replaced proposal dates from its
     # replacement.
-    proposed = {call.id: call.created_at for call in calls}
+    replacements = {call.revises_proposal_id: call for call in calls if call.revises_proposal_id is not None}
     notes: list[tuple[datetime | None, Message]] = []
     for call in calls:
         if call.status == "pending":
             continue
-        outcome = f"superseded by {call.superseded_by}" if call.superseded_by else call.status
+        replacement = replacements.get(call.id) if call.status == "superseded" else None
+        outcome = f"superseded by {replacement.id}" if replacement else call.status
         if call.result and call.result.get("scenario_result_id"):
             outcome += f" scan {call.result['scenario_result_id']}"
         if call.status == "failed" and call.detail:
             outcome += f": {call.detail}"
-        decided = proposed.get(call.superseded_by) if call.superseded_by else call.decided_at
+        decided = replacement.created_at if replacement else call.decided_at
         note = MessagePiece(
             role="user",
             conversation_id=conversation_id,
@@ -485,9 +485,8 @@ class AgentService:
             remote_turn = await memory.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id)
         calls = await memory.get_copyrit_agent_calls_async(conversation_id=conversation_id)
         if remote_turn in {call.id for call in calls}:
-            # An approved call holds the lease, which the active decision reports instead.
+            # An approved call holds the lease, which its executing status reports instead.
             remote_turn = None
-        executing = next((call for call in calls if call.status == "executing"), None)
         running = turn is not None or remote_turn is not None or conversation_id in self._starting
         interrupted = not running and any(CoPyRITAgentMessageDetails.unanswered(messages[-1:]))
         details = CoPyRITAgentMessageDetails.describe(messages)
@@ -509,13 +508,8 @@ class AgentService:
             # The pane shows no scores, so none are read.
             messages=await pyrit_messages_to_dto_async(messages, scores=[]),
             message_details=details,
-            pending_calls=[AgentCallView.from_call(call, owner=owner) for call in calls],
+            calls=[AgentCallView.from_call(call, owner=owner) for call in calls],
             active_turn=active_turn,
-            active_decision=ActiveAgentDecisionView(
-                proposal_id=executing.id, action="start" if executing.operation == AgentRestToolset.SCAN else "execute"
-            )
-            if executing
-            else None,
             interrupted=interrupted,
             can_continue=owner,
         )
@@ -601,7 +595,7 @@ class AgentService:
         *,
         turn_id: uuid.UUID,
         tools: AgentToolProvider,
-        calls: Sequence[CoPyRITPendingCall],
+        calls: Sequence[CoPyRITAgentCall],
         conversation_id: uuid.UUID,
         target_registry_name: str,
         target: PromptTarget,
@@ -655,7 +649,7 @@ class AgentService:
         history: Sequence[Message],
         question: Message,
         system_prompt: str,
-        calls: Sequence[CoPyRITPendingCall],
+        calls: Sequence[CoPyRITAgentCall],
     ) -> list[Message]:
         # The turn's saved history. A question that got no reply is kept, followed by a note saying why, as
         # the operator sees it. A question sent with a page reference follows a note naming the page.

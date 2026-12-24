@@ -315,10 +315,7 @@ describe('useAgentConversation', () => {
     saveAgentPane({ conversationId: 'c1' })
     api.getConversation
       .mockResolvedValueOnce(read(PROPOSAL_MESSAGES, null, false, { calls: [earlier, call] }))
-      .mockResolvedValueOnce({
-        ...read([], null, false, { calls: [earlier, proposedCall({ status: 'executing' })] }),
-        active_decision: { proposal_id: call.id, action: 'execute' },
-      })
+      .mockResolvedValueOnce(read([], null, false, { calls: [earlier, proposedCall({ status: 'executing' })] }))
       .mockReturnValueOnce(final.promise)
     api.executeCall.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNABORTED' })
     const { result } = renderHook(() => {

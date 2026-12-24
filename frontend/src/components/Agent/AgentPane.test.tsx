@@ -875,10 +875,8 @@ describe('AgentPane', () => {
     it('should replace a lost response with the confirmed scan even when the chat has finished', async () => {
       const user = renderProposals()
       executeCall.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNABORTED' })
-      getConversation.mockResolvedValueOnce({
-        ...updated([scanProposal({ status: 'executing' })]),
-        active_decision: { action: 'start', proposal_id: 'p1' },
-      }).mockResolvedValueOnce(updated([STARTED]))
+      getConversation.mockResolvedValueOnce(updated([scanProposal({ status: 'executing' })]))
+        .mockResolvedValueOnce(updated([STARTED]))
 
       await user.click(await screen.findByRole('button', { name: 'Start' }))
       expect(await screen.findByRole('link', { name: 'View scan' })).toBeInTheDocument()

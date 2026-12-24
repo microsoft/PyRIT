@@ -54,7 +54,7 @@ export function read(
     conversation: { id, title: 'Hello', operator, created_at: SAVED_AT, updated_at: SAVED_AT },
     messages,
     message_details: messageDetails ?? messages.map((saved: BackendMessage) => details(saved.turn_number)),
-    pending_calls: calls,
+    calls: calls,
     active_turn: activeTurn, interrupted, can_continue: canContinue,
   }
 }
@@ -81,7 +81,7 @@ export function ownerActions(overrides: Partial<AgentProposalActions> = {}): Age
 export function proposedCall(overrides: Partial<AgentCall> = {}): AgentCall {
   return {
     id: 'w1', sequence: 1, operation: 'save_note', arguments: { title: 'Notes', tags: ['red'] }, review: {},
-    revises_proposal_id: null, superseded_by: null, status: 'pending', result: null, detail: null, ...overrides,
+    revises_proposal_id: null, status: 'pending', result: null, detail: null, ...overrides,
   }
 }
 

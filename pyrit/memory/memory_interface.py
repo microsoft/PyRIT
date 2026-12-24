@@ -113,8 +113,8 @@ from pyrit.memory.memory_models import (
     _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY,
     LEGACY_PYRIT_VERSION,
     PLAN_FOR_EACH_DATASET,
+    AgentCallEntry,
     AgentConversationEntry,
-    AgentPendingCallEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -224,7 +224,7 @@ from pyrit.models import (
     group_message_pieces_into_conversations,
     sort_message_pieces,
 )
-from pyrit.models.agent_approval import CoPyRITPendingCall
+from pyrit.models.agent_approval import CoPyRITAgentCall
 from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import (
     ATTRIBUTION_FIELDS,
@@ -2303,7 +2303,7 @@ class MemoryInterface(abc.ABC):
             return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
 
     async def add_copyrit_agent_round_async(
-        self, *, messages: Sequence[Message], calls_by_piece: Mapping[uuid.UUID, CoPyRITPendingCall]
+        self, *, messages: Sequence[Message], calls_by_piece: Mapping[uuid.UUID, CoPyRITAgentCall]
     ) -> None:
         """
         Append one tool round of an agent conversation with the calls it holds for the owner, in one transaction.
@@ -2313,7 +2313,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             messages (Sequence[Message]): The round's call message and result messages, in order.
-            calls_by_piece (Mapping[uuid.UUID, CoPyRITPendingCall]): Pending calls keyed by the ID of their saved
+            calls_by_piece (Mapping[uuid.UUID, CoPyRITAgentCall]): Pending calls keyed by the ID of their saved
                 result piece. Their ``sequence`` is ignored.
 
         Raises:
@@ -2353,18 +2353,18 @@ class MemoryInterface(abc.ABC):
             for piece_id, call in calls_by_piece.items():
                 if call.revises_proposal_id is not None:
                     await self._supersede_copyrit_agent_call_async(session=session, replacement=call)
-                session.add(AgentPendingCallEntry(call.model_copy(update={"sequence": saved[piece_id].sequence})))
+                session.add(AgentCallEntry(call.model_copy(update={"sequence": saved[piece_id].sequence})))
             header.updated_at = datetime.now(UTC)
 
-    async def get_copyrit_agent_calls_async(self, *, conversation_id: uuid.UUID) -> list[CoPyRITPendingCall]:
+    async def get_copyrit_agent_calls_async(self, *, conversation_id: uuid.UUID) -> list[CoPyRITAgentCall]:
         """
         Read every call an agent conversation held for its owner, decided ones included.
 
         Returns:
-            list[CoPyRITPendingCall]: The calls in conversation order. An approved call without a recorded outcome
+            list[CoPyRITAgentCall]: The calls in conversation order. An approved call without a recorded outcome
                 whose lease has expired reads as ``unknown``.
         """
-        call = AgentPendingCallEntry
+        call = AgentCallEntry
         statement = (
             select(call)
             .where(call.conversation_id == conversation_id)
@@ -2378,16 +2378,16 @@ class MemoryInterface(abc.ABC):
 
     async def get_copyrit_agent_call_async(
         self, *, conversation_id: uuid.UUID, call_id: uuid.UUID
-    ) -> CoPyRITPendingCall | None:
+    ) -> CoPyRITAgentCall | None:
         """
         Read one call an agent conversation held for its owner.
 
         Returns:
-            CoPyRITPendingCall | None: The call as ``get_copyrit_agent_calls_async`` reads it, or None when the
+            CoPyRITAgentCall | None: The call as ``get_copyrit_agent_calls_async`` reads it, or None when the
                 conversation has no such call.
         """
         async with await self.get_session_async() as session:
-            entry = await session.get(AgentPendingCallEntry, call_id)
+            entry = await session.get(AgentCallEntry, call_id)
             if entry is None or entry.conversation_id != conversation_id:
                 return None
             header = await session.get(AgentConversationEntry, conversation_id)
@@ -2423,7 +2423,7 @@ class MemoryInterface(abc.ABC):
                 return False
             if self._lease_holder(header=header, now=now) is not None:
                 return False
-            entry = await session.get(AgentPendingCallEntry, call_id)
+            entry = await session.get(AgentCallEntry, call_id)
             if entry is None or entry.conversation_id != conversation_id or entry.status not in ("pending", "failed"):
                 return False
             entry.status = "dismissed" if dismiss else "executing"
@@ -2469,7 +2469,7 @@ class MemoryInterface(abc.ABC):
             raise ValueError(f"'{status}' is not a call outcome.")
         async with await self.get_session_async() as session, session.begin():
             header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
-            entry = await session.get(AgentPendingCallEntry, call_id)
+            entry = await session.get(AgentCallEntry, call_id)
             if header is None or entry is None or entry.conversation_id != conversation_id:
                 return False
             if entry.status != "executing":
@@ -2657,8 +2657,8 @@ class MemoryInterface(abc.ABC):
         return header.lease_holder_id
 
     @staticmethod
-    async def _supersede_copyrit_agent_call_async(*, session: AsyncSession, replacement: CoPyRITPendingCall) -> None:
-        original = await session.get(AgentPendingCallEntry, replacement.revises_proposal_id)
+    async def _supersede_copyrit_agent_call_async(*, session: AsyncSession, replacement: CoPyRITAgentCall) -> None:
+        original = await session.get(AgentCallEntry, replacement.revises_proposal_id)
         if (
             original is None
             or original.conversation_id != replacement.conversation_id
@@ -2667,11 +2667,10 @@ class MemoryInterface(abc.ABC):
         ):
             raise ValueError(f"Call {replacement.revises_proposal_id} can no longer be revised.")
         original.status = "superseded"
-        original.superseded_by = replacement.id
 
     @staticmethod
-    def _read_copyrit_agent_call(*, entry: AgentPendingCallEntry, holder: uuid.UUID | None) -> CoPyRITPendingCall:
-        call = entry.get_copyrit_pending_call()
+    def _read_copyrit_agent_call(*, entry: AgentCallEntry, holder: uuid.UUID | None) -> CoPyRITAgentCall:
+        call = entry.get_copyrit_agent_call()
         if call.status == "executing" and holder != call.id:
             return call.model_copy(update={"status": "unknown"})
         return call
