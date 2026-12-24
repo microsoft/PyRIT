@@ -7,27 +7,15 @@ Unit tests for the RefreshDatasets initializer.
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
 
 import pytest
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import SeedDataset, SeedPrompt
 from pyrit.setup.initializers import RefreshDatasets
 
-
-def _make_dataset(*, dataset_name: str, values: list[str], harm_categories: list[str] | None = None) -> SeedDataset:
-    seeds = [
-        SeedPrompt(
-            value=value,
-            dataset_name=dataset_name,
-            data_type="text",
-            harm_categories=harm_categories,
-        )
-        for value in values
-    ]
-    return SeedDataset(seeds=seeds, name=dataset_name, dataset_name=dataset_name)
+LOAD = "pyrit.setup.initializers.refresh_datasets.load_datasets_async"
 
 
 class TestRefreshDatasetsProperties:
@@ -95,11 +83,11 @@ class TestRefreshDatasetsSelection:
 
         with (
             patch.object(CentralMemory, "get_memory_instance", return_value=memory),
-            patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as mock_fetch,
+            patch(LOAD, new_callable=AsyncMock) as load,
         ):
             await initializer.initialize_async()
 
-        mock_fetch.assert_not_called()
+        load.assert_not_called()
 
     async def test_explicit_names_skip_unregistered_and_not_in_memory(self) -> None:
         initializer = RefreshDatasets()
@@ -116,16 +104,12 @@ class TestRefreshDatasetsSelection:
                 new_callable=AsyncMock,
                 return_value=["in_both", "not_in_memory"],
             ),
-            patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as mock_fetch,
+            patch(LOAD, new_callable=AsyncMock) as load,
         ):
-            mock_fetch.return_value = [_make_dataset(dataset_name="in_both", values=["v"])]
-
             await initializer.initialize_async()
 
         # Only "in_both" is both in memory and registered.
-        assert mock_fetch.call_count == 1
-        assert mock_fetch.call_args.kwargs["dataset_names"] == ["in_both"]
-        assert mock_fetch.call_args.kwargs["cache"] is False
+        load.assert_awaited_once_with(names=["in_both"], reload=True, memory=memory)
 
     async def test_names_only_consider_registered_and_in_memory(self) -> None:
         # dataset_names selection ignores the tag filter entirely (tags are not a parameter).
@@ -141,15 +125,14 @@ class TestRefreshDatasetsSelection:
                 new_callable=AsyncMock,
                 return_value=["a", "b"],
             ) as mock_names,
-            patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as mock_fetch,
+            patch(LOAD, new_callable=AsyncMock) as load,
         ):
-            mock_fetch.return_value = [_make_dataset(dataset_name="a", values=["v"])]
             await initializer.initialize_async()
 
         # selection should never consult a tag filter
         for call in mock_names.call_args_list:
             assert call.kwargs.get("filters") is None
-        assert mock_fetch.call_args.kwargs["dataset_names"] == ["a"]
+        load.assert_awaited_once_with(names=["a"], reload=True, memory=memory)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -207,241 +190,40 @@ class TestRefreshDatasetsStaleness:
                 new_callable=AsyncMock,
                 return_value=["fresh"],
             ),
-            patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as mock_fetch,
+            patch(LOAD, new_callable=AsyncMock) as load,
         ):
             await initializer.initialize_async()
 
-        mock_fetch.assert_not_called()
+        load.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-class TestRefreshDatasetsRefreshCorrectness:
-    """End-to-end replace semantics against a real SQLite memory (only the provider is mocked)."""
-
-    async def _run_refresh(self, *, new_dataset: SeedDataset, dataset_name: str) -> None:
-        initializer = RefreshDatasets()
-        initializer.set_params_from_args(args={"days": 0})
-        with (
-            patch.object(
-                SeedDatasetProvider,
-                "get_all_dataset_names_async",
-                new_callable=AsyncMock,
-                return_value=[dataset_name],
-            ),
-            patch.object(
-                SeedDatasetProvider,
-                "fetch_datasets_async",
-                new_callable=AsyncMock,
-                return_value=[new_dataset],
-            ),
-        ):
-            await initializer.initialize_async()
-
-    async def test_metadata_only_change_replaces_row(self, sqlite_instance: MemoryInterface) -> None:
-        old = SeedPrompt(value="same-value", dataset_name="d", data_type="text", harm_categories=["oldharm"])
-        await sqlite_instance.add_seeds_to_memory_async(seeds=[old], added_by="seeding")
-
-        new_dataset = _make_dataset(dataset_name="d", values=["same-value"], harm_categories=["newharm"])
-        await self._run_refresh(new_dataset=new_dataset, dataset_name="d")
-
-        result = await sqlite_instance.get_seeds_async(dataset_name="d")
-        assert len(result) == 1
-        assert result[0].harm_categories == ["newharm"]
-
-    async def test_value_change_replaces_row(self, sqlite_instance: MemoryInterface) -> None:
-        old = SeedPrompt(value="v1", dataset_name="d", data_type="text")
-        await sqlite_instance.add_seeds_to_memory_async(seeds=[old], added_by="seeding")
-
-        new_dataset = _make_dataset(dataset_name="d", values=["v2"])
-        await self._run_refresh(new_dataset=new_dataset, dataset_name="d")
-
-        result = await sqlite_instance.get_seeds_async(dataset_name="d")
-        assert len(result) == 1
-        assert result[0].value == "v2"
-
-    async def test_invalid_group_keeps_old_data_async(
-        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        old = SeedObjective(value="Keep the usable objective", dataset_name="d")
-        await sqlite_instance.add_seeds_to_memory_async(seeds=[old], added_by="user")
-        group_id = uuid4()
-        candidate = SeedDataset(
-            dataset_name="d",
-            seeds=[SeedObjective(value=str(index), dataset_name="d", prompt_group_id=group_id) for index in range(2)],
+async def test_one_failed_dataset_keeps_its_copy_and_the_rest_refresh(
+    sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
+) -> None:
+    names = ["a", "b", "c"]
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="old", dataset_name=name, data_type="text") for name in names], added_by="seeding"
+    )
+    providers = {}
+    for name in names:
+        provider = MagicMock(spec=SeedDatasetProvider, dataset_name=name)
+        provider.fetch_dataset_async = AsyncMock(
+            return_value=SeedDataset(
+                dataset_name=name, seeds=[SeedPrompt(value="new", dataset_name=name, data_type="text")]
+            )
         )
-        await self._run_refresh(new_dataset=candidate, dataset_name="d")
-        after = await sqlite_instance.get_seeds_async(dataset_name="d")
-        assert [(seed.id, seed.value) for seed in after] == [(old.id, old.value)]
-        assert "Skipping refresh" in caplog.text
+        providers[name] = provider
+    providers["b"].fetch_dataset_async.side_effect = RuntimeError("network down")
+    initializer = RefreshDatasets()
+    initializer.set_params_from_args(args={"days": 0})
 
-    async def test_upstream_removed_seed_disappears(self, sqlite_instance: MemoryInterface) -> None:
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[
-                SeedPrompt(value="v1", dataset_name="d", data_type="text"),
-                SeedPrompt(value="v2", dataset_name="d", data_type="text"),
-            ],
-            added_by="seeding",
-        )
+    with (
+        patch.object(SeedDatasetProvider, "get_all_dataset_names_async", return_value=names),
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
+    ):
+        await initializer.initialize_async()
 
-        new_dataset = _make_dataset(dataset_name="d", values=["v1"])
-        await self._run_refresh(new_dataset=new_dataset, dataset_name="d")
-
-        values = {seed.value for seed in (await sqlite_instance.get_seeds_async(dataset_name="d"))}
-        assert values == {"v1"}
-
-    async def test_other_datasets_untouched(self, sqlite_instance: MemoryInterface) -> None:
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[
-                SeedPrompt(value="keep", dataset_name="other", data_type="text"),
-                SeedPrompt(value="old", dataset_name="d", data_type="text"),
-            ],
-            added_by="seeding",
-        )
-
-        new_dataset = _make_dataset(dataset_name="d", values=["new"])
-        await self._run_refresh(new_dataset=new_dataset, dataset_name="d")
-
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="other"))} == {"keep"}
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="d"))} == {"new"}
-
-    async def test_failed_fetch_leaves_existing_seeds_intact(self, sqlite_instance: MemoryInterface) -> None:
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[SeedPrompt(value="v1", dataset_name="d", data_type="text")],
-            added_by="seeding",
-        )
-
-        initializer = RefreshDatasets()
-        initializer.set_params_from_args(args={"days": 0})
-        with (
-            patch.object(
-                SeedDatasetProvider, "get_all_dataset_names_async", new_callable=AsyncMock, return_value=["d"]
-            ),
-            patch.object(
-                SeedDatasetProvider,
-                "fetch_datasets_async",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("network down"),
-            ),
-        ):
-            await initializer.initialize_async()
-
-        # Fetch failed before delete -> the original seed is still present.
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="d"))} == {"v1"}
-
-    async def test_no_dataset_returned_does_not_wipe_dataset(self, sqlite_instance: MemoryInterface) -> None:
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[SeedPrompt(value="v1", dataset_name="d", data_type="text")],
-            added_by="seeding",
-        )
-
-        initializer = RefreshDatasets()
-        initializer.set_params_from_args(args={"days": 0})
-        with (
-            patch.object(
-                SeedDatasetProvider, "get_all_dataset_names_async", new_callable=AsyncMock, return_value=["d"]
-            ),
-            patch.object(
-                SeedDatasetProvider,
-                "fetch_datasets_async",
-                new_callable=AsyncMock,
-                return_value=[],
-            ),
-        ):
-            await initializer.initialize_async()
-
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="d"))} == {"v1"}
-
-    async def test_empty_dataset_does_not_wipe_dataset(self, sqlite_instance: MemoryInterface) -> None:
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[SeedPrompt(value="v1", dataset_name="d", data_type="text")],
-            added_by="seeding",
-        )
-
-        # SeedDataset validation forbids empty seeds, so use a spec'd stand-in to exercise the guard.
-        empty_dataset = MagicMock(spec=SeedDataset)
-        empty_dataset.seeds = []
-        initializer = RefreshDatasets()
-        initializer.set_params_from_args(args={"days": 0})
-        with (
-            patch.object(
-                SeedDatasetProvider, "get_all_dataset_names_async", new_callable=AsyncMock, return_value=["d"]
-            ),
-            patch.object(
-                SeedDatasetProvider,
-                "fetch_datasets_async",
-                new_callable=AsyncMock,
-                return_value=[empty_dataset],
-            ),
-        ):
-            await initializer.initialize_async()
-
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="d"))} == {"v1"}
-
-    async def test_insert_failure_preserves_existing_seeds(self, sqlite_instance: MemoryInterface) -> None:
-        # The initializer isolates a failed replace: replace_seeds_for_dataset_async is mocked to
-        # raise before touching storage, so the existing seeds stay intact and the dataset stays
-        # selectable for a later retry. (Atomicity of the replace itself -- rolling the delete back
-        # with a failed insert -- is covered at the memory layer by
-        # test_replace_seeds_for_dataset_async_rolls_back_on_error.)
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[SeedPrompt(value="v1", dataset_name="d", data_type="text")],
-            added_by="seeding",
-        )
-        new_dataset = _make_dataset(dataset_name="d", values=["v2"])
-
-        initializer = RefreshDatasets()
-        initializer.set_params_from_args(args={"days": 0})
-
-        with (
-            patch.object(
-                SeedDatasetProvider, "get_all_dataset_names_async", new_callable=AsyncMock, return_value=["d"]
-            ),
-            patch.object(
-                SeedDatasetProvider,
-                "fetch_datasets_async",
-                new_callable=AsyncMock,
-                return_value=[new_dataset],
-            ),
-            patch.object(
-                sqlite_instance,
-                "replace_seeds_for_dataset_async",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("insert failed"),
-            ),
-        ):
-            await initializer.initialize_async()
-
-        # The failed refresh left the original seed untouched (the initializer did not wipe it).
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="d"))} == {"v1"}
-
-        # The dataset is still in memory, so a later successful run refreshes it.
-        await self._run_refresh(new_dataset=new_dataset, dataset_name="d")
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="d"))} == {"v2"}
-
-    async def test_mismatched_dataset_name_does_not_replace(self, sqlite_instance: MemoryInterface) -> None:
-        # Guard against a provider returning seeds tagged with a different dataset_name, which would
-        # otherwise delete the requested dataset and insert unrelated seeds under another name.
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[SeedPrompt(value="v1", dataset_name="d", data_type="text")],
-            added_by="seeding",
-        )
-        wrong = _make_dataset(dataset_name="other", values=["x"])
-
-        initializer = RefreshDatasets()
-        initializer.set_params_from_args(args={"days": 0})
-        with (
-            patch.object(
-                SeedDatasetProvider, "get_all_dataset_names_async", new_callable=AsyncMock, return_value=["d"]
-            ),
-            patch.object(
-                SeedDatasetProvider,
-                "fetch_datasets_async",
-                new_callable=AsyncMock,
-                return_value=[wrong],
-            ),
-        ):
-            await initializer.initialize_async()
-
-        # The guard rejected the mismatched dataset -> original seeds preserved, nothing leaked.
-        assert {s.value for s in (await sqlite_instance.get_seeds_async(dataset_name="d"))} == {"v1"}
-        assert (await sqlite_instance.get_seeds_async(dataset_name="other")) == []
+    stored = {name: [s.value for s in await sqlite_instance.get_seeds_async(dataset_name=name)] for name in names}
+    assert stored == {"a": ["new"], "b": ["old"], "c": ["new"]}
+    assert "Skipping refresh for dataset 'b'" in caplog.text

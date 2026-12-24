@@ -43,7 +43,6 @@ from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
     ComponentIdentifier,
-    DatasetFetchPolicy,
     Message,
     MessagePiece,
     SeedObjective,
@@ -111,7 +110,6 @@ def mock_dataset_config(mock_attack_seed_groups):
     mock_config.sources = ()
     mock_config.max_total = "all"
     mock_config.max_per_dataset = "all"
-    mock_config.fetch = DatasetFetchPolicy.IF_MISSING
     mock_config._filters = {}
     mock_config.get_attack_seed_groups_async = AsyncMock(return_value=mock_attack_seed_groups)
     mock_config.dataset_names = ["garak_slur_terms_en", "garak_web_html_js"]
@@ -188,7 +186,7 @@ class TestEncodingInitialization:
         # Disable the provider fallback so memory stays empty and the scenario raises.
         scenario = Encoding(objective_scorer=mock_objective_scorer)
 
-        with patch.object(DatasetConfiguration, "prepare_async", new_callable=AsyncMock):
+        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock):
             # Error should occur during initialize_async when _get_atomic_attacks_async resolves seed prompts
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
             with pytest.raises(DatasetConstraintError, match="could not be loaded"):
@@ -1257,9 +1255,7 @@ class TestEncodingDatasetConfigurationBuildAttackGroups:
         """Test that get_attack_seed_groups_async loads seeds and shapes them via _build_attack_groups."""
         from unittest.mock import patch
 
-        config = EncodingDatasetConfiguration(
-            sources=[DatasetSource(name="garak_slur_terms_en")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
         with patch.object(
             EncodingDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -1275,9 +1271,7 @@ class TestEncodingDatasetConfigurationBuildAttackGroups:
         """Test that get_attack_seed_groups_async raises DatasetConstraintError when nothing resolves."""
         from pyrit.scenario.core import DatasetConstraintError
 
-        config = EncodingDatasetConfiguration(
-            sources=[DatasetSource(name="empty_dataset")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="empty_dataset")])
 
         with pytest.raises(DatasetConstraintError):
             await config.get_attack_seed_groups_async()

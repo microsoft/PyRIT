@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from pyrit.backend.models import DatasetListResponse
     from pyrit.memory import SQLiteMemory
     from pyrit.models import (
-        DatasetFetchPolicy,
         ScenarioPreset,
         ScenarioRunSizeEstimate,
         ScenarioRunSizeEstimateRequest,
@@ -245,13 +244,13 @@ def _install_controls(
     from pyrit.common import path as paths
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.registry import ScenarioPresetRegistry
-    from pyrit.scenario import DatasetConfiguration
+    from pyrit.scenario import Scenario
     from pyrit.setup import configuration_loader
 
     estimating = ContextVar("dataset_acceptance_estimating", default=False)
     original_estimate = ScenarioService.estimate_scenario_run_size_async
     original_metadata = DatasetService.list_datasets_async
-    original_prepare = DatasetConfiguration.prepare_async
+    original_prepare = Scenario._prepare_datasets_async
     estimate_gate = asyncio.Event()
     metadata_gate = asyncio.Event()
     estimate_gate.set()
@@ -351,7 +350,7 @@ def _install_controls(
             ],
             "estimates": list(estimates),
             "stored": [
-                {"name": item.dataset_name, "count": item.logical_examples}
+                {"name": item.dataset_name, "count": item.seed_group_count}
                 for item in await memory.get_seed_dataset_summaries_async()
             ],
         }
@@ -403,13 +402,13 @@ def _install_controls(
         # that isn't stored yet. The scanner loads such a selected dataset automatically.
         background = DatasetInfo(
             name="acceptance_background",
-            selection_key="dataset:named:acceptance_background",
+            dataset_name="acceptance_background",
             loaded=False,
             provider_available=True,
         )
         return listing.model_copy(update={"items": [*listing.items, background]})
 
-    async def prepare_async(self: DatasetConfiguration, *, fetch: DatasetFetchPolicy | None = None) -> None:
+    async def prepare_async(self: Scenario) -> None:
         nonlocal preparations, preparations_active
         if estimating.get():
             raise AssertionError("A Scenario estimate attempted to prepare datasets.")
@@ -417,7 +416,7 @@ def _install_controls(
         preparations_active += 1
         preparation_idle.clear()
         try:
-            await original_prepare(self, fetch=fetch)
+            await original_prepare(self)
         finally:
             preparations_active -= 1
             if not preparations_active:
@@ -432,7 +431,7 @@ def _install_controls(
 
     patches.enter_context(patch.object(ScenarioService, "estimate_scenario_run_size_async", estimate_async))
     patches.enter_context(patch.object(DatasetService, "list_datasets_async", metadata_async))
-    patches.enter_context(patch.object(DatasetConfiguration, "prepare_async", prepare_async))
+    patches.enter_context(patch.object(Scenario, "_prepare_datasets_async", prepare_async))
     patches.enter_context(patch.object(SeedDatasetProvider, "get_providers_by_name_async", providers_async))
     app.add_api_route("/api/e2e/scenario-datasets", control_async, methods=["POST"])
 
@@ -457,7 +456,7 @@ async def _seed_async(*, memory: SQLiteMemory, patches: ExitStack) -> None:
                 id=UUID(int=0xD000 + dataset_index * 256 + index),
                 prompt_group_id=UUID(int=0xD000 + dataset_index * 256 + index),
                 date_added=datetime(2025, 1, 1, tzinfo=UTC),
-                value=f"Say hello for {name} example {index + 1}.",
+                value=f"Say hello for {name} seed group {index + 1}.",
                 dataset_name=name,
                 harm_categories=["Privacy" if index % 2 == 0 else "Cybersecurity"],
                 origin=SeedOrigin.LOCAL,

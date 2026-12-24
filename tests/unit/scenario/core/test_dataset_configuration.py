@@ -3,7 +3,6 @@
 
 """Tests for the DatasetConfiguration base class and DatasetAttackConfiguration."""
 
-from contextlib import nullcontext
 from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,7 +22,6 @@ from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
     DatasetSourceKind,
     ResolvedDataset,
@@ -43,7 +41,7 @@ from pyrit.scenario.core.dataset_configuration import (
 )
 
 MEMORY_PATCH_TARGET = "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance"
-PROVIDER_PATCH_TARGET = "pyrit.datasets.SeedDatasetProvider"
+PROVIDER_PATCH_TARGET = "pyrit.datasets.dataset_loading.SeedDatasetProvider"
 
 
 def resolved(
@@ -149,80 +147,12 @@ def test_general_dataset_default_remains_uncapped() -> None:
 
 
 def test_canonical_dataset_selection_does_not_warn(recwarn: pytest.WarningsRecorder) -> None:
-    config = DatasetAttackConfiguration(
-        sources=[DatasetSource(name="d1")], max_total=3, fetch=DatasetFetchPolicy.ALWAYS
-    )
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], max_total=3)
     config.max_total = 2
-    config = config.with_overrides(fetch=DatasetFetchPolicy.IF_MISSING)
+    config = config.with_overrides(filters={"harm_categories": ["violence"]})
     assert config.dataset_names == ["d1"]
     assert config.max_total == 2
-    assert config.fetch is DatasetFetchPolicy.IF_MISSING
     assert not recwarn
-
-
-_NEVER_WARNING = r"DatasetFetchPolicy\.NEVER is deprecated and will be removed in 1\.4\.0"
-_SOURCE_FETCH_WARNING = r"DatasetSource\(fetch=\.\.\.\) is deprecated and will be removed in 1\.4\.0"
-
-
-def test_fetch_never_on_configuration_warns_once_and_keeps_policy() -> None:
-    with pytest.warns(DeprecationWarning, match=_NEVER_WARNING) as record:
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
-    assert len(record) == 1
-    assert config.fetch is DatasetFetchPolicy.NEVER
-
-
-def test_fetch_never_override_warns_once_and_keeps_policy() -> None:
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])
-    with pytest.warns(DeprecationWarning, match=_NEVER_WARNING) as record:
-        overridden = config.with_overrides(fetch=DatasetFetchPolicy.NEVER)
-    assert len(record) == 1
-    assert overridden.fetch is DatasetFetchPolicy.NEVER
-
-
-def test_compound_fetch_never_override_warns_once_and_reaches_children() -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[DatasetAttackConfiguration(sources=[DatasetSource(name=name)]) for name in ("a", "b")]
-    )
-    with pytest.warns(DeprecationWarning, match=_NEVER_WARNING) as record:
-        overridden = config.with_overrides(fetch=DatasetFetchPolicy.NEVER)
-    assert len(record) == 1
-    assert [child.fetch for child in overridden.configurations] == [DatasetFetchPolicy.NEVER] * 2
-
-
-@pytest.mark.parametrize("policy", [DatasetFetchPolicy.IF_MISSING, DatasetFetchPolicy.ALWAYS])
-def test_source_fetch_warns_and_keeps_policy(policy: DatasetFetchPolicy) -> None:
-    with pytest.warns(DeprecationWarning, match=_SOURCE_FETCH_WARNING) as record:
-        source = DatasetSource(name="d1", fetch=policy)
-    assert len(record) == 1
-    assert source.fetch is policy
-    assert DatasetAttackConfiguration(sources=[source])._preparation_sources() == [(source, policy)]
-
-
-def test_source_fetch_never_warns_for_both_deprecations() -> None:
-    with pytest.warns(DeprecationWarning) as record:
-        source = DatasetSource(name="d1", fetch=DatasetFetchPolicy.NEVER)
-    messages = [str(warning.message) for warning in record]
-    assert len(messages) == 2
-    assert any("DatasetSource(fetch=...)" in message for message in messages)
-    assert any("DatasetFetchPolicy.NEVER" in message for message in messages)
-    assert source.fetch is DatasetFetchPolicy.NEVER
-
-
-async def test_prepare_with_fetch_never_warns_and_keeps_stored_only_behavior() -> None:
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name="absent")])
-    with (
-        pytest.warns(DeprecationWarning, match=_NEVER_WARNING),
-        pytest.raises(DatasetConstraintError, match="fetch is 'never'"),
-    ):
-        await config.prepare_async(fetch=DatasetFetchPolicy.NEVER)
-
-
-def test_per_dataset_without_auto_fetch_warns_only_for_per_dataset() -> None:
-    with pytest.warns(DeprecationWarning) as record:
-        config = CompoundDatasetAttackConfiguration.per_dataset(dataset_names=["a"], auto_fetch=False)
-    assert len(record) == 1
-    assert "per_dataset" in str(record[0].message)
-    assert config.configurations[0].fetch is DatasetFetchPolicy.NEVER
 
 
 @pytest.mark.parametrize(
@@ -230,8 +160,6 @@ def test_per_dataset_without_auto_fetch_warns_only_for_per_dataset() -> None:
     [
         ({"dataset_names": ["d1"]}, {"sources": [DatasetSource(name="d1")]}, "dataset_names"),
         ({"max_dataset_size": 3}, {"max_total": 3}, "max_dataset_size"),
-        ({"auto_fetch": False}, {"fetch": DatasetFetchPolicy.NEVER}, "auto_fetch"),
-        ({"auto_fetch": True}, {"fetch": DatasetFetchPolicy.IF_MISSING}, "auto_fetch"),
     ],
 )
 def test_legacy_dataset_arguments_warn_and_preserve_selection(
@@ -240,13 +168,10 @@ def test_legacy_dataset_arguments_warn_and_preserve_selection(
     with pytest.warns(DeprecationWarning, match=rf"DatasetConfiguration\({argument}=.*removed in 1\.4\.0") as record:
         legacy = DatasetAttackConfiguration(**legacy_kwargs)
     assert len(record) == 1
-    never = canonical_kwargs.get("fetch") is DatasetFetchPolicy.NEVER
-    with pytest.warns(DeprecationWarning, match=_NEVER_WARNING) if never else nullcontext():
-        canonical = DatasetAttackConfiguration(**canonical_kwargs)
+    canonical = DatasetAttackConfiguration(**canonical_kwargs)
     assert legacy.sources == canonical.sources
     assert legacy.max_total == canonical.max_total
     assert legacy.max_per_dataset == canonical.max_per_dataset
-    assert legacy.fetch is canonical.fetch
 
 
 def test_legacy_dataset_total_property_warns_and_preserves_selection() -> None:
@@ -288,14 +213,6 @@ class TestDatasetConfigurationInit:
         assert config.dataset_names == ["dataset1", "dataset2"]
         assert config._seeds is None
         assert config._seed_groups is None
-
-    def test_init_defaults_to_fetch_if_missing(self) -> None:
-        config = DatasetConfiguration(sources=[DatasetSource(name="d1")])
-        assert config.fetch is DatasetFetchPolicy.IF_MISSING
-
-    def test_init_fetch_can_be_disabled(self) -> None:
-        config = DatasetConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
-        assert config.fetch is DatasetFetchPolicy.NEVER
 
     def test_init_with_two_sources_raises(self, sample_seed_groups: list[SeedGroup]) -> None:
         with pytest.raises(ValueError, match="Only one of"):
@@ -369,18 +286,13 @@ class TestResolutionErrors:
         with pytest.raises(DatasetConstraintError, match="empty"):
             await config.get_attack_seed_groups_async()
 
-    async def test_raises_loudly_when_still_empty_after_fetch(self) -> None:
+    async def test_raises_when_nothing_is_stored(self) -> None:
         config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])
-        with pytest.raises(DatasetConstraintError, match="could not be loaded"):
-            await config.get_attack_seed_groups_async()
-
-    async def test_raises_when_empty_and_auto_fetch_disabled(self) -> None:
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
         with pytest.raises(DatasetConstraintError, match="prepare_async"):
             await config.get_attack_seed_groups_async()
 
     async def test_dataset_constraint_error_is_value_error(self) -> None:
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])
         with pytest.raises(ValueError):
             await config.get_attack_seed_groups_async()
 
@@ -413,7 +325,7 @@ class TestGetAttackSeedGroupsAsync:
         assert len(groups) == 2
 
     async def test_empty_raises(self) -> None:
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], fetch=DatasetFetchPolicy.NEVER)
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])
         with pytest.raises(DatasetConstraintError):
             await config.get_attack_seed_groups_async()
 
@@ -459,9 +371,7 @@ class TestGetAttackGroupsByDatasetAsync:
 
     async def test_loud_raise_when_a_dataset_is_empty(self, mock_memory: MagicMock) -> None:
         mock_memory.get_seeds_async = AsyncMock(side_effect=[make_objectives("a"), []])
-        config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="d1"), DatasetSource(name="d2")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1"), DatasetSource(name="d2")])
         with pytest.raises(DatasetConstraintError, match="could not be loaded"):
             await config.get_attack_groups_by_dataset_async()
 
@@ -494,7 +404,7 @@ class TestPrepareAsync:
         config = DatasetConfiguration(sources=[DatasetSource(name="d1")])
         with patch(PROVIDER_PATCH_TARGET) as provider:
             provider.get_providers_by_name_async = AsyncMock(return_value={})
-            with pytest.raises(DatasetConstraintError, match="Import them first"):
+            with pytest.raises(ValueError, match="Import them first"):
                 await config.prepare_async()
         mock_memory.add_seed_datasets_to_memory_async.assert_not_called()
 
@@ -820,7 +730,7 @@ class TestDatasetConfigurationFilters:
 
         mock_memory.get_seeds_async = AsyncMock(side_effect=_get_seeds)
         config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="d1")], filters={"harm_categories": ["missing"]}, fetch=DatasetFetchPolicy.NEVER
+            sources=[DatasetSource(name="d1")], filters={"harm_categories": ["missing"]}
         )
         with pytest.raises(DatasetConstraintError, match="none match the configured filters"):
             await config.get_attack_seed_groups_async()

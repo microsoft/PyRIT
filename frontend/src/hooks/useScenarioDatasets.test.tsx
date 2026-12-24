@@ -16,7 +16,7 @@ jest.mock('./useRuntime', () => ({ useRuntime: () => ({ ready: true, generation 
 const list = scenariosApi.listCompatibleDatasets as jest.Mock
 const loadDatasets = scenariosApi.loadDatasets as jest.Mock
 const NAMED: DatasetInfo = {
-  name: 'named', selection_key: 'dataset:named:named', loaded: true, provider_available: false, logical_examples: 1, origins: ['local'], seed_pieces: 1, objectives: 1,
+  name: 'named', dataset_name: 'named', loaded: true, provider_available: false, seed_group_count: 1, origins: ['local'], seed_pieces: 1, objectives: 1,
   objective_rows: 1, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
 }
 
@@ -24,7 +24,7 @@ describe('useScenarioDatasets', () => {
   beforeEach(() => { jest.clearAllMocks(); generation = 'one' })
 
   it('caches metadata for the page, excludes unnamed populations, and explicitly reloads', async () => {
-    list.mockResolvedValue({ items: [NAMED, { ...NAMED, name: '(unnamed)', selection_key: 'dataset:unnamed' }] })
+    list.mockResolvedValue({ items: [NAMED, { ...NAMED, name: '(unnamed)', dataset_name: null }] })
     const view = renderHook(() => useScenarioDatasets('test'))
     await waitFor(() => expect(view.result.current.items).toEqual([NAMED]))
     view.rerender()

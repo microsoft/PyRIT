@@ -42,6 +42,9 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
@@ -152,7 +155,6 @@ class Multilingual(Scenario):
     """
 
     VERSION: int = 1
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     # The translation converters chat with the default adversarial target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
@@ -283,6 +285,17 @@ class Multilingual(Scenario):
             return selection
         return _normalize_languages(random.sample(self._default_languages, selection))
 
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject language parameters the run can't use, before readiness or launch reads any dataset.
+
+        Raises:
+            ValueError: If both ``num_languages`` and ``languages`` are provided, ``languages`` is empty,
+                or ``num_languages`` is out of bounds.
+        """
+        super()._validate_runtime_configuration()
+        self._get_language_selection()
+
     def _get_language_selection(self) -> list[str] | int:
         """
         Read the language parameters for a fresh run.
@@ -381,8 +394,9 @@ class Multilingual(Scenario):
         metadata[_LANGUAGES_METADATA_KEY] = list(self._resolved_languages)
         return metadata
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **_extra_default_factories()}
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Every technique sends through this one or RandomTranslationConverter, which takes the same data types.
+        return [TranslationConverter]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

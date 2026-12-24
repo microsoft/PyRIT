@@ -1,10 +1,13 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
-import { mobileTouchTarget, mobileTouchTargetHeight } from '../../styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight, SHORT_VIEWPORT_QUERY, SHORT_WIDE_VIEWPORT_QUERY } from '../../styles/touchTargets'
 
 export const usePromptEditorStyles = makeStyles({
   root: {
     padding: `${tokens.spacingVerticalXL} ${tokens.spacingHorizontalXXL}`,
     backgroundColor: tokens.colorNeutralBackground2,
+    [SHORT_VIEWPORT_QUERY]: {
+      padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalL}`,
+    },
   },
   editRoot: {
     padding: 0,
@@ -25,6 +28,9 @@ export const usePromptEditorStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     maxWidth: '900px',
     margin: '0 auto',
+    [SHORT_VIEWPORT_QUERY]: {
+      gap: tokens.spacingVerticalXS,
+    },
   },
   composerTrigger: {
     position: 'relative',
@@ -133,7 +139,12 @@ export const usePromptEditorStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground3,
     borderRadius: '28px',
     border: `1px solid ${tokens.colorNeutralStroke1}`,
-    overflow: 'hidden',
+    // Matches EDITOR_WINDOW_SHARE in PromptEditor.tsx: past half the window the editor scrolls,
+    // so even when the prompt box is at its minimum the editor cannot push the rows below it
+    // (for example "Browse seed prompts") out of the window.
+    maxHeight: '50vh',
+    overflowX: 'hidden',
+    overflowY: 'auto',
     transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
     ':focus-within': {
       borderTopColor: tokens.colorBrandStroke1,
@@ -143,10 +154,30 @@ export const usePromptEditorStyles = makeStyles({
       boxShadow: `0 0 0 2px ${tokens.colorBrandBackground2}`,
     },
   },
+  inputWrapperError: {
+    backgroundColor: tokens.colorStatusDangerBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+  },
+  targetErrorNotice: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
+    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
+    backgroundColor: tokens.colorStatusDangerBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    color: tokens.colorStatusDangerForeground1,
+  },
+  targetErrorText: {
+    color: tokens.colorStatusDangerForeground1,
+  },
   inputColumns: {
     display: 'flex',
     alignItems: 'center',
     padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalL}`,
+    [SHORT_VIEWPORT_QUERY]: {
+      padding: `${tokens.spacingVerticalXXS} ${tokens.spacingHorizontalM}`,
+    },
   },
   columnLeft: {
     display: 'flex',
@@ -155,6 +186,10 @@ export const usePromptEditorStyles = makeStyles({
     alignItems: 'center',
     marginRight: tokens.spacingHorizontalS,
     alignSelf: 'center',
+    [SHORT_WIDE_VIEWPORT_QUERY]: {
+      flexDirection: 'row',
+      gap: tokens.spacingHorizontalXS,
+    },
   },
   undoAction: {
     // Keep Undo reachable above the overlay when only the prompt is disabled.
@@ -175,6 +210,10 @@ export const usePromptEditorStyles = makeStyles({
     alignItems: 'center',
     marginLeft: tokens.spacingHorizontalS,
     alignSelf: 'center',
+    [SHORT_WIDE_VIEWPORT_QUERY]: {
+      flexDirection: 'row',
+      gap: tokens.spacingHorizontalXS,
+    },
   },
   textRow: {
     display: 'flex',

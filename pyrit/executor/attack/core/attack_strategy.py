@@ -1119,6 +1119,15 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         return self._request_converters
 
+    def get_prepended_conversation_config(self) -> PrependedConversationConfig:
+        """
+        Get how this strategy converts and formats prepended conversations.
+
+        Returns:
+            PrependedConversationConfig: The configuration, supplied or default.
+        """
+        return self._prepended_conversation_config
+
     def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
         """
         Get every target an execution of this attack sends to.

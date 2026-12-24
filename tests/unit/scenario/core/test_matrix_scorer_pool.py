@@ -33,10 +33,12 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
+    DatasetSource,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
 )
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.score import (
     AmbiguousConditionError,
@@ -303,11 +305,11 @@ class TestPoolBaselines:
         narrow = _factory(name="narrow")
         rejected = groups[3].logical_id
 
-        def reject_last(group: AttackSeedGroup) -> None:
+        def reject_last(group: AttackSeedGroup, **_: object) -> None:
             if group.logical_id == rejected:
                 raise IncompatibleTechniqueError("this technique cannot run that group")
 
-        narrow.validate_group_adversarial_prompts = reject_last
+        narrow.validate_group = reject_last
         attacks = _builder(CompatibleScorers(candidates=[SubStringScorer(substring="x")])).build(
             technique_factories={"wide": _factory(name="wide"), "narrow": narrow},
             dataset_groups={"d": groups},
@@ -518,6 +520,14 @@ class TestRequirementGuards:
         with pytest.raises(TypeError, match="must be ScorerRequirements"):
             TechniqueRequirements(objective_scorer={"preserves_float_scale_value": True})  # type: ignore[arg-type]
 
+    def test_technique_requirements_reject_conditions(self) -> None:
+        with pytest.raises(ValueError, match="Declare conditions on the scenario"):
+            TechniqueRequirements(objective_scorer=ScorerRequirements(conditions=[{ToolsCalled}]))
+
+    def test_dataset_sources_reject_conditions(self) -> None:
+        with pytest.raises(DatasetConstraintError, match="declare them on the scenario"):
+            DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(conditions=[{ToolsCalled}]))
+
     @pytest.mark.parametrize(
         ("argument", "message"),
         [
@@ -548,6 +558,7 @@ class TestTechniqueConfigurationIdentity:
         assert ranked._requirements_identity()["objective_scorer"] == {
             "required": ["preserves_float_scale_value"],
             "evaluation": None,
+            "conditions": [],
         }
         assert plain.get_configuration_identity() != ranked.get_configuration_identity()
 

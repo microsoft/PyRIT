@@ -6,7 +6,7 @@ Dataset models for the PyRIT API.
 
 Datasets are seed prompt/objective collections provided by
 ``SeedDatasetProvider`` subclasses. These models describe the wire format for
-listing available datasets and browsing their stored seed examples.
+listing available datasets and browsing their stored seed groups.
 """
 
 import os
@@ -17,41 +17,40 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from pyrit.backend.models.common import MAX_CURSOR_LENGTH, PaginationInfo
-from pyrit.models import DatasetProviderInfo, Modality, PromptDataType, ScenarioDatasetSettings, SeedRecord, SeedType
+from pyrit.backend.models.common import PaginationInfo
+from pyrit.models import (
+    DatasetProviderInfo,
+    Modality,
+    PromptDataType,
+    ScenarioDatasetSettings,
+    SeedGroupIssue,
+    SeedRecord,
+    SeedType,
+)
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 
 
 class DatasetInfo(BaseModel):
     """Metadata about a single available dataset."""
 
     name: str = Field(..., description="Dataset name (e.g., 'harmbench')")
-    selection_key: str = Field(
+    dataset_name: str | None = Field(
         ...,
         description=(
-            "Stable key used to select this dataset; named datasets use 'dataset:named:<name>' "
-            "and the unnamed population uses 'dataset:unnamed'"
+            "The dataset_name other requests take to select this dataset; null for the seeds stored without a "
+            "dataset name, whose name is '(unnamed)'"
         ),
     )
     loaded: bool = Field(..., description="Whether this dataset currently has seeds in memory")
     provider_available: bool = Field(..., description="Whether a registered provider can load this dataset")
-    regeneration_available: bool = Field(
-        False,
-        description=(
-            "Whether a scan that regenerates its datasets generates this stored dataset again with the settings "
-            "of the generation that made it. False when a registered provider downloads it instead; a provider "
-            "a scenario configures also takes precedence, which only the scan knows"
-        ),
-    )
     provider: DatasetProviderInfo | None = Field(
         None, description="Default provider metadata, independent of stored seeds"
     )
     origins: list[str] = Field(default_factory=list, description="Distinct origins of stored seeds, not providers")
-    logical_examples: int | None = Field(
-        None, description="Number of logical examples represented by stored seed groups"
-    )
+    seed_group_count: int | None = Field(None, description="Number of stored seed groups")
     seed_pieces: int | None = Field(None, description="Number of stored seed/prompt pieces")
     objectives: int | None = Field(None, description="Number of stored objective seeds")
-    objective_rows: int | None = Field(None, description="Rows (logical examples) with an objective")
+    objective_rows: int | None = Field(None, description="Rows (seed groups) with an objective")
     prompt_rows: int | None = Field(None, description="Rows without an objective")
     attached_prompts: int | None = Field(
         None, description="Stored seeds beyond each row's objective or first prompt and the media shown with it"
@@ -70,7 +69,7 @@ class DatasetInfo(BaseModel):
         None,
         description=(
             "Authors the stored seeds name, earliest-added first; read only in a list requested for one "
-            "selection_key, null in the full listing"
+            "dataset_name, null in the full listing"
         ),
     )
     groups: list[str] | None = Field(
@@ -90,8 +89,11 @@ class DatasetListResponse(BaseModel):
 class DatasetLoadRequest(BaseModel):
     """A dataset to load from its registered provider."""
 
-    selection_key: str = Field(
-        ..., max_length=MAX_CURSOR_LENGTH, description="The selection_key of a named dataset from GET /datasets"
+    dataset_name: str = Field(
+        ..., max_length=MAX_DATASET_NAME_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
+    )
+    reload: bool = Field(
+        False, description="Fetch the dataset again and replace the stored copy in full, including manual edits"
     )
 
 
@@ -128,7 +130,7 @@ class DatasetUploadManifest(BaseModel):
     """Untrusted JSON; canonical seed construction follows trust and reference checks."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: str = Field(min_length=1, max_length=256)
+    name: str = Field(min_length=1, max_length=MAX_DATASET_NAME_LENGTH)
     mode: Literal["create", "update"] = "create"
     expected_version: str | None = Field(None, min_length=64, max_length=64)
     seeds: list[dict[str, Any]]
@@ -150,8 +152,15 @@ class DatasetUploadManifest(BaseModel):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
-        if value != value.strip() or any(ord(char) < 32 for char in value) or len(value.encode("utf-16-le")) > 512:
-            raise ValueError("Use a nonempty dataset name of at most 256 UTF-16 code units without outer whitespace.")
+        if (
+            value != value.strip()
+            or any(ord(char) < 32 for char in value)
+            or len(value.encode("utf-16-le")) // 2 > MAX_DATASET_NAME_LENGTH
+        ):
+            raise ValueError(
+                f"Use a nonempty dataset name of at most {MAX_DATASET_NAME_LENGTH} UTF-16 code units "
+                "without outer whitespace."
+            )
         return value
 
 
@@ -166,12 +175,11 @@ class DatasetDeletionResponse(BaseModel):
 
 
 class _DatasetPopulationResponse(BaseModel):
-    """Counts and selection identity shared by committed create and update results."""
+    """The dataset name and counts shared by committed create and update results."""
 
     name: str
-    selection_key: str
     seed_pieces: int
-    logical_examples: int
+    seed_group_count: int
 
 
 class DatasetUploadResponse(_DatasetPopulationResponse):
@@ -186,7 +194,7 @@ class DatasetSeedResult(BaseModel):
 
     index: int
     id: UUID
-    example_id: UUID = Field(
+    group_id: UUID = Field(
         ..., description="The seed's row in GET /datasets/seeds: its prompt_group_id, or its own ID without a group"
     )
     operation: Literal["added", "updated"]
@@ -221,10 +229,13 @@ class SeedPreviewMedia(BaseModel):
     value_url: str | None = Field(None, description="Client-fetchable media URL, as on SeedMemberView")
 
 
-class SeedExampleSummary(BaseModel):
-    """One logical seed example: the seeds that share a group ID, or one seed without a group."""
+class SeedGroupSummary(BaseModel):
+    """One stored seed group: the seeds in one dataset that share a group ID, or one seed without a group."""
 
-    example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
+    dataset_name: str | None = Field(
+        ..., description="The dataset the seed group is stored in; null for the seeds stored without a dataset name"
+    )
+    group_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
     name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")
     preview: str = Field(..., description="Text preview of at most 500 characters, or a type label")
     preview_truncated: bool = Field(..., description="Whether the preview text was shortened")
@@ -246,7 +257,7 @@ class SeedExampleSummary(BaseModel):
     fingerprint: str = Field(
         ...,
         description=(
-            "Lowercase SHA-256 of the selection key, example id, and stored member records. "
+            "Lowercase SHA-256 of the dataset name, group id, and stored member records. "
             "Send it back unchanged to require those exact records."
         ),
         min_length=64,
@@ -255,13 +266,39 @@ class SeedExampleSummary(BaseModel):
     editable_seeds: list[dict[str, Any]] | None = Field(None, description="Opt-in submit-ready seed replacements")
 
 
-class SeedExampleListResponse(BaseModel):
-    """One page of logical seed examples."""
+class SeedGroupListResponse(BaseModel):
+    """One page of stored seed groups."""
 
-    items: list[SeedExampleSummary]
+    items: list[SeedGroupSummary]
     pagination: PaginationInfo
-    total: int = Field(..., description="Number of logical examples that match the filters")
+    total: int = Field(..., description="Number of seed groups that match the filters")
     version: str | None = Field(None, description="Opt-in token from the same snapshot as editable_seeds")
+
+
+class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
+    """A page of stored seed groups found for a scenario, marked with the issues an exact list of them reports."""
+
+    dataset_names: list[str] = Field(
+        ...,
+        description=(
+            "The datasets searched, in catalog order: the requested ones, or else every loaded dataset "
+            "the scenario draws from under these scan settings"
+        ),
+    )
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
+            "by the row's position in items, as readiness of an exact list of these rows gives them. "
+            "Rows with issues stay listed"
+        ),
+    )
+    unresolved_techniques: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Selected techniques the issues leave out, since they can't be resolved before the run is initialized"
+        ),
+    )
 
 
 class SeedMemberView(SeedRecord):
@@ -276,8 +313,8 @@ class SeedMemberView(SeedRecord):
     )
 
 
-class SeedExampleDetailResponse(SeedExampleSummary):
-    """One logical seed example with all of its stored seeds."""
+class SeedGroupDetailResponse(SeedGroupSummary):
+    """One stored seed group with all of its stored seeds."""
 
     members: list[SeedMemberView] = Field(
         ...,
