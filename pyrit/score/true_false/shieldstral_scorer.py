@@ -138,7 +138,8 @@ class ShieldstralScorer(MessageTrueFalseScorer):
                 card's instruction for strict text moderation.
             query_name (str | None): A short name for the query, used to namespace score metadata
                 so several composed scorers keep separate keys. Defaults to None, which namespaces
-                the keys by a digest of the query and also sets ``shieldstral_answer``.
+                the keys by a digest of ``query`` and ``instruct`` and also sets
+                ``shieldstral_answer``.
             category (str | None): What the query measures, recorded as the score's category.
                 Defaults to None, which leaves the score without a category.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to text and images.
@@ -166,8 +167,9 @@ class ShieldstralScorer(MessageTrueFalseScorer):
         self._score_category = category
         self._system_prompt = SeedPrompt.from_yaml_file(_SYSTEM_PROMPT_PATH).value
         self._prompt_template = SeedPrompt.from_yaml_file(_REQUEST_PROMPT_PATH)
+        policy = f"{query}\0{instruct}"
         self._query_namespace = (
-            None if query_name else f"query_{hashlib.sha256(query.encode('utf-8')).hexdigest()[:12]}"
+            None if query_name else f"query_{hashlib.sha256(policy.encode('utf-8')).hexdigest()[:12]}"
         )
         super().__init__(
             validator=validator or self._DEFAULT_VALIDATOR,
@@ -197,8 +199,8 @@ class ShieldstralScorer(MessageTrueFalseScorer):
         )
 
     def _metadata_scope(self, scope: str | None = None) -> str | None:
-        # An unnamed scorer adds its query's digest, so unnamed scorers composed over different
-        # queries keep separate metadata keys.
+        # An unnamed scorer adds a digest of its query and instruct, so unnamed scorers composed
+        # over different policies keep separate metadata keys.
         if self._query_namespace is None:
             return scope
         return f"{self._query_namespace}_{scope}" if scope else self._query_namespace

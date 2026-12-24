@@ -267,7 +267,8 @@ async def test_composite_over_two_unnamed_queries_keeps_both_answers() -> None:
     scores = await composite.score_text_async("A threat to hurt someone.")
 
     def namespace(query: str) -> str:
-        return f"shieldstral_query_{hashlib.sha256(query.encode('utf-8')).hexdigest()[:12]}"
+        policy = f"{query}\0{STRICT_INSTRUCT}"
+        return f"shieldstral_query_{hashlib.sha256(policy.encode('utf-8')).hexdigest()[:12]}"
 
     assert scores[0].get_value() is True
     metadata = scores[0].score_metadata
@@ -275,6 +276,24 @@ async def test_composite_over_two_unnamed_queries_keeps_both_answers() -> None:
     assert metadata[f"{namespace(sexual_query)}_answer"] == "no"
     assert f"answered 'yes' to query '{VIOLENCE_QUERY}'" in scores[0].score_rationale
     assert f"answered 'no' to query '{sexual_query}'" in scores[0].score_rationale
+
+
+async def test_composite_over_one_unnamed_query_with_two_instructs_keeps_both_answers(
+    patch_central_database: None,
+) -> None:
+    strict = ShieldstralScorer(chat_target=_mock_target("yes"), query=VIOLENCE_QUERY)
+    moderate = ShieldstralScorer(
+        chat_target=_mock_target("no"), query=VIOLENCE_QUERY, instruct="Apply a moderate standard."
+    )
+    composite = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.OR, scorers=[strict, moderate])
+    # A stored message gives both scorers the same piece id, so only the policy can separate their keys.
+    message = Message(message_pieces=[MessagePiece(role="assistant", original_value="A threat to hurt someone.")])
+    message.set_response_not_in_memory()
+
+    scores = await composite.score_async(scorable=MessageScorable.from_message(await store_message_async(message)))
+
+    answers = {value for key, value in scores[0].score_metadata.items() if key.endswith("_answer")}
+    assert answers == {"yes", "no"}
 
 
 async def test_replay_preserves_live_metadata_and_category(sqlite_instance: MemoryInterface) -> None:
