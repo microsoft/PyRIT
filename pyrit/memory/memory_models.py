@@ -756,9 +756,9 @@ class AgentConversationEntry(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
-    # The running turn's lease. A worker that stops without releasing it loses it when it expires.
-    turn_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
-    turn_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # The lease of the running turn or approved call. A worker that stops without releasing it loses it when it expires.
+    lease_holder_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
     def __init__(self, conversation: CoPyRITAgentConversation) -> None:
         """Store a validated conversation header."""

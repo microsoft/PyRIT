@@ -65,7 +65,7 @@ async def _expire_lease_async(memory: MemoryInterface, conversation_id: uuid.UUI
         await session.execute(
             update(AgentConversationEntry)
             .where(AgentConversationEntry.id == conversation_id)
-            .values(turn_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+            .values(lease_expires_at=datetime.now(UTC) - timedelta(seconds=1))
         )
 
 
@@ -223,11 +223,11 @@ async def test_abandoned_execution_reads_unknown_and_is_never_retried(sqlite_ins
         conversation_id=conversation_id, call_id=other.id, decided_by="local", dismiss=True
     )
     turn_id = uuid.uuid4()
-    assert await sqlite_instance.claim_copyrit_agent_turn_async(conversation_id=conversation_id, turn_id=turn_id)
+    assert await sqlite_instance.claim_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=turn_id)
     assert await sqlite_instance.finish_copyrit_agent_call_async(
         **ids, status="succeeded", result=None, detail="Finished late"
     )
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation_id) == turn_id
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id) == turn_id
 
     assert (await _statuses_async(sqlite_instance, conversation_id))[abandoned.id] == "succeeded"
 
@@ -238,33 +238,33 @@ async def test_turn_lease_and_approvals_exclude_each_other(sqlite_instance: Memo
     (call,) = await _round_async(sqlite_instance, conversation_id=conversation_id, revises=[None])
     claim = {"conversation_id": conversation_id, "call_id": call.id, "decided_by": "local", "dismiss": False}
 
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation_id) == first_turn
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id) == first_turn
     assert not await sqlite_instance.claim_copyrit_agent_call_async(**claim)
-    assert not await sqlite_instance.claim_copyrit_agent_turn_async(
-        conversation_id=conversation_id, turn_id=uuid.uuid4()
+    assert not await sqlite_instance.claim_copyrit_agent_lease_async(
+        conversation_id=conversation_id, holder_id=uuid.uuid4()
     )
-    await sqlite_instance.release_copyrit_agent_turn_async(conversation_id=conversation_id, turn_id=uuid.uuid4())
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation_id) == first_turn
-    await sqlite_instance.release_copyrit_agent_turn_async(conversation_id=conversation_id, turn_id=first_turn)
+    await sqlite_instance.release_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=uuid.uuid4())
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id) == first_turn
+    await sqlite_instance.release_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=first_turn)
 
     assert await sqlite_instance.claim_copyrit_agent_call_async(**claim)
-    assert not await sqlite_instance.claim_copyrit_agent_turn_async(
-        conversation_id=conversation_id, turn_id=uuid.uuid4()
+    assert not await sqlite_instance.claim_copyrit_agent_lease_async(
+        conversation_id=conversation_id, holder_id=uuid.uuid4()
     )
     assert await sqlite_instance.finish_copyrit_agent_call_async(
         conversation_id=conversation_id, call_id=call.id, status="unknown", result=None, detail=None
     )
     next_turn = uuid.uuid4()
-    assert await sqlite_instance.claim_copyrit_agent_turn_async(conversation_id=conversation_id, turn_id=next_turn)
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation_id) == next_turn
+    assert await sqlite_instance.claim_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=next_turn)
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id) == next_turn
 
 
 async def test_expired_turn_lease_lets_another_turn_claim(sqlite_instance: MemoryInterface) -> None:
     with patch.object(MemoryInterface, "COPYRIT_AGENT_LEASE", timedelta(0)):
         conversation_id = await _conversation_async(sqlite_instance, turn_id=uuid.uuid4())
-        assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation_id) is None
-        assert await sqlite_instance.claim_copyrit_agent_turn_async(
-            conversation_id=conversation_id, turn_id=uuid.uuid4()
+        assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id) is None
+        assert await sqlite_instance.claim_copyrit_agent_lease_async(
+            conversation_id=conversation_id, holder_id=uuid.uuid4()
         )
 
 
@@ -302,7 +302,7 @@ async def test_concurrent_decisions_on_separate_connections_admit_one(file_memor
                 )
                 for call in [*calls, *calls]
             ),
-            file_memory.claim_copyrit_agent_turn_async(conversation_id=conversation_id, turn_id=uuid.uuid4()),
+            file_memory.claim_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=uuid.uuid4()),
         )
 
     assert results.count(True) == 1
@@ -320,11 +320,30 @@ async def test_only_the_lease_holder_renews_it_and_an_approval_holds_it_until_it
 
     assert not await sqlite_instance.renew_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=call.id)
     assert await sqlite_instance.renew_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=turn_id)
-    await sqlite_instance.release_copyrit_agent_turn_async(conversation_id=conversation_id, turn_id=turn_id)
+    await sqlite_instance.release_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=turn_id)
     assert not await sqlite_instance.renew_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=turn_id)
 
     assert await sqlite_instance.claim_copyrit_agent_call_async(**ids, decided_by="local", dismiss=False)
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation_id) == call.id
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id) == call.id
     assert await sqlite_instance.renew_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=call.id)
     assert await sqlite_instance.finish_copyrit_agent_call_async(**ids, status="succeeded", result=None, detail=None)
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation_id) is None
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation_id) is None
+
+
+async def test_a_renewal_extends_the_lease_by_a_full_term(sqlite_instance: MemoryInterface) -> None:
+    turn_id = uuid.uuid4()
+    conversation_id = await _conversation_async(sqlite_instance, turn_id=turn_id)
+    async with await sqlite_instance.get_session_async() as session, session.begin():
+        await session.execute(
+            update(AgentConversationEntry)
+            .where(AgentConversationEntry.id == conversation_id)
+            .values(lease_expires_at=datetime.now(UTC) + timedelta(seconds=5))
+        )
+
+    renewed_at = datetime.now(UTC)
+    assert await sqlite_instance.renew_copyrit_agent_lease_async(conversation_id=conversation_id, holder_id=turn_id)
+
+    async with await sqlite_instance.get_session_async() as session:
+        header = await session.get(AgentConversationEntry, conversation_id)
+    assert header is not None and header.lease_expires_at is not None
+    assert header.lease_expires_at >= renewed_at + sqlite_instance.COPYRIT_AGENT_LEASE - timedelta(seconds=1)

@@ -2189,8 +2189,8 @@ class MemoryInterface(abc.ABC):
         embeddings = await self._generate_message_embeddings_async(pieces)
         header = AgentConversationEntry(conversation)
         if turn_id is not None:
-            header.turn_id = turn_id
-            header.turn_expires_at = datetime.now(UTC) + self.COPYRIT_AGENT_LEASE
+            header.lease_holder_id = turn_id
+            header.lease_expires_at = datetime.now(UTC) + self.COPYRIT_AGENT_LEASE
         async with await self.get_session_async() as session, session.begin():
             session.add(header)
             session.add(ConversationEntry(conversation=Conversation(conversation_id=str(conversation.id))))
@@ -2432,8 +2432,8 @@ class MemoryInterface(abc.ABC):
             entry.result = None
             entry.detail = None
             if not dismiss:
-                header.turn_id = call_id
-                header.turn_expires_at = now + self.COPYRIT_AGENT_LEASE
+                header.lease_holder_id = call_id
+                header.lease_expires_at = now + self.COPYRIT_AGENT_LEASE
             header.updated_at = now
             return True
 
@@ -2477,21 +2477,21 @@ class MemoryInterface(abc.ABC):
             entry.status = status
             entry.result = result
             entry.detail = detail
-            if header.turn_id == call_id:
-                header.turn_id = None
-                header.turn_expires_at = None
+            if header.lease_holder_id == call_id:
+                header.lease_holder_id = None
+                header.lease_expires_at = None
             header.updated_at = datetime.now(UTC)
             return True
 
-    async def claim_copyrit_agent_turn_async(self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID) -> bool:
+    async def claim_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> bool:
         """
         Lease an existing agent conversation to a turn for ``COPYRIT_AGENT_LEASE``.
 
-        Claiming again with the same turn renews its lease.
+        Claiming again with the same holder renews its lease. An approved call claims the lease with its decision.
 
         Args:
             conversation_id (uuid.UUID): The agent conversation.
-            turn_id (uuid.UUID): The turn.
+            holder_id (uuid.UUID): The turn.
 
         Returns:
             bool: False when the conversation does not exist, or another turn or an approved call holds its lease.
@@ -2499,10 +2499,10 @@ class MemoryInterface(abc.ABC):
         now = datetime.now(UTC)
         async with await self.get_session_async() as session, session.begin():
             header = await self._lock_copyrit_agent_conversation_async(session=session, conversation_id=conversation_id)
-            if header is None or self._lease_holder(header=header, now=now) not in (None, turn_id):
+            if header is None or self._lease_holder(header=header, now=now) not in (None, holder_id):
                 return False
-            header.turn_id = turn_id
-            header.turn_expires_at = now + self.COPYRIT_AGENT_LEASE
+            header.lease_holder_id = holder_id
+            header.lease_expires_at = now + self.COPYRIT_AGENT_LEASE
             return True
 
     async def renew_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> bool:
@@ -2520,27 +2520,27 @@ class MemoryInterface(abc.ABC):
         header = AgentConversationEntry
         statement = (
             update(header)
-            .where(header.id == conversation_id, header.turn_id == holder_id, header.turn_expires_at > now)
-            .values(turn_expires_at=now + self.COPYRIT_AGENT_LEASE)
+            .where(header.id == conversation_id, header.lease_holder_id == holder_id, header.lease_expires_at > now)
+            .values(lease_expires_at=now + self.COPYRIT_AGENT_LEASE)
             .execution_options(synchronize_session=False)
         )
         async with await self.get_session_async() as session, session.begin():
             renewed = await session.execute(statement)
         return cast("CursorResult[Any]", renewed).rowcount == 1
 
-    async def release_copyrit_agent_turn_async(self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID) -> None:
-        """Release the conversation's turn lease if this turn still holds it."""
+    async def release_copyrit_agent_lease_async(self, *, conversation_id: uuid.UUID, holder_id: uuid.UUID) -> None:
+        """Release the conversation's lease if this turn or approved call still holds it."""
         header = AgentConversationEntry
         statement = (
             update(header)
-            .where(header.id == conversation_id, header.turn_id == turn_id)
-            .values(turn_id=None, turn_expires_at=None)
+            .where(header.id == conversation_id, header.lease_holder_id == holder_id)
+            .values(lease_holder_id=None, lease_expires_at=None)
             .execution_options(synchronize_session=False)
         )
         async with await self.get_session_async() as session, session.begin():
             await session.execute(statement)
 
-    async def get_copyrit_agent_turn_id_async(self, *, conversation_id: uuid.UUID) -> uuid.UUID | None:
+    async def get_copyrit_agent_lease_holder_async(self, *, conversation_id: uuid.UUID) -> uuid.UUID | None:
         """
         Read which turn or approved call holds the conversation's lease, on any worker.
 
@@ -2652,9 +2652,9 @@ class MemoryInterface(abc.ABC):
 
     @staticmethod
     def _lease_holder(*, header: AgentConversationEntry | None, now: datetime) -> uuid.UUID | None:
-        if header is None or header.turn_expires_at is None or header.turn_expires_at <= now:
+        if header is None or header.lease_expires_at is None or header.lease_expires_at <= now:
             return None
-        return header.turn_id
+        return header.lease_holder_id
 
     @staticmethod
     async def _supersede_copyrit_agent_call_async(*, session: AsyncSession, replacement: CoPyRITPendingCall) -> None:

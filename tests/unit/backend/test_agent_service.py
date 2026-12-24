@@ -814,7 +814,7 @@ async def test_a_read_shows_another_workers_turn_that_started_while_its_messages
 
     # The other worker saved its question and took the lease after the first lease read.
     with patch.object(
-        sqlite_instance, "get_copyrit_agent_turn_id_async", new_callable=AsyncMock, side_effect=[None, remote_turn]
+        sqlite_instance, "get_copyrit_agent_lease_holder_async", new_callable=AsyncMock, side_effect=[None, remote_turn]
     ):
         read = await _read_async(AgentService(), conversation.id)
 
@@ -850,12 +850,29 @@ async def test_a_running_turn_renews_its_lease_until_it_ends(
     with short_lease, recorded:
         conversation, turn_id = await _send_async(service, wait=False)
         await asyncio.wait_for(renewed.wait(), timeout=TEST_WATCHDOG_SECONDS)
-        assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) == turn_id
+        assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation.id) == turn_id
         agent_target.hold.set()
         await _finish_turn_async(service, conversation.id)
 
     assert set(holders) == {turn_id}
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) is None
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation.id) is None
+
+
+async def test_a_turn_that_loses_its_lease_stops_and_saves_nothing_more(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    agent_target.hold = asyncio.Event()
+    service = AgentService()
+
+    with (
+        patch.object(MemoryInterface, "COPYRIT_AGENT_LEASE", timedelta(seconds=3)),
+        patch.object(sqlite_instance, "renew_copyrit_agent_lease_async", new_callable=AsyncMock, return_value=False),
+    ):
+        conversation, _ = await _send_async(service, wait=False)
+        await _finish_turn_async(service, conversation.id)
+
+    assert _roles_and_text(await _saved_async(sqlite_instance, conversation.id)) == [("user", "Hello")]
+    assert (await _read_async(service, conversation.id)).interrupted
 
 
 async def test_an_approved_call_renews_its_lease_and_reads_as_a_decision_not_a_turn(
@@ -890,7 +907,7 @@ async def test_an_approved_call_renews_its_lease_and_reads_as_a_decision_not_a_t
     assert running.active_turn is None and not running.interrupted
     assert decided.status == "succeeded"
     assert set(holders) == {call.id}
-    assert await sqlite_instance.get_copyrit_agent_turn_id_async(conversation_id=conversation.id) is None
+    assert await sqlite_instance.get_copyrit_agent_lease_holder_async(conversation_id=conversation.id) is None
 
 
 async def test_a_turn_still_starting_lists_as_responding_reads_as_neither_active_nor_interrupted_and_refuses_another(
