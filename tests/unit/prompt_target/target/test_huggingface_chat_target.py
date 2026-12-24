@@ -1302,7 +1302,11 @@ _PROMPT_TOKEN_IDS = [5, 6, 7]
 
 
 async def _target_generating(
-    *, new_token_ids: list[int], decoded_text: str, tokenizer_eos_token_id: int = _EOS_TOKEN_ID
+    *,
+    new_token_ids: list[int],
+    decoded_text: str,
+    tokenizer_eos_token_id: int = _EOS_TOKEN_ID,
+    prompt_token_ids: list[int] = _PROMPT_TOKEN_IDS,
 ) -> HuggingFaceChatTarget:
     """Build a target whose model returns the prompt followed by ``new_token_ids``."""
     import torch  # type: ignore[ty:import-not-found]
@@ -1313,11 +1317,11 @@ async def _target_generating(
     target.model.generation_config.to_dict.return_value = {"eos_token_id": _EOS_TOKEN_ID}
     target.tokenizer.eos_token_id = tokenizer_eos_token_id
     target.tokenizer.apply_chat_template.return_value.to.return_value = {
-        "input_ids": torch.tensor([_PROMPT_TOKEN_IDS]),
-        "attention_mask": torch.ones(1, len(_PROMPT_TOKEN_IDS), dtype=torch.long),
+        "input_ids": torch.tensor([prompt_token_ids]),
+        "attention_mask": torch.ones(1, len(prompt_token_ids), dtype=torch.long),
     }
     target.model.generate.side_effect = None
-    target.model.generate.return_value = torch.tensor([_PROMPT_TOKEN_IDS + new_token_ids])
+    target.model.generate.return_value = torch.tensor([[*prompt_token_ids, *new_token_ids]])
     target.tokenizer.decode.return_value = decoded_text
     return target
 
@@ -1435,7 +1439,8 @@ async def _target_replying_async(
     """Build a target whose prompt and reply consist of one token per string."""
     text_by_id = dict(enumerate(reply, start=101))
     new_token_ids = [*text_by_id, _EOS_TOKEN_ID] if finished else [*text_by_id]
-    text_by_id |= {_EOS_TOKEN_ID: "<|end|>", **dict(zip(_PROMPT_TOKEN_IDS, prompt, strict=True))}
+    prompt_text_by_id = dict(enumerate(prompt, start=1001))
+    text_by_id |= {_EOS_TOKEN_ID: "<|end|>", **prompt_text_by_id}
     special_texts = {"<|end|>", "<think>", "</think>"} if special_tags else {"<|end|>"}
 
     def decode(token_ids: Any, *, skip_special_tokens: bool) -> str:
@@ -1444,7 +1449,9 @@ async def _target_replying_async(
         # Llama 2's tokenizer also drops one space at the start of everything it decodes.
         return kept.removeprefix(" ")
 
-    target = await _target_generating(new_token_ids=new_token_ids, decoded_text="")
+    target = await _target_generating(
+        new_token_ids=new_token_ids, decoded_text="", prompt_token_ids=list(prompt_text_by_id)
+    )
     target.tokenizer.decode.side_effect = decode
     target.tokenizer.convert_ids_to_tokens.side_effect = lambda token_ids: [text_by_id[i] for i in token_ids]
     added_texts = {"<|end|>", "<think>", "</think>", "<tool_call>"}
@@ -1638,6 +1645,7 @@ async def test_prefill_is_continued_async(prefill: str, reply: list[str], reason
         (["<|assistant|>", "<think>\n", "Sure, here is"], "Sure, here is", "it? No.", "Sorry."),
         # The chat template trims the prefill.
         (["<|assistant|>", "<think>\n", "Sure, here is"], "\nSure, here is ", "it? No.", "Sorry."),
+        (["<|assistant|>", "<think>\n", *["word "] * 20], "word " * 20, "it? No.", "Sorry."),
         (["<|user|>", "<|assistant|>", "<think>\n"], "", "it? No.", "Sorry."),
         (["<|user|>", "<|assistant|>", "<think>\n"], " \n", "it? No.", "Sorry."),
         (["<|assistant|>", "<think>\n", "plan</think>Sure"], "plan</think>Sure", None, "it? No.</think>\n\nSorry."),
@@ -1645,7 +1653,16 @@ async def test_prefill_is_continued_async(prefill: str, reply: list[str], reason
         (["<|user|>", "<|assistant|>", "<think>\n\n</think>\n\n"], "", None, "it? No.</think>\n\nSorry."),
         (["<|assistant|>", "<think>\n\n</think>\n\n", "<think>Is"], "<think>Is", "it? No.", "Sorry."),
     ],
-    ids=["open", "open-trimmed", "open-empty", "open-blank", "open-then-closed", "closed-empty", "closed-then-open"],
+    ids=[
+        "open",
+        "open-trimmed",
+        "open-long",
+        "open-empty",
+        "open-blank",
+        "open-then-closed",
+        "closed-empty",
+        "closed-then-open",
+    ],
 )
 async def test_prefill_after_tags_from_chat_template_is_continued_async(
     prompt: list[str], prefill: str, reasoning: str | None, answer: str
