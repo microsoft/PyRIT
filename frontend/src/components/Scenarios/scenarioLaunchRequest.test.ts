@@ -172,7 +172,7 @@ describe('scenario launch requests', () => {
   })
 
   const FIXED_SOURCE: ScenarioDatasetSourceSettings = {
-    name: 'fixed', max_size: 'all', fetch: 'if_missing', configured_provider: false,
+    name: 'fixed', max_size: 'all', configured_provider: false,
   }
   it.each<[string, Partial<RegisteredScenario>, ScenarioDatasetSourceSettings[], boolean]>([
     ['takes dataset input', {}, [], true],
@@ -181,7 +181,7 @@ describe('scenario launch requests', () => {
     ['uses only inline seeds', { supported_parameter_names: ['objective_target'] }, [], false],
   ])('reports whether a scenario that %s has datasets to prepare', (_, overrides, sources, expected) => {
     const scenario = makeScenario({ default_datasets: [], ...overrides })
-    const defaults = { sources, max_per_dataset: 'all' as const, max_total: 'all' as const, fetch: 'if_missing' as const, filters: {} }
+    const defaults = { sources, max_per_dataset: 'all' as const, max_total: 'all' as const, filters: {} }
 
     expect(usesScenarioDatasets(scenario, defaults)).toBe(expected)
   })

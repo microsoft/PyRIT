@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         load_assert_behavior_preset,
         load_assert_suite_preset,
     )
+    from pyrit.datasets.dataset_loading import DatasetFetchError, find_missing_datasets_async, load_datasets_async
     from pyrit.datasets.jailbreak.text_jailbreak import TextJailBreak
     from pyrit.datasets.seed_datasets.generated.assert_provider import AssertProvider
     from pyrit.datasets.seed_datasets.generated.objective_decomposition_provider import (
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
         PromptfooPlugin,
         PromptfooPluginProvider,
     )
-    from pyrit.datasets.seed_datasets.generated.recorded_generation import get_recorded_generation_providers_async
     from pyrit.datasets.seed_datasets.generated.target_objective_provider import TargetObjectiveProvider
     from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
     from pyrit.datasets.seed_datasets.seed_metadata import (
@@ -35,6 +35,9 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "DatasetFetchError": "pyrit.datasets.dataset_loading",
+    "find_missing_datasets_async": "pyrit.datasets.dataset_loading",
+    "load_datasets_async": "pyrit.datasets.dataset_loading",
     "SeedDatasetDescriptor": "pyrit.datasets.seed_datasets.seed_metadata",
     "AssertProvider": "pyrit.datasets.seed_datasets.generated.assert_provider",
     "ObjectiveDecompositionProvider": "pyrit.datasets.seed_datasets.generated.objective_decomposition_provider",
@@ -44,7 +47,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "list_assert_suite_presets": "pyrit.datasets.assert_library",
     "load_assert_behavior_preset": "pyrit.datasets.assert_library",
     "load_assert_suite_preset": "pyrit.datasets.assert_library",
-    "get_recorded_generation_providers_async": "pyrit.datasets.seed_datasets.generated.recorded_generation",
     "TargetObjectiveProvider": "pyrit.datasets.seed_datasets.generated.target_objective_provider",
     "SeedDatasetFilter": "pyrit.datasets.seed_datasets.seed_metadata",
     "SeedDatasetMetadata": "pyrit.datasets.seed_datasets.seed_metadata",

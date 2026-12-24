@@ -1,10 +1,13 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
-import { mobileTouchTarget, mobileTouchTargetHeight } from '../../styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight, SHORT_VIEWPORT_QUERY, SHORT_WIDE_VIEWPORT_QUERY } from '../../styles/touchTargets'
 
 export const usePromptEditorStyles = makeStyles({
   root: {
     padding: `${tokens.spacingVerticalXL} ${tokens.spacingHorizontalXXL}`,
     backgroundColor: tokens.colorNeutralBackground2,
+    [SHORT_VIEWPORT_QUERY]: {
+      padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalL}`,
+    },
   },
   editRoot: {
     padding: 0,
@@ -25,6 +28,9 @@ export const usePromptEditorStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     maxWidth: '900px',
     margin: '0 auto',
+    [SHORT_VIEWPORT_QUERY]: {
+      gap: tokens.spacingVerticalXS,
+    },
   },
   composerTrigger: {
     position: 'relative',
@@ -169,6 +175,9 @@ export const usePromptEditorStyles = makeStyles({
     display: 'flex',
     alignItems: 'center',
     padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalL}`,
+    [SHORT_VIEWPORT_QUERY]: {
+      padding: `${tokens.spacingVerticalXXS} ${tokens.spacingHorizontalM}`,
+    },
   },
   columnLeft: {
     display: 'flex',
@@ -177,6 +186,10 @@ export const usePromptEditorStyles = makeStyles({
     alignItems: 'center',
     marginRight: tokens.spacingHorizontalS,
     alignSelf: 'center',
+    [SHORT_WIDE_VIEWPORT_QUERY]: {
+      flexDirection: 'row',
+      gap: tokens.spacingHorizontalXS,
+    },
   },
   undoAction: {
     // Keep Undo reachable above the overlay when only the prompt is disabled.
@@ -197,6 +210,10 @@ export const usePromptEditorStyles = makeStyles({
     alignItems: 'center',
     marginLeft: tokens.spacingHorizontalS,
     alignSelf: 'center',
+    [SHORT_WIDE_VIEWPORT_QUERY]: {
+      flexDirection: 'row',
+      gap: tokens.spacingHorizontalXS,
+    },
   },
   textRow: {
     display: 'flex',

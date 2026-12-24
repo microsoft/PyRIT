@@ -4,7 +4,6 @@ import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstima
 import { scenariosApi } from '@/services/api'
 import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
 import type {
-  ScenarioDatasetSettings,
   ScenarioRunEstimateResult,
   ScenarioRunEstimateState,
   ScenarioRunSizeEstimateRequest,
@@ -19,8 +18,8 @@ const REJECTED_CONFIGURATION_LABEL = 'Fix the configuration to request an estima
 type SuccessfulEstimateResult = Extract<ScenarioRunEstimateResult, { status: 'available' | 'conditional' }>
 
 /** The backend answer for one request key. */
-export type EstimateRequestState =
-  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult, datasetSettings?: ScenarioDatasetSettings | undefined }
+type EstimateRequestState =
+  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult }
   | {
     status: 'error'
     requestKey: string
@@ -47,8 +46,6 @@ export interface ScenarioRunEstimate {
   state: ScenarioRunEstimateState
   /** The latest dataset projection from the backend, if any. */
   datasetProjection: ScenarioRunSizeEstimateResponse | null
-  /** The backend answer for the current request, or null while it's pending. */
-  current: EstimateRequestState | null
   /** Estimate the current request again, such as after what the server rejected is fixed outside the form. */
   retry: () => void
 }
@@ -100,7 +97,7 @@ export function useScenarioRunEstimate({
           if (isStale()) return
           const result = mapScenarioRunEstimate(response)
           setDatasetProjection(response)
-          setRequestState({ status: 'resolved', requestKey, result, datasetSettings: response.effective_datasets })
+          setRequestState({ status: 'resolved', requestKey, result })
           if (result.status === 'available' || result.status === 'conditional') {
             setLastGoodEstimate(result)
           }
@@ -146,7 +143,6 @@ export function useScenarioRunEstimate({
   return {
     state: estimateState({ invalidReason: request === null ? invalidReason : null, current, lastGoodEstimate }),
     datasetProjection,
-    current,
     retry,
   }
 }

@@ -8362,6 +8362,66 @@ describe("ChatWindow Integration", () => {
     expect(toggleButton).toHaveFocus();
   });
 
+  it("should keep the conversations drawer closed and open it on request inside the Attacks area at tablet widths (<= 900px)", async () => {
+    const user = userEvent.setup();
+    (window.matchMedia as jest.Mock).mockImplementation((query: string) => ({
+      matches: query === "(max-width: 900px)",
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+    // A 768px window with the collapsed sidebar rail: wide enough that the
+    // narrow-area logic alone would inline the drawer and auto-open it.
+    mockElementWidth(704);
+    mockedAttacksApi.getMessages.mockResolvedValue({ messages: [] });
+    mockedAttacksApi.getConversations.mockResolvedValue({
+      main_conversation_id: "conv-tablet",
+      conversations: [
+        {
+          conversation_id: "conv-tablet",
+          is_main: true,
+          message_count: 1,
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    mockedMapper.backendMessagesToFrontend.mockReturnValue([]);
+
+    const { container } = render(
+      <TestWrapper>
+        <ChatWindow
+          {...defaultProps}
+          attackResultId="ar-tablet"
+          conversationId="conv-tablet"
+          activeConversationId="conv-tablet"
+          relatedConversationCount={2}
+        />
+      </TestWrapper>
+    );
+
+    const toggleButton = screen.getByRole("button", {
+      name: "Toggle conversations panel",
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Attack Conversations" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "Attack Conversations" })
+    ).not.toBeInTheDocument();
+    expect(toggleButton).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggleButton);
+    const drawer = await screen.findByRole("dialog", {
+      name: "Attack Conversations",
+    });
+    expect(container.contains(drawer)).toBe(true);
+    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
+  });
+
   describe("Conversations drawer by Attacks area width", () => {
     const props = {
       ...defaultProps,

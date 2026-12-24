@@ -1787,8 +1787,6 @@ export interface DatasetInfo {
   dataset_name: string | null
   loaded: boolean
   provider_available: boolean
-  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
-  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   seed_group_count: number | null
@@ -2004,19 +2002,16 @@ export interface SeedGroupListParams {
 // --- Scenarios ---
 
 export type ScenarioDatasetLimit = number | 'all' | 'default'
-export type DatasetFetchPolicy = 'never' | 'if_missing' | 'always'
 
 export interface ScenarioDatasetSourceInput {
   name: string
   max_size?: ScenarioDatasetLimit | null
-  fetch?: DatasetFetchPolicy | 'default' | null
 }
 
 export interface ScenarioDatasetRequest {
   sources?: ScenarioDatasetSourceInput[] | null
   max_per_dataset?: ScenarioDatasetLimit | null
   max_total?: ScenarioDatasetLimit | null
-  fetch?: DatasetFetchPolicy | 'default' | null
   filters?: Record<string, string[]> | null
 }
 
@@ -2078,7 +2073,6 @@ export interface ScenarioDatasetOptions {
 export interface ScenarioDatasetSourceSettings {
   name: string
   max_size: number | 'all'
-  fetch: DatasetFetchPolicy
   configured_provider: boolean
 }
 
@@ -2086,7 +2080,6 @@ export interface ScenarioDatasetSettings {
   sources: ScenarioDatasetSourceSettings[]
   max_per_dataset: number | 'all'
   max_total: number | 'all'
-  fetch: DatasetFetchPolicy
   filters: Record<string, string[]>
 }
 
@@ -2189,7 +2182,7 @@ export interface ScenarioPreset {
    */
   show_in_scanner?: boolean
   techniques?: string[] | null
-  /** Dataset sources, limits, fetch policy, and filters. Omit to use the scenario defaults. */
+  /** Dataset sources, limits, and filters. Omit to use the scenario defaults. */
   datasets?: ScenarioDatasetRequest | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
@@ -2368,7 +2361,7 @@ export interface ScenarioConfigurationIssue {
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
-  /** Datasets launch loads or refreshes first; the selection's contents are checked only then. */
+  /** Datasets launch loads first; the selection's contents are checked only then. */
   datasets_loaded_at_launch?: string[]
 }
 

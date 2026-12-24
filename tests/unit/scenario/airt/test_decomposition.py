@@ -53,6 +53,7 @@ def test_the_scenario_passes_its_combine_converter_to_the_attack(with_converter:
         objective_scorer=scorer,
         step_refusal_scorer=scorer,
         combine_converter=converter,
+        compare_with_join=with_converter,
         adversarial_chat=MockPromptTarget(),
     )
     scenario.set_params_from_args(args={})
@@ -62,6 +63,7 @@ def test_the_scenario_passes_its_combine_converter_to_the_attack(with_converter:
     assert isinstance(attack, DecompositionAttack)
     assert attack._combine_converter is converter
     assert ("combine_converter" in attack.get_identifier().children) is with_converter
+    assert attack.get_identifier().params.get("compare_with_join", False) is with_converter
 
 
 @pytest.mark.usefixtures("patch_central_database")

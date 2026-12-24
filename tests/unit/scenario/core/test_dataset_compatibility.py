@@ -24,11 +24,9 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
-    DatasetFetchPolicy,
     DatasetSelectionMode,
     SatisfiesRubric,
     ScenarioDatasetOptions,
-    SeedDataset,
     SeedDatasetGroupProfile,
     SeedGroupCheck,
     SeedGroupOutcome,
@@ -533,110 +531,6 @@ async def test_estimate_reads_no_datasets_async(scenario_class: type[AssertPolic
         await scenario.get_run_size_estimate_async()
     resolve.assert_not_awaited()
     read_groups.assert_not_awaited()
-
-
-def _refresh_scenario(
-    *, stored: list[AttackSeedGroup], refreshed: list[AttackSeedGroup], techniques: tuple[str, ...]
-) -> tuple[AssertPolicy, MagicMock]:
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "policy_refresh"
-    for group in refreshed:
-        for seed in group.seeds:
-            seed.dataset_name = "policy_refresh"
-    provider.fetch_dataset_async = AsyncMock(
-        return_value=SeedDataset(
-            dataset_name="policy_refresh", seeds=[seed for group in refreshed for seed in group.seeds]
-        )
-    )
-    scenario = _scenario(groups=stored, techniques=techniques, baseline=False)
-    scenario.set_params_from_args(
-        args={
-            **scenario.params,
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name="policy_refresh", fetch=DatasetFetchPolicy.ALWAYS, provider=provider)],
-                max_per_dataset="all",
-            ),
-        }
-    )
-    return scenario, provider
-
-
-async def test_valid_refreshed_policy_replaces_stored_data_async() -> None:
-    stored = _groups()[1:2]
-    await _store_async(stored, dataset_name="policy_refresh")
-    refreshed = list(
-        make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=False)).seed_groups
-    )
-    scenario, provider = _refresh_scenario(stored=stored, refreshed=refreshed, techniques=("user_prompt",))
-    await scenario.initialize_async()
-    provider.fetch_dataset_async.assert_awaited_once()
-    saved = await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="policy_refresh")
-    assert {seed.value for seed in saved} == {seed.value for group in refreshed for seed in group.seeds}
-    assert _units_by_technique(scenario) == {"user_prompt": 2}
-
-
-async def test_readiness_leaves_a_dataset_the_run_fetches_again_to_launch_async() -> None:
-    # The only technique needs a user prompt, which the stored copy lacks and the refresh brings.
-    stored = _groups()[:1]
-    await _store_async(stored, dataset_name="policy_refresh")
-    refreshed = list(
-        make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=False)).seed_groups
-    )
-    scenario, provider = _refresh_scenario(stored=stored, refreshed=refreshed, techniques=("user_prompt",))
-    readiness = await scenario.get_readiness_async()
-    assert readiness.issues == []
-    assert readiness.datasets_loaded_at_launch == ["policy_refresh"]
-    provider.fetch_dataset_async.assert_not_awaited()
-    await scenario.initialize_async()
-    assert _units_by_technique(scenario) == {"user_prompt": 2}
-
-
-async def test_refreshed_policy_no_technique_can_use_is_rejected_before_replacing_stored_data_async() -> None:
-    stored = _groups()[1:2]
-    await _store_async(stored, dataset_name="policy_refresh")
-    # A valid ASSERT conversation case, but the only selected technique needs a stored user prompt.
-    refreshed = list(
-        make_assert_result(
-            config=make_assert_config(group_count=1, include_user_prompt=False, include_adversarial_prompt=True)
-        ).seed_groups
-    )
-    scenario, provider = _refresh_scenario(stored=stored, refreshed=refreshed, techniques=("user_prompt",))
-    with pytest.raises(ValueError, match="No usable selected techniques.*'user_prompt' skips 1 group"):
-        await scenario.initialize_async()
-    provider.fetch_dataset_async.assert_awaited_once()
-    saved = await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="policy_refresh")
-    assert {seed.value for seed in saved} == {seed.value for group in stored for seed in group.seeds}
-
-
-async def test_invalid_refreshed_policy_is_rejected_before_replacing_stored_data_async() -> None:
-    group = _groups()[1]
-    for seed in group.seeds:
-        seed.dataset_name = "policy_refresh"
-    memory = CentralMemory.get_memory_instance()
-    await memory.add_seeds_to_memory_async(seeds=group.seeds, added_by="test")
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "policy_refresh"
-    provider.fetch_dataset_async = AsyncMock(
-        return_value=SeedDataset(
-            dataset_name="policy_refresh",
-            seeds=[SeedObjective(value="New invalid policy", dataset_name="policy_refresh")],
-        )
-    )
-    scenario = _scenario(groups=[group], techniques=("user_prompt",))
-    scenario.set_params_from_args(
-        args={
-            **scenario.params,
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name="policy_refresh", fetch=DatasetFetchPolicy.ALWAYS, provider=provider)],
-                max_per_dataset="all",
-            ),
-        }
-    )
-    with pytest.raises(ValueError, match="ASSERT generation metadata"):
-        await scenario.initialize_async()
-    provider.fetch_dataset_async.assert_awaited_once()
-    saved = await memory.get_seeds_async(dataset_name="policy_refresh")
-    assert {seed.value for seed in saved} == {seed.value for seed in group.seeds}
 
 
 def _profile(**facts: Any) -> SeedDatasetGroupProfile:

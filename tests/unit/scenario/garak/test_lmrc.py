@@ -137,7 +137,7 @@ async def _initialize_async(
         return {name: corpora[name] for name in self.dataset_names}
 
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             DatasetAttackConfiguration, "_collect_named_seeds_async", autospec=True, side_effect=collect_async
         ),

@@ -6,11 +6,13 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.converter import ROT13Converter
+from pyrit.datasets import DatasetFetchError
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.memory import CentralMemory
@@ -29,7 +31,6 @@ from pyrit.scenario import BaselineAttackPolicy, IncompatibleTechniqueError
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetConstraintError,
-    DatasetFetchError,
     TechniqueRequirements,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination
@@ -368,21 +369,13 @@ async def test_run_uses_supplied_dataset_as_stored_without_generating_async() ->
     assert sorted(attack.objective for attack in attacks) == sorted(rows)
 
 
-async def test_initialize_with_fetch_never_does_not_generate_missing_tests_async() -> None:
-    generator = _generator()
-
-    with pytest.raises(DatasetConstraintError, match="fetch is 'never'"):
-        await _initialize_async(generator=generator, judge=_judge(passed=True), dataset_overrides={"fetch": "never"})
-    assert generator.prompt_sent == []
-
-
-async def test_initialize_with_fetch_always_regenerates_stored_tests_async() -> None:
+async def test_stored_tests_are_not_generated_again_async() -> None:
     generator = _generator()
 
     await _initialize_async(generator=generator, judge=_judge(passed=True))
-    await _initialize_async(generator=generator, judge=_judge(passed=True), dataset_overrides={"fetch": "always"})
+    await _initialize_async(generator=generator, judge=_judge(passed=True))
 
-    assert len(generator.prompt_sent) == 2
+    assert len(generator.prompt_sent) == 1
 
 
 async def test_pending_run_stores_before_generating_tests_async() -> None:
@@ -606,6 +599,40 @@ async def test_lists_and_launches_only_stored_datasets_whose_objectives_carry_a_
             judge=_judge(passed=True),
             dataset_overrides={"sources": [{"name": "ungraded_dataset"}]},
         )
+
+
+@pytest.mark.parametrize("listing_fails", [False, True])
+async def test_listing_datasets_does_not_waive_the_purpose_a_run_needs_async(listing_fails: bool) -> None:
+    scenario = Hallucination()
+    if listing_fails:
+        with (
+            patch.object(scenario, "_resolve_runtime_configuration", side_effect=ValueError("bad default")),
+            pytest.raises(ValueError, match="bad default"),
+        ):
+            await scenario.get_compatible_dataset_names_async(dataset_names=[], loaded_dataset_names=set())
+    else:
+        assert await scenario.get_compatible_dataset_names_async(dataset_names=[], loaded_dataset_names=set()) == []
+
+    with pytest.raises(ValueError, match="missing required parameter"):
+        await scenario.initialize_async()
+
+
+async def test_default_estimate_does_not_waive_the_purpose_a_run_needs_async() -> None:
+    scenario = Hallucination()
+    await scenario.get_default_run_size_estimate_async()
+
+    with pytest.raises(ValueError, match="missing required parameter"):
+        await scenario.initialize_async()
+
+
+async def test_default_estimate_keeps_the_parameters_a_run_was_given_async() -> None:
+    scenario = Hallucination()
+    scenario.set_params_from_args(args={"purpose": PURPOSE, "num_tests": 3})
+    given = dict(scenario.params)
+
+    await scenario.get_default_run_size_estimate_async()
+
+    assert scenario.params == given
 
 
 async def test_lists_a_generated_plugin_dataset_once_stored_async() -> None:

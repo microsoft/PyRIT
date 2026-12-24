@@ -7,8 +7,6 @@ import {
   DialogContent,
   DialogSurface,
   DialogTitle,
-  MessageBar,
-  MessageBarBody,
   Text,
 } from '@fluentui/react-components'
 
@@ -21,17 +19,6 @@ import ReadinessMessages from './ReadinessMessages'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { ScenarioRunEstimateDetails } from './ScenarioRunEstimate'
 import { estimateFromState, formatEffectiveParameterPreview } from './scenarioLaunchPresentation'
-
-/** Which datasets a confirmed run would replace, and how sure the backend answer is. */
-export interface DatasetRefreshPreview {
-  checking: boolean
-  unconfirmed: boolean
-  refreshed: string[]
-  /** The refreshed datasets that run generation again with their saved settings. */
-  regenerated: string[]
-  edited: string[]
-  unchecked: string[]
-}
 
 /** The library's answer to whether the previewed scan can launch. */
 export interface ReadinessPreview {
@@ -59,7 +46,6 @@ interface ScenarioRunPreviewDialogProps {
   onOpenChange: (open: boolean) => void
   onCancel: () => void
   onConfirm: () => void
-  refresh: DatasetRefreshPreview
   /** The objective target name, or null when the scenario takes no target. */
   objectiveTarget: string | null
   /** The objective scorer label, or null when the scenario takes no objective scorer. */
@@ -88,7 +74,6 @@ export default function ScenarioRunPreviewDialog({
   onOpenChange,
   onCancel,
   onConfirm,
-  refresh,
   objectiveTarget,
   objectiveScorer = null,
   adversarialTarget,
@@ -119,26 +104,6 @@ export default function ScenarioRunPreviewDialog({
               errorLabel="Scan readiness error"
               onRetry={readiness.onRetry}
             />
-            {refresh.checking && <Text role="status">Checking dataset refresh policies...</Text>}
-            {refresh.unconfirmed && <MessageBar intent="warning">
-              <MessageBarBody role="alert">
-                Could not check which datasets Regenerate replaces. Replacing a dataset removes its manual edits.
-              </MessageBarBody>
-            </MessageBar>}
-            {refresh.refreshed.length > 0 && <MessageBar intent="warning">
-              <MessageBarBody role="alert">
-                Regenerate replaces these datasets in full, including manual edits: {refresh.refreshed.join(', ')}.
-                {refresh.regenerated.length > 0 && <Text block>
-                  Generating {refresh.regenerated.join(', ')} again makes model calls and can take minutes.
-                </Text>}
-                {refresh.edited.length > 0 && <Text block>
-                  Includes user or unknown-origin data: {refresh.edited.join(', ')}.
-                </Text>}
-                {refresh.unchecked.length > 0 && <Text block>
-                  Could not check existing data for: {refresh.unchecked.join(', ')}.
-                </Text>}
-              </MessageBarBody>
-            </MessageBar>}
             <dl className={styles.previewList}>
               <div className={styles.previewGroup}>
                 {objectiveTarget !== null && <>

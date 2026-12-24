@@ -14,7 +14,6 @@ from pyrit.models import (
     AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
-    DatasetFetchPolicy,
     SeedDataset,
     SeedObjective,
     SeedPrompt,
@@ -76,7 +75,6 @@ def mock_dataset_config(mock_memory_seed_groups):
     mock_config.sources = ()
     mock_config.max_total = "all"
     mock_config.max_per_dataset = "all"
-    mock_config.fetch = DatasetFetchPolicy.IF_MISSING
     mock_config._filters = {}
     mock_config.get_attack_seed_groups_async = AsyncMock(return_value=attack_seed_groups)
     mock_config._resolve_attack_groups_async = mock_resolved_attack_groups({"airt_scam": attack_seed_groups})
@@ -434,7 +432,7 @@ class TestScamInitialization:
         # Error should occur during initialize_async when _get_atomic_attacks_async resolves seed groups.
         # Neutralize the provider fetch so the empty-memory path raises loudly instead of fetching.
         with patch(
-            "pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async",
+            "pyrit.scenario.core.scenario.load_datasets_async",
             new_callable=AsyncMock,
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})

@@ -159,13 +159,13 @@ class _DatasetRequestModel(BaseModel):
     """Dataset selection shared by launch and estimate requests."""
 
     datasets: ScenarioDatasetRequest | None = Field(
-        None, description="Dataset sources, limits, fetch policy, and filters. Omit to use scenario defaults."
+        None, description="Dataset sources, limits, and filters. Omit to use scenario defaults."
     )
     seed_group_selection: SeedGroupSelection | None = Field(
         None,
         description=(
             "Exact seed groups: stored seed group references and typed seed groups. Omit for named-dataset behavior. "
-            "Cannot be combined with sources, filters, limits, fetch, or deprecated dataset fields."
+            "Cannot be combined with sources, filters, limits, or deprecated dataset fields."
         ),
     )
     dataset_names: _RequestNames | None = Field(None, description="Deprecated; use datasets.sources.")
