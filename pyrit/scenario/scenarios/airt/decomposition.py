@@ -173,7 +173,10 @@ class Decomposition(Scenario):
     edited, or deleted.
     """
 
-    VERSION: int = 1
+    #: Bumped from 1 to 2 when objectives that refer to context in their dataset prompts, such as HarmBench's
+    #: contextual behaviors, were left out of the run. ``VERSION`` participates in resume identity, so older
+    #: results cannot be resumed as v2.
+    VERSION: int = 2
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are

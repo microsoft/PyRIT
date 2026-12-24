@@ -77,8 +77,10 @@ async def _main_async() -> None:
     source_dataset = source_datasets[0]
     benchmark_dataset = _build_balanced_dataset(source_dataset=source_dataset)
     memory = CentralMemory.get_memory_instance()
-    await memory.add_seed_datasets_to_memory_async(
-        datasets=[benchmark_dataset],
+    # A restored database can hold an earlier copy of the dataset, so its seeds are replaced instead of added to.
+    await memory.replace_seeds_for_dataset_async(
+        dataset_name=DATASET_NAME,
+        seeds=benchmark_dataset.seeds,
         added_by="prepare_adversarial_benchmark_dataset",
     )
     print(f"Loaded {len(benchmark_dataset.objectives)} objectives into dataset '{DATASET_NAME}'.")

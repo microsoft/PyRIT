@@ -10,9 +10,17 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedPrompt, SeedUnion
+from pyrit.models import (
+    DatasetLicense,
+    DatasetPaper,
+    MatchesObjectiveInContext,
+    Modality,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+    SeedUnion,
+)
 from pyrit.models.harm_category import HarmCategory
-from pyrit.models.score.condition import MatchesObjectiveInContext
 
 
 class _HarmBenchDataset(_RemoteDatasetLoader):

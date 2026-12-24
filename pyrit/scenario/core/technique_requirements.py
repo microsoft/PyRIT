@@ -141,7 +141,8 @@ def prepare_seed_group(
 
     A group whose objective has a ``MatchesObjectiveInContext`` condition is not reduced to its objective,
     since its prompts carry the context the objective refers to, unless ``adapt_contextual_objectives``
-    permits it.
+    permits it. Such a group without prompts, as a dataset filter that matches only the objective leaves it,
+    is rejected.
 
     Args:
         seed_group (AttackSeedGroup): The original dataset group.
@@ -184,13 +185,15 @@ def _prepare_seed_group(
     Raises:
         IncompatibleTechniqueError: If input requirements or composition cannot be met.
     """
+    # An objective that refers to context in the group's prompts means nothing without them.
+    contextual = any(isinstance(condition, MatchesObjectiveInContext) for condition in seed_group.objective.conditions)
+    if contextual and not seed_group.prompts:
+        raise IncompatibleTechniqueError(
+            "The objective refers to context in the dataset prompts, but its group has none."
+        )
     errors = requirements.check(seed_group=seed_group)
     adaptation = None
-    # An objective that refers to context in the group's prompts means nothing once they are dropped.
-    can_adapt = requirements.try_adapt and (
-        requirements.adapt_contextual_objectives
-        or not any(isinstance(condition, MatchesObjectiveInContext) for condition in seed_group.objective.conditions)
-    )
+    can_adapt = requirements.try_adapt and (requirements.adapt_contextual_objectives or not contextual)
     if errors and can_adapt:
         objective = seed_group.objective.model_copy(deep=for_execution)
         objective.harm_categories = sorted(seed_group.harm_categories)
