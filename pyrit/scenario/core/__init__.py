@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.datasets.dataset_loading import DatasetFetchError
     from pyrit.models.parameter import Parameter
     from pyrit.scenario.core._technique_resolution import (
         TechniqueResolutionError,
@@ -25,8 +26,6 @@ if TYPE_CHECKING:
         DatasetAttackConfiguration,
         DatasetConfiguration,
         DatasetConstraintError,
-        DatasetFetchError,
-        DatasetFetchPolicy,
         DatasetSource,
         DatasetSourceKind,
         ResolvedDataset,
@@ -67,8 +66,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DatasetAttackConfiguration": "pyrit.scenario.core.dataset_configuration",
     "DatasetConfiguration": "pyrit.scenario.core.dataset_configuration",
     "DatasetConstraintError": "pyrit.scenario.core.dataset_configuration",
-    "DatasetFetchError": "pyrit.scenario.core.dataset_configuration",
-    "DatasetFetchPolicy": "pyrit.scenario.core.dataset_configuration",
+    "DatasetFetchError": "pyrit.datasets.dataset_loading",
     "DatasetSource": "pyrit.scenario.core.dataset_configuration",
     "DatasetSourceKind": "pyrit.scenario.core.dataset_configuration",
     "INLINE_DATASET_NAME": "pyrit.scenario.core.dataset_configuration",

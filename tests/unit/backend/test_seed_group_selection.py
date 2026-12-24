@@ -450,7 +450,6 @@ async def test_fingerprint_hashes_the_dataset_name_group_id_and_members(sqlite_i
         ScenarioDatasetRequest(filters={"harm_categories": ["violence"]}),
         ScenarioDatasetRequest(max_total=2),
         ScenarioDatasetRequest(max_per_dataset=2),
-        ScenarioDatasetRequest(fetch="never"),
     ],
 )
 async def test_exact_selection_rejects_population_overrides(datasets: ScenarioDatasetRequest) -> None:
@@ -709,7 +708,7 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
     scenario = _ExactScenario()
     scenario.set_params_from_args(args=resolved)
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
         patch.object(SeedDatasetProvider, "fetch_dataset_async", new_callable=AsyncMock) as fetch_one,
         patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as fetch_many,
         patch.object(MemoryInterface, "add_seeds_to_memory_async", new_callable=AsyncMock) as add_seeds,

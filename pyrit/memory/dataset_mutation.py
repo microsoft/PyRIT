@@ -16,6 +16,7 @@ from uuid import UUID  # noqa: TC003 - TypedDict consumers can resolve the UUID 
 
 from pydantic import TypeAdapter
 from sqlalchemy import inspect, select
+from sqlalchemy.util import await_only
 
 from pyrit.memory.dataset_lifecycle import (
     DatasetNameConflictError,
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import Session
 
     from pyrit.memory.memory_interface import MemoryInterface
     from pyrit.memory.storage import StorageIO
@@ -63,6 +65,9 @@ class DatasetMutationResult(TypedDict):
 
 class DatasetVersionConflictError(ValueError):
     """The expected complete persisted state no longer matches."""
+
+
+CHANGED_DURING_RELOAD = "Dataset '{}' changed while it was reloading, so the stored copy was kept. Reload it again."
 
 
 class DatasetMutationLimitError(ValueError):
@@ -235,6 +240,26 @@ def dataset_version(*, entries: Sequence[SeedEntry], storage: StorageIO | None) 
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def stored_dataset_version(*, session: Session, dataset_name: str, storage: StorageIO | None) -> str:
+    """
+    Hash a dataset's stored seeds, holding the lifecycle lock until the session's transaction ends.
+
+    A dataset that isn't stored has the version of no seeds, so one that appears later counts as a change.
+
+    Returns:
+        str: The version, as ``dataset_version`` computes it.
+    """
+    lock_dataset_lifecycle(session)
+    entries = session.scalars(select_dataset_seeds(dataset_name)).all()
+    if session.get_bind().dialect.is_async:
+        version = await_only(asyncio.to_thread(dataset_version, entries=entries, storage=storage))
+    else:
+        version = dataset_version(entries=entries, storage=storage)
+    # A replacement in this session may insert seeds with the same IDs.
+    session.expunge_all()
+    return version
 
 
 def retained_media_handle(*, record: SeedRecord, version: str, slot: str, value: str) -> str:

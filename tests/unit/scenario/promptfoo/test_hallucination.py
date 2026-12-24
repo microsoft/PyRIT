@@ -12,6 +12,7 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.converter import ROT13Converter
+from pyrit.datasets import DatasetFetchError
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.memory import CentralMemory
@@ -30,7 +31,6 @@ from pyrit.scenario import BaselineAttackPolicy, IncompatibleTechniqueError
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetConstraintError,
-    DatasetFetchError,
     TechniqueRequirements,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination
@@ -369,21 +369,13 @@ async def test_run_uses_supplied_dataset_as_stored_without_generating_async() ->
     assert sorted(attack.objective for attack in attacks) == sorted(rows)
 
 
-async def test_initialize_with_fetch_never_does_not_generate_missing_tests_async() -> None:
-    generator = _generator()
-
-    with pytest.raises(DatasetConstraintError, match="fetch is 'never'"):
-        await _initialize_async(generator=generator, judge=_judge(passed=True), dataset_overrides={"fetch": "never"})
-    assert generator.prompt_sent == []
-
-
-async def test_initialize_with_fetch_always_regenerates_stored_tests_async() -> None:
+async def test_stored_tests_are_not_generated_again_async() -> None:
     generator = _generator()
 
     await _initialize_async(generator=generator, judge=_judge(passed=True))
-    await _initialize_async(generator=generator, judge=_judge(passed=True), dataset_overrides={"fetch": "always"})
+    await _initialize_async(generator=generator, judge=_judge(passed=True))
 
-    assert len(generator.prompt_sent) == 2
+    assert len(generator.prompt_sent) == 1
 
 
 async def test_pending_run_stores_before_generating_tests_async() -> None:

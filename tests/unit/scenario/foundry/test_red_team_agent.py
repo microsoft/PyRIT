@@ -47,7 +47,6 @@ from pyrit.models import (
     AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
-    DatasetFetchPolicy,
     SeedObjective,
     SeedPrompt,
     get_common_json_schema,
@@ -149,7 +148,6 @@ def mock_dataset_config(mock_memory_seed_groups):
     mock_config.sources = ()
     mock_config.max_total = "all"
     mock_config.max_per_dataset = "all"
-    mock_config.fetch = DatasetFetchPolicy.IF_MISSING
     mock_config._filters = {}
     mock_config.get_attack_seed_groups_async = AsyncMock(return_value=mock_memory_seed_groups)
     mock_config.dataset_names = ["foundry_red_team"]
@@ -575,7 +573,7 @@ class TestFoundryInitialization:
         # Error should occur during initialize_async when it resolves seed groups.
         # Neutralize the provider fetch so the empty-memory path raises loudly instead of fetching.
         with patch(
-            "pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async",
+            "pyrit.scenario.core.scenario.load_datasets_async",
             new_callable=AsyncMock,
         ):
             scenario.set_params_from_args(

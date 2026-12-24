@@ -101,7 +101,7 @@ async def _initialize_async(
 ) -> None:
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
         patch.object(
             AggregationLeakage,
             "_resolve_seed_groups_by_dataset_async",

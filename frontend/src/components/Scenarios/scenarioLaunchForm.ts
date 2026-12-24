@@ -10,7 +10,7 @@ import type {
 } from '@/types'
 import { sameTarget } from '@/utils/targetIdentity'
 
-import { type DatasetSettingProblem, withScanLevelLoading } from './datasetPresentation'
+import type { DatasetSettingProblem } from './datasetPresentation'
 import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
@@ -113,9 +113,8 @@ function initialDatasetEdits(
   base: ScenarioDatasetRequest,
   datasetNames: readonly string[] | undefined,
 ): ScenarioDatasetRequest {
-  const saved = withScanLevelLoading(base)
-  if (datasetNames === undefined) return saved
-  return { ...saved, sources: datasetNames.map((name) => ({ name })) }
+  if (datasetNames === undefined) return base
+  return { ...base, sources: datasetNames.map((name) => ({ name })) }
 }
 
 export function initialScenarioLaunchForm({
