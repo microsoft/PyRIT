@@ -58,6 +58,22 @@ def _sp(*, name, description="", default=None, param_type="str", choices=None, i
     )
 
 
+@pytest.fixture(autouse=True)
+def no_default_config(monkeypatch, tmp_path):
+    """Keep the developer's own ``~/.pyrit/.pyrit_conf`` out of the tests."""
+    monkeypatch.setattr(_config_reader, "_DEFAULT_CONFIG_FILE", tmp_path / "missing.yaml")
+
+
+@pytest.fixture()
+def mock_start():
+    """Report that no backend is running and record how the shell starts one."""
+    with (
+        patch("pyrit.cli._server_launcher.ServerLauncher.probe_health_async", new=AsyncMock(return_value=False)),
+        patch("pyrit.cli._server_launcher.ServerLauncher.start_async", new_callable=AsyncMock) as start_async,
+    ):
+        yield start_async
+
+
 @pytest.fixture()
 def mock_api_client():
     """Create a mock PyRITApiClient with default responses (typed wire-data)."""
@@ -653,6 +669,55 @@ class TestEnsureClientStartServer:
         ):
             assert s._ensure_client() is False
             assert "Error starting server: nope" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["start-server", "--start-server"])
+class TestStartServerSettings:
+    """The shell starts its backend with the configured server settings, as ``pyrit_scan`` does."""
+
+    @staticmethod
+    def _start(*, shell: pyrit_shell.PyRITShell, command: str) -> None:
+        if command == "--start-server":
+            shell._start_server = True
+            shell._ensure_client()
+        else:
+            shell.do_start_server("")
+
+    def test_uses_the_configured_address_and_startup_timeout(self, make_shell, mock_start, tmp_path, command):
+        config_file = tmp_path / "pyrit_conf.yaml"
+        config_file.write_text("server:\n  url: http://localhost:9123\n  startup_timeout: 300\n", encoding="utf-8")
+        mock_start.return_value = "http://localhost:9123"
+
+        shell = make_shell(no_animation=True, config_file=config_file)
+
+        with (
+            patch("pyrit.cli.pyrit_shell.PyRITShell._open_client") as mock_open_client,
+            patch.object(shell, "_run_async", wraps=shell._run_async) as run_async,
+        ):
+            self._start(shell=shell, command=command)
+
+        mock_start.assert_awaited_once_with(host="localhost", port=9123, config_file=config_file, startup_timeout=300)
+        mock_open_client.assert_called_once_with(base_url="http://localhost:9123")
+        assert run_async.call_args.kwargs["timeout"] is None, "the default of 120 seconds would cut the startup off"
+        assert shell._launcher is not None, "stop-server needs the launcher"
+
+    def test_refuses_a_remote_url(self, make_shell, mock_start, capsys, command):
+        self._start(shell=make_shell(no_animation=True, server_url="https://pyrit.example.com"), command=command)
+
+        mock_start.assert_not_awaited()
+        assert "https://pyrit.example.com) is not a plain local HTTP URL" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("server_url", [None, "http://localhost:9123"])
+    def test_reports_invalid_settings(self, make_shell, mock_start, tmp_path, capsys, command, server_url):
+        config_file = tmp_path / "pyrit_conf.yaml"
+        config_file.write_text("server:\n  startup_timeout: soon\n", encoding="utf-8")
+
+        self._start(
+            shell=make_shell(no_animation=True, config_file=config_file, server_url=server_url), command=command
+        )
+
+        mock_start.assert_not_awaited()
+        assert "'server.startup_timeout' must be a finite number greater than 0" in capsys.readouterr().out
 
 
 class TestDoAddInitializer:

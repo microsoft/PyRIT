@@ -210,12 +210,14 @@ allow_custom_initializers: false
 
 # Local Backend Server
 # --------------------
-# Client settings used by pyrit_scan when connecting to or launching a backend.
+# Client settings used by pyrit_scan and pyrit_shell when connecting to or
+# launching a backend.
 # - url: Backend URL used when --server-url is omitted.
 # - startup_timeout: Seconds to wait for --start-server before cleaning up the
 #   spawned process and returning an error.
 #
-# Both settings can be overridden with --server-url and --startup-timeout.
+# Both settings can be overridden with --server-url and, in pyrit_scan,
+# --startup-timeout.
 server:
   url: http://localhost:8000
   startup_timeout: 120

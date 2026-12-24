@@ -404,7 +404,7 @@ Client settings for connecting to or launching a PyRIT backend.
 | Field | Description | Default |
 | --- | --- | --- |
 | `url` | Backend URL used when `--server-url` is omitted | `http://localhost:8000` |
-| `startup_timeout` | Seconds `pyrit_scan start-server` waits for a healthy backend before terminating the spawned process | `120` |
+| `startup_timeout` | Seconds `pyrit_scan` and `pyrit_shell` wait for a backend they start to become healthy before terminating the spawned process | `120` |
 | `auth_mode` | Backend authentication mode: `auto`, `azure_cli`, `device_code`, or `none` | `auto` |
 
 `startup_timeout` must be a finite number greater than zero. The `--startup-timeout` CLI option overrides the configured value for an individual scanner invocation.
