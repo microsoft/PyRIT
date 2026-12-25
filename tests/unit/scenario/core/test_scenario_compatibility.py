@@ -53,6 +53,16 @@ def test_an_override_of_how_a_scenario_runs_is_refused(name: str) -> None:
         type("_Old", (_Current,), {name: None})
 
 
+@pytest.mark.parametrize(
+    "name", ["SUPPORTS_TECHNIQUE_CONVERTERS", "_get_additional_scoring_questions", "_execute_scenario_async"]
+)
+def test_an_override_that_a_scenario_inherits_names_the_class_that_has_it(name: str) -> None:
+    shared = type("_Shared", (), {name: None})
+    mixin = type("_Mixin", (shared,), {})
+    with pytest.raises(TypeError, match=rf"^_Shared\.{name} is no longer used"):
+        type("_Old", (mixin, _Current), {})
+
+
 def test_a_required_objective_check_is_not_lost_silently() -> None:
     with pytest.raises(TypeError, match="every_dataset or seed_group_types"):
 

@@ -246,7 +246,7 @@ class Scenario(ABC):
         from pyrit.common import enforce_keyword_only_init
 
         enforce_keyword_only_init(cls, base_name="Scenario")
-        check_replaced_members(cls)
+        check_replaced_members(cls, base=Scenario)
         if move_target_requirements(cls):
             print_deprecation_message(
                 old_item=f"{cls.__name__}.TARGET_REQUIREMENTS",
