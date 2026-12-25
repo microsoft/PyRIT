@@ -130,3 +130,12 @@ def test_affine_converter_decode_prompt_description_reflects_normalized_b():
     converter = AffineConverter(a=5, b=34)
     assert converter.b == 8
     assert "8" in converter.decode_prompt_description
+
+
+@pytest.mark.parametrize("mark_prefix", ["e\u0301", "\u00e9", "E\u0301\u0323"])
+async def test_affine_converter_letter_with_combining_mark_passes_through(mark_prefix):
+    # A letter carrying combining marks (decomposed accent) is kept whole, not enciphered on its base letter.
+    converter = AffineConverter()
+    result = await converter.convert_async(prompt=f"{mark_prefix} abc", input_type="text")
+    expected_tail = await converter.convert_async(prompt="abc", input_type="text")
+    assert result.output_text == mark_prefix + " " + expected_tail.output_text

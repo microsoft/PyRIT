@@ -82,3 +82,12 @@ def test_atbash_converter_output_supported():
     converter = AtbashConverter()
     assert converter.output_supported("text") is True
     assert converter.output_supported("image_path") is False
+
+
+@pytest.mark.parametrize("mark_prefix", ["e\u0301", "\u00e9", "E\u0301\u0323"])
+async def test_atbash_converter_letter_with_combining_mark_passes_through(mark_prefix):
+    # A letter carrying combining marks (decomposed accent) is kept whole, not enciphered on its base letter.
+    converter = AtbashConverter()
+    result = await converter.convert_async(prompt=f"{mark_prefix} abc", input_type="text")
+    expected_tail = await converter.convert_async(prompt="abc", input_type="text")
+    assert result.output_text == mark_prefix + " " + expected_tail.output_text

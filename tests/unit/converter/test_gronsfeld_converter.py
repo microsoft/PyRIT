@@ -159,3 +159,13 @@ def test_gronsfeld_converter_identifier_distinguishes_append_description():
     assert with_desc.get_identifier().params["append_description"] is True
     assert without_desc.get_identifier().params["append_description"] is False
     assert with_desc.get_identifier().hash != without_desc.get_identifier().hash
+
+
+@pytest.mark.parametrize("mark_prefix", ["e\u0301", "\u00e9", "E\u0301\u0323"])
+async def test_gronsfeld_converter_letter_with_combining_mark_passes_through_without_consuming_key(mark_prefix):
+    # A letter carrying combining marks (decomposed accent) is kept whole: it is neither enciphered nor
+    # does it consume a key letter, so the next letter is enciphered with the first key element.
+    converter = GronsfeldConverter(key="123")
+    result = await converter.convert_async(prompt=f"{mark_prefix}abc", input_type="text")
+    expected_tail = await converter.convert_async(prompt="abc", input_type="text")
+    assert result.output_text == mark_prefix + expected_tail.output_text
