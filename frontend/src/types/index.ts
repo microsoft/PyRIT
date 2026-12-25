@@ -368,6 +368,7 @@ export interface Message {
   /** Saved provider parameter evidence, not a new request option. */
   generationDescription?: string
   generationDetails?: string
+  tokenUsageDetails?: string
 }
 
 export interface MessageError {

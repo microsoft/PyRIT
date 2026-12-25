@@ -4838,26 +4838,25 @@ describe("ChatWindow Integration", () => {
 
     expect(await screen.findByText("Saved assistant message")).toBeInTheDocument();
     expect(screen.getByText("Saved user message")).toBeInTheDocument();
-    expect(screen.queryAllByRole("button", {
-      name: "Generation details: Temperature: provider default (unknown)",
-    })).toHaveLength(supportsTemperature === false ? 0 : 2);
+    expect(screen.queryAllByRole("button", { name: "Generation details" }))
+      .toHaveLength(supportsTemperature === false ? 0 : 2);
   });
 
-  it.each<{ name: string; metadata?: Record<string, unknown>; label?: string }>([
+  it.each<{ name: string; metadata?: Record<string, unknown>; details?: string; fallbackText?: string }>([
     {
       name: "numeric temperature",
       metadata: { _pyrit_generation: {
         temperature: { requested: 0.7, resolved: 0.7, source: "request" }, request_piece_ids: ["piece-0"],
       } },
-      label: "Temperature: 0.7 (request override)",
+      details: "Requested override: 0.7. Sent parameter: 0.7. Source: request override.",
     },
     { name: "missing evidence" },
     {
       name: "invalid evidence",
       metadata: { _pyrit_generation: {} },
-      label: "Temperature: invalid record",
+      fallbackText: "Temperature: invalid record",
     },
-  ])("preserves $name without enabling controls for an unresolved target", async ({ metadata, label }) => {
+  ])("preserves $name without enabling controls for an unresolved target", async ({ metadata, details, fallbackText }) => {
     const user = userEvent.setup();
     mockedAttacksApi.getMessages.mockResolvedValue({
       conversation_id: "conversation", target_response_status: null,
@@ -4875,15 +4874,16 @@ describe("ChatWindow Integration", () => {
       attackResultId="existing" conversationId="conversation" activeConversationId="conversation" /></TestWrapper>);
 
     expect(await screen.findByText("Saved message")).toBeInTheDocument();
-    if (label) expect(screen.getByText(label)).toBeInTheDocument();
+    if (fallbackText) expect(screen.getByText(fallbackText)).toBeInTheDocument();
     else expect(screen.queryByText(/^Temperature:/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Adjust temperature/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
     expect(mockedAttacksApi.submitMessageSend).not.toHaveBeenCalled();
-    if (label?.includes("request override")) {
-      await user.click(screen.getByRole("button", { name: `Generation details: ${label}` }));
-      expect(screen.getByRole("dialog", { name: "Saved generation details" }))
-        .toHaveTextContent("Requested override: 0.7. Sent parameter: 0.7. Source: request override.");
+    if (details) {
+      await user.click(screen.getByRole("button", { name: "Generation details" }));
+      expect(screen.getByRole("dialog", { name: "Saved generation details" })).toHaveTextContent(details);
+    } else {
+      expect(screen.queryByRole("button", { name: "Generation details" })).not.toBeInTheDocument();
     }
   });
 
