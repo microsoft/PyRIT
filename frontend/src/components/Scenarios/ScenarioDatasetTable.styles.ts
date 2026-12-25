@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
 
 export const useScenarioDatasetTableStyles = makeStyles({
   root: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalM },
@@ -12,19 +12,7 @@ export const useScenarioDatasetTableStyles = makeStyles({
   chip: { ...mobileTouchTarget, padding: tokens.spacingHorizontalXXS, minWidth: 'unset' },
   actionsCell: { width: '3em' },
   datasetName: { overflowWrap: 'anywhere' },
-  limitButton: {
-    ...mobileTouchTarget,
-    justifyContent: 'flex-start',
-    paddingLeft: tokens.spacingHorizontalXS,
-    paddingRight: tokens.spacingHorizontalXS,
-    color: tokens.colorBrandForeground1,
-    ':hover': { textDecorationLine: 'underline' },
-  },
-  limitEditor: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalM, maxWidth: '24em' },
-  totalLimit: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: tokens.spacingHorizontalXS },
-  loadingRule: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: tokens.spacingHorizontalL },
-  loadingLabel: { whiteSpace: 'nowrap' },
-  loadingControl: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: tokens.spacingHorizontalL, maxWidth: '100%' },
+  limitInput: { maxWidth: '10rem', ...mobileTouchTargetHeight },
   loadingHint: { color: tokens.colorNeutralForeground3 },
   visuallyHidden: {
     position: 'absolute',
@@ -37,44 +25,5 @@ export const useScenarioDatasetTableStyles = makeStyles({
     whiteSpace: 'nowrap',
     border: 0,
   },
-  policyTrack: {
-    position: 'relative',
-    display: 'grid',
-    gridTemplateColumns: 'repeat(2, 1fr)',
-    width: 'fit-content',
-    maxWidth: '100%',
-    padding: tokens.spacingHorizontalXS,
-    borderRadius: tokens.borderRadiusCircular,
-    backgroundColor: tokens.colorNeutralBackground3,
-  },
-  policyThumb: {
-    position: 'absolute',
-    top: tokens.spacingVerticalXS,
-    bottom: tokens.spacingVerticalXS,
-    left: tokens.spacingHorizontalXS,
-    width: `calc((100% - ${tokens.spacingHorizontalXS} * 2) / 2)`,
-    borderRadius: tokens.borderRadiusCircular,
-    backgroundColor: tokens.colorNeutralBackground1,
-    boxShadow: tokens.shadow2,
-    pointerEvents: 'none',
-    transitionProperty: 'transform',
-    transitionDuration: tokens.durationNormal,
-    transitionTimingFunction: tokens.curveEasyEase,
-    '@media (prefers-reduced-motion: reduce)': { transitionDuration: '0ms' },
-  },
-  policyThumbEnd: { transform: 'translateX(100%)' },
-  policyOption: {
-    ...mobileTouchTarget,
-    position: 'relative',
-    justifyContent: 'center',
-    borderRadius: tokens.borderRadiusCircular,
-    '& .fui-Radio__label': {
-      padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
-      whiteSpace: 'nowrap',
-    },
-    ':focus-within': { outline: `2px solid ${tokens.colorStrokeFocus2}`, outlineOffset: '-2px' },
-  },
-  policyIndicator: { display: 'none' },
-  policyInput: { width: '100%', height: '100%' },
   button: { ...mobileTouchTarget },
 })

@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 """
-Dataset service for listing seed datasets and browsing their stored seed examples.
+Dataset service for listing seed datasets and browsing their stored seed groups.
 
 Wraps ``SeedDatasetProvider`` discovery and memory to list available datasets.
 """
@@ -27,32 +27,27 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
-    SeedExampleDetailResponse,
-    SeedExampleListResponse,
-    SeedExampleSummary,
+    SeedGroupDetailResponse,
+    SeedGroupListResponse,
+    SeedGroupSummary,
     SeedMemberView,
     SeedPreviewMedia,
 )
-from pyrit.backend.services.dataset_example_fingerprint import (
-    dataset_example_fingerprint,
-    parse_dataset_selection_key,
-)
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
-from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
+from pyrit.datasets import SeedDatasetProvider, load_datasets_async
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
-from pyrit.memory.dataset_mutation import editable_seed
+from pyrit.memory.dataset_mutation import DatasetVersionConflictError, editable_seed
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
-    DatasetFetchPolicy,
     PromptDataType,
     SeedDatasetSummary,
     SeedRecord,
     SeedType,
 )
-from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 logger = logging.getLogger(__name__)
 
@@ -69,21 +64,23 @@ class DatasetService:
         """Initialize the dataset service."""
         self._memory = CentralMemory.get_memory_instance()
 
-    async def delete_dataset_async(self, *, selection_key: str) -> DatasetDeletionResponse:
+    async def delete_dataset_async(self, *, dataset_name: str) -> DatasetDeletionResponse:
         """
         Permanently remove exact-name stored seeds and clean up their unshared owned media.
+
+        Args:
+            dataset_name (str): The dataset's name. An empty name is the unnamed population, which can't be deleted.
 
         Returns:
             DatasetDeletionResponse: Durable deletion and media-cleanup status.
 
         Raises:
-            DatasetAPIException: If the selection is unnamed or has no stored seeds.
+            DatasetAPIException: If the name is empty or no stored seeds have it.
         """
-        name = parse_dataset_selection_key(selection_key)
-        if name is None:
+        if not dataset_name:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate cannot be deleted.")
         try:
-            deletion_id = await self._memory.delete_dataset_async(dataset_name=name)
+            deletion_id = await self._memory.delete_dataset_async(dataset_name=dataset_name)
         except LookupError as exc:
             raise DatasetAPIException(status_code=404, message="No stored dataset has this exact name.") from exc
         try:
@@ -115,10 +112,10 @@ class DatasetService:
         return DatasetDeletionResponse.model_validate(result)
 
     async def list_datasets_async(
-        self, *, loaded_only: bool = False, selection_key: str | None = None
+        self, *, loaded_only: bool = False, dataset_name: str | None = None
     ) -> DatasetListResponse:
         """
-        List all available datasets, or the one a selection key names.
+        List all available datasets, or one of them.
 
         By default the response combines datasets discoverable via registered providers
         with those already loaded into memory, which is what the legacy name-list endpoint
@@ -129,49 +126,41 @@ class DatasetService:
         Empty dataset names are never surfaced as a named choice: a seed with an empty
         name filters nothing in the seed queries, so selecting it would match seeds from
         every dataset. Seeds stored under an empty name are folded into the unnamed
-        population instead. Named and unnamed selections live in distinct namespaces so a
-        stored dataset named ``__unnamed__`` cannot collide with the unnamed population.
+        population instead, which is listed with a null ``dataset_name``, so no stored
+        dataset name can collide with it.
 
-        Only a response for one selection key counts ``attached_prompts`` and reads ``authors``,
+        Only a response for one dataset counts ``attached_prompts`` and reads ``authors``,
         ``groups``, and ``first_added_at``; the full listing leaves them null, because counting
         groups every stored row's seeds and the catalog does not show them.
 
         Args:
             loaded_only (bool): When True, return only datasets that have seeds in memory.
-            selection_key (str | None): Restricts the response to this dataset, if it is listed.
+            dataset_name (str | None): Restricts the response to this dataset, if it is listed. An empty
+                name restricts it to the seeds stored without a dataset name; None lists every dataset.
 
         Returns:
-            DatasetListResponse: Available datasets; none for a selection key that names no dataset,
-            including a malformed one.
+            DatasetListResponse: Available datasets; none for a name no dataset has.
         """
         descriptors = await SeedDatasetProvider.get_all_dataset_descriptors_async()
         provider_names = set(descriptors)
-        if selection_key is None:
+        if dataset_name is None:
             summaries = await self._memory.get_seed_dataset_summaries_async()
         else:
-            try:
-                dataset_name = parse_dataset_selection_key(selection_key)
-            except ValueError:
-                return DatasetListResponse(items=[])
-            summary = await self._memory.get_seed_dataset_summary_async(dataset_name=dataset_name)
+            summary = await self._memory.get_seed_dataset_summary_async(dataset_name=dataset_name or None)
             summaries = [summary] if summary else []
         named_summaries = {summary.dataset_name: summary for summary in summaries if summary.dataset_name}
 
         dataset_names = set(named_summaries) if loaded_only else provider_names | set(named_summaries)
-        # A registered provider downloads a fresh copy instead, so only the other stored datasets can regenerate.
-        regenerable = await self._get_regenerable_names_async(set(named_summaries) - provider_names)
-
         items = [
             DatasetInfo(
-                name=dataset_name,
-                selection_key=f"dataset:named:{dataset_name}",
-                loaded=dataset_name in named_summaries,
-                provider_available=dataset_name in provider_names,
-                regeneration_available=dataset_name in regenerable,
-                provider=descriptors.get(dataset_name),
-                **self._stored_facts(named_summaries.get(dataset_name)),
+                name=name,
+                dataset_name=name,
+                loaded=name in named_summaries,
+                provider_available=name in provider_names,
+                provider=descriptors.get(name),
+                **self._stored_facts(named_summaries.get(name)),
             )
-            for dataset_name in sorted(dataset_names)
+            for name in sorted(dataset_names)
         ]
 
         unnamed_summary = self._merge_unnamed_summaries(summaries)
@@ -179,50 +168,67 @@ class DatasetService:
             items.append(
                 DatasetInfo(
                     name="(unnamed)",
-                    selection_key="dataset:unnamed",
+                    dataset_name=None,
                     loaded=True,
                     provider_available=False,
                     **self._stored_facts(unnamed_summary),
                 )
             )
 
-        if selection_key is not None:
-            items = [item for item in items if item.selection_key == selection_key]
+        if dataset_name is not None:
+            items = [item for item in items if item.dataset_name == (dataset_name or None)]
         return DatasetListResponse(items=items)
 
-    async def load_dataset_async(self, *, selection_key: str) -> DatasetInfo:
+    async def list_loaded_dataset_names_async(self) -> list[str]:
+        """
+        List the names of the named datasets whose seeds are stored, without summarizing them.
+
+        Returns:
+            list[str]: The names, sorted as ``list_datasets_async`` lists them.
+        """
+        return sorted(await self._memory.get_seed_dataset_names_async())
+
+    async def load_dataset_async(self, *, dataset_name: str, reload: bool = False) -> DatasetInfo:
         """
         Load a named dataset from its registered provider unless memory already stores it.
 
+        ``reload`` fetches it again anyway and replaces the stored copy, including manual edits. A failed
+        reload keeps the stored copy.
+
         Args:
-            selection_key (str): The ``selection_key`` of a named dataset from ``list_datasets_async``.
+            dataset_name (str): The name of a dataset from ``list_datasets_async``. An empty name is the
+                unnamed population, which has no provider.
+            reload (bool): Fetch the dataset again even when memory stores it.
 
         Returns:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the selection is the unnamed population, or the dataset is still missing
-                from memory after the load.
+            DatasetAPIException: If the name is empty, the dataset changed while it was reloading, or it is still
+                missing from memory after the load.
             DatasetFetchError: If the provider raises an error while fetching, including for data it rejects;
                 the shared handler answers 502 naming the dataset and the provider's error.
-            ValueError: If the selection key is not valid, no registered provider supplies the dataset,
-                or the fetched data fails PyRIT's checks after the fetch.
+            ValueError: If no registered provider supplies the dataset, or the fetched data fails PyRIT's checks
+                after the fetch.
         """
-        name = parse_dataset_selection_key(selection_key)
-        if name is None:
+        if not dataset_name:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
-        configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
-        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
-        listing = await self.list_datasets_async(loaded_only=True, selection_key=selection_key)
+        try:
+            await load_datasets_async(names=[dataset_name], reload=reload, memory=self._memory)
+        except DatasetVersionConflictError as error:
+            raise DatasetAPIException(status_code=409, message=str(error)) from error
+        listing = await self.list_datasets_async(loaded_only=True, dataset_name=dataset_name)
         loaded = next(iter(listing.items), None)
         if loaded is None:
-            raise DatasetAPIException(status_code=502, message=f"'{name}' was still missing from memory after loading.")
+            raise DatasetAPIException(
+                status_code=502, message=f"'{dataset_name}' was still missing from memory after loading."
+            )
         return loaded
 
-    async def list_seed_examples_async(
+    async def list_seed_groups_async(
         self,
         *,
-        selection_key: str,
+        dataset_names: Sequence[str | None],
         limit: int = 20,
         cursor: str | None = None,
         search: str | None = None,
@@ -231,37 +237,45 @@ class DatasetService:
         harm_categories: Sequence[str] | None = None,
         seed_types: Sequence[SeedType] | None = None,
         editable: bool = False,
-    ) -> SeedExampleListResponse:
+    ) -> tuple[SeedGroupListResponse, list[list[SeedRecord]]]:
         """
-        List one page of the stored logical seed examples of a dataset.
+        List one page of the stored seed groups of one or more datasets, newest first.
 
-        The cursor is bound to the dataset and the filters. A cursor that is not valid for the
-        request causes an error. It does not restart at the first page.
+        One dataset is a list of one. A seed group stored in two datasets is two rows, and every filter
+        must be matched within one row's dataset. Each row names its dataset; the seeds without a dataset
+        name have a null dataset name.
+
+        The cursor is bound to the datasets and the filters. A cursor that is not valid for the request
+        causes an error. It does not restart at the first page.
 
         Args:
-            selection_key (str): The ``selection_key`` of a dataset from ``list_datasets_async``.
-            limit (int): The maximum number of examples to return.
+            dataset_names (Sequence[str | None]): The datasets to list. None or an empty name lists the seeds
+                without a dataset name. An empty list lists nothing.
+            limit (int): The maximum number of seed groups to return.
             cursor (str | None): The ``next_cursor`` of the previous page.
             search (str | None): Literal text that the value of a text prompt or objective must contain,
                 ignoring case. Simulated-conversation configurations are not searched.
             value_pattern (str | None): A full case-insensitive LIKE pattern instead of search.
                 '%' and '_' are wildcards; '/' escapes the next character.
-            data_types (Sequence[PromptDataType] | None): Match examples with a member of any of these data types.
-            harm_categories (Sequence[str] | None): Match examples with a member in any of these harm categories.
-            seed_types (Sequence[SeedType] | None): Match examples with a member of any of these seed types.
-            editable (bool): Include replacements and version from one exact-name stored snapshot.
+            data_types (Sequence[PromptDataType] | None): Match groups with a member of any of these data types.
+            harm_categories (Sequence[str] | None): Match groups with a member in any of these harm categories.
+            seed_types (Sequence[SeedType] | None): Match groups with a member of any of these seed types.
+            editable (bool): Include replacements and version from one exact-name stored snapshot, of the one
+                named dataset listed.
 
         Returns:
-            SeedExampleListResponse: The page, its pagination data, and the number of matching examples.
+            tuple[SeedGroupListResponse, list[list[SeedRecord]]]: The page, its pagination data, and the number
+                of matching seed groups; and the stored members each row was read with, in item order, so a
+                caller that builds the rows reads them once.
 
         Raises:
-            ValueError: If the selection key or the cursor is not valid.
+            ValueError: If the cursor is not valid, or ``editable`` lists other than one dataset.
         """
-        dataset_name = parse_dataset_selection_key(selection_key)
+        dataset_names = list(dict.fromkeys(name or None for name in dataset_names))
         validate_text_search(value=search, pattern=value_pattern)
         fingerprint = fingerprint_filters(
             filters={
-                "selection_key": selection_key,
+                "dataset_names": sorted(name or "" for name in dataset_names),
                 "data_types": data_types or None,
                 "harm_categories": [category.lower() for category in harm_categories] if harm_categories else None,
                 "seed_types": seed_types or None,
@@ -271,13 +285,16 @@ class DatasetService:
         )
         after = decode_keyset_cursor(cursor=cursor, fingerprint=fingerprint)
         if cursor and after is None:
-            raise ValueError("The cursor is not valid for this dataset and these filters")
+            raise ValueError("The cursor is not valid for these datasets and filters")
 
         version = None
         if editable:
-            snapshot = await self._editing_snapshot_async(dataset_name)
+            if len(dataset_names) != 1:
+                raise ValueError("Only one dataset's seed groups can be listed as editable")
+            snapshot = await self._editing_snapshot_async(dataset_names[0])
             version = snapshot.version
-            examples, total, next_after = self._editing_page(
+            groups, total, next_after = self._editing_page(
+                dataset_name=dataset_names[0],
                 records=snapshot.records,
                 limit=limit,
                 after=after,
@@ -287,9 +304,9 @@ class DatasetService:
                 search=search,
                 value_pattern=value_pattern,
             )
-        else:
-            examples, total, next_after = await self._memory.get_seed_examples_async(
-                dataset_name=dataset_name,
+        elif dataset_names:
+            groups, total, next_after = await self._memory.get_seed_group_page_async(
+                dataset_names=dataset_names,
                 limit=limit,
                 after=after,
                 data_types=data_types,
@@ -298,23 +315,26 @@ class DatasetService:
                 value_search=search,
                 value_pattern=value_pattern,
             )
+        else:
+            groups, total, next_after = {}, 0, None
         next_cursor = (
             encode_keyset_cursor(
-                timestamp=next_after.timestamp, identifier=next_after.identifier, fingerprint=fingerprint
+                timestamp=next_after.timestamp,
+                identifier=next_after.identifier,
+                fingerprint=fingerprint,
+                tiebreaker=next_after.tiebreaker,
             )
             if next_after
             else None
         )
         items = [
-            await self._summarize_async(selection_key=selection_key, example_id=example_id, seeds=seeds)
-            for example_id, seeds in examples.items()
+            await self._summarize_async(dataset_name=dataset_name, group_id=group_id, seeds=seeds)
+            for (dataset_name, group_id), seeds in groups.items()
         ]
         if version is not None:
-            for item in items:
-                item.editable_seeds = await asyncio.to_thread(
-                    self._editable_seeds, records=examples[item.example_id], version=version
-                )
-        return SeedExampleListResponse(
+            for item, seeds in zip(items, groups.values(), strict=True):
+                item.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
+        page = SeedGroupListResponse(
             items=items,
             version=version,
             pagination=PaginationInfo(
@@ -322,31 +342,30 @@ class DatasetService:
             ),
             total=total,
         )
+        return page, list(groups.values())
 
-    async def get_seed_example_async(
-        self, *, selection_key: str, example_id: UUID, editable: bool = False
-    ) -> SeedExampleDetailResponse | None:
+    async def get_seed_group_detail_async(
+        self, *, dataset_name: str | None, group_id: UUID, editable: bool = False
+    ) -> SeedGroupDetailResponse | None:
         """
-        Get one stored logical seed example of a dataset with all of its members.
+        Get one stored seed group of a dataset with all of its members.
 
         Args:
-            selection_key (str): The ``selection_key`` of a dataset from ``list_datasets_async``.
-            example_id (UUID): The ``example_id`` from the list response.
+            dataset_name (str | None): The dataset's name. None or an empty name reads the seeds stored without
+                a dataset name.
+            group_id (UUID): The ``group_id`` from the list response.
             editable (bool): Include replacements and version from one exact-name stored snapshot.
 
         Returns:
-            SeedExampleDetailResponse | None: The example, or None if the dataset does not contain it.
-
-        Raises:
-            ValueError: If the selection key is not valid.
+            SeedGroupDetailResponse | None: The seed group, or None if the dataset does not contain it.
         """
-        name = parse_dataset_selection_key(selection_key)
+        name = dataset_name or None
         version = None
         if editable:
             snapshot = await self._editing_snapshot_async(name)
             version = snapshot.version
             seeds = sorted(
-                [record for record in snapshot.records if (record.prompt_group_id or record.id) == example_id],
+                [record for record in snapshot.records if (record.prompt_group_id or record.id) == group_id],
                 key=lambda record: (
                     record.seed_type != "objective",
                     record.sequence is not None,
@@ -355,26 +374,14 @@ class DatasetService:
                 ),
             )
         else:
-            seeds = await self._memory.get_seed_example_async(dataset_name=name, example_id=example_id)
+            seeds = await self._memory.get_seed_group_members_async(dataset_name=name, group_id=group_id)
         if not seeds:
             return None
         members = [await self._seed_member_view_async(seed) for seed in seeds]
-        summary = await self._summarize_async(
-            selection_key=selection_key, example_id=example_id, seeds=members, stored_members=seeds
-        )
+        summary = await self._summarize_async(dataset_name=name, group_id=group_id, seeds=members, stored_members=seeds)
         if version is not None:
             summary.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
-        return SeedExampleDetailResponse(**summary.model_dump(), members=members, version=version)
-
-    async def _get_regenerable_names_async(self, dataset_names: set[str]) -> set[str]:
-        providers, not_regenerated = await get_recorded_generation_providers_async(
-            dataset_names=dataset_names, memory=self._memory
-        )
-        # Listings run on every picker open, so the reasons stay below the default WARNING level. A scan that
-        # keeps one of these stored copies warns with its reason.
-        for name, reason in not_regenerated.items():
-            logger.info("Dataset '%s' can't be generated again: %s", name, reason)
-        return set(providers)
+        return SeedGroupDetailResponse(**summary.model_dump(), members=members, version=version)
 
     async def _editing_snapshot_async(self, dataset_name: str | None) -> "DatasetEditingSnapshot":
         if dataset_name is None:
@@ -416,6 +423,7 @@ class DatasetService:
     @staticmethod
     def _editing_page(
         *,
+        dataset_name: str | None,
         records: Sequence[SeedRecord],
         limit: int,
         after: DecodedKeysetCursor | None,
@@ -424,7 +432,7 @@ class DatasetService:
         seed_types: Sequence[SeedType] | None,
         search: str | None,
         value_pattern: str | None,
-    ) -> tuple[dict[UUID, list[SeedRecord]], int, DecodedKeysetCursor | None]:
+    ) -> tuple[dict[tuple[str | None, UUID], list[SeedRecord]], int, DecodedKeysetCursor | None]:
         pattern = DatasetService._editing_pattern(value_pattern)
         groups: dict[UUID, list[SeedRecord]] = {}
         for record in records:
@@ -468,8 +476,8 @@ class DatasetService:
         ordered = sorted(matched, key=lambda identifier: keys[identifier], reverse=True)
         if after is not None:
             ordered = [identifier for identifier in ordered if keys[identifier] < (after.timestamp, after.identifier)]
-        page = {
-            identifier: sorted(
+        page: dict[tuple[str | None, UUID], list[SeedRecord]] = {
+            (dataset_name, identifier): sorted(
                 matched[identifier],
                 key=lambda seed: (
                     seed.seed_type != "objective",
@@ -514,7 +522,7 @@ class DatasetService:
             return {}
         return {
             "origins": list(summary.origins),
-            "logical_examples": summary.logical_examples,
+            "seed_group_count": summary.seed_group_count,
             "seed_pieces": summary.seed_pieces,
             "objectives": summary.objectives,
             "objective_rows": summary.objective_rows,
@@ -533,19 +541,20 @@ class DatasetService:
     async def _summarize_async(
         cls,
         *,
-        selection_key: str,
-        example_id: UUID,
+        dataset_name: str | None,
+        group_id: UUID,
         seeds: Sequence[SeedRecord],
         stored_members: Sequence[SeedRecord] | None = None,
-    ) -> SeedExampleSummary:
+    ) -> SeedGroupSummary:
         main = SeedDatasetSummary.main_seed(seeds)
         preview, truncated = cls._preview(main)
         preview_media = [
             SeedPreviewMedia(id=seed.id, data_type=seed.data_type, value_url=await cls._display_url_async(seed))
             for seed in SeedDatasetSummary.shown_media(main=main, seeds=seeds)
         ]
-        return SeedExampleSummary(
-            example_id=example_id,
+        return SeedGroupSummary(
+            dataset_name=dataset_name,
+            group_id=group_id,
             # Members in one turn tie on sequence, so the first named member can change between reads.
             name=(main.name if main else None) or next((seed.name for seed in seeds if seed.name), None),
             preview=preview,
@@ -560,9 +569,9 @@ class DatasetService:
             attached_prompts=SeedDatasetSummary.count_row_attached_prompts(seeds),
             harm_categories=sorted({category for seed in seeds for category in seed.harm_categories or []}),
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
-            fingerprint=dataset_example_fingerprint(
-                selection_key=selection_key,
-                example_id=example_id,
+            fingerprint=seed_group_fingerprint(
+                dataset_name=dataset_name,
+                group_id=group_id,
                 members=seeds if stored_members is None else stored_members,
             ),
         )
@@ -611,7 +620,7 @@ class DatasetService:
         provenance = unnamed[0] if len(unnamed) == 1 else None
         return SeedDatasetSummary(
             dataset_name=None,
-            logical_examples=sum(summary.logical_examples for summary in unnamed),
+            seed_group_count=sum(summary.seed_group_count for summary in unnamed),
             seed_pieces=sum(summary.seed_pieces for summary in unnamed),
             objectives=sum(summary.objectives for summary in unnamed),
             objective_rows=sum(summary.objective_rows for summary in unnamed),

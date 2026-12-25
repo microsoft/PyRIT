@@ -984,6 +984,17 @@ class TestGetConversationMessages:
 class TestCreateAttack:
     """Tests for create_attack method."""
 
+    async def test_branches_from_standalone_library_history_async(self, *, sqlite_instance: SQLiteMemory) -> None:
+        source_id = "library-history"
+        await sqlite_instance.add_message_to_memory_async(
+            request=MessagePiece(role="user", conversation_id=source_id, original_value="Hello").to_message()
+        )
+        created = await AttackService().create_attack_async(
+            request=CreateAttackRequest(source_conversation_id=source_id, cutoff_index=0)
+        )
+        copied = await sqlite_instance.get_conversation_messages_async(conversation_id=created.conversation_id)
+        assert [message.get_value() for message in copied] == ["Hello"]
+
     @pytest.mark.parametrize("reference", [False, True])
     @pytest.mark.parametrize("field", ["original_value", "converted_value"])
     async def test_rejects_unmanaged_prepended_media_async(

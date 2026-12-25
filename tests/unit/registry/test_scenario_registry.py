@@ -13,9 +13,17 @@ import pytest
 
 import pyrit.scenario.scenarios as scenarios_package
 import pyrit.scenario.scenarios.garak as garak_package
-from pyrit.models import ComponentIdentifier, DatasetSelectionMode, ScenarioDatasetOptions, ScenarioDatasetSettings
+from pyrit.datasets import DatasetFetchError
+from pyrit.models import (
+    ComponentIdentifier,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
+    ScenarioDatasetSettings,
+    ScenarioRequirementsSummary,
+    SeedGroupRequirements,
+)
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import Scenario
+from pyrit.scenario import Scenario, ScenarioRequirements
 from pyrit.scenario.core import (
     BaselineAttackPolicy,
     ScenarioTechnique,
@@ -73,6 +81,11 @@ class _MetadataScenario:
         """Return no custom parameters."""
         return []
 
+    @classmethod
+    def get_exact_selection_unsupported_reason(cls) -> str | None:
+        """Accept exact selections."""
+        return None
+
     def __init__(self) -> None:
         self._version = 1
         self._technique_class = _MetadataTechnique
@@ -90,7 +103,7 @@ class _MetadataScenario:
 
     def get_default_dataset_settings(self) -> ScenarioDatasetSettings:
         """Return default dataset settings."""
-        return ScenarioDatasetSettings(max_total=4)
+        return ScenarioDatasetSettings(max_seed_groups=4)
 
     def get_default_dataset_names(self) -> list[str]:
         """Return the datasets a default run loads."""
@@ -98,6 +111,9 @@ class _MetadataScenario:
 
     def get_technique_unavailable_reason(self, technique: ScenarioTechnique) -> str | None:
         return None
+
+    def get_requirements(self) -> ScenarioRequirements:
+        return ScenarioRequirements()
 
 
 class _MarkdownMetadataScenario(_MetadataScenario):
@@ -212,7 +228,7 @@ def test_build_metadata_expands_ordered_default_techniques() -> None:
         "default": ("one", "two"),
     }
     assert metadata.dataset_options.mode is DatasetSelectionMode.FIXED
-    assert metadata.dataset_defaults.max_total == 4
+    assert metadata.dataset_defaults.max_seed_groups == 4
     assert metadata.default_objective_scorer_identifier == _MetadataScenario()._objective_scorer_identifier
 
 
@@ -224,6 +240,35 @@ def test_build_metadata_reports_scenario_owned_adversarial_usage() -> None:
 
     metadata = ScenarioRegistry()._build_metadata("adversarial", AdversarialScenario)
     assert metadata.uses_default_adversarial_target is True
+
+
+def test_build_metadata_reports_why_a_scenario_refuses_exact_selection() -> None:
+    """The catalog keeps the scenario's own reason for refusing an exact selection."""
+
+    class OwnDataScenario(_MetadataScenario):
+        @classmethod
+        def get_exact_selection_unsupported_reason(cls) -> str | None:
+            return "Own Data builds its requests from its own datasets."
+
+    assert ScenarioRegistry()._build_metadata("sample", _MetadataScenario).exact_selection_unsupported_reason is None
+    metadata = ScenarioRegistry()._build_metadata("own_data", OwnDataScenario)
+    assert metadata.exact_selection_unsupported_reason == "Own Data builds its requests from its own datasets."
+
+
+def test_build_metadata_describes_what_the_unconfigured_scenario_requires() -> None:
+    """The catalog reads the scenario's requirements before any run configures it."""
+    requirements = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(required_user_prompt=True), required_techniques=("one",)
+    )
+
+    class DemandingScenario(_MetadataScenario):
+        def get_requirements(self) -> ScenarioRequirements:
+            return requirements
+
+    assert ScenarioRegistry()._build_metadata("sample", _MetadataScenario).requirements == (
+        ScenarioRequirementsSummary()
+    )
+    assert ScenarioRegistry()._build_metadata("demanding", DemandingScenario).requirements == requirements.describe()
 
 
 def test_build_metadata_preserves_structured_markdown_separately() -> None:
@@ -333,6 +378,7 @@ async def test_create_and_initialize_async_creates_sets_params_and_initializes()
     )
 
     assert result is scenario
+    scenario.load_datasets_async.assert_not_called()
     registry.create_instance.assert_called_once_with("my.scenario", scenario_result_id="sr-1")
     scenario.set_scenario_registry_name.assert_called_once_with(scenario_registry_name="my.scenario")
     scenario.set_initial_metadata.assert_called_once_with(metadata={"scheduler_managed_by": "test"})
@@ -376,6 +422,7 @@ async def test_create_and_initialize_async_omits_result_id_when_none() -> None:
     registry = ScenarioRegistry()
 
     scenario = MagicMock()
+    scenario.load_datasets_async = AsyncMock()
     scenario.initialize_async = AsyncMock()
     registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
 
@@ -386,3 +433,44 @@ async def test_create_and_initialize_async_omits_result_id_when_none() -> None:
     scenario.set_scenario_registry_name.assert_called_once_with(scenario_registry_name="my.scenario")
     scenario.set_params_from_args.assert_called_once_with(args={"objective_target": target})
     scenario.initialize_async.assert_awaited_once_with()
+
+
+async def test_create_and_initialize_async_loads_missing_datasets_before_initializing() -> None:
+    """A new run loads what memory doesn't store, since initialization only reads memory."""
+    registry = ScenarioRegistry()
+    calls = MagicMock()
+    calls.load_datasets_async = AsyncMock()
+    calls.initialize_async = AsyncMock()
+    registry.create_instance = MagicMock(return_value=calls)  # type: ignore[method-assign]
+
+    await registry.create_and_initialize_async("my.scenario", objective_target=MagicMock())
+
+    names = [call[0] for call in calls.mock_calls]
+    assert names.index("load_datasets_async") < names.index("initialize_async")
+
+
+async def test_create_and_initialize_async_loads_nothing_without_a_target() -> None:
+    """Initialization refuses a run without a target, so nothing is downloaded for it."""
+    registry = ScenarioRegistry()
+    scenario = MagicMock()
+    scenario.load_datasets_async = AsyncMock()
+    scenario.initialize_async = AsyncMock(side_effect=ValueError("objective_target"))
+    scenario.has_objective_target.return_value = False
+    registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="objective_target"):
+        await registry.create_and_initialize_async("my.scenario")
+    scenario.load_datasets_async.assert_not_awaited()
+
+
+async def test_create_and_initialize_async_says_how_to_load_a_dataset_that_failed() -> None:
+    """A failed load stops the run and names the dataset and the ways to load it."""
+    registry = ScenarioRegistry()
+    scenario = MagicMock()
+    scenario.load_datasets_async = AsyncMock(side_effect=DatasetFetchError("no route", dataset_name="harmbench"))
+    scenario.initialize_async = AsyncMock()
+    registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
+
+    with pytest.raises(DatasetFetchError, match="no route The run needs this dataset. Load it from the Datasets page"):
+        await registry.create_and_initialize_async("my.scenario", objective_target=MagicMock())
+    scenario.initialize_async.assert_not_awaited()

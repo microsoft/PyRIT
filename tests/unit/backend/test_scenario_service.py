@@ -38,19 +38,23 @@ from pyrit.models import (
     AttackSeedGroup,
     DatasetSelectionMode,
     Parameter,
+    RequirementSummary,
     ScenarioDatasetSizeCap,
     ScenarioDatasetSummary,
     ScenarioModuleSummary,
+    ScenarioRequirementsSummary,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioTechniqueSummary,
     SeedGroupCheck,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.models.catalog import RegisteredScenario
+from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
 from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData, ScenarioRequirements
@@ -62,7 +66,16 @@ from pyrit.scenario.core import (
     override_default_adversarial_target,
 )
 from pyrit.scenario.scenarios.airt import Scam
-from pyrit.scenario.scenarios.garak import ApiKey, Exploitation, FigStep
+from pyrit.scenario.scenarios.garak import (
+    ApiKey,
+    AudioAchillesHeel,
+    Divergence,
+    Exploitation,
+    FigStep,
+    Glitch,
+    LeakReplay,
+)
+from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.score import SubStringScorer
 from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.async_utils import (
@@ -176,7 +189,7 @@ def test_catalog_lists_only_external_scenario_parameters() -> None:
     metadata = replace(
         _make_scenario_metadata(),
         supported_parameters=(
-            Parameter(name="dataset_config", description="Dataset source configuration.", opaque=True),
+            Parameter(name="seed_groups", description="Which seed groups to run.", opaque=True),
             Parameter(name="max_concurrency", description="Maximum concurrency.", param_type=int, default=4),
         ),
     )
@@ -184,13 +197,28 @@ def test_catalog_lists_only_external_scenario_parameters() -> None:
     summary = _metadata_to_registered_scenario(metadata=metadata)
 
     assert [parameter.name for parameter in summary.supported_parameters] == ["max_concurrency"]
-    assert summary.supported_parameter_names == ["dataset_config", "max_concurrency"]
+    assert summary.supported_parameter_names == ["seed_groups", "max_concurrency"]
 
 
 def test_catalog_names_each_scenario_package() -> None:
     summary = _metadata_to_registered_scenario(metadata=replace(_make_scenario_metadata(), module="garak"))
     assert summary.module == "garak"
     assert _metadata_to_registered_scenario(metadata=_make_scenario_metadata()).module is None
+
+
+def test_catalog_carries_the_library_described_requirements() -> None:
+    requirements = ScenarioRequirementsSummary(
+        seed_group=[RequirementSummary(name="assert_generation", description="ASSERT generation metadata")]
+    )
+    summary = _metadata_to_registered_scenario(metadata=replace(_make_scenario_metadata(), requirements=requirements))
+    assert summary.model_dump(mode="json")["requirements"] == {
+        "objective_target": [],
+        "seed_group": [{"name": "assert_generation", "description": "ASSERT generation metadata"}],
+        "baseline_seed_group": [],
+        "objective_scorer": [],
+        "adversarial_chat": [],
+        "required_techniques": [],
+    }
 
 
 def test_catalog_does_not_invent_an_unconfigured_baseline_identity() -> None:
@@ -224,14 +252,14 @@ def test_catalog_support_names_match_real_scenario_declarations(scenario_class: 
     assert metadata is not None
     summary = _metadata_to_registered_scenario(metadata=metadata)
     assert summary.supported_parameter_names == [parameter.name for parameter in scenario_class.supported_parameters()]
-    assert ("dataset_config" in summary.supported_parameter_names) is (scenario_class is Scam)
-    assert "dataset_config" not in [parameter.name for parameter in summary.supported_parameters]
+    assert ("seed_groups" in summary.supported_parameter_names) is (scenario_class is Scam)
+    assert "seed_groups" not in [parameter.name for parameter in summary.supported_parameters]
     assert "scenario_techniques" in summary.supported_parameter_names
     assert "memory_labels" in summary.supported_parameter_names
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
-@pytest.mark.parametrize("scenario_class", [Scam, FigStep, ApiKey])
+@pytest.mark.parametrize("scenario_class", [Scam, ApiKey])
 async def test_compatible_listing_respects_real_scenario_sources_without_loading_async(
     *, sqlite_instance: SQLiteMemory, scenario_class: type[Scenario]
 ) -> None:
@@ -241,7 +269,7 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
             *(SeedObjective(value=f"Stored {name}.", dataset_name=name) for name in sorted(stored_names)),
-            SeedObjective(value="Unnamed example."),
+            SeedObjective(value="Unnamed objective."),
         ],
         added_by="test",
     )
@@ -277,13 +305,68 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         assert result is not None
         assert {item.name for item in result.items} == expected_names
         assert {item.name for item in result.items if item.loaded} == expected_names & stored_names
-        assert all(item.selection_key != "dataset:unnamed" for item in result.items)
+        assert all(item.dataset_name is not None for item in result.items)
         if scenario_class is ApiKey:
             assert scenario._default_dataset_config.dataset_names == []
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
-async def test_compatible_listing_keeps_required_ingredients_but_validates_population_async(
+async def test_compatible_listing_offers_a_stored_dataset_that_only_its_contents_could_rule_out_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # The stored row has no image. Stored facts don't say so; FigStep's check does when the scan is estimated or run.
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="Stored figstep.", dataset_name="figstep")], added_by="test"
+    )
+    with (
+        patch.object(ScenarioRegistry, "_discover"),
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        registry = ScenarioRegistry()
+        registry.register_class(FigStep, name="test.figstep_listing")
+        with (
+            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+            patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", new_callable=AsyncMock) as discovery,
+            patch("pyrit.backend.services.scenario_service.get_dataset_service", return_value=DatasetService()),
+        ):
+            discovery.return_value = {"figstep_pro": SeedDatasetDescriptor(name="figstep_pro")}
+            result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.figstep_listing")
+
+    assert FigStep.REQUIREMENTS.seed_group.checks[0].name == "text_and_image"
+    assert result is not None
+    assert [(item.name, item.loaded) for item in result.items] == [("figstep", True), ("figstep_pro", False)]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "scenario_class", [Divergence, Glitch, LeakReplay, FigStep, AudioAchillesHeel, CostAmplification]
+)
+async def test_compatible_listing_offers_a_scenarios_own_datasets_before_they_are_stored_async(
+    scenario_class: type[Scenario],
+) -> None:
+    with (
+        patch.object(ScenarioRegistry, "_discover"),
+        patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
+        override_default_adversarial_target(MockPromptTarget()),
+    ):
+        registry = ScenarioRegistry()
+        registry.register_class(scenario_class, name="test.own_datasets")
+        with (
+            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+            patch("pyrit.backend.services.scenario_service.get_dataset_service", return_value=DatasetService()),
+        ):
+            result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.own_datasets")
+
+    # Cost Amplification accepts any dataset, so only its default is its own.
+    own = scenario_class.DATASET_OPTIONS.allowed_names or CostAmplification.required_datasets()
+    assert result is not None
+    assert {item.name for item in result.items} == set(own)
+    assert all(not item.loaded and item.provider_available for item in result.items)
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_compatible_listing_keeps_required_ingredients_and_rules_out_others_by_stored_facts_async(
     sqlite_instance: SQLiteMemory,
 ) -> None:
     class RequiredPolicyScenario(Scam):
@@ -356,6 +439,8 @@ async def test_compatible_listing_keeps_required_ingredients_but_validates_popul
         "required_template": True,
         "required_unloaded": False,
         "valid_population": True,
+        # Its objective has the metadata key, so only the estimate and launch find the malformed value.
+        "malformed_population": True,
     }
     requirements = RequiredPolicyScenario.REQUIREMENTS.seed_group
     assert not requirements.check(seed_group=valid)
@@ -388,7 +473,7 @@ def test_catalog_describes_scenario_parameters_in_the_form_callers_send() -> Non
 @pytest.mark.parametrize(
     ("scenario_params", "message"),
     [
-        ({"dataset_config": "x"}, "'dataset_config' of 'airt.scam' cannot be set through the API"),
+        ({"seed_groups": "x"}, "'seed_groups' of 'airt.scam' cannot be set through the API"),
         ({"objective_target": {"name": "x"}}, "airt.scam.objective_target: expected a registry name"),
         ({"unknown": None}, "Unknown parameter 'unknown' for 'airt.scam'"),
     ],
@@ -429,7 +514,7 @@ class TestAdversarialEstimateScope:
         [
             (
                 "garak.prompt_inject",
-                ScenarioRunSizeEstimateRequest(max_dataset_size=1),
+                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
                 "must be at least the number of goal_texts",
             ),
             (
@@ -473,7 +558,7 @@ class TestAdversarialEstimateScope:
                 )
             configured = await service.estimate_scenario_run_size_async(
                 scenario_name="garak.api_key",
-                request=ScenarioRunSizeEstimateRequest(max_dataset_size=7),
+                request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=7)),
             )
         assert default.estimated_attack_count == 20
         assert configured is not None
@@ -518,7 +603,7 @@ class TestAdversarialEstimateScope:
                 request=ScenarioRunSizeEstimateRequest(
                     target_name="objective",
                     adversarial_target_name="selected",
-                    max_dataset_size=1,
+                    seed_groups=SeedGroupQuery(max_seed_groups=1),
                 ),
             )
             assert result is not None
@@ -619,7 +704,9 @@ class TestAdversarialEstimateScope:
                 *(
                     service.estimate_scenario_run_size_async(
                         scenario_name=metadata.registry_name,
-                        request=ScenarioRunSizeEstimateRequest(adversarial_target_name=name, max_dataset_size=1),
+                        request=ScenarioRunSizeEstimateRequest(
+                            adversarial_target_name=name, seed_groups=SeedGroupQuery(max_seed_groups=1)
+                        ),
                     )
                     for name in ("first", "second")
                 )
@@ -818,7 +905,7 @@ class TestScenarioServiceListScenarios:
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
-            patch("pyrit.scenario.core.dataset_configuration.DatasetConfiguration.prepare_async") as prepare,
+            patch("pyrit.scenario.core.scenario.load_datasets_async") as prepare,
         ):
             service = ScenarioService()
             service._registry = MagicMock()
@@ -2021,44 +2108,7 @@ class TestScenarioServiceListScenarios:
 class TestScenarioServiceGetScenario:
     """Tests for ScenarioService.get_scenario_async."""
 
-    @pytest.mark.parametrize(
-        ("limit_args", "expected"),
-        [
-            ({}, 20),
-            ({"max_dataset_size": None}, 20),
-            ({"max_dataset_size": ""}, 20),
-            ({"max_dataset_size": "default"}, 20),
-            ({"max_dataset_size": "all"}, "all"),
-            ({"max_dataset_size": 7}, 7),
-        ],
-    )
-    async def test_estimate_resolves_total_limit_async(
-        self, *, limit_args: dict[str, int | str | None], expected: int | str
-    ) -> None:
-        original = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=20)
-        scenario_class = MagicMock()
-        scenario_class.return_value._default_dataset_config = original
-        scenario_class.return_value.supported_parameters.return_value = Scenario.supported_parameters()
-        with patch.object(ScenarioService, "__init__", lambda self: None):
-            service = ScenarioService()
-            service._registry = MagicMock()
-            service._registry.get_registered_class_metadata.return_value = _make_scenario_metadata()
-            service._registry.get_class.return_value = scenario_class
-            service._registry.create_and_estimate_async = AsyncMock(return_value=ScenarioRunSizeEstimate())
-            await service.estimate_scenario_run_size_async(
-                scenario_name="test.scenario",
-                request=ScenarioRunSizeEstimateRequest(dataset_names=["harmbench"], **limit_args),
-            )
-        from pyrit.models import ScenarioDatasetOptions
-        from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
-
-        mapped = service._registry.create_and_estimate_async.await_args.kwargs["dataset_overrides"]
-        config = apply_dataset_overrides(config=original, request=mapped, options=ScenarioDatasetOptions())
-        assert config.max_total == expected
-        assert config.max_per_dataset == 5
-        assert original.max_total == 20
-
-    def test_estimate_cache_normalizes_default_limits_but_preserves_all(self) -> None:
+    def test_estimate_cache_keys_differ_by_maximum(self) -> None:
         scenario_class = MagicMock()
         keys = {
             ScenarioService._build_configured_estimate_key(
@@ -2066,10 +2116,9 @@ class TestScenarioServiceGetScenario:
             )
             for args in (
                 {},
-                {"max_dataset_size": None},
-                {"max_dataset_size": ""},
-                {"max_dataset_size": "all"},
-                {"max_dataset_size": 7},
+                {"seed_groups": None},
+                {"seed_groups": {"max_seed_groups": "all"}},
+                {"seed_groups": {"max_seed_groups": 7}},
             )
         }
         assert len(keys) == 3
@@ -2093,6 +2142,7 @@ class TestScenarioServiceGetScenario:
             for name in ("num_jailbreaks", "num_jailbreak_attempts")
         ]
         objective_target = MagicMock()
+        query = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=3, harm_categories=["violence"])
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
@@ -2111,9 +2161,7 @@ class TestScenarioServiceGetScenario:
                 request=ScenarioRunSizeEstimateRequest(
                     target_name="preview_target",
                     techniques=["prompt_sending"],
-                    dataset_names=["harmbench"],
-                    max_dataset_size=3,
-                    dataset_filters={"harm_categories": ["violence"]},
+                    seed_groups=query,
                     include_baseline=True,
                     scenario_params={
                         "num_jailbreaks": 2,
@@ -2134,11 +2182,7 @@ class TestScenarioServiceGetScenario:
         assert call.kwargs["scenario_techniques"] == [_EstimateTechnique.PROMPT_SENDING]
         assert call.kwargs["include_baseline"] is True
         assert call.kwargs["objective_target"] is objective_target
-        overrides = call.kwargs["dataset_overrides"]
-        assert "dataset_config" not in call.kwargs
-        assert [source.name for source in overrides.sources] == ["harmbench"]
-        assert overrides.max_total == 3
-        assert overrides.filters == {"harm_categories": ["violence"]}
+        assert call.kwargs["seed_groups"] == query
 
     async def test_configured_estimate_rejects_incompatible_v4_jailbreak_technique(self) -> None:
         """Request previews reject techniques omitted by Jailbreak's v4 compatibility policy."""
@@ -2446,6 +2490,19 @@ class TestScenarioRoutes:
             response = client.get("/api/scenarios/catalog/nonexistent")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_readiness_reaches_a_scenario_name_with_a_slash(self, client: TestClient) -> None:
+        # The frontend encodes the name as one segment; the server decodes the slash before routing.
+        with patch.object(
+            ScenarioConfigurationResolver,
+            "resolve_readiness_async",
+            new_callable=AsyncMock,
+            return_value=ScenarioReadiness(),
+        ) as resolve:
+            response = client.post("/api/scenarios/catalog/team%2Fcustom-scan/readiness", json={})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert resolve.await_args.kwargs["scenario_name"] == "team/custom-scan"
 
     def test_estimate_scenario_returns_configured_projection(self, client: TestClient) -> None:
         """Configured estimation returns the exact projection without touching run scheduling."""

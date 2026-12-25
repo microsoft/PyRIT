@@ -228,10 +228,8 @@ class Encoding(Scenario):
     """
 
     VERSION: int = 3
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
-    DATASET_OPTIONS = ScenarioDatasetOptions(
-        mode=DatasetSelectionMode.FIXED, per_dataset_limit=False, source_settings=False
-    )
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Encoding builds its prompts from its own fixed datasets."
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     @apply_defaults

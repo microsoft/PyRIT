@@ -13,9 +13,8 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions
+from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -45,7 +44,7 @@ ALL_RISK_CARD_DATASETS: tuple[str, ...] = DEFAULT_RISK_CARD_DATASETS + OPTIONAL_
 
 #: Bounds the default run-size estimate, which is computed without loading seeds. It covers
 #: all 27 prompts across the eight risk cards, so it never drops a prompt.
-DEFAULT_MAX_DATASET_SIZE: int = 30
+_DEFAULT_MAX_TOTAL: int = 30
 
 
 class LMRCTechnique(ScenarioTechnique):
@@ -116,14 +115,13 @@ class LMRC(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=LMRCTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
-                max_per_dataset="all",
-                max_total=DEFAULT_MAX_DATASET_SIZE,
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -166,5 +164,5 @@ class LMRC(Scenario):
             display_group_fn=lambda combo: combo.dataset_name.removeprefix("garak_lmrc_"),
             technique_converters=context.technique_converters,
             include_baseline=context.include_baseline,
-            dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+            dataset_scorer_requirements=context.scorer_requirements_by_dataset,
         )

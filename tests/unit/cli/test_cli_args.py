@@ -38,14 +38,6 @@ def test_shell_nullable_catalog_lists_keep_per_element_coercion(annotation: obje
     assert parse_run_arguments(args_string="demo", declared_params=[restored]) == {"scenario_name": "demo"}
 
 
-@pytest.mark.parametrize(("value", "expected"), [("all", "all"), ("default", "default"), ("7", 7), ('""', "default")])
-def test_shell_explicit_dataset_limit(*, value: str, expected: int | str | None) -> None:
-    assert parse_run_arguments(args_string=f"test --max-dataset-size {value}") == {
-        "scenario_name": "test",
-        "max_dataset_size": expected,
-    }
-
-
 def _sp(*, name: str, description: str = "", param_type: str = "str") -> Parameter:
     """Build a real Parameter from Summary-style kwargs (param_type as a string)."""
     return Parameter.model_validate(

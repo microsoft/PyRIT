@@ -111,13 +111,16 @@ class SystemPromptExtraction(Scenario):
             )
         )
     )
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "System Prompt Extraction pairs its own system prompts with its own extraction requests."
+    )
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
-    # Template-dominated like the Doctor/Jailbreak scenarios: the bare system prompt with no
-    # extraction request is a weak comparison point, so baseline is off by default.
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
+    # No meaningful baseline: the extraction template is the attack. Sending only the objective
+    # installs no system prompt for the scorer to measure, and resending the seed groups unmodified
+    # would just repeat the attack.
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod
     def required_datasets(cls) -> list[str]:

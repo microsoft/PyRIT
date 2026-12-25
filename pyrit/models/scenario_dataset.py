@@ -3,50 +3,45 @@
 
 """Shared scenario dataset inputs and selection capabilities."""
 
+from collections.abc import Sequence
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from pathlib import PurePosixPath, PureWindowsPath
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Discriminator,
+    Field,
+    Tag,
+    field_validator,
+    model_validator,
+)
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
-from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS
+from pyrit.models.literals import PromptDataType
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH, MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
+from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
+from pyrit.models.seeds.seed_objective import SeedObjective
+from pyrit.models.seeds.seed_origin import SeedOrigin
+from pyrit.models.seeds.seed_prompt import SeedPrompt
 
-# Matches the browse ``selection_key`` query limit (``MAX_CURSOR_LENGTH``).
-MAX_SELECTION_KEY_LENGTH = 1_024
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
+_MAX_MEDIA_VALUE_LENGTH = 2_048
+SEED_GROUP_DRAW_METADATA_KEY = "seed_group_draw"
+"""Run-metadata key of the saved ``SeedGroupDrawReport``."""
+STAGED_UPLOAD_PREFIX = "pyrit-upload:"
+"""Prefix of a reference to a file uploaded for a later launch."""
 
-# Dataset seed filters exposed to clients. Each key is a list-valued ``MemoryInterface.get_seeds``
-# keyword argument. Comma-list semantics differ per key because ``get_seeds`` treats each field
-# differently (see ``MemoryInterface.get_seeds`` / ``_add_list_conditions``):
-#   - harm_categories -> AND + substring: a seed must be tagged with EVERY value, and each value
-#     is a substring match (``cyber`` matches ``cyber_harm``).
-#   - data_types -> OR + exact: a seed matches ANY value, compared for exact equality.
-DATASET_FILTERS: frozenset[str] = frozenset({"harm_categories", "data_types"})
-DatasetLimitInputValue = Annotated[
-    Annotated[int, Field(ge=1, strict=True)] | Literal["all", "default"],
-    BeforeValidator(normalize_dataset_limit),
-]
+SeedGroupLimit = Annotated[int, Field(ge=1, strict=True)] | Literal["all"]
+"""The most seed groups a run draws, or ``all`` for every one it can use."""
 
 
-class DatasetFetchPolicy(StrEnum):
-    """
-    When scenario preparation may load a dataset.
-
-    ``IF_MISSING`` loads datasets that aren't stored yet. ``ALWAYS`` refreshes every dataset with a
-    configured or registered provider and keeps the stored copy of one without. ``NEVER`` is deprecated
-    and will be removed in 1.4.0; use ``IF_MISSING``.
-    """
-
-    NEVER = "never"
-    IF_MISSING = "if_missing"
-    ALWAYS = "always"
-
-
-def _normalize_fetch(value: object) -> object:
-    if isinstance(value, str):
-        value = value.strip().lower()
-    return None if value in (None, "", "default") else value
+def _normalize_seed_group_limit(value: Any) -> Any:
+    limit = normalize_dataset_limit(value)
+    return None if limit == "default" else limit
 
 
 class DatasetSelectionMode(StrEnum):
@@ -66,13 +61,11 @@ class ScenarioDatasetOptions(BaseModel):
     allowed_names: list[str] = Field(default_factory=list)
     min_selected: int | None = Field(None, ge=1)
     max_selected: int | None = Field(None, ge=1)
-    per_dataset_limit: bool = True
     total_limit: bool = True
     supports_overrides: bool = True
     filters: bool = True
-    source_settings: bool = True
-    #: Whether the scenario checks stored dataset contents against its requirements, so only stored
-    #: datasets that pass can be selected.
+    #: Whether the scenario checks dataset contents against its requirements, so only its own datasets
+    #: and stored datasets that may meet them are offered.
     compatible_only: bool = False
 
     @model_validator(mode="after")
@@ -82,42 +75,81 @@ class ScenarioDatasetOptions(BaseModel):
         return self
 
 
-class DatasetSourceInput(BaseModel):
-    """A named source and optional limit and preparation overrides."""
+class SeedGroupQuery(BaseModel):
+    """
+    Which stored datasets a run draws its seed groups from, and how many it keeps.
 
-    model_config = ConfigDict(extra="forbid")
+    PyRIT draws a random sample of the seed groups that match every filter and that the run can use, up to
+    ``max_seed_groups``. Anything left unset comes from the scenario's default query.
+    """
 
-    name: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH, strict=True)
-    max_size: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dataset_names: list[Annotated[str, Field(min_length=1, max_length=MAX_DATASET_NAME_LENGTH)]] | None = Field(
+        None, min_length=1, max_length=MAX_ITEMS, description="Stored datasets to draw from"
+    )
+    harm_categories: list[Annotated[str, Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)]] | None = Field(
         None,
-        description="Deprecated and accepted until 1.4.0: set fetch on the request instead.",
+        max_length=MAX_ITEMS,
+        description="Keep seed groups with any of these whole harm categories, ignoring case; empty keeps all",
+    )
+    data_types: list[PromptDataType] | None = Field(
+        None, max_length=MAX_ITEMS, description="Keep seed groups with a seed of any of these types; empty keeps all"
+    )
+    max_seed_groups: Annotated[SeedGroupLimit | None, BeforeValidator(_normalize_seed_group_limit)] = Field(
+        None, description="The most seed groups to keep, or 'all' for every one the run can use"
     )
 
-    @field_validator("name")
+    @field_validator("dataset_names")
     @classmethod
-    def _validate_name(cls, value: str) -> str:
-        if not value.strip():
+    def _validate_names(cls, value: list[str] | None) -> list[str] | None:
+        names = value or []
+        if any(not name.strip() for name in names):
             raise ValueError("Dataset names must be non-empty.")
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate dataset names are not allowed.")
         return value
 
+    def with_defaults(self, default: "SeedGroupQuery") -> "SeedGroupQuery":
+        """
+        Fill in what this query leaves unset.
 
-DatasetExampleSelectionErrorCode = Literal[
-    "invalid_key", "duplicate", "missing", "stale", "conflicting_mode", "unsupported"
+        Args:
+            default (SeedGroupQuery): The scenario's default query.
+
+        Returns:
+            SeedGroupQuery: This query's values, and the default's for the rest.
+        """
+        return default.model_copy(
+            update={name: value for name in type(self).model_fields if (value := getattr(self, name)) is not None}
+        )
+
+
+SeedGroupSelectionErrorCode = Literal[
+    "duplicate", "missing", "stale", "conflicting_mode", "unsupported", "media_unavailable"
 ]
-"""Stable codes an exact example selection error reports."""
+"""Stable codes an exact seed-group selection error reports."""
 
 
-class DatasetExampleSelectionError(ValueError):
-    """An exact example selection cannot be resolved."""
+class SeedGroupSelectionProblem(BaseModel):
+    """One entry of an exact selection that can't be used as given."""
+
+    index: int = Field(ge=0, description="Position of the entry in the seed_groups list")
+    code: SeedGroupSelectionErrorCode
+    dataset_name: str | None = None
+    group_id: UUID | None = None
+    detail: str
+
+
+class SeedGroupSelectionError(ValueError):
+    """An exact seed-group selection cannot be resolved."""
 
     def __init__(
         self,
         *,
-        code: DatasetExampleSelectionErrorCode,
+        code: SeedGroupSelectionErrorCode,
         detail: str,
-        selection_key: str | None = None,
-        example_id: UUID | None = None,
+        problems: Sequence[SeedGroupSelectionProblem] = (),
     ) -> None:
         """
         Record a stable selection error.
@@ -125,92 +157,283 @@ class DatasetExampleSelectionError(ValueError):
         Args:
             code: Stable error code such as ``stale`` or ``missing``.
             detail: Explanation that does not include seed text.
-            selection_key: Browse key of the offending reference, when there is one.
-            example_id: Example id of the offending reference, when there is one.
+            problems: Every offending entry, by position, when the error is about entries. ``code`` and
+                ``detail`` are then the first entry's; use ``from_problems``.
         """
         self.code = code
-        self.selection_key = selection_key
-        self.example_id = example_id
+        self.detail = detail
+        self.problems = list(problems)
         reference = ""
-        if selection_key is not None:
-            reference = f" selection_key={selection_key!r}"
-            if example_id is not None:
-                reference += f" example_id={example_id}"
-        super().__init__(f"{code}:{reference} {detail}")
+        if self.problems:
+            first = self.problems[0]
+            reference = f" index={first.index}"
+            if first.group_id is not None:
+                reference = f" dataset_name={first.dataset_name!r} group_id={first.group_id}"
+        more = f" ({len(self.problems) - 1} more)" if len(self.problems) > 1 else ""
+        super().__init__(f"{code}:{reference} {detail}{more}")
+
+    @classmethod
+    def from_problems(cls, problems: Sequence[SeedGroupSelectionProblem]) -> Self:
+        """
+        Report one or more offending entries, described by the first.
+
+        Args:
+            problems: The offending entries, in selection order. Must not be empty.
+
+        Returns:
+            SeedGroupSelectionError: The error listing every problem.
+        """
+        first = problems[0]
+        return cls(code=first.code, detail=first.detail, problems=problems)
 
 
-class DatasetExampleReference(BaseModel):
-    """One stored logical example, pinned to the membership and content the client was shown."""
+class StoredSeedGroupReference(BaseModel):
+    """One stored seed group, pinned to the membership and content the client was shown."""
 
     model_config = ConfigDict(extra="forbid")
 
-    selection_key: str = Field(min_length=1, max_length=MAX_SELECTION_KEY_LENGTH)
-    example_id: UUID
+    dataset_name: str | None = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_DATASET_NAME_LENGTH,
+        description="The seed group's dataset; null for the seeds stored without a dataset name",
+    )
+    group_id: UUID
     fingerprint: str = Field(pattern=_FINGERPRINT_PATTERN)
 
 
-class DatasetExampleSelection(BaseModel):
-    """Exact examples to estimate and launch. Empty and oversized lists are rejected."""
+class SeedGroupInputMedia(BaseModel):
+    """One image or audio file in a typed turn, by reference rather than by content."""
 
     model_config = ConfigDict(extra="forbid")
 
-    examples: list[DatasetExampleReference] = Field(min_length=1, max_length=MAX_ITEMS)
-
-
-class ScenarioDatasetRequest(BaseModel):
-    """Serializable dataset overrides shared by all application surfaces."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    sources: list[DatasetSourceInput] | None = Field(None, min_length=1, max_length=MAX_ITEMS)
-    max_per_dataset: DatasetLimitInputValue = "default"
-    max_total: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
-        None,
+    data_type: Literal["image_path", "audio_path"]
+    value: str = Field(
+        min_length=1,
+        max_length=_MAX_MEDIA_VALUE_LENGTH,
         description=(
-            "Dataset loading for the scan: 'if_missing' (cached) or 'always' (regenerate). "
-            "'never' is deprecated and still accepted until 1.4.0."
+            f"An upload reference ({STAGED_UPLOAD_PREFIX}...), the stored media URL or absolute file path a launch "
+            "saved, or an /api/media reference to a stored file. Inline base64 and data URIs are rejected."
         ),
     )
-    filters: dict[str, list[str]] | None = Field(None, max_length=MAX_ITEMS)
+    mime_type: str | None = Field(None, min_length=1, max_length=MAX_IDENTIFIER_LENGTH)
 
-    @field_validator("sources")
+    @field_validator("value")
     @classmethod
-    def _validate_sources(cls, value: list[DatasetSourceInput] | None) -> list[DatasetSourceInput] | None:
-        names = [source.name for source in value or []]
-        if len(names) != len(set(names)):
-            raise ValueError("Duplicate dataset source names are not allowed.")
-        return value
+    def _validate_value(cls, value: str) -> str:
+        if value.startswith(STAGED_UPLOAD_PREFIX) or value.lower().startswith(("http://", "https://")):
+            return value
+        # Stored media is a local results file. A UNC or device path never is, and checking one would reach it.
+        if PureWindowsPath(value).drive.startswith("\\\\"):
+            raise ValueError("Media paths must be local files; UNC and device paths are not accepted.")
+        # A stored file has an extension; base64 text can't contain a dot, so this also rules it out.
+        for path in (PurePosixPath(value), PureWindowsPath(value)):
+            if path.is_absolute() and path.suffix:
+                return value
+        raise ValueError(
+            f"Media must be an upload reference ({STAGED_UPLOAD_PREFIX}...) or a stored media URL or file path; "
+            "inline base64 and data URIs are not accepted."
+        )
 
-    @field_validator("filters")
-    @classmethod
-    def _validate_filters(cls, value: dict[str, list[str]] | None) -> dict[str, list[str]] | None:
-        for key, values in (value or {}).items():
-            if key not in DATASET_FILTERS:
-                raise ValueError(f"Unknown dataset filter '{key}'. Allowed: {', '.join(sorted(DATASET_FILTERS))}.")
-            if len(values) > MAX_ITEMS or any(len(item) > MAX_IDENTIFIER_LENGTH for item in values):
-                raise ValueError("Dataset filter values exceed the request limits.")
-        return value
 
-
-class ScenarioDatasetSourceSettings(BaseModel):
-    """Effective source settings, not editable request fields."""
+class SeedGroupInputTurn(BaseModel):
+    """One turn of a typed seed group: text, media, or both."""
 
     model_config = ConfigDict(extra="forbid")
 
+    role: Literal["user", "assistant", "system"] = "user"
+    text: str | None = Field(None, max_length=MAX_TEXT_LENGTH)
+    media: list[SeedGroupInputMedia] = Field(default_factory=list, max_length=MAX_ITEMS)
+
+    @model_validator(mode="after")
+    def _require_content(self) -> Self:
+        if not (self.text and self.text.strip()) and not self.media:
+            raise ValueError("Each turn needs text or media.")
+        return self
+
+    def to_seed_prompts(self, sequence: int) -> list[SeedPrompt]:
+        """
+        Build one prompt for the turn's text and one for each media item, all at the turn's position.
+
+        Args:
+            sequence (int): The turn's position in its seed group.
+
+        Returns:
+            list[SeedPrompt]: The turn's prompts, text first, marked as user-provided and never rendered.
+        """
+        contents: list[tuple[str, PromptDataType]] = []
+        if self.text and self.text.strip():
+            contents.append((self.text, "text"))
+        contents.extend((media.value, media.data_type) for media in self.media)
+        return [
+            SeedPrompt(
+                value=value,
+                data_type=data_type,
+                role=self.role,
+                sequence=sequence,
+                origin=SeedOrigin.USER,
+                is_jinja_template=False,
+            )
+            for value, data_type in contents
+        ]
+
+
+class SeedGroupInput(BaseModel):
+    """A seed group typed by the user, run in place without saving it to a dataset first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    objective: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
+    harm_categories: list[Annotated[str, Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)]] = Field(
+        default_factory=list, max_length=MAX_ITEMS
+    )
+    turns: list[SeedGroupInputTurn] = Field(default_factory=list, max_length=MAX_ITEMS)
+
+    @field_validator("objective")
+    @classmethod
+    def _require_objective_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("The objective must not be blank.")
+        return value
+
+    def to_attack_seed_group(self) -> AttackSeedGroup:
+        """
+        Build the seed group a scenario runs: the objective, then one prompt per text and media item.
+
+        Each turn's prompts share its position as their sequence, so a turn's text and media form
+        one message. Typed text is never rendered as a template. Media values are used as given.
+
+        Returns:
+            AttackSeedGroup: The objective and the turns' prompts, all marked as user-provided.
+        """
+        objective = SeedObjective(
+            value=self.objective,
+            harm_categories=list(self.harm_categories),
+            origin=SeedOrigin.USER,
+            is_jinja_template=False,
+        )
+        prompts = [prompt for sequence, turn in enumerate(self.turns) for prompt in turn.to_seed_prompts(sequence)]
+        return AttackSeedGroup(seeds=[objective, *prompts])
+
+
+def _entry_kind(value: Any) -> str:
+    if isinstance(value, dict):
+        return "typed" if "objective" in value else "stored"
+    return "typed" if isinstance(value, SeedGroupInput) else "stored"
+
+
+SeedGroupSelectionEntry = Annotated[
+    Annotated[StoredSeedGroupReference, Tag("stored")] | Annotated[SeedGroupInput, Tag("typed")],
+    Discriminator(_entry_kind),
+]
+"""One entry of an exact selection: a stored seed group or a typed seed group."""
+
+
+ScenarioSeedGroupsInput = (
+    SeedGroupQuery | Annotated[list[SeedGroupSelectionEntry], Field(min_length=1, max_length=MAX_ITEMS)]
+)
+"""
+What a request runs: a query, or a list of exact seed groups.
+
+All of a list runs, in request order within each dataset it was selected from; typed seed groups run under inline.
+"""
+
+
+class SeedGroupDrawDatasetReport(BaseModel):
+    """How many seed groups a draw checked and kept from one chosen dataset."""
+
     name: str
-    max_size: Annotated[int, Field(ge=1, strict=True)] | Literal["all"]
-    fetch: DatasetFetchPolicy
-    configured_provider: bool = False
+    checked_count: int = Field(ge=0)
+    kept_count: int = Field(ge=0)
+    nothing_checked_reason: str | None = Field(None, description="Such as 'has no objectives'")
+
+
+class SeedGroupDrawSkipReason(BaseModel):
+    """Why a draw skipped seed groups, and how many it skipped for that reason."""
+
+    reason: str
+    count: int = Field(ge=1)
+
+
+class SeedGroupDrawReport(BaseModel):
+    """How many seed groups a draw checked, kept, and skipped, and why."""
+
+    checked_count: int = Field(ge=0)
+    kept_count: int = Field(ge=0)
+    max_seed_groups: SeedGroupLimit
+    reached_check_limit: bool = Field(
+        False, description="Whether the draw stopped at its limit on checks before it had kept its maximum"
+    )
+    datasets: list[SeedGroupDrawDatasetReport] = Field(
+        default_factory=list, description="Every chosen dataset, in order"
+    )
+    skip_reasons: list[SeedGroupDrawSkipReason] = Field(default_factory=list, description="Most common reason first")
+    techniques_without_compatible_seed_groups: list[str] = Field(
+        default_factory=list, description="Techniques that can use none of the seed groups checked"
+    )
+    techniques_left_out_by_maximum: list[str] = Field(
+        default_factory=list, description="Techniques that can use only seed groups the maximum left out"
+    )
+
+    @property
+    def text(self) -> str:
+        """The report as lines of text, for the command line and logs."""
+        lines = [f"Checked {self.checked_count:,} seed groups and kept {self.kept_count:,}."]
+        width = max((len(dataset.name) for dataset in self.datasets), default=0)
+        for dataset in self.datasets:
+            outcome = dataset.nothing_checked_reason or f"kept {dataset.kept_count:,} of {dataset.checked_count:,}"
+            lines.append(f"  {dataset.name:<{width}}  {outcome}")
+        if self.skip_reasons:
+            lines.append(f"Skipped {sum(skip.count for skip in self.skip_reasons):,}:")
+            lines.extend(f"  {skip.count:,}: {skip.reason}" for skip in self.skip_reasons)
+        if self.techniques_without_compatible_seed_groups:
+            lines.append(f"No seed group for: {', '.join(self.techniques_without_compatible_seed_groups)}.")
+        if self.techniques_left_out_by_maximum:
+            lines.append(
+                f"The maximum of {self.max_seed_groups} left out every seed group for: "
+                f"{', '.join(self.techniques_left_out_by_maximum)}. Raise it to include them."
+            )
+        if self.reached_check_limit:
+            lines.append(
+                f"Stopped after checking {self.checked_count:,} seed groups with {self.kept_count:,} of "
+                f"{self.max_seed_groups}. "
+                "Try again, choose other datasets, or loosen the filters."
+            )
+        return "\n".join(lines)
+
+    @property
+    def nothing_kept_message(self) -> str:
+        """Why a draw that kept nothing can't start a run, in sentences that read well on one line."""
+        names_by_reason: dict[str, list[str]] = {}
+        for dataset in self.datasets:
+            if dataset.nothing_checked_reason:
+                names_by_reason.setdefault(dataset.nothing_checked_reason, []).append(dataset.name)
+        sentences = ["No seed group in the selected datasets can run."]
+        for reason, names in names_by_reason.items():
+            if len(names) > 1:
+                sentences.append(f"{', '.join(names[:-1])} and {names[-1]} {reason.replace('has', 'have', 1)}.")
+            else:
+                sentences.append(f"{names[0]} {reason}.")
+        for skip in self.skip_reasons:
+            noun = "seed group" if skip.count == 1 else "seed groups"
+            sentences.append(f"Skipped {skip.count:,} {noun}: {skip.reason.rstrip('.')}.")
+        if self.reached_check_limit:
+            sentences.append(
+                f"Stopped after checking {self.checked_count:,} seed groups. "
+                "Try again, choose other datasets, or loosen the filters."
+            )
+        return " ".join(sentences)
 
 
 class ScenarioDatasetSettings(BaseModel):
-    """Resolved defaults or effective settings for display and persistence."""
+    """A scenario's resolved default query, or the one a configured run uses, for display."""
 
     model_config = ConfigDict(extra="forbid")
 
-    sources: list[ScenarioDatasetSourceSettings] = Field(default_factory=list)
-    max_per_dataset: Annotated[int, Field(ge=1, strict=True)] | Literal["all"] = "all"
-    max_total: Annotated[int, Field(ge=1, strict=True)] | Literal["all"] = "all"
-    fetch: DatasetFetchPolicy = DatasetFetchPolicy.IF_MISSING
-    filters: dict[str, list[str]] = Field(default_factory=dict)
+    required_datasets: list[str] = Field(
+        default_factory=list, description="Datasets the scenario reads in full, whatever is selected"
+    )
+    dataset_names: list[str] = Field(default_factory=list)
+    harm_categories: list[str] = Field(default_factory=list)
+    data_types: list[str] = Field(default_factory=list)
+    max_seed_groups: SeedGroupLimit = "all"

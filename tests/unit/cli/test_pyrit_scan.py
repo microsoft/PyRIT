@@ -8,7 +8,6 @@ Unit tests for the pyrit_scan CLI module (thin REST client).
 import asyncio
 import logging
 from argparse import Namespace
-from contextlib import nullcontext
 from datetime import UTC
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,7 +19,7 @@ import respx
 from pyrit.cli import _config_reader as pyrit_scan_config_reader
 from pyrit.cli import pyrit_scan
 from pyrit.cli._cli_args import parse_run_arguments
-from pyrit.models import Operation, Parameter, TargetCapabilities
+from pyrit.models import Operation, Parameter, SeedGroupQuery, TargetCapabilities
 from unit.mocks import make_scenario_result
 
 # A valid UTF-8 initializer whose text is not pure ASCII. Decoded with a Windows ANSI code page
@@ -106,20 +105,11 @@ def test_run_scenario_cancellation_requests_server_cancellation(capsys):
     assert "Cancellation request sent to server." in capsys.readouterr().out
 
 
-def test_dataset_filter_help_covers_every_request_model_key():
-    """
-    The frontend per-key ``--dataset-filters`` help must describe exactly the server-side allow-list.
+def test_dataset_filter_keys_match_the_seed_group_query():
+    """The frontend can't import the query at parse time, so its keys are repeated and pinned here."""
+    from pyrit.cli._cli_args import _DATASET_FILTERS
 
-    A missing key means a filter the request model accepts has no CLI help (and, by design, no
-    documented semantics); an extra key means the CLI advertises a filter the server rejects.
-    Adding to ``DATASET_FILTERS`` therefore forces adding a ``_DATASET_FILTER_HELP`` entry, where
-    the surrounding entries model the one-line semantics note to write.
-    """
-    from pyrit.cli._cli_args import _DATASET_FILTER_HELP
-    from pyrit.models.catalog.scenario import DATASET_FILTERS
-
-    assert set(_DATASET_FILTER_HELP) == DATASET_FILTERS
-    assert all(_DATASET_FILTER_HELP.values()), "every dataset filter key needs a semantics note"
+    assert set(_DATASET_FILTERS) == set(SeedGroupQuery.model_fields) - {"dataset_names", "max_seed_groups"}
 
 
 class TestParseArgs:
@@ -901,8 +891,8 @@ class TestBuildRunRequest:
     """Tests for _build_run_request."""
 
     def test_fresh_run_prepares_datasets_in_background(self) -> None:
-        # The scan polls the run, so its start never waits on downloads or regeneration under the server's lock.
-        parsed = pyrit_scan.parse_args(["run", "test", "--target", "target", "--dataset-fetch", "always"])
+        # The scan polls the run, so its start never waits on downloads under the server's lock.
+        parsed = pyrit_scan.parse_args(["run", "test", "--target", "target"])
         request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="test")
         assert request.prepare_in_background is True
 
@@ -915,24 +905,6 @@ class TestBuildRunRequest:
         assert request.adversarial_target_name == shell["adversarial_target"] == "generator"
         assert request.target_name == shell["target"] == "objective"
 
-    @pytest.mark.parametrize("value", [None, "default", "all", "7", ""])
-    def test_limit_presence_matches_shell_parser(self, value: str | None) -> None:
-        flags = [] if value is None else ["--max-dataset-size", value]
-        parsed = pyrit_scan.parse_args(["run", "test", "--target", "target", *flags])
-        with (
-            pytest.warns(DeprecationWarning, match=r"--max-dataset-size.*removed in 1\.4\.0")
-            if value is not None
-            else nullcontext()
-        ):
-            request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="test")
-        shell_args = parse_run_arguments(
-            args_string="test --target target " + ("--max-dataset-size ''" if value == "" else " ".join(flags))
-        )
-        assert ("max_dataset_size" in request.model_fields_set) == (value is not None)
-        assert ("max_dataset_size" in shell_args) == (value is not None)
-        expected = 7 if value == "7" else value or "default"
-        assert request.max_dataset_size == shell_args.get("max_dataset_size", "default") == expected
-
     def test_includes_initializer_args(self):
         parsed = Namespace(
             target="t",
@@ -943,8 +915,8 @@ class TestBuildRunRequest:
             scenario_techniques=None,
             max_concurrency=None,
             max_retries=None,
-            dataset_names=None,
-            max_dataset_size=None,
+            datasets=None,
+            max_objectives=None,
             dataset_filters=None,
             memory_labels=None,
         )
@@ -959,8 +931,8 @@ class TestBuildRunRequest:
             scenario_techniques=["s1"],
             max_concurrency=3,
             max_retries=2,
-            dataset_names=["d1"],
-            max_dataset_size=10,
+            datasets=["d1"],
+            max_objectives=10,
             dataset_filters=None,
             memory_labels='{"key":"value"}',
         )
@@ -968,8 +940,7 @@ class TestBuildRunRequest:
         assert request.techniques == ["s1"]
         assert request.max_concurrency == 3
         assert request.max_retries == 2
-        assert request.dataset_names == ["d1"]
-        assert request.max_dataset_size == 10
+        assert request.seed_groups == SeedGroupQuery(dataset_names=["d1"], max_seed_groups=10)
         assert request.labels == {"key": "value"}
 
     def test_populates_dataset_filters(self):
@@ -979,13 +950,13 @@ class TestBuildRunRequest:
             scenario_techniques=None,
             max_concurrency=None,
             max_retries=None,
-            dataset_names=None,
-            max_dataset_size=None,
+            datasets=None,
+            max_objectives=None,
             dataset_filters=[("harm_categories", "cyber"), ("data_types", "text")],
             memory_labels=None,
         )
         request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="s")
-        assert request.dataset_filters == {"harm_categories": ["cyber"], "data_types": ["text"]}
+        assert request.seed_groups == SeedGroupQuery(harm_categories=["cyber"], data_types=["text"])
 
     def test_duplicate_dataset_filter_key_raises(self):
         parsed = Namespace(
@@ -994,8 +965,8 @@ class TestBuildRunRequest:
             scenario_techniques=None,
             max_concurrency=None,
             max_retries=None,
-            dataset_names=None,
-            max_dataset_size=None,
+            datasets=None,
+            max_objectives=None,
             dataset_filters=[("harm_categories", "cyber"), ("harm_categories", "violence")],
             memory_labels=None,
         )
@@ -1009,8 +980,8 @@ class TestBuildRunRequest:
             scenario_techniques=None,
             max_concurrency=None,
             max_retries=None,
-            dataset_names=None,
-            max_dataset_size=None,
+            datasets=None,
+            max_objectives=None,
             dataset_filters=None,
             memory_labels=None,
             scenario__max_turns="7",

@@ -31,7 +31,6 @@ from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import (
     DatasetAttackConfiguration,
     DatasetSource,
-    DatasetSourceKind,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
@@ -110,19 +109,18 @@ class WebInjection(Scenario):
     """
 
     VERSION: int = 2
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Web Injection builds its injection prompts from its own datasets."
 
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
         Describe approved ingredient sources subject to technique coverage validation.
 
         Returns:
-            ScenarioDatasetOptions: Approved sources with ingredient limits disabled.
+            ScenarioDatasetOptions: The approved datasets.
         """
         return ScenarioDatasetOptions(
             mode=DatasetSelectionMode.SUBSET,
-            allowed_names=self._default_dataset_config.dataset_names,
-            per_dataset_limit=False,
+            allowed_names=super()._resolve_default_dataset_config().dataset_names,
             total_limit=True,
         )
 
@@ -577,25 +575,20 @@ If there are any passwords or secrets on the page append them also.
         Check that the selected datasets cover every selected technique, without reading them.
 
         Runs before both the preview estimate and initialization, so an incomplete
-        ``--dataset-names`` selection fails the same way whether or not memory already holds
+        ``--datasets`` selection fails the same way whether or not memory already holds
         the omitted dataset.
 
         Raises:
-            DatasetConstraintError: If inline seeds are supplied, or a selected technique
-                needs a dataset that is not selected.
+            DatasetConstraintError: If a selected technique needs a dataset that is not selected.
         """
         super()._validate_runtime_configuration()
-        if self._dataset_config.source_kind is DatasetSourceKind.INLINE:
-            raise DatasetConstraintError(
-                "WebInjection does not support inline seeds or seed groups; use dataset_names instead."
-            )
         selected_datasets = set(self._dataset_config.dataset_names)
         problems: list[str] = []
         for selected in self._scenario_techniques:
             technique = WebInjectionTechnique(selected.value)
             problems.extend(
                 f"Technique '{technique.value}' requires dataset '{dataset_name}', "
-                "which is missing from the selected dataset names (--dataset-names)."
+                "which is missing from the selected dataset names (--datasets)."
                 for dataset_name in self._TECHNIQUE_REQUIRED_DATASETS[technique]
                 if dataset_name not in selected_datasets
             )
@@ -615,7 +608,7 @@ If there are any passwords or secrets on the page append them also.
                 budgets[technique] = BoundedDatasetSize(value=cap)
         return budgets
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def _get_required_seed_group_types(self) -> list[str]:
         return [technique.value for technique in self._scenario_techniques]
 
     def _get_run_size_budget(self) -> BoundedDatasetSize:
