@@ -28,12 +28,14 @@ class AttackIdentifier(ComponentIdentifier):
     Strongly-typed projection of an ``AttackStrategy``'s ``ComponentIdentifier``.
 
     Promotes the effective adversarial system/seed prompts and the attack's own
-    child slots — objective target, adversarial chat target, objective scorer, and
-    the request/response converter pipelines.
+    child slots — objective target, adversarial chat target, objective scorer,
+    custom refusal scorer, and the request/response converter pipelines.
 
     ``Evaluate.*`` markers: ``objective_target`` is restricted to ``temperature``
     for the eval hash (its other behavioral params do not affect grouping at the
-    objective slot), and ``objective_scorer`` is excluded entirely.
+    objective slot), ``objective_scorer`` is excluded entirely, and
+    ``refusal_scorer`` is included so its nested ``prompt_target`` inherits
+    ``ScorerIdentifier``'s operational-field filtering.
 
     ``Param.Include`` makes ``objective_target`` a build-time target reference.
     ``Param.Exclude`` keeps effective configuration fields out of build references;
@@ -58,6 +60,8 @@ class AttackIdentifier(ComponentIdentifier):
     adversarial_chat: Annotated[TargetIdentifier | None, Evaluate.Include(), Param.Exclude()] = None
     #: The objective scorer, if the strategy uses one.
     objective_scorer: Annotated[ScorerIdentifier | None, Evaluate.Exclude(), Param.Exclude()] = None
+    #: Custom refusal scorer used to steer attack control flow, if the strategy configures one.
+    refusal_scorer: Annotated[ScorerIdentifier | None, Evaluate.Include(), Param.Exclude()] = None
     #: Request-side converter pipeline.
     request_converters: Annotated[list[ConverterIdentifier], Evaluate.Include(), Param.Exclude()] = Field(
         default_factory=list

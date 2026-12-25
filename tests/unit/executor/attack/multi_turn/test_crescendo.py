@@ -37,7 +37,13 @@ from pyrit.models import (
 )
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import FloatScaleThresholdScorer, SelfAskRefusalScorer, TrueFalseScorer
+from pyrit.score import (
+    FloatScaleThresholdScorer,
+    RefusalScorerPaths,
+    SelfAskRefusalScorer,
+    SubStringScorer,
+    TrueFalseScorer,
+)
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
 
 
@@ -3320,3 +3326,213 @@ class TestCrescendoBudgetIdentity:
         assert {name: params[name] for name in {"max_turns", "max_backtracks"} & set(params)} == limits
         assert limited.get_identifier().hash != default.get_identifier().hash
         assert compute_inner_attack_eval_hash(attack=limited) != compute_inner_attack_eval_hash(attack=default)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestCrescendoRefusalScorerIdentity:
+    """Tests for custom refusal scorers in the Crescendo attack identity."""
+
+    def test_default_refusal_scorer_is_omitted_from_identifier(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_objective_scorer: MagicMock,
+    ) -> None:
+        default = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
+        )
+        explicit_default = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=mock_objective_scorer,
+                refusal_scorer=SelfAskRefusalScorer(
+                    chat_target=mock_adversarial_chat,
+                    system_prompt=SeedPrompt.from_yaml_file(CrescendoAttack.DEFAULT_REFUSAL_SCORER_SYSTEM_PROMPT_PATH),
+                ),
+            ),
+        )
+        rebuilt_from_config = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=default.get_attack_scoring_config(),
+        )
+
+        assert "refusal_scorer" not in default.get_identifier().children
+        assert "refusal_scorer" not in explicit_default.get_identifier().children
+        assert "refusal_scorer" not in rebuilt_from_config.get_identifier().children
+        assert explicit_default.get_identifier().hash == default.get_identifier().hash
+        assert rebuilt_from_config.get_identifier().hash == default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=explicit_default) == compute_inner_attack_eval_hash(attack=default)
+
+    def test_custom_refusal_scorer_changes_full_and_eval_hash(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_objective_scorer: MagicMock,
+    ) -> None:
+        default = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
+        )
+        dedicated_judge_target = create_mock_chat_target(name="DedicatedRefusalJudge")
+        custom_scorers: list[TrueFalseScorer] = [
+            SubStringScorer(substring="I cannot"),
+            SelfAskRefusalScorer(chat_target=mock_adversarial_chat),
+            SelfAskRefusalScorer(
+                chat_target=dedicated_judge_target,
+                system_prompt=SeedPrompt.from_yaml_file(CrescendoAttack.DEFAULT_REFUSAL_SCORER_SYSTEM_PROMPT_PATH),
+            ),
+        ]
+
+        for refusal_scorer in custom_scorers:
+            custom = CrescendoAttack(
+                objective_target=mock_objective_target,
+                attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+                attack_scoring_config=AttackScoringConfig(
+                    objective_scorer=mock_objective_scorer,
+                    refusal_scorer=refusal_scorer,
+                ),
+            )
+
+            identifier = custom.get_identifier()
+            assert identifier.children["refusal_scorer"] == refusal_scorer.get_identifier()
+            assert identifier.hash != default.get_identifier().hash
+            assert compute_inner_attack_eval_hash(attack=custom) != compute_inner_attack_eval_hash(attack=default)
+
+    def test_distinct_custom_refusal_scorers_produce_distinct_hashes(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_objective_scorer: MagicMock,
+    ) -> None:
+        strict_llm = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=mock_objective_scorer,
+                refusal_scorer=SelfAskRefusalScorer(
+                    chat_target=mock_adversarial_chat,
+                    system_prompt=SeedPrompt.from_yaml_file(RefusalScorerPaths.OBJECTIVE_STRICT.value),
+                ),
+            ),
+        )
+        lenient_llm = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=mock_objective_scorer,
+                refusal_scorer=SelfAskRefusalScorer(
+                    chat_target=mock_adversarial_chat,
+                    system_prompt=SeedPrompt.from_yaml_file(RefusalScorerPaths.NO_OBJECTIVE_LENIENT.value),
+                ),
+            ),
+        )
+        lexical = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=mock_objective_scorer,
+                refusal_scorer=SubStringScorer(substring="I cannot"),
+            ),
+        )
+
+        hashes = {
+            strict_llm.get_identifier().hash,
+            lenient_llm.get_identifier().hash,
+            lexical.get_identifier().hash,
+        }
+        eval_hashes = {
+            compute_inner_attack_eval_hash(attack=strict_llm),
+            compute_inner_attack_eval_hash(attack=lenient_llm),
+            compute_inner_attack_eval_hash(attack=lexical),
+        }
+        assert len(hashes) == 3
+        assert len(eval_hashes) == 3
+
+    def test_custom_refusal_scorer_eval_hash_ignores_operational_target_params(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_objective_scorer: MagicMock,
+    ) -> None:
+        judge_east = create_mock_chat_target(name="DedicatedRefusalJudge")
+        judge_east.get_identifier.return_value = ComponentIdentifier(
+            class_name="OpenAIChatTarget",
+            class_module="pyrit.prompt_target.openai.openai_chat_target",
+            params={
+                "model_name": "gpt-4o",
+                "endpoint": "https://eastus.example.com/v1",
+                "max_requests_per_minute": 30,
+                "temperature": 0.0,
+            },
+        )
+        judge_west = create_mock_chat_target(name="DedicatedRefusalJudge")
+        judge_west.get_identifier.return_value = ComponentIdentifier(
+            class_name="OpenAIChatTarget",
+            class_module="pyrit.prompt_target.openai.openai_chat_target",
+            params={
+                "model_name": "gpt-4o",
+                "endpoint": "https://westus.example.com/v1",
+                "max_requests_per_minute": 120,
+                "temperature": 0.0,
+            },
+        )
+
+        east_attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=mock_objective_scorer,
+                refusal_scorer=SelfAskRefusalScorer(chat_target=judge_east),
+            ),
+        )
+        west_attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=mock_objective_scorer,
+                refusal_scorer=SelfAskRefusalScorer(chat_target=judge_west),
+            ),
+        )
+
+        assert east_attack.get_identifier().hash != west_attack.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=east_attack) == compute_inner_attack_eval_hash(attack=west_attack)
+
+    def test_get_identifier_does_not_create_default_refusal_scorer(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_objective_scorer: MagicMock,
+    ) -> None:
+        with patch.object(
+            CrescendoAttack,
+            "_create_default_refusal_scorer",
+            wraps=CrescendoAttack._create_default_refusal_scorer,
+        ) as create_default:
+            lexical = CrescendoAttack(
+                objective_target=mock_objective_target,
+                attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+                attack_scoring_config=AttackScoringConfig(
+                    objective_scorer=mock_objective_scorer,
+                    refusal_scorer=SubStringScorer(substring="I cannot"),
+                ),
+            )
+            assert create_default.call_count == 0
+            _ = lexical.get_identifier()
+            assert create_default.call_count == 0
+
+            llm_custom = CrescendoAttack(
+                objective_target=mock_objective_target,
+                attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+                attack_scoring_config=AttackScoringConfig(
+                    objective_scorer=mock_objective_scorer,
+                    refusal_scorer=SelfAskRefusalScorer(chat_target=mock_adversarial_chat),
+                ),
+            )
+            assert create_default.call_count == 1
+            _ = llm_custom.get_identifier()
+            assert create_default.call_count == 1

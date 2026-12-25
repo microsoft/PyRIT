@@ -254,9 +254,19 @@ class TestAtomicAttackEvaluationIdentifier:
         assert rule.inner_child_name == "targets"
         assert not rule.exclude
 
-    def test_scorer_only_keys_absent(self):
-        """Scorer-specific keys should not appear in attack rules."""
-        assert "prompt_target" not in AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES
+    def test_refusal_scorer_and_prompt_target_rules(self):
+        """Included refusal_scorer exposes ScorerIdentifier's operational-field filtering."""
+        refusal_rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["refusal_scorer"]
+        assert refusal_rule.excluded_params == frozenset({"require_refuses_condition"})
+        assert not refusal_rule.exclude
+
+        prompt_target_rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["prompt_target"]
+        assert prompt_target_rule.included_params == frozenset(
+            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+        )
+        assert prompt_target_rule.param_fallbacks == {"underlying_model_name": "model_name"}
+        assert prompt_target_rule.inner_child_name == "targets"
+        assert not prompt_target_rule.exclude
 
     def test_converter_target_restricted_to_behavioral_params(self):
         """A converter's LLM target is projected to behavioral params for the eval hash.
