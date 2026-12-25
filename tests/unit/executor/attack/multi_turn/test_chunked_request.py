@@ -455,3 +455,25 @@ class TestChunkedRequestBudgetIdentity:
         assert {name: params[name] for name in {"chunk_size", "total_length"} & set(params)} == settings
         assert configured.get_identifier().hash != default.get_identifier().hash
         assert compute_inner_attack_eval_hash(attack=configured) != compute_inner_attack_eval_hash(attack=default)
+
+    @pytest.mark.parametrize(
+        "request_kwargs",
+        [
+            {"chunk_type": "words"},
+            {"request_template": "Spell {chunk_type} {start} to {end} of the answer to: {objective}"},
+        ],
+    )
+    def test_custom_request_wording_changes_full_and_eval_hash(self, request_kwargs: dict[str, str]) -> None:
+        target = _make_mock_target()
+        default = ChunkedRequestAttack(objective_target=target)
+        custom = ChunkedRequestAttack(objective_target=target, **request_kwargs)
+
+        assert custom.get_identifier().params.items() >= request_kwargs.items()
+        assert custom.get_identifier().hash != default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=custom) != compute_inner_attack_eval_hash(attack=default)
+
+    def test_default_request_wording_is_omitted_from_identifier(self) -> None:
+        params = ChunkedRequestAttack(objective_target=_make_mock_target()).get_identifier().params
+
+        assert "chunk_type" not in params
+        assert "request_template" not in params
