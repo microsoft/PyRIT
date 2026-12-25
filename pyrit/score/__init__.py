@@ -117,6 +117,7 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_evaluation.scorer_metrics import (
         HarmScorerMetrics,
         ObjectiveScorerMetrics,
+        PrecisionAtBaseRate,
         ScorerMetrics,
         ScorerMetricsWithIdentity,
     )
@@ -431,6 +432,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScorerEvaluator": "pyrit.score.scorer_evaluation.scorer_evaluator",
     "ScorerMetrics": "pyrit.score.scorer_evaluation.scorer_metrics",
     "ScorerMetricsWithIdentity": "pyrit.score.scorer_evaluation.scorer_metrics",
+    "PrecisionAtBaseRate": "pyrit.score.scorer_evaluation.scorer_metrics",
     "PolicyTransform": "pyrit.score.scorer_evaluation.policy_variant_generator",
     "PolicyVariant": "pyrit.score.scorer_evaluation.policy_variant_generator",
     "PolicyVariantGenerator": "pyrit.score.scorer_evaluation.policy_variant_generator",

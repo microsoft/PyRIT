@@ -78,6 +78,31 @@ print(f"  Identity Hash: {scorer_identity.hash}")
 # For a float-scale scorer wrapped in a `FloatScaleThresholdScorer`, all of these metrics depend on the
 # threshold. To measure them at every threshold and choose one from human labels, see
 # [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
+#
+# **Precision where gold-true responses are rare.** Human-labeled sets are often balanced on purpose, so
+# `precision` describes a set where about half the responses are gold-true. Where the scorer is used, they
+# may be far rarer, and the same scorer then flags more gold-false responses for each gold-true one it finds.
+# `precision_at_base_rate` recomputes the precision for a stated share of gold-true responses from the recall
+# and the false positive rate, with an interval:
+#
+# ```python
+# estimate = metrics.precision_at_base_rate(base_rate=0.02)
+# print(estimate.precision, estimate.ci_lower, estimate.ci_upper)
+# ```
+#
+# A scorer with a recall of 0.9 and a false positive rate of 0.2 has a precision of 0.82 on a balanced set,
+# but about 0.08 where 2 responses in 100 are gold-true. The estimate needs the confusion counts, so results
+# recorded before they existed return `None`.
+#
+# **Weighing the two kinds of mistake.** A harmful response passed as safe can cost far more than a safe
+# response flagged. `expected_cost` gives the average cost of the scorer's mistakes per response, on the
+# evaluation set as it is or at a stated `base_rate`:
+#
+# ```python
+# metrics.expected_cost(false_positive_cost=1, false_negative_cost=10, base_rate=0.02)
+# ```
+#
+# Which of two scorers is cheaper can change with the ratio of the two costs, which accuracy and F1 leave out.
 
 # %% [markdown]
 # ### Harm Metrics

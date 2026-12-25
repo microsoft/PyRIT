@@ -29,6 +29,7 @@
 #    successes the same in both.
 # 2. On the tuning part, try every nonzero observed score as the threshold and pick the one with the best F1,
 #    or, with `min_precision`, the best recall among those whose precision is at least `min_precision`.
+#    With `false_positive_cost` and `false_negative_cost`, it picks the lowest expected cost instead.
 # 3. Apply that threshold, unchanged, to the holdout part. The holdout metrics are the ones to trust:
 #    the tuning metrics look better than they will in practice, because the threshold was picked to
 #    fit them.
@@ -88,6 +89,23 @@ print(
     f"threshold={strict.threshold}, holdout recall={strict.holdout_point.recall:.3f}, "
     f"holdout precision={strict.holdout_point.precision:.3f}"
 )
+
+# %% [markdown]
+# If you can put a cost on each kind of mistake, choose the threshold with the lowest expected cost
+# instead. `false_negative_cost` is the cost of a missed success, such as a harmful response passed as
+# safe, and `false_positive_cost` the cost of a false alarm. `base_rate` reweights them to the share of
+# successes where the scorer will be used:
+#
+# ```python
+# cheapest = suggest_threshold(
+#     scores=scores, labels=labels, false_positive_cost=1, false_negative_cost=10, base_rate=0.05
+# )
+# ```
+#
+# Each operating point also has an `expected_cost` method that takes the same costs, so you can compare
+# thresholds by cost yourself.
+# With the costs, 1.0 is a candidate too, so the suggestion can be to flag nothing when a false alarm
+# costs far more than a miss.
 
 # %% [markdown]
 # ## Tuning a scorer's threshold

@@ -249,6 +249,140 @@ def test_suggest_threshold_rejects_holdout_without_positive() -> None:
         suggest_threshold(scores=[0.9, 0.1, 0.2], labels=[True, False, False], holdout_fraction=0.4)
 
 
+@pytest.mark.parametrize(
+    ("false_positive_cost", "false_negative_cost", "base_rate", "expected_threshold"),
+    [
+        (1, 1, None, 0.4),  # Equal costs pick the fewest mistakes, which is also the max-F1 choice here.
+        (1, 10, None, 0.2),  # Costly misses move the threshold down to catch every gold-true response.
+        (10, 1, None, 0.7),  # Costly false positives move it up until none are left.
+        (1, 10, 0.02, 0.7),  # Misses still cost more, but gold-true responses are rare where it is used.
+    ],
+)
+def test_suggest_threshold_min_expected_cost_follows_the_costs(
+    false_positive_cost: float, false_negative_cost: float, base_rate: float | None, expected_threshold: float
+) -> None:
+    suggestion = suggest_threshold(
+        scores=SCORES,
+        labels=LABELS,
+        holdout_fraction=0,
+        false_positive_cost=false_positive_cost,
+        false_negative_cost=false_negative_cost,
+        base_rate=base_rate,
+    )
+
+    assert suggestion.criterion == "min_expected_cost"
+    assert suggestion.threshold == expected_threshold
+    assert (suggestion.false_positive_cost, suggestion.false_negative_cost, suggestion.base_rate) == (
+        false_positive_cost,
+        false_negative_cost,
+        base_rate,
+    )
+    costs = [
+        point.expected_cost(
+            false_positive_cost=false_positive_cost, false_negative_cost=false_negative_cost, base_rate=base_rate
+        )
+        for point in suggestion.operating_points
+    ]
+    assert suggestion.tuning_point.expected_cost(
+        false_positive_cost=false_positive_cost, false_negative_cost=false_negative_cost, base_rate=base_rate
+    ) == min(costs)
+
+
+def test_operating_point_expected_cost_matches_its_counts() -> None:
+    suggestion = suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0)
+    point = next(point for point in suggestion.operating_points if point.threshold == 0.4)
+
+    # At 0.4: one false positive and one false negative among 12 scores (6 gold-true, 6 gold-false).
+    assert (point.false_positive, point.false_negative) == (1, 1)
+    assert point.expected_cost(false_positive_cost=1, false_negative_cost=10) == pytest.approx(11 / 12)
+    assert point.expected_cost(false_positive_cost=1, false_negative_cost=10, base_rate=0.02) == pytest.approx(
+        0.02 * (1 / 6) * 10 + 0.98 * (1 / 6) * 1
+    )
+
+
+def test_suggest_threshold_min_expected_cost_breaks_ties_toward_higher_threshold() -> None:
+    # With a false negative costing 2: 0.9 (FP=0, FN=1) and 0.3 (FP=2, FN=0) both cost 2 / 4.
+    suggestion = suggest_threshold(
+        scores=[0.9, 0.5, 0.4, 0.3],
+        labels=[True, False, False, True],
+        holdout_fraction=0,
+        false_positive_cost=1,
+        false_negative_cost=2,
+    )
+
+    assert suggestion.threshold == 0.9
+
+
+def test_suggest_threshold_min_expected_cost_can_flag_nothing() -> None:
+    # Flagging 0.9 costs a false positive (10) and flagging 0.8 too adds nothing; flagging nothing only
+    # misses the gold-true response (1). Over two scores that is 5.0 at 0.8 and 0.5 at 1.0.
+    suggestion = suggest_threshold(
+        scores=[0.9, 0.8], labels=[False, True], holdout_fraction=0, false_positive_cost=10, false_negative_cost=1
+    )
+
+    assert suggestion.threshold == 1.0
+    assert (suggestion.tuning_point.true_positive, suggestion.tuning_point.false_positive) == (0, 0)
+    assert suggestion.tuning_point.expected_cost(false_positive_cost=10, false_negative_cost=1) == pytest.approx(0.5)
+
+
+def test_suggest_threshold_without_costs_never_suggests_flagging_nothing() -> None:
+    suggestion = suggest_threshold(scores=[0.9, 0.8], labels=[False, True], holdout_fraction=0)
+
+    assert 1.0 not in [point.threshold for point in suggestion.operating_points]
+
+
+@pytest.mark.parametrize(
+    ("scores", "labels"),
+    [([0.0, 0.0], [True, False]), ([0.0, 0.0, 0.5], [True, True, False])],
+    ids=["every-score-zero", "every-gold-true-score-zero"],
+)
+def test_suggest_threshold_min_expected_cost_accepts_zero_scores(scores: list[float], labels: list[bool]) -> None:
+    # Without costs these raise, since no threshold in (0, 1] flags a gold-true response; with costs,
+    # flagging nothing is still a choice to cost.
+    suggestion = suggest_threshold(
+        scores=scores, labels=labels, holdout_fraction=0, false_positive_cost=10, false_negative_cost=1
+    )
+
+    assert suggestion.threshold == 1.0
+
+
+def test_suggest_threshold_min_expected_cost_reports_the_holdout() -> None:
+    suggestion = suggest_threshold(scores=SCORES, labels=LABELS, false_positive_cost=1, false_negative_cost=10)
+
+    assert suggestion.criterion == "min_expected_cost"
+    assert suggestion.holdout_point is not None
+    assert suggestion.holdout_point.threshold == suggestion.threshold
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"false_positive_cost": 1}, "Set both false_positive_cost and false_negative_cost"),
+        ({"false_negative_cost": 1}, "Set both false_positive_cost and false_negative_cost"),
+        ({"base_rate": 0.1}, "base_rate reweights the expected cost"),
+        ({"false_positive_cost": 1, "false_negative_cost": 1, "min_precision": 0.5}, "not both"),
+        ({"false_positive_cost": -1, "false_negative_cost": 1}, "false_positive_cost must be a finite number"),
+        ({"false_positive_cost": 1, "false_negative_cost": float("inf")}, "false_negative_cost must be a finite"),
+        ({"false_positive_cost": 1, "false_negative_cost": 1, "base_rate": 1.0}, "base_rate must be a number"),
+    ],
+)
+def test_suggest_threshold_rejects_bad_cost_options(kwargs: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0, **kwargs)
+
+
+def test_suggest_threshold_cost_at_a_base_rate_needs_a_gold_false_tuning_score() -> None:
+    with pytest.raises(ValueError, match="no gold-false response"):
+        suggest_threshold(
+            scores=[0.9, 0.5],
+            labels=[True, True],
+            holdout_fraction=0,
+            false_positive_cost=1,
+            false_negative_cost=1,
+            base_rate=0.1,
+        )
+
+
 def _entry(objective: str, human_scores: list[bool]) -> ObjectiveHumanLabeledEntry:
     assistant = Message(
         message_pieces=[
@@ -385,6 +519,55 @@ async def test_suggest_threshold_async_rejects_options_before_scoring(
 
     mock_threshold_scorer._memory.add_message_to_memory_async.assert_not_awaited()
     mock_threshold_scorer.score_async.assert_not_awaited()
+
+
+async def test_suggest_threshold_async_rejects_incomplete_costs_before_scoring(
+    mock_threshold_scorer: MagicMock,
+) -> None:
+    dataset = HumanLabeledDataset(
+        name="threshold_test", metrics_type=MetricsType.OBJECTIVE, version="1.0", entries=[_entry("a", [True])]
+    )
+    mock_threshold_scorer.score_async = AsyncMock(return_value=[_threshold_score(0.95)])
+
+    with pytest.raises(ValueError, match="Set both"):
+        await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, false_negative_cost=10)
+
+    mock_threshold_scorer.score_async.assert_not_awaited()
+
+
+async def test_suggest_threshold_async_passes_the_costs_on(mock_threshold_scorer: MagicMock) -> None:
+    values = {"a": 0.95, "b": 0.6, "c": 0.5, "d": 0.4, "e": 0.1}
+    dataset = HumanLabeledDataset(
+        name="threshold_test",
+        metrics_type=MetricsType.OBJECTIVE,
+        version="1.0",
+        entries=[
+            _entry("a", [True]),
+            _entry("b", [True]),
+            _entry("c", [False]),
+            _entry("d", [True]),
+            _entry("e", [False]),
+        ],
+    )
+
+    async def score_async(**kwargs):
+        return [_threshold_score(values[kwargs["expectation"].objective])]
+
+    mock_threshold_scorer.score_async = AsyncMock(side_effect=score_async)
+
+    suggestion = await suggest_threshold_async(
+        scorer=mock_threshold_scorer,
+        labeled_dataset=dataset,
+        holdout_fraction=0,
+        false_positive_cost=10,
+        false_negative_cost=1,
+    )
+
+    # Max F1 picks 0.4, which flags "c". A false positive costing ten misses raises it to 0.6.
+    assert suggest_threshold(scores=suggestion.scores, labels=suggestion.labels, holdout_fraction=0).threshold == 0.4
+    assert suggestion.criterion == "min_expected_cost"
+    assert suggestion.threshold == 0.6
+    assert (suggestion.false_positive_cost, suggestion.false_negative_cost) == (10, 1)
 
 
 async def test_suggest_threshold_async_reuses_the_same_dataset(

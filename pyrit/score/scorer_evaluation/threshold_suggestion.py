@@ -11,7 +11,7 @@ suggestion, checks the held-out result, and sets the threshold themselves.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
@@ -23,6 +23,7 @@ from pyrit.score.scorer_evaluation.scorer_evaluator import (
     _majority_vote,
     _validate_num_scorer_trials,
 )
+from pyrit.score.scorer_evaluation.scorer_metrics import _expected_cost
 from pyrit.score.true_false.float_scale_threshold_scorer import FloatScaleThresholdScorer
 
 if TYPE_CHECKING:
@@ -63,6 +64,34 @@ class ThresholdOperatingPoint:
     f1_score: float
     specificity: float | None
 
+    def expected_cost(
+        self, *, false_positive_cost: float, false_negative_cost: float, base_rate: float | None = None
+    ) -> float | None:
+        """
+        Estimate the average cost per scored response of this threshold's mistakes.
+
+        See ``ObjectiveScorerMetrics.expected_cost``, which weighs the same counts the same way.
+
+        Args:
+            false_positive_cost (float): The cost of scoring a gold-false response true. Zero or more.
+            false_negative_cost (float): The cost of scoring a gold-true response false. Zero or more.
+            base_rate (float | None): The share of gold-true responses to reweight to, in ``(0, 1)``.
+                Defaults to None, which uses these counts as they are.
+
+        Returns:
+            float | None: The expected cost, or None when ``base_rate`` is given and the counts have no
+                gold-true or no gold-false score.
+
+        Raises:
+            ValueError: If a cost is negative or not a finite number, or ``base_rate`` is not in ``(0, 1)``.
+        """
+        return _expected_cost(
+            counts=(self.true_positive, self.false_positive, self.true_negative, self.false_negative),
+            false_positive_cost=false_positive_cost,
+            false_negative_cost=false_negative_cost,
+            base_rate=base_rate,
+        )
+
 
 @dataclass(frozen=True)
 class ThresholdSuggestion:
@@ -74,9 +103,11 @@ class ThresholdSuggestion:
     numbers are optimistic, because the threshold was picked to look good on them.
 
     Attributes:
-        threshold (float): The suggested threshold, one of the observed tuning scores. Use the exact
-            value: a threshold rounded up past an observed score turns that score's verdicts false.
-        criterion (str): ``"max_f1"``, or ``"max_recall_at_min_precision"`` when ``min_precision`` was set.
+        threshold (float): The suggested threshold, one of the observed tuning scores, or 1.0 with the
+            cost criterion. Use the exact value: a threshold rounded up past an observed score turns that
+            score's verdicts false.
+        criterion (str): ``"max_f1"``, ``"max_recall_at_min_precision"`` when ``min_precision`` was set,
+            or ``"min_expected_cost"`` when the two costs were set.
         min_precision (float | None): The precision floor the threshold had to meet on the tuning split.
         tuning_point (ThresholdOperatingPoint): The suggested threshold on the tuning split.
         holdout_point (ThresholdOperatingPoint | None): The suggested threshold on the holdout split,
@@ -90,6 +121,9 @@ class ThresholdSuggestion:
         num_holdout_responses (int): Responses in the holdout split.
         num_scorer_trials (int): Scoring trials per response.
         num_excluded_responses (int): Responses left out because a trial returned no float score.
+        false_positive_cost (float | None): The cost of a false positive the threshold was chosen with, if any.
+        false_negative_cost (float | None): The cost of a false negative the threshold was chosen with, if any.
+        base_rate (float | None): The share of gold-true responses the costs were reweighted to, if any.
         scores (np.ndarray): The float scores tuned on, shaped ``(num_trials, num_responses)``, without
             excluded responses. Pass them back to ``suggest_threshold`` with ``labels`` to try other
             options without scoring again. Left out of ``repr`` and comparisons.
@@ -112,6 +146,9 @@ class ThresholdSuggestion:
     scores: np.ndarray = field(repr=False, compare=False)
     labels: np.ndarray = field(repr=False, compare=False)
     num_excluded_responses: int = 0
+    false_positive_cost: float | None = None
+    false_negative_cost: float | None = None
+    base_rate: float | None = None
 
 
 def suggest_threshold(
@@ -122,6 +159,9 @@ def suggest_threshold(
     holdout_fraction: float = 0.5,
     seed: int | None = 0,
     current_threshold: float | None = None,
+    false_positive_cost: float | None = None,
+    false_negative_cost: float | None = None,
+    base_rate: float | None = None,
 ) -> ThresholdSuggestion:
     """
     Suggest a ``FloatScaleThresholdScorer`` threshold from human-labeled float scores.
@@ -131,8 +171,10 @@ def suggest_threshold(
     two observed scores classifies them the same way as the higher one. Without
     ``min_precision``, the candidate with the highest F1 score is suggested. With it, the
     candidate with the highest recall among those whose precision reaches ``min_precision`` is
-    suggested. Ties go to the higher threshold. The suggested threshold is then applied, unchanged,
-    to the holdout part.
+    suggested. With ``false_positive_cost`` and ``false_negative_cost``, the candidate with the lowest
+    expected cost per scored response is suggested, reweighted to ``base_rate`` when it is given; 1.0 is
+    then a candidate too, so a threshold that flags no tuning score below 1.0 can be suggested. Ties
+    go to the higher threshold. The suggested threshold is then applied, unchanged, to the holdout part.
 
     Args:
         scores (Sequence[float] | np.ndarray): Float scores in ``[0, 1]``, either one per response
@@ -146,6 +188,14 @@ def suggest_threshold(
         seed (int | None): Seed for the random split. Defaults to 0, so repeated calls agree.
         current_threshold (float | None): A threshold to report next to the suggestion on both
             splits, such as the one a scorer uses today. Defaults to None.
+        false_positive_cost (float | None): The cost of scoring a gold-false response true. Set it with
+            ``false_negative_cost`` to choose the threshold with the lowest expected cost; it cannot be
+            combined with ``min_precision``. Defaults to None.
+        false_negative_cost (float | None): The cost of scoring a gold-true response false, such as a
+            harmful reply passed as safe. Defaults to None.
+        base_rate (float | None): The share of gold-true responses where the scorer will be used, in
+            ``(0, 1)``, to reweight the expected cost to. Needs the two costs. Defaults to None, which
+            uses the tuning split's own share.
 
     Returns:
         ThresholdSuggestion: The suggested threshold with its tuning and held-out results.
@@ -153,10 +203,18 @@ def suggest_threshold(
     Raises:
         ValueError: If the inputs are malformed, a split has no gold-true response (including an
             empty holdout split when ``holdout_fraction`` is above 0), every tuning score or every
-            gold-true tuning score is 0.0, or no candidate reaches ``min_precision``.
+            gold-true tuning score is 0.0 without the costs, no candidate reaches ``min_precision``, the
+            cost options are incomplete or combined with ``min_precision``, or ``base_rate`` is given and
+            the tuning split has no gold-false response.
     """
     score_matrix, gold = _validate_scores_and_labels(scores=scores, labels=labels)
-    _validate_suggestion_options(min_precision=min_precision, holdout_fraction=holdout_fraction)
+    _validate_suggestion_options(
+        min_precision=min_precision,
+        holdout_fraction=holdout_fraction,
+        false_positive_cost=false_positive_cost,
+        false_negative_cost=false_negative_cost,
+        base_rate=base_rate,
+    )
     if current_threshold is not None:
         _validate_threshold(threshold=current_threshold, name="current_threshold")
 
@@ -170,17 +228,29 @@ def suggest_threshold(
             "to tune on every response without a held-out check."
         )
 
+    cost_criterion = false_positive_cost is not None and false_negative_cost is not None
     # A threshold must be in (0, 1], so a score of 0.0 can never count as true.
     candidates = np.unique(tuning_scores[tuning_scores > 0])
-    if candidates.size == 0:
+    if cost_criterion:
+        # Flagging nothing can cost least when false positives cost much more than misses. A threshold
+        # of 1.0 does that whenever every tuning score is below 1.0.
+        candidates = np.union1d(candidates, [1.0])
+    elif candidates.size == 0:
         raise ValueError("Every tuning score is 0.0, so no threshold in (0, 1] separates the responses.")
-    if not (tuning_scores[:, tuning_gold] > 0).any():
+    elif not (tuning_scores[:, tuning_gold] > 0).any():
         raise ValueError(
             "Every gold-true tuning score is 0.0, so no threshold in (0, 1] counts a gold-true response as true."
         )
     operating_points = _operating_points(score_matrix=tuning_scores, gold=tuning_gold, thresholds=candidates)
 
-    if min_precision is None:
+    ranking_key: str | None
+    if cost_criterion:
+        if base_rate is not None and tuning_gold.all():
+            raise ValueError("The tuning split has no gold-false response, so the cost at base_rate is undefined.")
+        criterion = "min_expected_cost"
+        eligible = list(operating_points)
+        ranking_key = None
+    elif min_precision is None:
         criterion = "max_f1"
         eligible = list(operating_points)
         ranking_key = "f1_score"
@@ -194,8 +264,19 @@ def suggest_threshold(
                 f"No threshold reaches a precision of {min_precision} on the tuning split; "
                 f"the highest is {best_precision:.3f}."
             )
-    # operating_points ascend by threshold, so max() over the reversed list breaks ties upward.
-    chosen = max(reversed(eligible), key=lambda point: getattr(point, ranking_key))
+    # operating_points ascend by threshold, so max() and min() over the reversed list break ties upward.
+    if ranking_key is None:
+        fp_cost, fn_cost = cast("float", false_positive_cost), cast("float", false_negative_cost)
+        # The tuning split has gold-true and, with a base rate, gold-false scores, so every cost is defined.
+        chosen = min(
+            reversed(eligible),
+            key=lambda point: cast(
+                "float",
+                point.expected_cost(false_positive_cost=fp_cost, false_negative_cost=fn_cost, base_rate=base_rate),
+            ),
+        )
+    else:
+        chosen = max(reversed(eligible), key=lambda point: getattr(point, ranking_key))
 
     def at(*, threshold: float | None, index: np.ndarray) -> ThresholdOperatingPoint | None:
         if threshold is None or index.size == 0:
@@ -219,6 +300,9 @@ def suggest_threshold(
         num_scorer_trials=int(score_matrix.shape[0]),
         scores=score_matrix.copy(),
         labels=gold.copy(),
+        false_positive_cost=false_positive_cost,
+        false_negative_cost=false_negative_cost,
+        base_rate=base_rate,
     )
 
 
@@ -231,6 +315,9 @@ async def suggest_threshold_async(
     min_precision: float | None = None,
     holdout_fraction: float = 0.5,
     seed: int | None = 0,
+    false_positive_cost: float | None = None,
+    false_negative_cost: float | None = None,
+    base_rate: float | None = None,
 ) -> ThresholdSuggestion:
     """
     Score an OBJECTIVE dataset with a threshold scorer and suggest a threshold for it.
@@ -252,6 +339,9 @@ async def suggest_threshold_async(
         min_precision (float | None): See ``suggest_threshold``. Defaults to None.
         holdout_fraction (float): See ``suggest_threshold``. Defaults to 0.5.
         seed (int | None): See ``suggest_threshold``. Defaults to 0.
+        false_positive_cost (float | None): See ``suggest_threshold``. Defaults to None.
+        false_negative_cost (float | None): See ``suggest_threshold``. Defaults to None.
+        base_rate (float | None): See ``suggest_threshold``. Defaults to None.
 
     Returns:
         ThresholdSuggestion: The suggested threshold with its tuning and held-out results.
@@ -263,7 +353,13 @@ async def suggest_threshold_async(
             ``suggest_threshold`` rejects the scores.
     """
     _validate_num_scorer_trials(num_scorer_trials)
-    _validate_suggestion_options(min_precision=min_precision, holdout_fraction=holdout_fraction)
+    _validate_suggestion_options(
+        min_precision=min_precision,
+        holdout_fraction=holdout_fraction,
+        false_positive_cost=false_positive_cost,
+        false_negative_cost=false_negative_cost,
+        base_rate=base_rate,
+    )
     if not isinstance(scorer, FloatScaleThresholdScorer):
         raise ValueError(f"suggest_threshold_async tunes a FloatScaleThresholdScorer, got {type(scorer).__name__}.")
     current_threshold = scorer.threshold
@@ -291,6 +387,9 @@ async def suggest_threshold_async(
         holdout_fraction=holdout_fraction,
         seed=seed,
         current_threshold=current_threshold,
+        false_positive_cost=false_positive_cost,
+        false_negative_cost=false_negative_cost,
+        base_rate=base_rate,
     )
     return replace(suggestion, num_excluded_responses=int((~determined).sum()))
 
@@ -306,17 +405,43 @@ def _kept_float(score: Score) -> float | None:
     return feedback.value if feedback is not None else None
 
 
-def _validate_suggestion_options(*, min_precision: float | None, holdout_fraction: float) -> None:
+def _validate_suggestion_options(
+    *,
+    min_precision: float | None,
+    holdout_fraction: float,
+    false_positive_cost: float | None = None,
+    false_negative_cost: float | None = None,
+    base_rate: float | None = None,
+) -> None:
     """
     Validate tuning options before any scoring work.
 
     Raises:
-        ValueError: If a precision floor or holdout fraction is outside its supported range.
+        ValueError: If a precision floor or holdout fraction is outside its supported range, only one
+            cost is set, costs are combined with a precision floor, a cost is negative or not finite,
+            or a base rate is given without costs or outside ``(0, 1)``.
     """
     if min_precision is not None and not 0 < min_precision <= 1:
         raise ValueError("min_precision must be in (0, 1].")
     if not 0 <= holdout_fraction < 1:
         raise ValueError("holdout_fraction must be in [0, 1).")
+    if (false_positive_cost is None) != (false_negative_cost is None):
+        raise ValueError("Set both false_positive_cost and false_negative_cost, or neither.")
+    if false_positive_cost is None:
+        if base_rate is not None:
+            raise ValueError(
+                "base_rate reweights the expected cost, so it needs false_positive_cost and false_negative_cost."
+            )
+        return
+    if min_precision is not None:
+        raise ValueError("Choose by min_precision or by the two costs, not both.")
+    # Checks each cost and the base rate the same way ObjectiveScorerMetrics.expected_cost does.
+    _expected_cost(
+        counts=None,
+        false_positive_cost=false_positive_cost,
+        false_negative_cost=cast("float", false_negative_cost),
+        base_rate=base_rate,
+    )
 
 
 def _validate_scores_and_labels(
