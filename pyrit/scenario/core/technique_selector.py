@@ -191,38 +191,25 @@ class TechniqueSelector:
             dataset_name (str): The dataset.
 
         Returns:
-            str | None: The reason, or None when it can.
+            str | None: The reason, or None when it can. Also None when no objective scorer can judge the dataset at
+            all: that is reported for the dataset, not for each technique.
         """
         key = (technique.name, dataset_name)
-        if key not in self._mismatches:
-            errors = self.get_target_errors(technique)
-            self._mismatches[key] = (
-                describe_target_incompatibility(technique_name=technique.name, errors=errors)
-                if errors
-                else self.get_scorer_mismatch(technique, dataset_name=dataset_name)
-            )
-        return self._mismatches[key]
-
-    def get_scorer_mismatch(self, technique: ResolvedTechnique, *, dataset_name: str) -> str | None:
-        """
-        Say why no objective scorer can judge a technique in a dataset, from what they need alone.
-
-        Args:
-            technique (ResolvedTechnique): The technique.
-            dataset_name (str): The dataset.
-
-        Returns:
-            str | None: The reason, or None when one can.
-        """
-        if errors := technique.factory.check_objective_scorer():
-            return " ".join(errors)
-        try:
-            self._scorers.select_for_dataset(dataset_name)
-        except ValueError:
-            # No scorer can judge the dataset at all. That is reported for the dataset, not for each technique.
-            return None
-        try:
-            self._scorers.select_for_technique(technique.factory, dataset_name=dataset_name)
-        except NoCompatibleScorerError as error:
-            return str(error)
-        return None
+        if key in self._mismatches:
+            return self._mismatches[key]
+        reason: str | None = None
+        if target_errors := self.get_target_errors(technique):
+            reason = describe_target_incompatibility(technique_name=technique.name, errors=target_errors)
+        elif scorer_errors := technique.factory.check_objective_scorer():
+            reason = " ".join(scorer_errors)
+        else:
+            try:
+                self._scorers.select_for_technique(technique.factory, dataset_name=dataset_name)
+            except NoCompatibleScorerError as error:
+                try:
+                    self._scorers.select_for_dataset(dataset_name)
+                    reason = str(error)
+                except ValueError:
+                    reason = None
+        self._mismatches[key] = reason
+        return reason

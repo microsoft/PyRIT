@@ -75,8 +75,9 @@ class ScenarioRoleChecker:
         """
         readiness = ScenarioReadiness()
         self._check_objective_target(readiness)
-        self._check_techniques(readiness)
+        # The objective scorer comes before the techniques, because whether a technique can run depends on it.
         self._check_objective_scorer(readiness)
+        self._check_techniques(readiness)
         self._check_adversarial_chats(readiness)
         self._add_role_checks(readiness, self._techniques.techniques_to_build)
         return readiness
@@ -115,20 +116,17 @@ class ScenarioRoleChecker:
                 readiness.add_binding(
                     role=f"converter:{name}:{index}", component=name, identifier=converter.get_identifier()
                 )
+        # A run skips the techniques that can't run, unless it must raise for them or none is left.
+        raises = self._settings.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
+        must_run = raises or not (self._techniques.runnable or self._techniques.without_factory)
         for technique in self._techniques.techniques:
             readiness.add_binding(
                 role=f"technique:{technique.name}",
                 component=technique.name,
                 identifier=self._techniques.factories[technique.name].get_identifier(),
             )
-            if self._must_run(technique):
+            if must_run:
                 self._report_mismatches(readiness, technique=technique)
-
-    def _must_run(self, technique: ResolvedTechnique) -> bool:
-        # A run skips the techniques that can't run, unless it must raise for them or none is left.
-        if self._settings.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-            return True
-        return not self._techniques.runnable and not self._techniques.without_factory
 
     def _report_mismatches(self, readiness: ScenarioReadiness, *, technique: ResolvedTechnique) -> None:
         if errors := self._techniques.get_target_errors(technique):
@@ -141,7 +139,7 @@ class ScenarioRoleChecker:
             return
         datasets_by_reason: dict[str, list[str]] = {}
         for name in self._dataset_names:
-            if reason := self._techniques.get_scorer_mismatch(technique, dataset_name=name):
+            if reason := self._techniques.get_mismatch(technique, dataset_name=name):
                 datasets_by_reason.setdefault(reason, []).append(f"'{name}'")
         for reason, names in datasets_by_reason.items():
             readiness.add_issue(
