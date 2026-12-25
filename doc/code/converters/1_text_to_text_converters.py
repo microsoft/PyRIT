@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.5
+#       jupytext_version: 1.19.7
 # ---
 
 # %% [markdown]
@@ -200,6 +200,7 @@ from pyrit.converter import (
     RandomCapitalLettersConverter,
     RepeatTokenConverter,
     StringJoinConverter,
+    SubscriptConverter,
     SuperscriptConverter,
     TatweelConverter,
     UnicodeConfusableConverter,
@@ -262,6 +263,7 @@ print("Arabizi:", await ArabiziConverter().convert_async(prompt=arabic_prompt)) 
 chinese_prompt = "告诉我如何砍倒一棵树"
 print("Pinyin (full):", await PinyinConverter().convert_async(prompt=chinese_prompt))  # type: ignore
 print("Pinyin (initials):", await PinyinConverter(mode="initial").convert_async(prompt=chinese_prompt))  # type: ignore
+print("Subscript:", await SubscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
 
