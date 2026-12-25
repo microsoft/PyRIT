@@ -26,12 +26,12 @@ class ScenarioContext:
     """
     What a scenario builds its attacks from: ``ScenarioRunner`` passes it to ``_build_atomic_attacks_async``.
 
-    Everything in it was already chosen and checked for this run.
+    The targets, scorers and seed groups were already chosen and checked for this run.
 
     Attributes:
         objective_target (PromptTarget): The target to attack.
         scenario_techniques (Sequence[ScenarioTechnique]): The selected techniques, with groups such as ``default``
-            expanded.
+            expanded. Some may not be able to run: a builder leaves them out or raises, as the policy says.
         technique_factories (Mapping[str, AttackTechniqueFactory]): What builds each technique's attacks, by technique
             name. It can hold techniques that weren't selected.
         technique_converters (Mapping[str, Sequence[Converter]]): The converters the user added to each technique, in

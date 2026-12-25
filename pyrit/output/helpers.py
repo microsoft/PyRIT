@@ -570,7 +570,7 @@ async def output_scorer_selection_report_async(
     Print which objective scorer each planned atomic group will use, and why earlier candidates were passed over.
 
     Args:
-        report (ScorerSelectionReport): The report, from ``Scenario.get_scorer_selection_report()``.
+        report (ScorerSelectionReport): The report, from ``ScenarioRunner.get_scorer_selection_report()``.
         format (OutputFormat): Output format. Only "pretty" is supported, so it is the default.
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 

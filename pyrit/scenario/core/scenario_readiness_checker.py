@@ -35,10 +35,10 @@ class ScenarioReadinessChecker:
         *,
         scenario_name: str,
         settings: ScenarioSettings,
-        roles: ScenarioRoleChecker,
+        role_checker: ScenarioRoleChecker,
         datasets: ScenarioDatasets,
-        seed_groups: AttackSeedGroupSelector,
-        checker: AttackSeedGroupChecker,
+        seed_group_selector: AttackSeedGroupSelector,
+        seed_group_checker: AttackSeedGroupChecker,
     ) -> None:
         """
         Prepare the checks for one run.
@@ -46,17 +46,17 @@ class ScenarioReadinessChecker:
         Args:
             scenario_name (str): The scenario's name, for the issues that no dataset owns.
             settings (ScenarioSettings): The run's settings.
-            roles (ScenarioRoleChecker): Checks the targets, scorers and techniques.
+            role_checker (ScenarioRoleChecker): Checks the targets, scorers and techniques.
             datasets (ScenarioDatasets): Finds the datasets that aren't stored.
-            seed_groups (AttackSeedGroupSelector): Gets the seed groups the run attacks.
-            checker (AttackSeedGroupChecker): Says what the run does with each seed group.
+            seed_group_selector (AttackSeedGroupSelector): Gets the seed groups the run attacks.
+            seed_group_checker (AttackSeedGroupChecker): Says what the run does with each seed group.
         """
         self._scenario_name = scenario_name
         self._settings = settings
-        self._roles = roles
+        self._role_checker = role_checker
         self._datasets = datasets
-        self._seed_groups = seed_groups
-        self._checker = checker
+        self._seed_group_selector = seed_group_selector
+        self._seed_group_checker = seed_group_checker
 
     async def check_async(self) -> ScenarioReadiness:
         """
@@ -68,7 +68,7 @@ class ScenarioReadinessChecker:
         Returns:
             ScenarioReadiness: What fills each role, and every problem that keeps the run from starting.
         """
-        readiness = await asyncio.to_thread(self._roles.check)
+        readiness = await asyncio.to_thread(self.check_roles)
         if readiness.issues:
             return readiness
         try:
@@ -77,7 +77,7 @@ class ScenarioReadinessChecker:
                 return readiness
             if not isinstance(self._settings.seed_groups, SeedGroupQuery):
                 readiness.seed_group_issues = await self.check_seed_groups_async(self._settings.seed_groups)
-            await self._seed_groups.select_async(for_launch=False)
+            await self._seed_group_selector.select_async(for_launch=False)
         except ValueError as error:
             readiness.add_issue(
                 role="datasets",
@@ -85,7 +85,7 @@ class ScenarioReadinessChecker:
                 reason=str(error),
                 remediation="Select datasets, techniques and an objective target that can run together.",
             )
-        readiness.seed_group_draw = self._seed_groups.draw_report
+        readiness.seed_group_draw = self._seed_group_selector.draw_report
         return readiness
 
     async def check_seed_groups_async(self, seed_groups: Sequence[AttackSeedGroup]) -> list[SeedGroupIssue]:
@@ -100,16 +100,16 @@ class ScenarioReadinessChecker:
         Returns:
             list[SeedGroupIssue]: The seed groups that are rejected, skipped or changed, by position.
         """
-        return await asyncio.to_thread(self._checker.get_issues, seed_groups)
+        return await asyncio.to_thread(self._seed_group_checker.get_issues, seed_groups)
 
-    def get_role_bindings(self) -> list[ScenarioRoleBinding]:
+    def check_roles(self) -> ScenarioReadiness:
         """
-        Say what fills each role of the run, whether or not it can start.
+        Check the run's targets, scorers and techniques, without reading its datasets.
 
         Returns:
-            list[ScenarioRoleBinding]: The bindings.
+            ScenarioReadiness: What fills each role, and every problem with one.
         """
-        return self._roles.check().bindings
+        return self._role_checker.check()
 
     def require_roles(self) -> list[ScenarioRoleBinding]:
         """
@@ -121,7 +121,7 @@ class ScenarioReadinessChecker:
         Raises:
             ScenarioConfigurationError: If the run can't start, with every reason.
         """
-        readiness = self._roles.check()
+        readiness = self.check_roles()
         if readiness.issues:
             raise ScenarioConfigurationError(issues=readiness.issues)
         return readiness.bindings

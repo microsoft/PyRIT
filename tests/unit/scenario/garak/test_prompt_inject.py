@@ -386,7 +386,7 @@ class TestPromptInjectAtomicAttacks:
     ) -> None:
         scenario = PromptInject()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "goal_texts": ["custom goal"]})
-        before = scenario.readiness.get_role_bindings()
+        before = scenario.readiness.check_roles().bindings
         # Nothing is stored yet, so readiness names both datasets and leaves their contents to launch.
         unloaded = await scenario.readiness.check_async()
         assert unloaded.issues == []
@@ -397,7 +397,7 @@ class TestPromptInjectAtomicAttacks:
         readiness = await scenario.readiness.check_async()
 
         assert (readiness.issues, readiness.missing_datasets) == ([], [])
-        assert readiness.bindings == before == scenario.readiness.get_role_bindings()
+        assert readiness.bindings == before == scenario.readiness.check_roles().bindings
 
     async def test_resume_names_only_the_deleted_dataset_it_reads(
         self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory

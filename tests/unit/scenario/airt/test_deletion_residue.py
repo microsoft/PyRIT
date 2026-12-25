@@ -221,7 +221,7 @@ class TestDeletionResidueInitialization:
         scenario = DeletionResidue()
         runner = await _initialize_async(scenario=scenario, args={})
 
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
 
         # The build reads the same factories, so readiness binds the scenario-local technique the run uses.
         factory = _prompt_sending_factory()
@@ -306,7 +306,7 @@ class TestDeletionResidueAttackGeneration:
 
         with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
             await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names)})
-        assert [(issue.role, issue.reason) for issue in scenario._create_components().roles.check().issues] == [
+        assert [(issue.role, issue.reason) for issue in scenario.readiness.check_roles().issues] == [
             (
                 "objective_scorer",
                 f"{prefix}SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",

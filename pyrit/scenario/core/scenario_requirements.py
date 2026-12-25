@@ -23,8 +23,9 @@ class ScenarioRequirements:
     """
     What a scenario needs from each part of a run. What is left out requires nothing.
 
-    Readiness reports what isn't met, and launch refuses it. Seed groups are different: a draw skips the ones that don't
-    fit. What a technique needs is in its ``TechniqueRequirements`` instead.
+    Readiness reports what isn't met, and launch refuses it. Seed groups are different: a draw skips the ones it can't
+    use, and a list can leave out some of the ``seed_group_types``. What a technique needs is in its
+    ``TechniqueRequirements`` instead.
 
     Attributes:
         objective_target (TargetRequirements): What the objective target must support.

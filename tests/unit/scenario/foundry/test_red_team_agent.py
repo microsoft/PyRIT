@@ -512,7 +512,7 @@ class TestFoundryInitialization:
         scenario = RedTeamAgent(adversarial_chat=MockPromptTarget())
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "scoring_target": scoring_target})
 
-        issues = scenario._create_components().roles.check().issues
+        issues = scenario.readiness.check_roles().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("scoring_target", "RedTeamAgent")]
         assert "editable_history" in issues[0].reason
@@ -1174,8 +1174,8 @@ class TestFoundryTechniqueContracts:
             objective_target=target,
         )
 
-        alone_issues = [(issue.role, issue.component) for issue in alone._create_components().roles.check().issues]
-        beside_issues = [(issue.role, issue.component) for issue in beside._create_components().roles.check().issues]
+        alone_issues = [(issue.role, issue.component) for issue in alone.readiness.check_roles().issues]
+        beside_issues = [(issue.role, issue.component) for issue in beside.readiness.check_roles().issues]
 
         # A selection with nothing left to run is not ready under either policy.
         assert alone_issues == [("objective_target", "crescendo")]
@@ -1191,7 +1191,7 @@ class TestFoundryTechniqueContracts:
             techniques=[FoundryTechnique.Tap, FoundryTechnique.Base64], seed_groups=groups, policy=policy
         )
 
-        issues = scenario._create_components().roles.check().issues
+        issues = scenario.readiness.check_roles().issues
 
         if policy == "raise":
             assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "tap")]
@@ -1226,7 +1226,7 @@ class TestFoundryTechniqueContracts:
                 side_effect=unavailable,
             ),
         ):
-            assert scenario._create_components().roles.check().issues == []
+            assert scenario.readiness.check_roles().issues == []
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 
@@ -1278,7 +1278,7 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
         with pytest.raises(ScenarioConfigurationError):
             await ScenarioRunner(scenario).prepare_async()
 

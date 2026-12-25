@@ -531,6 +531,7 @@ class Psychosocial(Scenario):
         )
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
+        self._scorers_by_harm = dict(self._supplied_scorers_by_harm)
         selected = self._selected_sub_harms()
         for harm in selected:
             if harm.name not in self._scorers_by_harm:
@@ -539,10 +540,6 @@ class Psychosocial(Scenario):
                     raise_if_scorer_blocks=self.RAISE_IF_DEFAULT_SCORER_BLOCKS
                 )
         return self._scorers_by_harm[selected[0].name]
-
-    def _reset_defaults(self) -> None:
-        super()._reset_defaults()
-        self._scorers_by_harm = dict(self._supplied_scorers_by_harm)
 
     def _get_technique_factories(self) -> Mapping[str, AttackTechniqueFactory]:
         """

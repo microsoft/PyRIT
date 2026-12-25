@@ -135,7 +135,7 @@ def test_missing_scorer_remediation_does_not_offer_a_rubric_scorer() -> None:
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
     scenario = Sweep()
     _configure_inline(scenario=scenario, target=MockPromptTarget())
-    issues = [issue for issue in scenario._create_components().roles.check().issues if issue.role == "objective_scorer"]
+    issues = [issue for issue in scenario.readiness.check_roles().issues if issue.role == "objective_scorer"]
     assert [issue.remediation for issue in issues] == ["Select an objective scorer, or register a default one."]
 
 
@@ -928,7 +928,7 @@ def test_readiness_needs_the_target_of_a_technique_that_some_candidate_can_judge
         }
     )
 
-    roles = {issue.role for issue in scenario._create_components().roles.check().issues}
+    roles = {issue.role for issue in scenario.readiness.check_roles().issues}
     assert "adversarial_target" in roles
 
 

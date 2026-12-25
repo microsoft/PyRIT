@@ -252,7 +252,7 @@ def test_seed_groups_are_a_query_or_a_list_of_seed_groups(seed_groups: object) -
     scenario = _MatrixScenario()
     with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup"):
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
-        scenario.readiness.get_role_bindings()
+        scenario.readiness.check_roles()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -773,7 +773,13 @@ async def test_readiness_reports_a_source_preparation_cannot_load_as_a_datasets_
         readiness = await scenario.readiness.check_async()
 
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [
-        ("datasets", "Datasets ['nowhere'] are missing and have no provider. Import them first.")
+        (
+            "datasets",
+            (
+                "Datasets ['nowhere'] are missing and have no provider. Import them first, for example with "
+                "memory.add_seed_datasets_to_memory_async(), or select others."
+            ),
+        )
     ]
     assert readiness.missing_datasets == []
 
@@ -864,7 +870,7 @@ async def test_role_bindings_read_no_datasets_and_readiness_reads_them_only_afte
         patch("pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", side_effect=unread),
     ):
         with _technique(_DIRECT):
-            assert "objective_target" in {binding.role for binding in scenario.readiness.get_role_bindings()}
+            assert "objective_target" in {binding.role for binding in scenario.readiness.check_roles().bindings}
         # The target can't run the only technique, so readiness stops before it reads the selection.
         with _technique(audio_only):
             readiness = await scenario.readiness.check_async()

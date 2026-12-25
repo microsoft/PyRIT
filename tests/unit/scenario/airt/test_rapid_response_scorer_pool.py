@@ -301,7 +301,7 @@ class TestRapidResponseScorerPool:
             args={"objective_target": objective_target, "seed_groups": SeedGroupQuery(dataset_names=DATASETS)}
         )
 
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
 
         candidates = {
             binding.role: (binding.component, binding.identifier.hash)

@@ -317,7 +317,7 @@ async def test_a_launch_saves_the_report_of_its_draw_async() -> None:
     memory = CentralMemory.get_memory_instance()
     [stored] = await memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
     report = SeedGroupDrawReport.model_validate(stored.metadata[SEED_GROUP_DRAW_METADATA_KEY])
-    assert report == runner._components.seed_groups.draw_report
+    assert report == runner._components.seed_group_selector.draw_report
     assert (report.kept_count, report.max_seed_groups) == (2, 2)
     assert [dataset.name for dataset in report.datasets] == ["a", "b"]
 
@@ -367,7 +367,7 @@ async def test_a_default_list_runs_whole_async() -> None:
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     assert [group.objective.value for group in runner.atomic_attacks[0].seed_groups] == ["own 0", "own 1", "own 2"]
-    assert runner._components.seed_groups.draw_report is None
+    assert runner._components.seed_group_selector.draw_report is None
 
 
 @pytest.mark.usefixtures("patch_central_database")

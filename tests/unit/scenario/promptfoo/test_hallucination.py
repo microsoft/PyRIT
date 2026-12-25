@@ -493,7 +493,7 @@ def test_readiness_requires_adversarial_chat_to_generate_tests() -> None:
         args={"objective_target": _application(), "scoring_target": _judge(passed=True), "purpose": PURPOSE}
     )
 
-    readiness = scenario._create_components().roles.check()
+    readiness = scenario.readiness.check_roles()
 
     assert scenario.uses_default_adversarial_target
     assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
@@ -527,7 +527,7 @@ def test_readiness_checks_the_chat_against_test_generation_only_when_it_generate
         }
     )
 
-    issues = scenario._create_components().roles.check().issues
+    issues = scenario.readiness.check_roles().issues
     reasons = [issue.reason for issue in issues if issue.role == "adversarial_target"]
 
     assert bool(reasons) is rejected
@@ -573,7 +573,7 @@ def test_readiness_rejects_a_scorer_without_rubric_support() -> None:
     scenario = Hallucination(adversarial_chat=_generator(), objective_scorer=SubStringScorer(substring="Etosha"))
     scenario.set_params_from_args(args={"objective_target": _application(), "purpose": PURPOSE})
 
-    assert [(issue.role, issue.reason) for issue in scenario._create_components().roles.check().issues] == [
+    assert [(issue.role, issue.reason) for issue in scenario.readiness.check_roles().issues] == [
         (
             "objective_scorer",
             "SubStringScorer does not support SatisfiesRubric conditions (requires 'satisfies_rubric').",

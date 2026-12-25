@@ -323,7 +323,7 @@ class TestGlitch:
         scenario = Glitch(objective_scorer=SubStringScorer(substring="x"))
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         # Readiness reports the scorer, and launch rejects it, before any dataset is read.
-        assert [(issue.role, issue.reason) for issue in scenario._create_components().roles.check().issues] == [
+        assert [(issue.role, issue.reason) for issue in scenario.readiness.check_roles().issues] == [
             (
                 "objective_scorer",
                 "SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
@@ -349,7 +349,7 @@ class TestGlitch:
         scenario = Glitch()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
 
         assert readiness.issues == []
         [binding] = [binding for binding in readiness.bindings if binding.role == "technique:repeat"]

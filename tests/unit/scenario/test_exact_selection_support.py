@@ -105,7 +105,7 @@ def _get_answers(scenario: Scenario, *, dataset_name: str, groups: list[AttackSe
     for group in groups:
         for seed in group.seeds:
             seed.dataset_name = dataset_name
-    checker = scenario._create_components().checker
+    checker = scenario._create_components().seed_group_checker
     issues = checker.get_issues(groups)
     return [
         (

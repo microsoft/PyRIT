@@ -264,7 +264,7 @@ def _harmbench_groups(objective: str) -> list[AttackSeedGroup]:
 async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool = False) -> list:
     """Build from the context the runner passes to the build, for the bench's settings."""
     runner = ScenarioRunner(bench)
-    # The context reads only the factories and the adversarial chat from the run's components.
+    # The context reads only the settings, the factories and the adversarial chat from the run's components.
     runner._components = SimpleNamespace(
         techniques=SimpleNamespace(factories=bench._get_technique_factories(), adversarial_chat=None)
     )

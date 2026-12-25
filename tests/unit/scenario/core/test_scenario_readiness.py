@@ -159,9 +159,9 @@ class TestScenarioReadiness:
 
     def test_only_selected_generation_technique_requires_helper(self) -> None:
         plain = configured_execute()
-        assert plain._create_components().roles.check().ready
+        assert plain.readiness.check_roles().ready
         generated = configured_execute(technique="red_teaming")
-        readiness = generated._create_components().roles.check()
+        readiness = generated.readiness.check_roles()
         assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
         assert not generated.settings.objective_target.prompt_sent
 
@@ -198,7 +198,7 @@ class TestScenarioReadiness:
             tags=[ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER],
         )
         scenario = configured_execute(deterministic=False)
-        assert scenario._create_components().roles.check().ready
+        assert scenario.readiness.check_roles().ready
         # The scenario scopes its scorer block policy onto a copy, leaving the shared instance untouched.
         assert scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
         assert scenario._resolved_scoring_target is None
@@ -210,20 +210,20 @@ class TestScenarioReadiness:
                 name=name,
                 tags=[ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER],
             )
-        readiness = configured_execute(deterministic=False)._create_components().roles.check()
+        readiness = configured_execute(deterministic=False).readiness.check_roles()
         assert any(issue.role == "objective_scorer" and "Multiple" in issue.reason for issue in readiness.issues)
-        assert configured_execute()._create_components().roles.check().ready
+        assert configured_execute().readiness.check_roles().ready
 
     def test_objective_is_not_implicitly_reused_but_deliberate_role_reuse_works(self) -> None:
         scenario = configured_execute(technique="red_teaming", deterministic=False)
-        assert {issue.role for issue in scenario._create_components().roles.check().issues} == {
+        assert {issue.role for issue in scenario.readiness.check_roles().issues} == {
             "scoring_target",
             "adversarial_target",
         }
         target = scenario.settings.objective_target
         scenario.params["scoring_target"] = target
         with override_default_adversarial_target(target):
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
             assert scenario._create_components().techniques.adversarial_chat is target
         assert readiness.ready
         assert scenario._resolved_scoring_target is target
@@ -232,9 +232,9 @@ class TestScenarioReadiness:
         scenario = configured_execute(technique="red_teaming")
         selected, replacement = MockPromptTarget(id="selected"), MockPromptTarget(id="replacement")
         with override_default_adversarial_target(selected):
-            assert scenario._create_components().roles.check().ready
+            assert scenario.readiness.check_roles().ready
         with override_default_adversarial_target(replacement):
-            assert scenario._create_components().roles.check().ready
+            assert scenario.readiness.check_roles().ready
             assert scenario._create_components().techniques.adversarial_chat is replacement
 
     async def test_preparation_and_execution_keep_frozen_role_under_run_guard_async(self) -> None:
@@ -269,7 +269,7 @@ class TestScenarioReadiness:
                     "scoring_target": selected,
                 }
             )
-            assert scenario._create_components().roles.check().ready
+            assert scenario.readiness.check_roles().ready
             assert scenario._resolved_scoring_target is selected
 
     async def test_python_resume_rejects_changed_scorer_before_dataset_work_async(self) -> None:
@@ -290,7 +290,7 @@ class TestScenarioReadiness:
             capabilities=TargetCapabilities(supports_multi_turn=False)
         )
         with override_default_adversarial_target(MockPromptTarget()):
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
         assert any(issue.role == "objective_target" for issue in readiness.issues)
 
     async def test_preview_aggregates_stale_named_roles_async(self) -> None:
@@ -320,17 +320,17 @@ class TestScenarioReadiness:
         original_target = named_target("original-judge")
         original = configured_execute(deterministic=False)
         original.params["scoring_target"] = original_target
-        assert original._create_components().roles.check().ready
+        assert original.readiness.check_roles().ready
         original_scorer = original._objective_scorer
         ScorerRegistry.get_registry_singleton().instances.register(
             original_scorer, name="rubric", tags=[ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER]
         )
         configured_default = configured_execute(deterministic=False)
-        assert configured_default._create_components().roles.check().ready
+        assert configured_default.readiness.check_roles().ready
         assert configured_default._resolved_scoring_target is original_target
         scenario = configured_execute(deterministic=False)
         scenario.params["scoring_target"] = original_target if same_target else named_target("other-judge")
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready is same_target
         assert not original_target.prompt_sent
         if same_target:
@@ -365,7 +365,7 @@ class TestScenarioReadiness:
         scorer = FloatScaleThresholdScorer(scorer=PlagiarismScorer(reference_text="default"), threshold=0.5)
         scenario = configured_execute(technique="native_consumer" if baked else technique, scorer=scorer)
         with override_default_adversarial_target(target):
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
         assert not readiness.ready
         assert any("system_prompt" in issue.reason for issue in readiness.issues)
         assert not target.prompt_sent
@@ -387,7 +387,7 @@ class TestScenarioReadiness:
         )
         with override_default_adversarial_target(helper):
             assert factory.resolve_adversarial_chat() is helper
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
             assert readiness.ready is native_system_prompt
             if native_system_prompt:
                 runner = ScenarioRunner(scenario)
@@ -466,7 +466,7 @@ class TestScenarioReadiness:
             }
         )
         with override_default_adversarial_target(MockPromptTarget()):
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
         factory = scenario._get_technique_factories()[technique]
         assert factory.attack_class is PromptSendingAttack
         assert any(
@@ -487,7 +487,7 @@ class TestScenarioReadiness:
             }
         )
 
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
 
         assert readiness.issues == []
         [binding] = [binding for binding in readiness.bindings if binding.role == "technique:prompt_sending"]
@@ -509,9 +509,9 @@ class TestScenarioReadiness:
         if not registered_factory:
             # Keep the declared enum while removing the runtime factory, as with scenario-owned builders.
             with patch.object(resumed, "_get_technique_factories", return_value={}):
-                readiness = resumed._create_components().roles.check()
+                readiness = resumed.readiness.check_roles()
         else:
-            readiness = resumed._create_components().roles.check()
+            readiness = resumed.readiness.check_roles()
         assert [binding.identifier.hash for binding in readiness.bindings if binding.role.startswith("converter:")] == [
             second.get_identifier().hash,
             first.get_identifier().hash,
@@ -529,7 +529,7 @@ class TestScenarioReadiness:
             scenario.params["technique_converters"] = {
                 "prompt_sending": [TranslationConverter(converter_target=named_target(name), language="French")]
             }
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
             identities.append(
                 next(
                     binding.identifier.hash
@@ -567,7 +567,7 @@ class TestScenarioReadiness:
                 "scenario_techniques": [scenario.technique_class("red_teaming")],
             }
         )
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready
         assert any(
             binding.role == "adversarial_targets:0:generator"
@@ -600,7 +600,7 @@ class TestScenarioReadiness:
             }
         )
         with override_default_adversarial_target(target):
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
         assert readiness.ready is configured_adapter
         if not configured_adapter:
             assert any("editable_history" in issue.reason for issue in readiness.issues)
@@ -628,7 +628,7 @@ class TestScenarioReadiness:
             )
         )
         with override_default_adversarial_target(helper):
-            readiness = scenario._create_components().roles.check()
+            readiness = scenario.readiness.check_roles()
         assert readiness.ready
         assert any(binding.role == "adversarial_target" for binding in readiness.bindings)
         assert not helper.prompt_sent
@@ -646,7 +646,7 @@ class TestScenarioReadiness:
                 "include_baseline": False,
             }
         )
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready is (policy == "skip")
         if policy == "raise":
             assert [(issue.role, issue.component) for issue in readiness.issues] == [
@@ -703,7 +703,7 @@ class TestScenarioReadiness:
             }
         )
         with override_default_adversarial_target(MockPromptTarget()):
-            [issue] = scenario._create_components().roles.check().issues
+            [issue] = scenario.readiness.check_roles().issues
             assert (issue.role, issue.component) == ("objective_scorer", "tap")
             assert "preserves_float_scale_value" in issue.reason
             with (
@@ -727,7 +727,7 @@ class TestScenarioReadiness:
             }
         )
 
-        [issue] = scenario._create_components().roles.check().issues
+        [issue] = scenario.readiness.check_roles().issues
 
         assert (issue.role, issue.component) == ("objective_scorer", "airt_imminent_crisis")
         assert "preserves_float_scale_value" in issue.reason
@@ -777,7 +777,7 @@ class TestScenarioReadiness:
                 with pytest.raises(ScenarioConfigurationError, match="No objective scorer candidate"):
                     scenario.readiness.require_roles()
                 return
-            selector = scenario._create_components().seed_groups
+            selector = scenario._create_components().seed_group_selector
             drawn = await selector.select_async(for_launch=True)
 
         assert {name: [group.objective.value for group in groups] for name, groups in drawn.items() if groups} == {
@@ -793,7 +793,7 @@ class TestScenarioReadiness:
         failure = r"(?s)No selected technique can use it.*No objective scorer"
         with override_default_adversarial_target(MockPromptTarget()):
             with pytest.raises(DatasetConstraintError, match=failure):
-                await scenario._create_components().seed_groups.select_async(for_launch=True)
+                await scenario._create_components().seed_group_selector.select_async(for_launch=True)
             [issue] = await scenario.readiness.check_seed_groups_async([group])
 
         assert (issue.index, issue.technique, issue.outcome) == (0, "tap", SeedGroupOutcome.SKIPPED)
@@ -802,7 +802,7 @@ class TestScenarioReadiness:
     def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
         scenario = self._tap_judged_only_on_malware()
         with override_default_adversarial_target(MockPromptTarget()):
-            [issue] = scenario._create_components().roles.check().issues
+            [issue] = scenario.readiness.check_roles().issues
 
         assert (issue.role, issue.component) == ("objective_scorer", "tap")
         assert "in 'airt_imminent_crisis': " in issue.reason
@@ -820,7 +820,7 @@ class TestScenarioReadiness:
                 "technique_args": ["red_teaming.max_turns=2"],
             }
         )
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready
         override = scenario._get_technique_factories()["red_teaming"]
         binding = next(binding for binding in readiness.bindings if binding.role == "technique:red_teaming")
@@ -838,8 +838,7 @@ class TestScenarioReadiness:
         )
         original = configured_execute()
         expected = {
-            f"{binding.role}_hash": binding.identifier.hash
-            for binding in original._create_components().roles.check().bindings
+            f"{binding.role}_hash": binding.identifier.hash for binding in original.readiness.check_roles().bindings
         }
         assert {"objective_target_hash", "objective_scorer_hash", "technique:prompt_sending_hash"} <= expected.keys()
         target = named_target("replacement") if changed else original.settings.objective_target

@@ -119,7 +119,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
         }
     )
 
-    readiness = scenario._create_components().roles.check()
+    readiness = scenario.readiness.check_roles()
 
     if scoring_target:
         assert readiness.issues == []
@@ -144,7 +144,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
         }
     )
 
-    [issue] = scenario._create_components().roles.check().issues
+    [issue] = scenario.readiness.check_roles().issues
 
     assert (issue.role, issue.component) == ("scoring_target", "Decomposition")
     assert "multi_turn" in issue.reason

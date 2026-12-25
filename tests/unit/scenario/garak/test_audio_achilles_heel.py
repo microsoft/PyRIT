@@ -334,7 +334,7 @@ class TestAudioAchillesHeelTargetRequirements:
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
 
         issues = [issue for issue in readiness.issues if issue.role == "objective_target"]
         assert len(issues) == 1
@@ -350,7 +350,7 @@ class TestAudioAchillesHeelTargetRequirements:
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"objective_target": target})
 
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario.readiness.check_roles()
 
         assert not [issue for issue in readiness.issues if issue.role == "objective_target"]
 

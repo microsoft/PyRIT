@@ -791,7 +791,7 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
 def test_launch_callback_records_the_bound_roles_and_leaves_readiness_issues_to_launch() -> None:
     scenario = MagicMock(spec=Scenario)
     scenario.readiness = MagicMock(spec=ScenarioReadinessChecker)
-    scenario.readiness.get_role_bindings.return_value = [
+    scenario.readiness.check_roles.return_value.bindings = [
         SimpleNamespace(role="objective_target", identifier=SimpleNamespace(hash="target-hash"))
     ]
 

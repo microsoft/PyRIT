@@ -170,7 +170,7 @@ def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset:
     scenario.set_params_from_args(
         args={"objective_target": _without_system_prompt(), "seed_groups": SeedGroupQuery(dataset_names=[dataset])}
     )
-    issues = [issue.role for issue in scenario._create_components().roles.check().issues]
+    issues = [issue.role for issue in scenario.readiness.check_roles().issues]
     # Launch runs the same configuration checks first.
     if dataset == "private_prompts":
         assert issues == ["objective_target"]
@@ -337,9 +337,7 @@ async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_lau
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_scenario_scorer_capability_requirement_blocks_launch_at_readiness_async() -> None:
     await ScenarioRunner(_doctor(Doctor)).prepare_async()
-    assert [issue.role for issue in _doctor(_FloatScaleDoctor)._create_components().roles.check().issues] == [
-        "objective_scorer"
-    ]
+    assert [issue.role for issue in _doctor(_FloatScaleDoctor).readiness.check_roles().issues] == ["objective_scorer"]
     with pytest.raises(ScenarioConfigurationError, match="requires 'preserves_float_scale_value'"):
         await ScenarioRunner(_doctor(_FloatScaleDoctor)).prepare_async()
 
@@ -417,7 +415,7 @@ async def test_a_scenario_condition_requirement_binds_the_scorer_or_every_pool_c
 ) -> None:
     unmet = "SubStringScorer does not support OutputMatches conditions (requires 'output_matches')."
     expected = [] if met else [("objective_scorer", f"Candidate #1 SubStringScorer: {unmet}" if pool else unmet)]
-    readiness = _output_matching_cyber(pool=pool, met=met, policy=policy)._create_components().roles.check()
+    readiness = _output_matching_cyber(pool=pool, met=met, policy=policy).readiness.check_roles()
     assert [(issue.role, issue.reason) for issue in readiness.issues] == expected
     launch = ScenarioRunner(_output_matching_cyber(pool=pool, met=met, policy=policy))
     if met:

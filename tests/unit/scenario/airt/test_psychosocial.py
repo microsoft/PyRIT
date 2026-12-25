@@ -645,7 +645,7 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        issues = [(issue.role, issue.component) for issue in scenario._create_components().roles.check().issues]
+        issues = [(issue.role, issue.component) for issue in scenario.readiness.check_roles().issues]
 
         assert issues == [("objective_target", "crescendo")]
 
@@ -660,9 +660,7 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        bindings = {
-            binding.role: binding.identifier for binding in scenario._create_components().roles.check().bindings
-        }
+        bindings = {binding.role: binding.identifier for binding in scenario.readiness.check_roles().bindings}
 
         harm = next(harm for harm in _SUB_HARMS if harm.name == "licensed_therapist")
         base = _build_simulated_base_factory(harm=harm, max_turns=3).get_identifier()
@@ -698,7 +696,7 @@ class TestPsychosocialCompatibilityPolicy:
             )
 
         with patch.object(scenario, "_create_scorer_selector", side_effect=create_selector):
-            issues = scenario._create_components().roles.check().issues
+            issues = scenario.readiness.check_roles().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "airt_imminent_crisis")]
         assert "preserves_float_scale_value" in issues[0].reason
@@ -839,7 +837,7 @@ class TestPsychosocialCompatibilityPolicy:
         await _store_async(groups)
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
-        selector = scenario._create_components().seed_groups
+        selector = scenario._create_components().seed_group_selector
         samples = [await selector.select_async(for_launch=True) for _ in range(5)]
 
         assert _get_objectives(_non_baseline(runner)) == {group.objective.value for group in plain.values()}

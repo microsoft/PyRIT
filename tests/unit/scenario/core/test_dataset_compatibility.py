@@ -239,9 +239,7 @@ async def test_skip_policy_failure_names_the_target_requirement_async() -> None:
     assert isinstance(target, MockPromptTarget)
     target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
     # Prompt-case delivery fits this target, so readiness passes; only the stored conversation case can't run.
-    assert not [
-        issue for issue in scenario._create_components().roles.check().issues if issue.role == "objective_target"
-    ]
+    assert not [issue for issue in scenario.readiness.check_roles().issues if issue.role == "objective_target"]
     # Readiness marks the passed group, and fails as launch does because no selected technique can run it.
     readiness = await scenario.readiness.check_async()
     [issue] = [issue for issue in readiness.seed_group_issues if issue.technique == "assert_package"]
@@ -444,7 +442,7 @@ async def test_a_draw_skips_a_dataset_nothing_can_use_async(policy: str) -> None
     runner = await _prepare_async(scenario)
     [attack] = runner.atomic_attacks
     assert attack.seed_groups[0].objective.dataset_name == "usable"
-    report = runner._components.seed_groups.draw_report
+    report = runner._components.seed_group_selector.draw_report
     assert report is not None
     assert [(dataset.name, dataset.kept_count) for dataset in report.datasets] == [("unusable", 0), ("usable", 1)]
     assert "delivery metadata" in report.skip_reasons[0].reason

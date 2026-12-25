@@ -68,6 +68,7 @@ class ScenarioRunner:
     .. code-block:: python
 
         scenario.set_params_from_args(args={"objective_target": target})
+        await scenario.load_datasets_async()
         result = await ScenarioRunner(scenario).run_async()
     """
 
@@ -108,7 +109,7 @@ class ScenarioRunner:
 
     @property
     def active_atomic_group_ids(self) -> frozenset[str]:
-        """The atomic groups running now."""
+        """The atomic attacks running now, by their ``logical_group_id``."""
         return self._pass.active_atomic_group_ids if self._pass is not None else frozenset()
 
     @property
@@ -198,7 +199,7 @@ class ScenarioRunner:
 
     async def _prepare_new_run_async(self) -> None:
         await self._components.datasets.require_stored_async()
-        seed_groups = await self._components.seed_groups.select_async(for_launch=True)
+        seed_groups = await self._components.seed_group_selector.select_async(for_launch=True)
         # The ID is chosen before building, so the attacks can already refer to the run.
         result_id = self._pending.id if self._pending is not None else uuid.uuid4()
         context = self._create_context(seed_groups, scenario_result_id=str(result_id))
@@ -350,7 +351,7 @@ class ScenarioRunner:
             SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True),
             "incompatible_technique_policy": self.scenario.settings.incompatible_technique_policy.value,
         }
-        if (draw_report := self._components.seed_groups.draw_report) is not None:
+        if (draw_report := self._components.seed_group_selector.draw_report) is not None:
             metadata[SEED_GROUP_DRAW_METADATA_KEY] = draw_report.model_dump(mode="json")
         adaptations = {
             attack.logical_group_id: attack.seed_group_adaptations

@@ -129,7 +129,7 @@ def roles(patch_central_database: object) -> Iterator[None]:
 
 
 def _issue_roles(scenario: Scenario) -> set[str]:
-    return {issue.role for issue in scenario._create_components().roles.check().issues}
+    return {issue.role for issue in scenario.readiness.check_roles().issues}
 
 
 # A target each scenario's declared target requirement rejects.

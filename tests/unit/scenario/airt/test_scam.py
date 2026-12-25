@@ -265,7 +265,7 @@ class TestScamCompatibilityPolicy:
             "TARGET_REQUIREMENTS",
             TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN})),
         ):
-            issues = [(issue.role, issue.component) for issue in scenario._create_components().roles.check().issues]
+            issues = [(issue.role, issue.component) for issue in scenario.readiness.check_roles().issues]
 
         assert issues == ([("objective_target", "persuasive_rta")] if policy == "raise" else [])
 

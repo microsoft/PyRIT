@@ -99,9 +99,9 @@ class _ScenarioComponents:
 
     techniques: TechniqueSelector
     datasets: ScenarioDatasets
-    seed_groups: AttackSeedGroupSelector
-    roles: ScenarioRoleChecker
-    checker: AttackSeedGroupChecker
+    seed_group_checker: AttackSeedGroupChecker
+    seed_group_selector: AttackSeedGroupSelector
+    role_checker: ScenarioRoleChecker
     readiness: ScenarioReadinessChecker
 
 
@@ -220,7 +220,8 @@ class Scenario(ABC):
         self.technique_class = technique_class
         #: The run's parameters by name, with defaults filled in. Overrides read them here.
         self.params: dict[str, Any] = {}
-        #: What the parameters mean for the run. Overrides read it here. It is empty until a caller asks about a run.
+        #: What the parameters mean for the run: its ``techniques``, ``seed_groups``, ``include_baseline`` and the other
+        #: fields of ``ScenarioSettings``. Overrides read it here. It is empty until a caller asks about a run.
         self.settings = ScenarioSettings()
         self._params_resolved = False
         self._supplied_objective_scorer = objective_scorer
@@ -260,6 +261,7 @@ class Scenario(ABC):
         Build the run's attacks.
 
         Take the seed groups, techniques and target from ``context``: the runner has already chosen and checked them.
+        The techniques are all the selected ones, so leave out what can't run, as ``build_matrix_atomic_attacks`` does.
         When ``context.include_baseline`` is set, build the baseline too. ``build_matrix_atomic_attacks`` does all of it
         for a scenario that sends every seed group with every technique.
 
@@ -297,8 +299,10 @@ class Scenario(ABC):
         """
         Return what builds each technique's attacks, by technique name.
 
-        Override it when the scenario builds techniques itself. A selected technique without a factory still runs, but
-        nobody can say beforehand which seed groups it can use.
+        Override it when the scenario builds techniques itself. The catalog calls it with the default parameters, so a
+        required one may be missing. A selected technique without a factory only runs when
+        ``_build_atomic_attacks_async`` builds it another way, and nobody can say beforehand which seed groups it can
+        use.
 
         Returns:
             Mapping[str, AttackTechniqueFactory]: The factories. By default, those ``technique_class`` was made from,
@@ -366,7 +370,7 @@ class Scenario(ABC):
         """
         Return ``REQUIREMENTS`` for this run. Override it when they depend on the run's parameters or settings.
 
-        The catalog also calls it, before any are set. Return the class's requirements then.
+        The catalog calls it with the default parameters and empty settings.
 
         Returns:
             ScenarioRequirements: The requirements.
@@ -433,6 +437,8 @@ class Scenario(ABC):
         """
         Check targets and scorers that only this scenario has, with ``readiness.add_binding`` and ``add_issue``.
 
+        The run's objective scorer has been checked before, so it is built.
+
         Args:
             readiness (ScenarioReadiness): What the base has checked, to add to.
             techniques (Sequence[ResolvedTechnique]): The techniques the run is built with.
@@ -469,6 +475,11 @@ class Scenario(ABC):
 
     @_objective_scorer.setter
     def _objective_scorer(self, scorer: TrueFalseScorer) -> None:
+        """
+        Replace the default scorer while building the attacks, when it depends on data the run reads.
+
+        Readiness checks the scorer from ``_get_default_objective_scorer``, so this one must judge the same seed groups.
+        """
         self._configured_objective_scorer = scorer
 
     @property
@@ -669,7 +680,7 @@ class Scenario(ABC):
         scenario = self if self._params_resolved else self._with_default_params()
         return describe_seed_groups(scenario.get_default_seed_groups(), required_datasets=self.REQUIRED_DATASETS)
 
-    # ===== How the parts fit together =====
+    # ===== How the parts work together =====
 
     def get_resolved_params(self) -> dict[str, Any]:
         """
@@ -706,18 +717,18 @@ class Scenario(ABC):
             adversarial_chat=self._supplied_adversarial_target,
             uses_adversarial_chat=self._uses_default_adversarial_target,
         )
-        checker = AttackSeedGroupChecker(
+        seed_group_checker = AttackSeedGroupChecker(
             settings=settings,
             requirements=requirements,
             techniques=techniques,
             scorers=scorers,
             get_own_scorers=self._get_objective_scorers_for_dataset,
         )
-        seed_groups = AttackSeedGroupSelector(
+        seed_group_selector = AttackSeedGroupSelector(
             settings=settings,
             requirements=requirements,
             techniques=techniques,
-            checker=checker,
+            checker=seed_group_checker,
             prepare_seed_groups_async=self._prepare_seed_groups_async,
             memory=self._memory,
         )
@@ -728,7 +739,7 @@ class Scenario(ABC):
             requirements=requirements.seed_group,
             memory=self._memory,
         )
-        roles = ScenarioRoleChecker(
+        role_checker = ScenarioRoleChecker(
             scenario_name=self.name,
             settings=settings,
             requirements=requirements,
@@ -739,17 +750,17 @@ class Scenario(ABC):
         readiness = ScenarioReadinessChecker(
             scenario_name=self.name,
             settings=settings,
-            roles=roles,
+            role_checker=role_checker,
             datasets=datasets,
-            seed_groups=seed_groups,
-            checker=checker,
+            seed_group_selector=seed_group_selector,
+            seed_group_checker=seed_group_checker,
         )
         return _ScenarioComponents(
             techniques=techniques,
             datasets=datasets,
-            seed_groups=seed_groups,
-            roles=roles,
-            checker=checker,
+            seed_group_checker=seed_group_checker,
+            seed_group_selector=seed_group_selector,
+            role_checker=role_checker,
             readiness=readiness,
         )
 

@@ -329,7 +329,7 @@ class TestAggregationLeakageTechniqueContracts:
             patch.object(PromptSendingAttack, "TARGET_REQUIREMENTS", multi_turn),
             patch.object(RedTeamingAttack, "TARGET_REQUIREMENTS", multi_turn),
         ):
-            issues = [(issue.role, issue.component) for issue in scenario._create_components().roles.check().issues]
+            issues = [(issue.role, issue.component) for issue in scenario.readiness.check_roles().issues]
 
         # No technique can run, so each one says why under either policy.
         assert issues == [("objective_target", "prompt_sending"), ("objective_target", "red_teaming")]

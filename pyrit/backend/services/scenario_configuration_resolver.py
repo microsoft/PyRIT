@@ -107,7 +107,7 @@ class ScenarioConfigurationResolver:
             scenario = cls.create_configured_scenario(
                 scenario_name=scenario_name, request=configured, seed_groups=seed_groups
             )
-            bindings = scenario.readiness.get_role_bindings()
+            bindings = scenario.readiness.check_roles().bindings
         invalid_roles = {issue.role for issue in issues}
         return [binding for binding in bindings if binding.role not in invalid_roles]
 

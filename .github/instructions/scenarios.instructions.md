@@ -78,6 +78,7 @@ Run-time inputs (target, techniques, seed groups, concurrency, labels, baseline 
 
 ```python
 scenario.set_params_from_args(args={"objective_target": target, "max_concurrency": 8})
+await scenario.load_datasets_async()
 result = await ScenarioRunner(scenario).run_async()
 ```
 

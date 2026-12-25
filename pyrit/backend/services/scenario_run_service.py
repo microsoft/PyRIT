@@ -240,7 +240,7 @@ class ScenarioRunNotCompletedError(ValueError):
 
 @dataclass
 class _PreparedRun:
-    """Scenario and request-scoped default captured on the backend loop."""
+    """A run ready to start, and the request-scoped default captured on the backend loop."""
 
     runner: ScenarioRunner
     adversarial_target: PromptTarget | None = None
@@ -1110,7 +1110,7 @@ class ScenarioRunService:
         initial_metadata: Mapping[str, Any] | None = None,
     ) -> _PreparedRun:
         """
-        Resolve and initialize the scenario for a run request.
+        Create the scenario of a run request, and prepare its run.
 
         A new run's typed seed-group media is saved to results storage first, and the saved
         launch request holds the stored values. The files are removed if the run isn't stored.
@@ -1121,7 +1121,7 @@ class ScenarioRunService:
                 fresh scenario result.
 
         Returns:
-            _PreparedRun: The initialized or pending scenario and its scoped default.
+            _PreparedRun: The run, prepared or waiting for its datasets, and its scoped default.
 
         Raises:
             ValueError: If scenario, target, initializer, or technique cannot be found.
@@ -2100,7 +2100,7 @@ class ScenarioRunService:
     ) -> dict[str, Any]:
         # The library's launch raises any readiness issue; this records only the roles it binds.
         references = {
-            f"{binding.role}_hash": binding.identifier.hash for binding in scenario.readiness.get_role_bindings()
+            f"{binding.role}_hash": binding.identifier.hash for binding in scenario.readiness.check_roles().bindings
         }
         if expected_references is not None and references != expected_references:
             raise ScenarioRunConflictError(
@@ -2112,7 +2112,7 @@ class ScenarioRunService:
         """
         Execute a scenario run (background task entry point).
 
-        Completes deferred initialization before calling scenario.run_async.
+        Loads the datasets of a run that was saved before they were stored. The runner then prepares it.
 
         Terminal handoff releases executable objects. Bounded error evidence is
         retained separately for later status polling.

@@ -321,7 +321,7 @@ class TestCostAmplificationRequirements:
     def test_readiness_reports_a_single_turn_target(self):
         scenario = _scenario_with_params(objective_target=_single_turn_target())
 
-        issues = scenario._create_components().roles.check().issues
+        issues = scenario.readiness.check_roles().issues
 
         assert [issue.role for issue in issues] == ["objective_target"]
         assert "is incompatible with the objective target" in issues[0].reason
@@ -329,7 +329,7 @@ class TestCostAmplificationRequirements:
     def test_readiness_accepts_a_multi_turn_target(self):
         scenario = _scenario_with_params(objective_target=MockPromptTarget())
 
-        assert scenario._create_components().roles.check().issues == []
+        assert scenario.readiness.check_roles().issues == []
 
     @pytest.mark.parametrize("groups", [_objective_only_groups(), _seed_groups(count=2) + _objective_only_groups()])
     async def test_initialize_rejects_groups_without_a_first_message(self, groups):

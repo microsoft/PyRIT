@@ -207,8 +207,8 @@ class DatasetConfigurationScenario(Scenario):
         components = super()._create_components()
         if not isinstance(self.settings.seed_groups, SeedGroupQuery):
             return components
-        self._checker = components.checker
-        seed_groups = _ConfiguredSeedGroupSelector(self)
+        self._checker = components.seed_group_checker
+        seed_group_selector = _ConfiguredSeedGroupSelector(self)
         datasets = _ConfiguredDatasets(
             self._dataset_config,
             settings=self.settings,
@@ -221,12 +221,12 @@ class DatasetConfigurationScenario(Scenario):
         readiness = ScenarioReadinessChecker(
             scenario_name=self.name,
             settings=self.settings,
-            roles=components.roles,
+            role_checker=components.role_checker,
             datasets=datasets,
-            seed_groups=seed_groups,
-            checker=components.checker,
+            seed_group_selector=seed_group_selector,
+            seed_group_checker=components.seed_group_checker,
         )
-        return replace(components, datasets=datasets, seed_groups=seed_groups, readiness=readiness)
+        return replace(components, datasets=datasets, seed_group_selector=seed_group_selector, readiness=readiness)
 
     # ----- Choosing seed groups -----
 
