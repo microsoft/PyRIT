@@ -14,6 +14,7 @@ from pyrit.message_normalizer.conversation_context_normalizer import Conversatio
 from pyrit.message_normalizer.generic_system_squash import GenericSystemSquashNormalizer
 from pyrit.message_normalizer.message_normalizer import MessageListNormalizer, MessageStringNormalizer
 from pyrit.models import ComponentIdentifier, Identifiable, Message, MessagePiece
+from pyrit.models.messages.conversations import restore_assistant_history_messages
 
 logger = logging.getLogger(__name__)
 
@@ -110,8 +111,9 @@ class HistorySquashNormalizer(MessageListNormalizer[Message], Identifiable):
         if len(messages) == 1:
             return list(messages)
 
-        history = messages[:-1]
+        history = restore_assistant_history_messages(messages[:-1], include_last=True)
         live_request = messages[-1]
+        messages = [*history, live_request]
         self._validate_flattenable_converter_output(messages=history)
         self._warn_on_non_text_history(messages=history)
 

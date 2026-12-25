@@ -543,6 +543,7 @@ class PromptNormalizer:
         )
 
         for request in prepended_conversation:
+            request.set_simulated_role()
             if should_convert and converter_configurations:
                 await self.convert_values_async(message=request, converter_configurations=converter_configurations)
             for piece in request.message_pieces:

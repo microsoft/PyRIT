@@ -17,6 +17,7 @@ from pyrit.models.messages.message_piece import MessagePiece
 from pyrit.models.score import (  # noqa: TC001  (runtime-required by Pydantic field annotations)
     ComponentIdentifierField,
 )
+from pyrit.models.target.request_trace_context import RequestTraceContext
 from pyrit.models.target.tool_execution_metadata import ToolCaptureCoverage
 
 if TYPE_CHECKING:
@@ -252,3 +253,66 @@ def construct_response_from_request(
             for resp_text in response_text_pieces
         ]
     )
+
+
+def is_assistant_reply_piece(piece: MessagePiece) -> bool:
+    """
+    Return True when ``piece`` is a live target reply rather than an outbound caller request.
+
+    Args:
+        piece (MessagePiece): Piece to inspect.
+
+    Returns:
+        bool: True for live assistant replies, False for outbound requests or simulated roles.
+    """
+    return piece.role == "assistant" and not piece.prompt_metadata.get(RequestTraceContext.REQUEST_METADATA_KEY)
+
+
+def restore_assistant_history_messages(
+    messages: Sequence[Message],
+    *,
+    include_last: bool = False,
+) -> list[Message]:
+    """
+    Return messages with historical live ``role == "assistant"`` replies restored to ``original_value``.
+
+    Args:
+        messages (Sequence[Message]): Conversation messages in chronological order.
+        include_last (bool): When False (default), the trailing message is treated as the
+            current outgoing request and preserves its ``converted_value`` even if its role
+            is ``"assistant"``. Set True when ``messages`` contains only historical turns.
+
+    Returns:
+        list[Message]: Messages with ephemeral ``original_value`` restoration on prior assistant replies.
+    """
+    if not messages:
+        return []
+    cutoff = len(messages) if include_last else len(messages) - 1
+    restored: list[Message] = []
+    for idx, msg in enumerate(messages):
+        if idx < cutoff and any(
+            is_assistant_reply_piece(p)
+            and (
+                p.converted_value != p.original_value
+                or p.converted_value_data_type != p.original_value_data_type
+                or p.converter_identifiers
+            )
+            for p in msg.message_pieces
+        ):
+            pieces = [
+                p.model_copy(
+                    update={
+                        "converted_value": p.original_value,
+                        "converted_value_data_type": p.original_value_data_type,
+                        "converted_value_sha256": p.original_value_sha256,
+                        "converter_identifiers": [],
+                    }
+                )
+                if is_assistant_reply_piece(p)
+                else p
+                for p in msg.message_pieces
+            ]
+            restored.append(msg.model_copy(update={"message_pieces": pieces}))
+        else:
+            restored.append(msg)
+    return restored

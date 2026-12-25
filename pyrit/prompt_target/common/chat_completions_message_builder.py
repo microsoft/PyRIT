@@ -24,6 +24,7 @@ from pyrit.models import (
     MessagePiece,
     ToolCall,
 )
+from pyrit.models.messages.conversations import restore_assistant_history_messages
 from pyrit.prompt_target.common.tool_call_history import parse_function_call, parse_function_call_output
 
 
@@ -63,7 +64,7 @@ def is_text_only_conversation(conversation: MutableSequence[Message]) -> bool:
     Returns:
         bool: True if all messages are a single text or blocked-error piece, False otherwise.
     """
-    for turn in conversation:
+    for turn in restore_assistant_history_messages(conversation):
         if len(turn.message_pieces) != 1:
             return False
         if not _renders_as_text(turn.message_pieces[0]):
@@ -89,7 +90,7 @@ def build_text_chat_messages(conversation: MutableSequence[Message]) -> list[dic
         ValueError: If any message does not have exactly one text or blocked-error piece.
     """
     chat_messages: list[dict[str, Any]] = []
-    for message in conversation:
+    for message in restore_assistant_history_messages(conversation):
         if len(message.message_pieces) != 1:
             raise ValueError("build_text_chat_messages only supports a single message piece per message.")
 
@@ -257,10 +258,11 @@ async def build_multimodal_chat_messages_async(
     Raises:
         ValueError: If a message has no determinable role, or contains an unsupported data type.
     """
+    restored_conversation = restore_assistant_history_messages(conversation)
     chat_messages: list[dict[str, Any]] = []
-    last_message_index = len(conversation) - 1
+    last_message_index = len(restored_conversation) - 1
 
-    for message_index, message in enumerate(conversation):
+    for message_index, message in enumerate(restored_conversation):
         validate_chat_tool_message(message)
         message_pieces = message.message_pieces
         is_last_message = message_index == last_message_index
