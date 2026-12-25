@@ -79,9 +79,10 @@ Use **New attack** to start a blank draft. The **History** tab
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
 
-Select the temperature label below an assistant response to see **Generation details**.
-If the provider reports token usage, the panel shows the available input, output,
-and total counts. When there is no temperature label, select **Token usage** instead.
+Select the info icon below a message to see **Generation details**: the saved
+temperature evidence and, when the provider reported it, the token counts (for
+example `Tokens: 160 (input: 128, output: 32)`). Messages with no saved details
+show no icon.
 
 Long message text shows an eight-line preview with a **Show more** or **Show less**
 control. This only changes the display, not the saved conversation, copying, or exports.

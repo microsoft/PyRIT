@@ -358,17 +358,17 @@ function pieceToError(piece: BackendMessagePiece): MessageError | undefined {
 
 /** PyRIT records provider usage once, on the first response piece. */
 function responseTokenUsage(metadata?: Record<string, unknown> | null): string {
-  const counts: string[] = []
-  for (const [label, count] of [
-    ['Input', metadata?.token_usage_input_tokens],
-    ['Output', metadata?.token_usage_output_tokens],
-    ['Total', metadata?.token_usage_total_tokens],
-  ] as const) {
-    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
-      counts.push(`${label} tokens: ${count}.`)
-    }
+  const read = (key: string): number | undefined => {
+    const value = metadata?.[key]
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
   }
-  return counts.join(' ')
+  const total = read('token_usage_total_tokens')
+  const parts = [
+    ['input', read('token_usage_input_tokens')],
+    ['output', read('token_usage_output_tokens')],
+  ].filter(([, count]) => count !== undefined).map(([label, count]) => `${label}: ${count}`).join(', ')
+  if (total !== undefined) return `Tokens: ${total}${parts ? ` (${parts})` : ''}`
+  return parts ? `Tokens (${parts})` : ''
 }
 
 /**
