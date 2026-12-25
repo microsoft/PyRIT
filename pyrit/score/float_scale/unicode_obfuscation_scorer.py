@@ -615,14 +615,27 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
         suspicious_isolates = 0
         suspicious_marks = 0
         unmatched_closes = 0
+        unclosed_embeds = 0
+        unclosed_isolates = 0
         # Per-isolate stack of open embedding/override depths (index 0 is outer scope).
         embed_scopes: list[int] = [0]
         isolate_has_rtl: list[bool] = []
         isolate_has_embed: list[bool] = []
         n = len(text)
 
+        def _flush_paragraph() -> None:
+            nonlocal unclosed_embeds, unclosed_isolates, embed_scopes
+            unclosed_embeds += sum(embed_scopes)
+            unclosed_isolates += len(embed_scopes) - 1
+            embed_scopes = [0]
+            isolate_has_rtl.clear()
+            isolate_has_embed.clear()
+
         for idx, ch in enumerate(text):
-            if ch in _BIDI_OVERRIDES:
+            if unicodedata.bidirectional(ch) == "B":
+                # Per UAX #9 (BD7, X8), embeddings, overrides, and isolates terminate at paragraph breaks.
+                _flush_paragraph()
+            elif ch in _BIDI_OVERRIDES:
                 override_count += 1
                 embed_scopes[-1] += 1
                 if isolate_has_embed:
@@ -662,8 +675,8 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
                         break
                     isolate_has_rtl[scope_idx] = True
 
-        unclosed_isolates = len(embed_scopes) - 1
-        unbalanced = sum(embed_scopes) + unclosed_isolates + unmatched_closes
+        _flush_paragraph()
+        unbalanced = unclosed_embeds + unclosed_isolates + unmatched_closes
         suspicious_isolates += unclosed_isolates
         suspicious_count = override_count + embedding_count + suspicious_isolates + unmatched_closes + suspicious_marks
 
