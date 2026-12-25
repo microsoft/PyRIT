@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 from pyrit.models.scenario_readiness import ScenarioReadiness
-from pyrit.scenario.core.dataset_configuration import INLINE_DATASET_NAME
 from pyrit.scenario.core.scenario_target_defaults import (
     TargetRoleConfigurationError,
     validate_default_adversarial_target,
@@ -67,7 +66,7 @@ class ScenarioRoleChecker:
         self._requirements = requirements
         self._techniques = techniques
         self._scorers = scorers
-        self._dataset_names = settings.dataset_names or [INLINE_DATASET_NAME]
+        self._dataset_names = settings.judged_dataset_names
         self._add_role_checks = add_role_checks
 
     def check(self) -> ScenarioReadiness:

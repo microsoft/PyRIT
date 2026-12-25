@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Protocol
 
-from pyrit.scenario.core.dataset_configuration import INLINE_DATASET_NAME
 from pyrit.scenario.core.scenario_target_defaults import (
     get_default_adversarial_target,
     validate_default_adversarial_target,
@@ -137,7 +136,7 @@ class ScenarioTechniqueSelector:
     @cached_property
     def runnable(self) -> list[ResolvedTechnique]:
         """The techniques that can run."""
-        names = self._settings.dataset_names or [INLINE_DATASET_NAME]
+        names = self._settings.judged_dataset_names
         return [
             technique
             for technique in self.techniques

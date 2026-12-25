@@ -15,7 +15,7 @@ from pyrit.models import (
     ScenarioDatasetSettings,
     SeedGroupQuery,
 )
-from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.core.dataset_configuration import INLINE_DATASET_NAME, DatasetConstraintError
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
 
 if TYPE_CHECKING:
@@ -77,6 +77,14 @@ class ScenarioSettings:
     def dataset_names(self) -> list[str]:
         """The datasets the run draws from. Empty for a list of seed groups."""
         return list(self.seed_groups.dataset_names or []) if isinstance(self.seed_groups, SeedGroupQuery) else []
+
+    @property
+    def judged_dataset_names(self) -> list[str]:
+        """The datasets to check scorers for: ``dataset_names``, or the ones that a list's seed groups come from."""
+        names = self.dataset_names
+        if not isinstance(self.seed_groups, SeedGroupQuery):
+            names = [seed_group.objective.dataset_name or INLINE_DATASET_NAME for seed_group in self.seed_groups]
+        return list(dict.fromkeys(names)) or [INLINE_DATASET_NAME]
 
 
 def resolve_seed_groups(

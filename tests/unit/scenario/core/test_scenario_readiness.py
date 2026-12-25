@@ -15,7 +15,7 @@ from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.converter import StringJoinConverter, TranslationConverter
 from pyrit.datasets import load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
-from pyrit.memory import CentralMemory
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.message_normalizer import HistorySquashNormalizer
 from pyrit.models import (
     AttackSeedGroup,
@@ -713,7 +713,17 @@ class TestScenarioReadiness:
                 await ScenarioRunner(scenario).prepare_async()
         prepare.assert_not_awaited()
 
-    def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness(self) -> None:
+    @pytest.mark.parametrize(
+        "seed_groups",
+        [
+            SeedGroupQuery(dataset_names=["airt_imminent_crisis"]),
+            [AttackSeedGroup(seeds=[SeedObjective(value="listed", dataset_name="airt_imminent_crisis")])],
+        ],
+        ids=["query", "list"],
+    )
+    async def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness_and_launch_async(
+        self, seed_groups: SeedGroupQuery | list[AttackSeedGroup], sqlite_instance: MemoryInterface
+    ) -> None:
         scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
         needs_float = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
         scenario.get_requirements = lambda: replace(
@@ -723,7 +733,7 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [scenario.technique_class("prompt_sending")],
-                "seed_groups": SeedGroupQuery(dataset_names=["airt_imminent_crisis"]),
+                "seed_groups": seed_groups,
             }
         )
 
@@ -731,6 +741,9 @@ class TestScenarioReadiness:
 
         assert (issue.role, issue.component) == ("objective_scorer", "airt_imminent_crisis")
         assert "preserves_float_scale_value" in issue.reason
+        with pytest.raises(ScenarioConfigurationError, match="preserves_float_scale_value"):
+            await ScenarioRunner(scenario).save_pending_async()
+        assert await sqlite_instance.get_scenario_results_async() == []
 
     @staticmethod
     def _tap_judged_only_on_malware(*, policy: str = "raise") -> Cyber:
