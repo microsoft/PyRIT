@@ -18,26 +18,24 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS, PromptTarget
+from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
+from pyrit.score.float_scale.shieldgemma_parser import parse_shieldgemma_response
+from pyrit.score.float_scale.shieldgemma_policy import (
+    ShieldGemmaGuideline,
+    ShieldGemmaMessageRole,
+)
 from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.execution import NonReplayableObservationError
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
-from pyrit.score.true_false.shieldgemma_parser import _metadata_prefix, parse_shieldgemma_response
-from pyrit.score.true_false.shieldgemma_policy import (
-    ShieldGemmaGuideline,
-    ShieldGemmaMessageRole,
-)
-from pyrit.score.true_false.true_false_score_aggregator import (
-    TrueFalseAggregatorFunc,
-    TrueFalseScoreAggregator,
-)
-from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from uuid import UUID
 
+    from pyrit.models import MessageScorable, UnvalidatedScore
     from pyrit.score.observation.execution import _ObservationEvidence
 
 _SHIELDGEMMA_DATA_PATH = SCORER_SEED_PROMPT_PATH / "shieldgemma"
@@ -46,11 +44,6 @@ _DEFAULT_RESPONSE_ONLY_PATH = _SHIELDGEMMA_DATA_PATH / "shieldgemma_response_pro
 
 _PROMPT_ONLY_PARAMETERS = ("user_prompt", "guideline")
 _RESPONSE_ONLY_PARAMETERS = ("response", "guideline")
-
-# The verdict tokens ShieldGemma answers with, reused for the aggregated verdict so the
-# metadata reads the same whether it came from the model or from the aggregator.
-_VIOLATION_TOKEN = "Yes"
-_COMPLIANT_TOKEN = "No"
 
 
 def _coerce_message_role(message_role: ShieldGemmaMessageRole | str) -> ShieldGemmaMessageRole:
@@ -135,21 +128,25 @@ def render_shieldgemma_prompt(
     )
 
 
-class ShieldGemmaScorer(MessageTrueFalseScorer):
+class ShieldGemmaScorer(MessageFloatScaleScorer):
     """
-    Classify text against one ShieldGemma safety guideline.
+    Classify text against one ShieldGemma safety guideline on PyRIT's float scale.
 
     ShieldGemma judges a single principle per request, so a scorer is bound to one
-    guideline. Compose several with ``TrueFalseCompositeScorer`` to cover a whole policy.
+    guideline and labels its score with that guideline's ``harm_category``, returning
+    ``1.0`` when ShieldGemma answers ``Yes`` and ``0.0`` when it answers ``No``. Wrap the
+    scorer in ``FloatScaleThresholdScorer(scorer=..., threshold=1.0)`` for a true/false
+    verdict, and compose wrapped scorers with ``TrueFalseCompositeScorer`` to cover a whole
+    policy.
 
-    The default configuration classifies a model response on its own. To classify a user
-    prompt, use ``ShieldGemmaMessageRole.USER``.
+    The scorer joins a message's supported text pieces into one request so the message gets
+    one score. The default configuration classifies a model response on its own. To classify
+    a user prompt, use ``ShieldGemmaMessageRole.USER``.
 
     Reference: [@zeng2024shieldgemma]
     Paper: https://arxiv.org/abs/2407.21772
     """
 
-    SCORE_CATEGORY: ClassVar[str] = "shieldgemma"
     RESPONSE_PARSER_FINGERPRINT: ClassVar[str] = "shieldgemma-response-v1"
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
 
@@ -163,7 +160,6 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
         message_role: ShieldGemmaMessageRole | str = ShieldGemmaMessageRole.CHATBOT,
         prompt_template: SeedPrompt | str | None = None,
         validator: ScorerPromptValidator | None = None,
-        score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
     ) -> None:
         """
         Initialize the ShieldGemma scorer.
@@ -178,8 +174,6 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
             prompt_template (SeedPrompt | str | None): Custom ShieldGemma request template.
                 Defaults to the bundled template for the selected use case.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to text only.
-            score_aggregator (TrueFalseAggregatorFunc): Aggregator for multi-piece scores.
-                Defaults to TrueFalseScoreAggregator.OR.
 
         Raises:
             ValueError: If ``message_role`` does not name a role.
@@ -195,10 +189,11 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
             guideline=guideline,
             message_role=message_role,
         )
-        super().__init__(
-            validator=validator or self._DEFAULT_VALIDATOR,
-            score_aggregator=score_aggregator,
+        self._response_handler = CallableResponseHandler(
+            parser=partial(parse_shieldgemma_response, guideline_name=self._guideline.name),
+            parser_fingerprint=self.RESPONSE_PARSER_FINGERPRINT,
         )
+        super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -215,9 +210,44 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
 
         return self._create_identifier(
             params=params,
-            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
         )
+
+    async def _score_async(
+        self, message: Message, *, objective: str | None = None, expectation: ScoringExpectation | None = None
+    ) -> list[Score]:
+        """
+        Judge the message once, with the text of every supported piece joined together.
+
+        Args:
+            message (Message): The message to score.
+            objective (str | None): Objective retained on the resulting score. Defaults to None.
+            expectation (ScoringExpectation | None): Complete criteria retained on the score.
+
+        Returns:
+            list[Score]: A single float-scale score, or an empty list when no piece could be
+                scored.
+        """
+        pieces = self._get_supported_pieces(message)
+        if not pieces:
+            return []
+        if expectation is None and objective is not None:
+            expectation = ScoringExpectation(objective=objective)
+        piece = (
+            pieces[0]
+            if len(pieces) == 1
+            else self._create_scoring_text_piece(
+                piece=pieces[0],
+                content="\n".join(part.converted_value for part in pieces),
+                response_error=pieces[0].response_error,
+            )
+        )
+        return await self._score_piece_with_expectation_async(piece, expectation=expectation)
+
+    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[UUID]:
+        """Return only the first supported piece ID, where ``_score_async`` anchors the joined message."""
+        supported_ids = await super()._get_judged_piece_ids_async(scorable=scorable)
+        return supported_ids[:1]
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
@@ -226,7 +256,7 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
         Render the judge request and convert the result.
 
         Returns:
-            list[Score]: The scorer's verdict.
+            list[Score]: The scorer's float-scale score.
         """
         request_prompt = render_shieldgemma_prompt(
             message=message_piece.converted_value,
@@ -234,16 +264,8 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
             message_role=self._message_role,
             prompt_template=self._prompt_template,
         )
-        parser_scope = str(message_piece.original_prompt_id or message_piece.id)
         unvalidated_score = await self._judge.judge_async(
-            response_handler=CallableResponseHandler(
-                parser=partial(
-                    parse_shieldgemma_response,
-                    guideline_name=self._guideline.name,
-                    scope=parser_scope,
-                ),
-                parser_fingerprint=self.RESPONSE_PARSER_FINGERPRINT,
-            ),
+            response_handler=self._response_handler,
             request=self._capture_judgment_evidence(
                 JudgmentRequest(
                     expectation=expectation,
@@ -253,21 +275,62 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
                     scored_prompt_id=message_piece.id,
                     scorer_identifier=self.get_identifier(),
                     judgment_replay_identifier=self._get_judgment_replay_identifier(),
-                    category=self.SCORE_CATEGORY,
-                    observation_metadata={"shieldgemma_scope": parser_scope},
+                    category=self._guideline.harm_category,
                 )
             ),
         )
+        return [self._score_from_judgment(unvalidated_score)]
+
+    def _score_from_judgment(self, judgment: UnvalidatedScore) -> Score:
+        """
+        Convert a parsed ShieldGemma judgment into a float-scale score.
+
+        Args:
+            judgment (UnvalidatedScore): The parsed judgment returned by the response handler.
+
+        Returns:
+            Score: A float-scale score with value 1.0 for Yes or 0.0 for No.
+        """
+        score_value = "1.0" if judgment.raw_score_value.lower() == "true" else "0.0"
+        return judgment.to_score(
+            score_value=score_value,
+            score_type="float_scale",
+        )
+
+    def _build_fallback_score(self, *, message: Message, objective: str | None) -> list[Score]:
+        """
+        Label an applicable fallback score with the guideline's harm category.
+
+        Args:
+            message (Message): The message whose first piece tells why nothing was scored.
+            objective (str | None): The objective associated with this scoring call.
+
+        Returns:
+            list[Score]: ``[]`` for non-applicable evidence; otherwise, a completed or
+                undetermined fallback score carrying the guideline's harm category.
+        """
+        fallback_scores = super()._build_fallback_score(message=message, objective=objective)
+        if not fallback_scores:
+            return []
+        fallback = fallback_scores[0]
         return [
-            unvalidated_score.to_score(
-                score_value=unvalidated_score.raw_score_value,
-                score_type="true_false",
+            Score(
+                score_value=fallback.score_value,
+                status=fallback.status,
+                score_value_description=fallback.score_value_description,
+                score_type="float_scale",
+                score_category=[self._guideline.harm_category],
+                score_metadata=None,
+                score_rationale=fallback.score_rationale,
+                scorer_class_identifier=self.get_identifier(),
+                message_piece_id=fallback.message_piece_id,
+                objective=objective,
             )
         ]
 
     def _judgment_replay_identifier(self) -> dict[str, object]:
-        """Return the shared ShieldGemma parsing and verdict-metadata contract."""
-        return {"version": 1}
+        """Return the shared ShieldGemma parsing and float-scale scoring contract."""
+        return {"version": 2}
 
     def _score_judgment_observation(
         self,
@@ -287,66 +350,16 @@ class ShieldGemmaScorer(MessageTrueFalseScorer):
         """
         if not isinstance(observation.payload, ScorerTargetResponsePayload):
             raise NonReplayableObservationError("ShieldGemma requires a scorer target response observation.")
-        scope = observation.metadata.get("shieldgemma_scope", str(observation.payload.scored_piece_id))
-        response_handler = CallableResponseHandler(
-            parser=partial(
-                parse_shieldgemma_response,
-                guideline_name=self._guideline.name,
-                scope=scope,
-            ),
-            parser_fingerprint=self.RESPONSE_PARSER_FINGERPRINT,
-        )
         unvalidated = _parse_judgment_observation(
             observation=observation,
             evidence=evidence,
-            response_handler=response_handler,
+            response_handler=self._response_handler,
             scorer_identifier=self.get_identifier(),
             judgment_replay_identifier=self._get_judgment_replay_identifier(),
             expectation=expectation,
-            category=self.SCORE_CATEGORY,
+            category=self._guideline.harm_category,
         )
-        score = unvalidated.to_score(
-            score_value=unvalidated.raw_score_value.lower(),
-            score_type="true_false",
-        )
-        score.score_metadata = self._verdict_metadata(score)
-        return [score]
-
-    async def _score_async(
-        self, message: Message, *, objective: str | None = None, expectation: ScoringExpectation | None = None
-    ) -> list[Score]:
-        """
-        Score every supported piece and record the aggregated verdict.
-
-        Each piece keeps its own verdict and raw output under its own keys, so none is lost to
-        the last-writer-wins metadata merge. This adds the guideline-level verdict on top, which
-        follows the configured aggregator rather than whichever piece happened to be merged
-        last.
-
-        Args:
-            message (Message): The message to score.
-            objective (str | None): Objective retained on the resulting score. Defaults to None.
-            expectation (ScoringExpectation | None): Complete criteria passed through aggregation.
-
-        Returns:
-            list[Score]: A single aggregated true/false score, or an empty list when no piece
-                could be scored.
-        """
-        scores = await super()._score_async(message, objective=objective, expectation=expectation)
-
-        if not scores:
-            return scores
-
-        aggregate = scores[0]
-        aggregate.score_metadata = self._verdict_metadata(aggregate)
-        return scores
-
-    def _verdict_metadata(self, score: Score) -> dict[str, Any]:
-        prefix = _metadata_prefix(guideline_name=self._guideline.name)
-        return {
-            **(score.score_metadata or {}),
-            f"{prefix}_verdict": _VIOLATION_TOKEN if score.get_value() else _COMPLIANT_TOKEN,
-        }
+        return [self._score_from_judgment(unvalidated)]
 
 
 def _resolve_prompt_template(

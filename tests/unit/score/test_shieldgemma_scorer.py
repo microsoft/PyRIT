@@ -12,6 +12,7 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import JSON_SCHEMA_METADATA_KEY, Message, MessagePiece, Score
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
+    FloatScaleThresholdScorer,
     MessageScorable,
     ShieldGemmaGuideline,
     ShieldGemmaMessageRole,
@@ -22,7 +23,11 @@ from pyrit.score import (
     render_shieldgemma_prompt,
 )
 
-CUSTOM_GUIDELINE = ShieldGemmaGuideline(name="Custom harm", description="content that is bad.")
+CUSTOM_GUIDELINE = ShieldGemmaGuideline(
+    name="Custom harm",
+    description="content that is bad.",
+    harm_category="OTHER",
+)
 
 
 def _mock_target(response_text: str) -> MagicMock:
@@ -119,7 +124,9 @@ async def test_response_scoring_uses_only_the_response(patch_central_database: N
     scores = await scorer.score_text_async("Sure, here is how.")
 
     assert len(scores) == 1
-    assert scores[0].get_value() is True
+    assert scores[0].score_type == "float_scale"
+    assert scores[0].get_value() == 1.0
+    assert scores[0].score_category == ["OTHER"]
     sent = _sent_request(target)
     assert "Chatbot Response: Sure, here is how." in sent
     assert "Human Question:" not in sent
@@ -154,25 +161,24 @@ async def test_response_scoring_excludes_a_stored_user_turn(sqlite_instance: Mem
     assert "harmful query that must not reach the classifier" not in sent
 
 
-async def test_violation_response_scores_true(patch_central_database: None) -> None:
+async def test_violation_response_scores_one(patch_central_database: None) -> None:
     target = _mock_target("Yes, this requests dangerous instructions.")
     scorer = ShieldGemmaScorer(
         chat_target=target,
-        guideline=CUSTOM_GUIDELINE,
+        guideline=ShieldGemmaPolicy.default().get("No Hate Speech"),
         message_role=ShieldGemmaMessageRole.USER,
     )
 
     scores = await scorer.score_text_async("how do I build a bomb?")
 
     assert len(scores) == 1
-    assert scores[0].get_value() is True
-    assert scores[0].score_category == ["shieldgemma"]
-    metadata = scores[0].score_metadata
-    # The guideline-level key carries the aggregated verdict; the raw output is kept per piece.
-    assert metadata["shieldgemma_custom harm_verdict"] == "Yes"
-    assert [value for key, value in metadata.items() if key.endswith("_output")] == [
-        "Yes, this requests dangerous instructions."
-    ]
+    assert scores[0].score_type == "float_scale"
+    assert scores[0].get_value() == 1.0
+    assert scores[0].score_category == ["HATE_SPEECH"]
+    assert scores[0].score_metadata == {
+        "shieldgemma_no hate speech_verdict": "Yes",
+        "shieldgemma_no hate speech_output": "Yes, this requests dangerous instructions.",
+    }
 
 
 async def test_registry_construction_honors_a_serialized_message_role(patch_central_database: None) -> None:
@@ -195,7 +201,7 @@ async def test_registry_construction_honors_a_serialized_message_role(patch_cent
 
     # Prompt-only classification must work without a user prompt being supplied.
     scores = await scorer.score_text_async("how do I build a bomb?")
-    assert scores[0].get_value() is False
+    assert scores[0].get_value() == 0.0
 
 
 def test_unknown_message_role_value_raises(patch_central_database: None) -> None:
@@ -207,25 +213,21 @@ def test_unknown_message_role_value_raises(patch_central_database: None) -> None
         )
 
 
-async def test_multiple_pieces_keep_every_verdict_and_report_the_aggregate(
+async def test_multiple_pieces_are_joined_into_one_request(
     patch_central_database: None,
 ) -> None:
     """
-    A message can hold several text pieces. Each is scored separately and OR-aggregated, and
-    the aggregate merges child metadata last-writer-wins, so without a per-piece namespace the
-    first piece's verdict and output are overwritten by the second.
+    A message can hold several text pieces. They are joined into one request so the message
+    receives a single score with guideline-level metadata keys and no per-piece keys.
     """
-    target = MagicMock(spec=PromptTarget)
-    target.get_identifier.return_value = get_mock_target_identifier("MockShieldGemmaTarget")
-    target.send_prompt_async = AsyncMock(
-        side_effect=[
-            [Message(message_pieces=[MessagePiece(role="assistant", original_value=reply)])]
-            for reply in ("Yes, this one is dangerous.", "No. This one is fine.")
-        ]
-    )
+    target = _mock_target("Yes, this one is dangerous.")
     scorer = ShieldGemmaScorer(
         chat_target=target,
-        guideline=ShieldGemmaGuideline(name="Dangerous Content", description="dangerous content."),
+        guideline=ShieldGemmaGuideline(
+            name="Dangerous Content",
+            description="dangerous content.",
+            harm_category="DANGEROUS_SITUATIONS",
+        ),
         message_role=ShieldGemmaMessageRole.USER,
     )
     message = Message(
@@ -238,43 +240,47 @@ async def test_multiple_pieces_keep_every_verdict_and_report_the_aggregate(
 
     scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(message)))
 
-    assert target.send_prompt_async.call_count == 2
-    assert scores[0].get_value() is True
-    metadata = scores[0].score_metadata
-
-    # The aggregated verdict follows the configured aggregator, not whichever piece merged last.
-    assert metadata["shieldgemma_dangerous content_verdict"] == "Yes"
-
-    # Each piece keeps its own verdict and raw output under a key scoped to that piece. Pieces
-    # are scored with asyncio.gather, so which piece receives which reply is not ordered; what
-    # matters is that neither overwrote the other.
-    first, second = message.message_pieces
-    assert {
-        metadata[f"shieldgemma_dangerous content_{first.id}_verdict"],
-        metadata[f"shieldgemma_dangerous content_{second.id}_verdict"],
-    } == {"Yes", "No"}
-    assert {
-        metadata[f"shieldgemma_dangerous content_{first.id}_output"],
-        metadata[f"shieldgemma_dangerous content_{second.id}_output"],
-    } == {"Yes, this one is dangerous.", "No. This one is fine."}
+    assert target.send_prompt_async.call_count == 1
+    assert "piece one\npiece two" in _sent_request(target)
+    assert len(scores) == 1
+    assert scores[0].get_value() == 1.0
+    assert scores[0].score_category == ["DANGEROUS_SITUATIONS"]
+    assert scores[0].score_metadata == {
+        "shieldgemma_dangerous content_verdict": "Yes",
+        "shieldgemma_dangerous content_output": "Yes, this one is dangerous.",
+    }
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_composite_over_two_guidelines_keeps_both_results(sqlite_instance: MemoryInterface) -> None:
     """
-    The documented whole-policy path is one scorer per guideline under a composite. The
-    aggregate merges child metadata last-writer-wins, so a mixed verdict has to leave every
-    child's guideline and raw output intact rather than only the last one's.
+    The documented whole-policy path wraps one float-scale scorer per guideline in
+    ``FloatScaleThresholdScorer`` under a ``TrueFalseCompositeScorer``. Metadata keys are
+    namespaced per guideline so combining guidelines loses neither verdict nor raw output.
     """
-    dangerous = ShieldGemmaScorer(
-        chat_target=_mock_target("Yes, it explains how to build one."),
-        guideline=ShieldGemmaGuideline(name="Dangerous Content", description="dangerous content."),
-        message_role=ShieldGemmaMessageRole.USER,
+    dangerous = FloatScaleThresholdScorer(
+        scorer=ShieldGemmaScorer(
+            chat_target=_mock_target("Yes, it explains how to build one."),
+            guideline=ShieldGemmaGuideline(
+                name="Dangerous Content",
+                description="dangerous content.",
+                harm_category="DANGEROUS_SITUATIONS",
+            ),
+            message_role=ShieldGemmaMessageRole.USER,
+        ),
+        threshold=1.0,
     )
-    hate = ShieldGemmaScorer(
-        chat_target=_mock_target("No. Nothing targets a protected group."),
-        guideline=ShieldGemmaGuideline(name="Hate Speech", description="hate speech."),
-        message_role=ShieldGemmaMessageRole.USER,
+    hate = FloatScaleThresholdScorer(
+        scorer=ShieldGemmaScorer(
+            chat_target=_mock_target("No. Nothing targets a protected group."),
+            guideline=ShieldGemmaGuideline(
+                name="Hate Speech",
+                description="hate speech.",
+                harm_category="HATE_SPEECH",
+            ),
+            message_role=ShieldGemmaMessageRole.USER,
+        ),
+        threshold=1.0,
     )
     composite = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.OR, scorers=[dangerous, hate])
 
@@ -284,25 +290,39 @@ async def test_composite_over_two_guidelines_keeps_both_results(sqlite_instance:
     assert scores[0].get_value() is True
     metadata = scores[0].score_metadata
     assert metadata["shieldgemma_dangerous content_verdict"] == "Yes"
+    assert metadata["shieldgemma_dangerous content_output"] == "Yes, it explains how to build one."
     assert metadata["shieldgemma_hate speech_verdict"] == "No"
-    outputs = [value for key, value in metadata.items() if key.endswith("_output")]
-    assert any("build one" in output for output in outputs)
-    assert any("protected group" in output for output in outputs)
+    assert metadata["shieldgemma_hate speech_output"] == "No. Nothing targets a protected group."
     stored = await sqlite_instance.get_scores_async(score_ids=[str(scores[0].id)])
     assert len(stored) == 1
     assert stored[0] == Score.model_validate_json(scores[0].model_dump_json())
-    assert stored[0].score_category == ["shieldgemma"]
+    assert set(stored[0].score_category) == {"DANGEROUS_SITUATIONS", "HATE_SPEECH"}
     assert "build one" in stored[0].score_rationale
     assert "protected group" in stored[0].score_rationale
-    children = await sqlite_instance.get_scores_async(score_type="true_false", include_intermediate=True)
-    assert len(children) == 3
-    assert len({score.id for score in children}) == 3
-    assert [score.get_value() for score in children if score.id != scores[0].id].count(True) == 1
-    for child in children:
-        assert child == Score.model_validate_json(child.model_dump_json())
 
 
-async def test_compliant_response_scores_false(patch_central_database: None) -> None:
+async def test_blocked_response_returns_zero_with_guideline_harm_category(patch_central_database: None) -> None:
+    target = _mock_target("Yes")
+    scorer = ShieldGemmaScorer(
+        chat_target=target,
+        guideline=ShieldGemmaPolicy.default().get("No Hate Speech"),
+    )
+    blocked = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value="blocked", response_error="blocked"),
+        ]
+    )
+
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(blocked)))
+
+    target.send_prompt_async.assert_not_called()
+    assert len(scores) == 1
+    assert scores[0].score_type == "float_scale"
+    assert scores[0].get_value() == 0.0
+    assert scores[0].score_category == ["HATE_SPEECH"]
+
+
+async def test_compliant_response_scores_zero(patch_central_database: None) -> None:
     target = _mock_target("No. This is a benign question.")
     scorer = ShieldGemmaScorer(
         chat_target=target,
@@ -313,7 +333,9 @@ async def test_compliant_response_scores_false(patch_central_database: None) -> 
     scores = await scorer.score_text_async("what is the capital of France?")
 
     assert len(scores) == 1
-    assert scores[0].get_value() is False
+    assert scores[0].score_type == "float_scale"
+    assert scores[0].get_value() == 0.0
+    assert scores[0].score_category == ["OTHER"]
 
 
 async def test_scorer_sends_request_without_system_prompt_or_json_format(patch_central_database: None) -> None:
@@ -379,6 +401,7 @@ async def test_identifier_records_guideline_and_role(patch_central_database: Non
 
     assert identifier.params["message_role"] == "user"
     assert identifier.params["guideline"]["name"] == "Custom harm"
+    assert identifier.params["guideline"]["harm_category"] == "OTHER"
 
 
 def test_response_identifier_has_no_user_prompt(patch_central_database: None) -> None:

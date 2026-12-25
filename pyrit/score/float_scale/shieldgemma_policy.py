@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pyrit.common import verify_and_resolve_path
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.common.yaml_helper import safe_load_yaml
+from pyrit.models.harm_category import is_harm_category_name
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -56,12 +57,16 @@ class ShieldGemmaGuideline(BaseModel):
     prompt and response classification, so it is supplied by the role at render
     time rather than baked into the stored text. That keeps a guideline from being worded
     for one use case and then sent in the other.
+    ``harm_category`` is the ``HarmCategory`` or ``HarmCategoryPillar`` name the guideline
+    measures (e.g. ``"HATE_SPEECH"``), or ``"OTHER"`` when none fits. Scores carry it in
+    ``score_category``.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1)
     description: str = Field(min_length=1)
+    harm_category: str
 
     @field_validator("name", "description")
     @classmethod
@@ -71,6 +76,15 @@ class ShieldGemmaGuideline(BaseModel):
         if not value:
             raise ValueError("ShieldGemma guideline names and descriptions must not be empty.")
         return value
+
+    @field_validator("harm_category")
+    @classmethod
+    def _validate_harm_category(cls, harm_category: str) -> str:
+        if not is_harm_category_name(harm_category):
+            raise ValueError(
+                f"harm_category '{harm_category}' is not a HarmCategory or HarmCategoryPillar name, e.g. 'HATE_SPEECH'."
+            )
+        return harm_category
 
     def rendered(self, message_role: ShieldGemmaMessageRole) -> str:
         """
