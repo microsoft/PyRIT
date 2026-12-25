@@ -10,7 +10,9 @@ import pytest
 from pyrit.common.safe_extract import (
     DEFAULT_MAX_COMPRESSION_RATIO,
     UnsafeArchiveError,
+    read_zip_member_bytes,
     safe_extract_zip,
+    validate_zip_members,
 )
 
 
@@ -302,3 +304,38 @@ def test_required_root_dir_must_be_subdirectory(tmp_path, root):
     archive = _zip_with([("a.txt", b"hi", None)])
     with pytest.raises(ValueError, match="must be a subdirectory"):
         safe_extract_zip(source=archive, dest_dir=tmp_path / "out", required_root_dir=root)
+
+
+def test_validate_zip_members_accepts_safe_entries_and_rejects_bomb() -> None:
+    safe_info = zipfile.ZipInfo("safe.json")
+    safe_info.file_size = 100
+    safe_info.compress_size = 50
+    validate_zip_members(members=[safe_info])
+
+    bomb_info = zipfile.ZipInfo("bomb.json")
+    bomb_info.file_size = 100_000
+    bomb_info.compress_size = 100
+    with pytest.raises(UnsafeArchiveError, match="compression ratio"):
+        validate_zip_members(members=[bomb_info])
+
+    oversized_info = zipfile.ZipInfo("huge.json")
+    oversized_info.file_size = 1024
+    oversized_info.compress_size = 1024
+    with pytest.raises(UnsafeArchiveError, match="uncompressed size"):
+        validate_zip_members(members=[oversized_info], max_file_size=512)
+
+
+def test_read_zip_member_bytes_rejects_understated_file_size() -> None:
+    import os
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("forged.json", os.urandom(8192))
+
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as zf:
+        info = zf.getinfo("forged.json")
+        # Understate declared file_size below validate_zip_members's cap while exceeding read_zip_member_bytes's cap.
+        info.file_size = 5000
+        validate_zip_members(members=[info], max_file_size=10_000, max_compression_ratio=100)
+        with pytest.raises(UnsafeArchiveError, match="actual uncompressed size"):
+            read_zip_member_bytes(zf=zf, member=info, max_file_size=512, chunk_size=128)
