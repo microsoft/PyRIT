@@ -5182,6 +5182,24 @@ class MemoryInterface(abc.ABC):
 
         return new_conversation_id, all_pieces
 
+    def _duplicate_history(self, *, messages: Sequence[Message]) -> tuple[str, Sequence[MessagePiece]]:
+        """
+        Duplicate messages that were already sent, keeping the time each piece was sent.
+
+        Args:
+            messages: The conversation history to duplicate.
+
+        Returns:
+            Tuple of (new_conversation_id, duplicated_message_pieces).
+        """
+        new_conversation_id, pieces = self._dispatch_memory_operation(
+            "duplicate_messages", self._execute_duplicate_messages, messages=messages
+        )
+        originals = (piece for message in messages for piece in message.message_pieces)
+        for original, piece in zip(originals, pieces, strict=True):
+            piece.timestamp = original.timestamp
+        return new_conversation_id, pieces
+
     def _execute_duplicate_conversation(self, *, conversation_id: str, attack_result_id: str | None = None) -> str:
         """
         Duplicate a conversation for reuse.
@@ -5204,9 +5222,7 @@ class MemoryInterface(abc.ABC):
         source_target = source_metadata.target_identifier if source_metadata else None
         if attack_result_id is None and source_metadata is not None:
             attack_result_id = source_metadata.attack_result_id
-        new_conversation_id, all_pieces = self._dispatch_memory_operation(
-            "duplicate_messages", self._execute_duplicate_messages, messages=messages
-        )
+        new_conversation_id, all_pieces = self._duplicate_history(messages=messages)
         if all_pieces:
             self._dispatch_memory_operation(
                 "add_conversation_to_memory",
@@ -5259,9 +5275,7 @@ class MemoryInterface(abc.ABC):
         source_target = source_metadata.target_identifier if source_metadata else None
         if attack_result_id is None and source_metadata is not None:
             attack_result_id = source_metadata.attack_result_id
-        new_conversation_id, all_pieces = self._dispatch_memory_operation(
-            "duplicate_messages", self._execute_duplicate_messages, messages=messages_to_duplicate
-        )
+        new_conversation_id, all_pieces = self._duplicate_history(messages=messages_to_duplicate)
         if all_pieces:
             retained_max_sequence = max(piece.sequence for piece in all_pieces)
             self._dispatch_memory_operation(

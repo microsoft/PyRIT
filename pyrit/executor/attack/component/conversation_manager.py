@@ -486,8 +486,10 @@ class ConversationManager:
 
             message_copy.set_simulated_role()
 
-            for piece in message_copy.message_pieces:
+            for original, piece in zip(message.message_pieces, message_copy.message_pieces, strict=True):
                 piece.conversation_id = conversation_id
+                # History keeps the time it was sent, not the time it was copied.
+                piece.timestamp = original.timestamp
 
             # Count turns at message level (only assistant/simulated_assistant messages)
             # A multi-part response still counts as one turn

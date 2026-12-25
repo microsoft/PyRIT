@@ -5,7 +5,7 @@
 import json
 import uuid
 from collections.abc import MutableSequence, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -819,6 +819,45 @@ async def test_duplicate_conversation_with_multiple_pieces(sqlite_instance: Memo
         assert orig.sequence == new.sequence
         assert orig.api_role == new.api_role
         assert orig.original_value == new.original_value
+
+
+@pytest.mark.parametrize(("exclude_last_turn", "retained_count"), [(False, 5), (True, 3)])
+async def test_duplicate_conversation_preserves_timestamps_async(
+    *, sqlite_instance: MemoryInterface, exclude_last_turn: bool, retained_count: int
+) -> None:
+    source_id = str(uuid4())
+    started_at = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    # Sequence 0 has two pieces, so this also covers order within a message.
+    turns: list[tuple[ChatMessageRole, int]] = [
+        ("user", 0),
+        ("user", 0),
+        ("assistant", 1),
+        ("user", 2),
+        ("assistant", 3),
+    ]
+    pieces = [
+        MessagePiece(
+            role=role,
+            original_value=f"piece {index}",
+            conversation_id=source_id,
+            sequence=sequence,
+            timestamp=started_at + timedelta(minutes=index),
+        )
+        for index, (role, sequence) in enumerate(turns)
+    ]
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
+
+    duplicate = (
+        sqlite_instance.duplicate_conversation_excluding_last_turn_async
+        if exclude_last_turn
+        else sqlite_instance.duplicate_conversation_async
+    )
+    copy_id = await duplicate(conversation_id=source_id)
+
+    copied = await sqlite_instance.get_message_pieces_async(conversation_id=copy_id)
+    assert [(piece.original_value, piece.timestamp) for piece in copied] == [
+        (piece.original_value, piece.timestamp) for piece in pieces[:retained_count]
+    ]
 
 
 async def test_add_message_pieces_to_memory_calls_validate(sqlite_instance: MemoryInterface):
