@@ -9,9 +9,11 @@ observes that signal at safe checkpoints or through SQLite's progress callback;
 this object does not terminate a thread or release a connection on its behalf.
 """
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Self
 
 from pyrit.exceptions.analytics_exception import AnalyticsTimeoutException
 
@@ -30,6 +32,38 @@ class QueryControl:
 
     deadline: float
     cancel_event: threading.Event = field(default_factory=threading.Event)
+
+    @classmethod
+    def from_timeout(
+        cls,
+        *,
+        timeout_seconds: float,
+        cancel_event: threading.Event | None = None,
+    ) -> Self:
+        """
+        Create a QueryControl whose deadline is ``timeout_seconds`` from now.
+
+        Args:
+            timeout_seconds (float): Non-negative finite timeout budget in seconds.
+            cancel_event (threading.Event | None): Optional shared cancellation event.
+
+        Returns:
+            Self: A QueryControl with ``deadline`` set to ``time.monotonic() + timeout_seconds``.
+
+        Raises:
+            ValueError: If ``timeout_seconds`` is a bool, not finite, or negative.
+        """
+        if isinstance(timeout_seconds, bool) or not math.isfinite(timeout_seconds) or timeout_seconds < 0:
+            raise ValueError(f"timeout_seconds must be a finite non-negative number, got {timeout_seconds!r}.")
+        return cls(
+            deadline=time.monotonic() + timeout_seconds,
+            cancel_event=cancel_event if cancel_event is not None else threading.Event(),
+        )
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether explicit cancellation has been signaled."""
+        return self.cancel_event.is_set()
 
     @property
     def remaining(self) -> float:
