@@ -130,10 +130,9 @@ from pyrit.registry.instance_registry import (
     registration_origin,
 )
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
-from pyrit.scenario import IncompatibleTechniquePolicy, Scenario
+from pyrit.scenario import IncompatibleTechniquePolicy, Scenario, ScenarioRunner
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
 from pyrit.scenario.core.scenario_identity import get_run_params
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:

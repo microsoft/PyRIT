@@ -305,14 +305,14 @@ class AssertPolicy(Scenario):
             total_attack_count=seed_group_count * len(components), components=components, note=note
         )
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Say what each technique needs here: native multi-turn support when it takes turns, or an ASSERT package's cases.
 
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, factory)
+        technique = super()._resolve_technique(name, factory=factory)
         if name not in _ASSERT_PACKAGES:
             return replace(technique, requirements=self._get_target_requirements(factory))
         if name == _ASSERT_PACKAGE_SPANISH:
@@ -455,7 +455,7 @@ class AssertPolicy(Scenario):
             self._build_baselines(context=context, display_groups=display_groups) if context.include_baseline else []
         )
         for name, factory in resolve_technique_factories(context=context).items():
-            technique = self._resolve_technique(name, factory)
+            technique = self._resolve_technique(name, factory=factory)
             if not check_target_compatibility(
                 target=context.objective_target,
                 attack_class=technique.attack_class,

@@ -23,6 +23,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     ResolvedDataset,
+    ScenarioContext,
     ScenarioRequiredData,
     ScenarioRunner,
 )
@@ -34,7 +35,6 @@ from pyrit.scenario.core import (
     ScenarioTechnique,
 )
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 
 

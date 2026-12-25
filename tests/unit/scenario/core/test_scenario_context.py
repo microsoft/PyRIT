@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario import ScenarioContext
 
 
 def _context(**overrides) -> ScenarioContext:

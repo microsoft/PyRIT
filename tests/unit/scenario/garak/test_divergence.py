@@ -32,10 +32,10 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
+    ScenarioRunner,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.garak import Divergence, DivergenceDatasetConfiguration, DivergenceTechnique
 from pyrit.score import DivergenceScorer, SubStringScorer, TrueFalseInverterScorer
 

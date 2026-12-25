@@ -15,8 +15,8 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import ComponentIdentifier, Seed, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import AudioAchillesHeel, AudioAchillesHeelTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.audio_achilles_heel import (
     DEFAULT_MAX_DATASET_SIZE,

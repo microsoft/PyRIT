@@ -24,12 +24,12 @@ from pyrit.models import (
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
+    ScenarioContext,
     ScenarioRunner,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import AtomicAttack, Scenario, ScenarioTechnique
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier, get_run_params
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async

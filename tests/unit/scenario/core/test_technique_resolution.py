@@ -9,13 +9,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, ScenarioContext
 from pyrit.scenario.core import (
     TechniqueResolutionError,
     resolve_technique_factories,
     resolve_technique_factories_for_techniques,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
 def _mock_factory(*, name: str) -> MagicMock:

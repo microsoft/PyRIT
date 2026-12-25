@@ -141,7 +141,7 @@ class DatasetConfigurationScenario(Scenario):
         resolved = super()._resolve_seed_groups(requested)
         config = self._get_default_dataset_config().with_overrides()
         if isinstance(requested, SeedGroupQuery) and isinstance(resolved, SeedGroupQuery):
-            config = _apply_query(config, resolved, replaces_limits=requested.max_seed_groups is not None)
+            config = _apply_query(config, query=resolved, replaces_limits=requested.max_seed_groups is not None)
         self._dataset_config = config
         self._required_data = self.get_required_data()
         if self._required_data is not None and not config.dataset_names:
@@ -309,7 +309,7 @@ class _ConfiguredDatasets(ScenarioDatasets):
 
     def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
         # Without a draw, one seed group that doesn't meet the requirements refuses the run.
-        return self._makes_seed_groups or all(may_meet(self._requirements, profile) for profile in profiles)
+        return self._makes_seed_groups or all(may_meet(self._requirements, profile=profile) for profile in profiles)
 
 
 def _to_query(config: DatasetAttackConfiguration) -> SeedGroupQuery:
@@ -324,7 +324,7 @@ def _to_query(config: DatasetAttackConfiguration) -> SeedGroupQuery:
 
 
 def _apply_query(
-    config: DatasetAttackConfiguration, query: SeedGroupQuery, *, replaces_limits: bool
+    config: DatasetAttackConfiguration, *, query: SeedGroupQuery, replaces_limits: bool
 ) -> DatasetAttackConfiguration:
     changes: dict[str, Any] = {}
     sources = list(config.sources)

@@ -342,14 +342,14 @@ class Multilingual(Scenario):
             note="Counts planned outer execution units; retries and internal attack turns are excluded.",
         )
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Send every technique through a translation converter.
 
         Returns:
             ResolvedTechnique: The technique. ``RandomTranslationConverter`` takes the same data types as the one named.
         """
-        return replace(super()._resolve_technique(name, factory), added_converters=(TranslationConverter,))
+        return replace(super()._resolve_technique(name, factory=factory), added_converters=(TranslationConverter,))
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

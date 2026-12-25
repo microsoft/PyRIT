@@ -27,12 +27,11 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, IncompatibleTechniqueError
+from pyrit.scenario import AttackTechniqueFactory, IncompatibleTechniqueError, ScenarioRunner
 from pyrit.scenario.core import BaselineAttackPolicy
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier
 from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import (
     Jailbreak,
 )

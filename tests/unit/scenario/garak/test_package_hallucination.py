@@ -12,8 +12,7 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import BaselineAttackPolicy
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PackageHallucination,
     PackageHallucinationTechnique,

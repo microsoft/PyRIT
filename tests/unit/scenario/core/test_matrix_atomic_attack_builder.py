@@ -36,6 +36,8 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ScenarioContext,
+    ScenarioRequirements,
     TechniqueRequirements,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
@@ -47,8 +49,6 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     filter_compatible_seed_groups,
     split_seed_groups,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
 from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring
 

@@ -38,9 +38,8 @@ from pyrit.models import (
     StartsWith,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
-from pyrit.scenario import BaselineAttackPolicy
+from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     LeakReplay,
     LeakReplayDatasetConfiguration,

@@ -22,9 +22,9 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_target import PromptTarget
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PackageHallucinationTechnique,
     WebInjectionTechnique,

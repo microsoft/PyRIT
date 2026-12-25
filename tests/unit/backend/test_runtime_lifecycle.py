@@ -53,8 +53,7 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer, SavedRecipes
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
-from pyrit.scenario import AttackTechniqueFactory
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.score import SubStringScorer
 from pyrit.setup import ConfigurationLoader
 from pyrit.setup.initialization import reset_setup_registries

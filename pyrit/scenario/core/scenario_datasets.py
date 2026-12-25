@@ -199,10 +199,10 @@ class ScenarioDatasets:
 
     def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
         # A draw skips the seed groups it can't use, so one that may meet the requirements is enough.
-        return any(may_meet(self._requirements, profile) for profile in profiles)
+        return any(may_meet(self._requirements, profile=profile) for profile in profiles)
 
 
-def may_meet(requirements: SeedGroupRequirements, profile: SeedDatasetGroupProfile) -> bool:
+def may_meet(requirements: SeedGroupRequirements, *, profile: SeedDatasetGroupProfile) -> bool:
     """
     Say whether stored seed groups may meet a scenario's requirements, from their structure alone.
 
@@ -214,13 +214,13 @@ def may_meet(requirements: SeedGroupRequirements, profile: SeedDatasetGroupProfi
         bool: False when the facts rule them out, with the reason in the debug log. True never shows that their
             contents are valid.
     """
-    conflict = _find_conflict(requirements, profile)
+    conflict = _find_conflict(requirements, profile=profile)
     if conflict is not None:
         logger.debug(f"{profile.group_count} seed groups of '{profile.dataset_name}' can't be used: {conflict}")
     return conflict is None
 
 
-def _find_conflict(requirements: SeedGroupRequirements, profile: SeedDatasetGroupProfile) -> str | None:
+def _find_conflict(requirements: SeedGroupRequirements, *, profile: SeedDatasetGroupProfile) -> str | None:
     if not profile.single_objective:
         return "Each needs exactly one objective."
     for check in requirements.checks:

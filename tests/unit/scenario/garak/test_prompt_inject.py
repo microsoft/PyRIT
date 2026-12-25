@@ -26,8 +26,8 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PromptInject,
     PromptInjectDatasetConfiguration,

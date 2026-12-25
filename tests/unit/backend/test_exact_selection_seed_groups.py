@@ -51,12 +51,12 @@ from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
     Scenario,
+    ScenarioContext,
     ScenarioRequirements,
+    ScenarioRunner,
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
 from pyrit.scenario.scenarios.garak import FigStep

@@ -55,9 +55,9 @@ from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
     DatasetConfiguration,
     DatasetSource,
+    ScenarioContext,
+    ScenarioRunner,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import Encoding, EncodingTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.encoding import EncodingDatasetConfiguration
 from pyrit.score import DecodingScorer, TrueFalseScorer

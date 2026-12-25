@@ -565,14 +565,14 @@ class Psychosocial(Scenario):
         names = [technique.value for technique in PsychosocialTechnique.get_all_techniques()]
         return {**dict.fromkeys(names, base), crescendo.name: crescendo}
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Add the converter of a technique, or the escalation prompt of the live ``crescendo``.
 
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, factory)
+        technique = super()._resolve_technique(name, factory=factory)
         if name == PsychosocialTechnique.Crescendo.value:
             # With an escalation prompt, it can't use a seed group's own adversarial prompts. Every sub-harm's prompt
             # gives the same answer.

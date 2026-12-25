@@ -15,9 +15,8 @@ from pyrit.memory import SQLiteMemory
 from pyrit.models import ComponentIdentifier, SeedDataset, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import BaselineAttackPolicy
+from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import Suffix, SuffixTechnique  # type: ignore[ty:import-not-found]
 from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer, TrueFalseScorer
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from pyrit.models import AttackSeedGroup, SeedGroupDrawDatasetReport, SeedGroupDrawReport, SeedGroupDrawSkipReason
 from pyrit.models.seeds.seed_record import _build_seed
@@ -16,7 +16,7 @@ from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
 
 if TYPE_CHECKING:
     import uuid
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import SeedGroupQuery, SeedRecord
@@ -47,6 +47,10 @@ class _EligibleSeedGroup:
     compatible_techniques: frozenset[str]
 
 
+class _GetSeedGroupType(Protocol):
+    def __call__(self, dataset_name: str, *, seed_group: AttackSeedGroup) -> str: ...
+
+
 class AttackSeedGroupDrawer:
     """
     One draw: random seed groups with an objective from the chosen datasets, checked until there are enough.
@@ -66,7 +70,7 @@ class AttackSeedGroupDrawer:
         query: SeedGroupQuery,
         techniques: Collection[str],
         required_types: Sequence[str],
-        get_seed_group_type: Callable[[str, AttackSeedGroup], str],
+        get_seed_group_type: _GetSeedGroupType,
         checker: AttackSeedGroupChecker,
     ) -> None:
         """
@@ -76,7 +80,7 @@ class AttackSeedGroupDrawer:
             query (SeedGroupQuery): The datasets, filters, and maximum, with nothing left unset but filters.
             techniques (Collection[str]): The selected techniques to keep a seed group for.
             required_types (Sequence[str]): The types of seed group the scenario needs at least one of.
-            get_seed_group_type (Callable[[str, AttackSeedGroup], str]): Returns the type of a seed group, given
+            get_seed_group_type (_GetSeedGroupType): Returns the type of a seed group, given
                 its dataset's name.
             checker (AttackSeedGroupChecker): Says which seed groups the run can use.
         """
@@ -165,7 +169,7 @@ class AttackSeedGroupDrawer:
         eligible = _EligibleSeedGroup(
             dataset_name=dataset_name,
             seed_group=seed_group,
-            seed_group_type=self._get_seed_group_type(dataset_name, seed_group),
+            seed_group_type=self._get_seed_group_type(dataset_name, seed_group=seed_group),
             compatible_techniques=check.techniques,
         )
         self._eligible.append(eligible)

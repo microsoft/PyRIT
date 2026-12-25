@@ -40,12 +40,12 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    ScenarioContext,
     ScenarioRunner,
     ScenarioTechnique,
 )
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.garak import (
     ApiKey,

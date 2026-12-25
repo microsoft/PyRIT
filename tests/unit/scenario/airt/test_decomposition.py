@@ -28,9 +28,8 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.scenario import ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import Decomposition, DecompositionTechnique
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
 

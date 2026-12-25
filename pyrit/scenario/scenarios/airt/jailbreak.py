@@ -453,14 +453,14 @@ class Jailbreak(Scenario):
             note=note,
         )
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Add the jailbreak template's converter to ``prompt_sending``, before the user's. The others use no converters.
 
         Returns:
             ResolvedTechnique: The technique.
         """
-        technique = super()._resolve_technique(name, factory)
+        technique = super()._resolve_technique(name, factory=factory)
         converters = (TextJailbreakConverter, *technique.added_converters) if name == _PROMPT_SENDING else ()
         return replace(technique, added_converters=converters)
 

@@ -30,6 +30,7 @@ from pyrit.registry import (
     ScorerRegistry,
     TargetRegistry,
 )
+from pyrit.scenario import ScenarioContext
 from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechnique,
@@ -37,7 +38,6 @@ from pyrit.scenario.core import (
     Scenario,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers import ScorerInitializerTags
 from pyrit.setup.pyrit_initializer import PyRITInitializer

@@ -11,7 +11,7 @@ from pyrit.common.path import DATASETS_PATH
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import ComponentIdentifier, SeedDataset
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.garak import (
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,

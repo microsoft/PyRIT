@@ -44,6 +44,7 @@ from pyrit.scenario import (
     IncompatibleTechniquePolicy,
     ResolvedTechnique,
     Scenario,
+    ScenarioContext,
     ScenarioRequirements,
     ScenarioRunner,
     ScenarioTechnique,
@@ -53,7 +54,6 @@ from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError, Tec
 from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.score import SubStringScorer
 
@@ -770,9 +770,9 @@ async def test_a_scenario_that_keeps_no_seed_group_is_refused_before_launch(
 class _SplitScenario(_LocalTechniqueScenario):
     """Sends conversations with ``direct`` and everything else with ``local``."""
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         return replace(
-            super()._resolve_technique(name, factory),
+            super()._resolve_technique(name, factory=factory),
             receives_seed_group=lambda group: bool(group.prompts) is (name == "direct"),
         )
 

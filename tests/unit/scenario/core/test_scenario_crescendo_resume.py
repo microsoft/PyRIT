@@ -26,9 +26,8 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget
-from pyrit.scenario import ScenarioRunner
+from pyrit.scenario import ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SelfAskRefusalScorer, SubStringScorer, TrueFalseScorer
 
 _ATOMIC_ATTACK_NAME = "crescendo"

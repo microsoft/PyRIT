@@ -389,7 +389,7 @@ class Scenario(ABC):
             return self.DATASET_OPTIONS
         return self.DATASET_OPTIONS.model_copy(update={"compatible_only": True})
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Say how the scenario sends a selected technique.
 
@@ -825,7 +825,7 @@ class Scenario(ABC):
             required_datasets=self.REQUIRED_DATASETS,
         )
 
-    def _check_own_roles(self, readiness: ScenarioReadiness, techniques: Sequence[ResolvedTechnique]) -> None:
+    def _check_own_roles(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
         self._add_role_checks(readiness, techniques=techniques)
         # Building any of the default scorers above can have used it.
         if self._resolved_scoring_target is not None:

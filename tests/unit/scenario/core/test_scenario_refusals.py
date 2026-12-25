@@ -28,9 +28,8 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, PromptTarget
 from pyrit.registry import ScorerRegistry
-from pyrit.scenario import ScenarioRunner
+from pyrit.scenario import ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.airt import Cyber
 from pyrit.score import MessageTrueFalseScorer, ScorerPromptValidator, TrueFalseScorer
 

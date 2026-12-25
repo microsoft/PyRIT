@@ -31,10 +31,9 @@ from pyrit.models import (
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import AttackTechniqueFactory, TechniqueRequirements
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner, TechniqueRequirements
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt.deletion_residue import (
     DELETION_RESIDUE_ABSENTS_DATASET,
     DELETION_RESIDUE_KEEPS_DATASET,

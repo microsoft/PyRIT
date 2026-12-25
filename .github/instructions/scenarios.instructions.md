@@ -228,7 +228,7 @@ groups.
 ### What a scenario may still override
 
 - `_get_technique_factories()`, when the scenario builds techniques itself (see `Scam`), and
-  `_resolve_technique(name, factory)`, when it sends one another way: change the `ResolvedTechnique` from
+  `_resolve_technique(name, *, factory)`, when it sends one another way: change the `ResolvedTechnique` from
   `super()` with `dataclasses.replace` (added converters, some seed groups only, other needs).
 - `_prepare_seed_groups_async(seed_groups_by_dataset, *, for_launch)`, to change the chosen groups or check
   what else the attacks need (see `Decomposition` and `Suffix`). Readiness runs it too, so call models only

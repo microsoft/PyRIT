@@ -41,9 +41,9 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
     Scenario,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
 from pyrit.scenario.scenarios.airt import (
     AggregationLeakage,

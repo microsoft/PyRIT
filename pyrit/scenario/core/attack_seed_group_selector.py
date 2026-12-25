@@ -160,7 +160,7 @@ class AttackSeedGroupSelector:
             return self._settings.dataset_names
         return list(self._requirements.seed_group_types)
 
-    def _get_seed_group_type(self, dataset_name: str, seed_group: AttackSeedGroup) -> str:
+    def _get_seed_group_type(self, dataset_name: str, *, seed_group: AttackSeedGroup) -> str:
         if self._requirements.every_dataset:
             return dataset_name
         types = self._requirements.seed_group_types.items()

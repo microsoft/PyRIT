@@ -26,15 +26,20 @@ from pyrit.models import (
     SeedGroupRequirements,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import AtomicAttack, AttackTechniqueFactory, Scenario, ScenarioRequirements
+from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechniqueFactory,
+    Scenario,
+    ScenarioContext,
+    ScenarioRequirements,
+    ScenarioRunner,
+)
 from pyrit.scenario.core import (
     BaselineAttackPolicy,
     ScenarioTechnique,
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.score import Scorer
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,

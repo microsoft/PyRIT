@@ -13,9 +13,9 @@ from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, Seed
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.airt import Leakage  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, resolve_technique_factories_for_techniques
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt.leakage import _build_leakage_technique, _leakage_factories
 from pyrit.score import TrueFalseCompositeScorer
 from pyrit.setup.initializers.techniques import build_technique_factories

@@ -35,10 +35,10 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ScenarioRequirements,
     TechniqueRequirements,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     AmbiguousConditionError,
     CompatibleScorers,

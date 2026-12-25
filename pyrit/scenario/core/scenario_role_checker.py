@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.scenario.core.dataset_configuration import INLINE_DATASET_NAME
@@ -17,13 +17,17 @@ from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePoli
 from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
     from pyrit.scenario.core.technique_selector import ResolvedTechnique, TechniqueSelector
+
+
+class _AddRoleChecks(Protocol):
+    def __call__(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None: ...
 
 
 class ScenarioRoleChecker:
@@ -44,7 +48,7 @@ class ScenarioRoleChecker:
         requirements: ScenarioRequirements,
         techniques: TechniqueSelector,
         scorers: ObjectiveScorerSelector,
-        add_role_checks: Callable[[ScenarioReadiness, Sequence[ResolvedTechnique]], None],
+        add_role_checks: _AddRoleChecks,
     ) -> None:
         """
         Prepare the checks for one run.
@@ -55,7 +59,7 @@ class ScenarioRoleChecker:
             requirements (ScenarioRequirements): What the scenario needs from each role.
             techniques (TechniqueSelector): The selected techniques.
             scorers (ObjectiveScorerSelector): The run's objective scorers.
-            add_role_checks (Callable[[ScenarioReadiness, Sequence[ResolvedTechnique]], None]): Checks the roles
+            add_role_checks (_AddRoleChecks): Checks the roles
                 only this scenario has, given the techniques the run is built with.
         """
         self._scenario_name = scenario_name
@@ -79,7 +83,7 @@ class ScenarioRoleChecker:
         self._check_objective_scorer(readiness)
         self._check_techniques(readiness)
         self._check_adversarial_chats(readiness)
-        self._add_role_checks(readiness, self._techniques.techniques_to_build)
+        self._add_role_checks(readiness, techniques=self._techniques.techniques_to_build)
         return readiness
 
     def _check_objective_target(self, readiness: ScenarioReadiness) -> None:
@@ -161,7 +165,7 @@ class ScenarioRoleChecker:
             )
             return
         if isinstance(scorer, CompatibleScorers):
-            unmet = self._bind_candidates(readiness, scorer)
+            unmet = self._bind_candidates(readiness, scorers=scorer)
         else:
             readiness.add_binding(
                 role="objective_scorer", component=self._scenario_name, identifier=scorer.get_identifier()
@@ -177,7 +181,7 @@ class ScenarioRoleChecker:
         if not unmet:
             self._check_datasets_can_be_judged(readiness)
 
-    def _bind_candidates(self, readiness: ScenarioReadiness, scorers: CompatibleScorers) -> list[str]:
+    def _bind_candidates(self, readiness: ScenarioReadiness, *, scorers: CompatibleScorers) -> list[str]:
         unmet: list[str] = []
         for index, candidate in enumerate(scorers.candidates):
             readiness.add_binding(

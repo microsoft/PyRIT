@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         SeedDataset,
         StoredPreset,
     )
-    from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario import ScenarioContext
 
 
 class FixtureAction(StrEnum):

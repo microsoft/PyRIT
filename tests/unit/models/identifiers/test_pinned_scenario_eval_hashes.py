@@ -21,10 +21,9 @@ from pyrit.memory import CentralMemory
 from pyrit.models import AttackSeedGroup, ScenarioEvaluationIdentifier, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import Scenario
+from pyrit.scenario import Scenario, ScenarioRunner
 from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.scenario.scenarios.airt import (
     AggregationLeakage,

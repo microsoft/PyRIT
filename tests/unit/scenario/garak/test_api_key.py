@@ -27,12 +27,12 @@ from pyrit.scenario import (
     BaselineAttackPolicy,
     IncompatibleTechniqueError,
     ScenarioRequiredData,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     ApiKey,
     ApiKeyTechnique,

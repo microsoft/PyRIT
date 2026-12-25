@@ -54,6 +54,7 @@ from pyrit.scenario import (
     DatasetSource,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ScenarioContext,
     ScenarioIdentifier,
     ScenarioResult,
     ScenarioRunner,
@@ -63,7 +64,6 @@ from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, DatasetConst
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack, build_matrix_atomic_attacks
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_identity import require_same_scenario
 from pyrit.scenario.core.scenario_run_plan import build_run_plan, restore_planned_attacks
 from pyrit.score import (

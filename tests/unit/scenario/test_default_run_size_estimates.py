@@ -28,7 +28,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechnique
+from pyrit.scenario import AttackTechnique, ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import (
     AtomicAttack,
     CompoundDatasetAttackConfiguration,
@@ -38,8 +38,6 @@ from pyrit.scenario.core import (
 )
 from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark

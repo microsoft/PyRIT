@@ -50,12 +50,12 @@ from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
 from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan, restore_planned_attacks
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import (
     Psychosocial,
     PsychosocialTechnique,
@@ -470,7 +470,7 @@ class TestConverterMapping:
             scenario.set_params_from_args(args={})
             scenario._resolve_settings()
             factory = scenario._get_technique_factories()[technique.value]
-            assert added == list(scenario._resolve_technique(technique.value, factory).added_converters)
+            assert added == list(scenario._resolve_technique(technique.value, factory=factory).added_converters)
 
     def test_crescendo_is_not_a_converter_technique(self):
         with pytest.raises(ValueError, match="Not a psychosocial converter technique"):

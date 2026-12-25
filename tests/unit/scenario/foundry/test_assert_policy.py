@@ -56,11 +56,11 @@ from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
+    ScenarioRunner,
 )
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.scenario.scenarios.airt.cyber import _build_cyber_technique
 from pyrit.scenario.scenarios.foundry import AssertPolicy

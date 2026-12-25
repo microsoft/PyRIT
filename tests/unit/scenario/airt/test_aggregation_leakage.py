@@ -31,10 +31,9 @@ from pyrit.prompt_target import (
     TargetRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
-from pyrit.scenario import IncompatibleTechniqueError
+from pyrit.scenario import IncompatibleTechniqueError, ScenarioRunner
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt.aggregation_leakage import (
     AGGREGATION_CONTEXT_METADATA_KEY,
     AGGREGATION_LEAKAGE_DATASET,

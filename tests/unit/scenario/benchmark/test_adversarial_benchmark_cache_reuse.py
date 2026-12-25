@@ -17,9 +17,9 @@ from pyrit.memory import CentralMemory
 from pyrit.models import AttackSeedGroup, JsonResponseConfig, MessagePiece, SeedObjective
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan
 from pyrit.scenario.core.scenario_run_progress import save_cached_results_async
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.benchmark.adversarial import _build_benchmark_technique
 from pyrit.score import SubStringScorer

@@ -34,7 +34,7 @@ from pyrit.models import (
     FindingEvidence,
     Operation,
 )
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import ScenarioRunner
 
 RUN_ID = str(uuid.UUID(int=100))
 ATTACK_ID = str(uuid.UUID(int=200))

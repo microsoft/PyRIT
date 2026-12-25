@@ -13,9 +13,8 @@ from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, Pr
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRequirements
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import TrueFalseScorer
 
 

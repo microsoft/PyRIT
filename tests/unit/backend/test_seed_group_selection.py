@@ -58,12 +58,12 @@ from pyrit.scenario import (
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
     Scenario,
+    ScenarioContext,
+    ScenarioRunner,
     ScenarioTechnique,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import (

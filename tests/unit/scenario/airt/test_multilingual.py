@@ -25,8 +25,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.scenario.scenarios.airt import (
     Multilingual,
 )

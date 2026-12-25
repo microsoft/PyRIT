@@ -88,7 +88,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechnique,
@@ -97,10 +97,8 @@ from pyrit.scenario.core import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.core.scenario_run_progress import save_cached_results_async
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.scenarios.benchmark import (
     AdversarialBenchmark,

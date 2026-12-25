@@ -24,8 +24,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.models.harm_category import HarmCategory
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, ScenarioRunner
 from pyrit.scenario.scenarios.garak import LMRC, LMRCTechnique
 from pyrit.scenario.scenarios.garak.lmrc import (
     _DEFAULT_MAX_TOTAL,

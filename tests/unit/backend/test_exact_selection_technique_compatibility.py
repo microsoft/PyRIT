@@ -31,9 +31,8 @@ from pyrit.models import (
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import IncompatibleTechniquePolicy
-from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import IncompatibleTechniquePolicy, ScenarioRunner
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.score import SubStringScorer, TrueFalseScorer

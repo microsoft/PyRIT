@@ -667,7 +667,7 @@ class TestHarmbenchMetadataInScenario:
 
         from pyrit.executor.attack import AttackScoringConfig
         from pyrit.prompt_target import TextTarget
-        from pyrit.scenario.core.scenario_runner import ScenarioRunner
+        from pyrit.scenario import ScenarioRunner
         from pyrit.scenario.scenarios.foundry import (
             FoundryTechnique,
             RedTeamAgent,

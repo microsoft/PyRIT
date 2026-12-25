@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from pyrit.memory import SQLiteMemory
     from pyrit.models import ScenarioRunSizeEstimate, ScenarioRunSizeEstimateRequest
-    from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario import ScenarioContext
 
 
 class EstimateControl(BaseModel):

@@ -125,7 +125,7 @@ class ObjectiveScorerSelector:
                 factory.requirements.objective_scorer_for(attack_class=factory.attack_class),
             ),
             scorable_type=MessageScorable,
-            expectations=[_get_sent_expectation(factory, group) for group in seed_groups],
+            expectations=[_get_sent_expectation(factory, seed_group=group) for group in seed_groups],
         )
 
     def get_scorers(self, dataset_name: str) -> list[TrueFalseScorer]:
@@ -151,7 +151,7 @@ class ObjectiveScorerSelector:
         return ScorerRequirements.combine(self._requirements, self._requirements_by_dataset.get(dataset_name))
 
 
-def _get_sent_expectation(factory: AttackTechniqueFactory, seed_group: AttackSeedGroup) -> ScoringExpectation | None:
+def _get_sent_expectation(factory: AttackTechniqueFactory, *, seed_group: AttackSeedGroup) -> ScoringExpectation | None:
     # What the objective expects can change when the technique merges its own seeds in.
     prepared = prepare_seed_group(
         seed_group=seed_group, requirements=factory.requirements.seed_group, seed_technique=factory.seed_technique

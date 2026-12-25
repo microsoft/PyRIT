@@ -42,9 +42,9 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ScenarioRequirements,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers.techniques.core import get_technique_factories
 

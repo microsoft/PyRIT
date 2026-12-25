@@ -22,9 +22,9 @@ from pyrit.models import AttackSeedGroup, ComponentIdentifier, Message, MessageP
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import AtomicAttack
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import BadCharacters, BadCharactersTechnique  # type: ignore[ty:import-not-found]
 from pyrit.score import TrueFalseScorer
 

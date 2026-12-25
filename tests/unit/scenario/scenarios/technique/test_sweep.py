@@ -52,10 +52,10 @@ from pyrit.scenario import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioRunner,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios import technique
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.scenario.scenarios.technique.sweep import _build_sweep_technique

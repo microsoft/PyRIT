@@ -104,7 +104,7 @@ class AttackSeedGroupChecker:
             is_optional = unanswered is not None and technique.name not in unanswered and not self._raises
             if not technique.receives_seed_group(seed_group) or (usable_by and is_optional):
                 continue
-            change = self._check_technique(technique, seed_group, dataset_name=dataset_name)
+            change = self._check_technique(technique, seed_group=seed_group, dataset_name=dataset_name)
             if change is not None:
                 changes[technique.name] = change
             if not _is_skip(change):
@@ -165,7 +165,7 @@ class AttackSeedGroupChecker:
         return " ".join(dict.fromkeys(reasons))
 
     def _check_technique(
-        self, technique: ResolvedTechnique, seed_group: AttackSeedGroup, *, dataset_name: str
+        self, technique: ResolvedTechnique, *, seed_group: AttackSeedGroup, dataset_name: str
     ) -> SeedGroupClassification | None:
         if mismatch := self._techniques.get_mismatch(technique, dataset_name=dataset_name):
             return SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=mismatch)

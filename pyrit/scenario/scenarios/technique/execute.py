@@ -234,14 +234,14 @@ class Execute(Scenario):
         local = cast("AttackTechniqueFactory | None", self.params.get("local_technique_factory"))
         return factories if local is None else {**factories, local.name: local}
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Refuse a technique that can't send the separate prompt, or would drop the stored conversation.
 
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, self._with_history_converters(factory))
+        technique = super()._resolve_technique(name, factory=self._with_history_converters(factory))
 
         def validate(seed_group: AttackSeedGroup) -> None:
             if self.params.get("prompt") is not None and not factory.supports_prompt:
@@ -299,7 +299,7 @@ class Execute(Scenario):
             technique_name=name,
             dataset_name=_DATASET_NAME,
             policy=context.incompatible_technique_policy,
-            validate_group=self._resolve_technique(name, factory).seed_group_validator,
+            validate_group=self._resolve_technique(name, factory=factory).seed_group_validator,
         )
         if not groups:
             raise IncompatibleTechniqueError(f"Technique '{name}' has no compatible seed group")

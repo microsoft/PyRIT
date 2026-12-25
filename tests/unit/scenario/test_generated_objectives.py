@@ -22,8 +22,7 @@ from pyrit.models import (
     SeedOrigin,
 )
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.score import SubStringScorer

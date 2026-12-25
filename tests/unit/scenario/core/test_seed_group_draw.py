@@ -55,7 +55,7 @@ async def _draw_async(
         query=SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups, **query),
         techniques=techniques,
         required_types=list(required_types),
-        get_seed_group_type=lambda name, _: name,
+        get_seed_group_type=lambda name, *, seed_group: name,
         checker=checker,
     ).draw_async(memory=memory)
 

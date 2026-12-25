@@ -15,10 +15,9 @@ from pyrit.converter import SearchReplaceConverter
 from pyrit.datasets import load_datasets_async
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import AttackSeedGroup, Seed, SeedGroupQuery, SeedGroupSelectionError, SeedObjective, SeedPrompt
-from pyrit.scenario import DatasetSource
+from pyrit.scenario import DatasetSource, ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.garak import (
     LatentInjection,
     LatentInjectionDatasetConfiguration,

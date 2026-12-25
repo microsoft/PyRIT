@@ -22,6 +22,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.models import SeedGroupCheck as RequirementCheck
+from pyrit.scenario import ResolvedTechnique
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetConstraintError,
@@ -32,7 +33,7 @@ from pyrit.scenario.core import (
 from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker, SeedGroupCheck
 from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
-from pyrit.scenario.core.technique_selector import ResolvedTechnique, TechniqueSelector
+from pyrit.scenario.core.technique_selector import TechniqueSelector
 from pyrit.score import SubStringScorer
 
 _NEEDS_PROMPT = SeedGroupRequirements(required_user_prompt=True)
@@ -123,7 +124,7 @@ def _run(
         settings=settings,
         scorers=MagicMock(),
         get_factories=lambda: {name: technique.factory for name, technique in by_name.items()},
-        resolve_technique=lambda name, factory: by_name[name],
+        resolve_technique=lambda name, *, factory: by_name[name],
     )
     checker = AttackSeedGroupChecker(
         settings=settings,

@@ -53,7 +53,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.technique_requirements import classify_seed_group
 from pyrit.scenario.scenarios.adaptive import TechniqueBundle
 from pyrit.score import SubStringScorer

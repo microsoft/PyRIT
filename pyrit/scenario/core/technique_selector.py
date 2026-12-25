@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pyrit.scenario.core.dataset_configuration import INLINE_DATASET_NAME
 from pyrit.scenario.core.scenario_target_defaults import (
@@ -71,6 +71,10 @@ class ResolvedTechnique:
         return self.validate_seed_group or self.factory.get_seed_group_validator(added_converters=self.added_converters)
 
 
+class _ResolveTechnique(Protocol):
+    def __call__(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique: ...
+
+
 class TechniqueSelector:
     """
     Says which of the selected techniques can run, and why the others can't.
@@ -85,7 +89,7 @@ class TechniqueSelector:
         settings: ScenarioSettings,
         scorers: ObjectiveScorerSelector,
         get_factories: Callable[[], Mapping[str, AttackTechniqueFactory]],
-        resolve_technique: Callable[[str, AttackTechniqueFactory], ResolvedTechnique],
+        resolve_technique: _ResolveTechnique,
         adversarial_chat: PromptTarget | None = None,
         uses_adversarial_chat: bool | None = None,
     ) -> None:
@@ -97,8 +101,7 @@ class TechniqueSelector:
             scorers (ObjectiveScorerSelector): Says which scorer can judge a technique.
             get_factories (Callable[[], Mapping[str, AttackTechniqueFactory]]): Returns the scenario's factories by
                 technique name. It is called on first use, because building them can read files.
-            resolve_technique (Callable[[str, AttackTechniqueFactory], ResolvedTechnique]): Says how the scenario
-                sends a technique.
+            resolve_technique (_ResolveTechnique): Says how the scenario sends a technique.
             adversarial_chat (PromptTarget | None): The chat the scenario was given to write adversarial messages.
                 None for the registered one, when something needs it.
             uses_adversarial_chat (bool | None): Whether the scenario needs the registered one, whichever techniques
@@ -121,7 +124,7 @@ class TechniqueSelector:
     def techniques(self) -> list[ResolvedTechnique]:
         """The selected techniques, in the order chosen, except those in ``without_factory``."""
         return [
-            self._resolve_technique(name, self.factories[name])
+            self._resolve_technique(name, factory=self.factories[name])
             for name in self._settings.technique_names
             if name in self.factories
         ]

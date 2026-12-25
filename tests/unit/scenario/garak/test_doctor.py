@@ -13,8 +13,7 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import Registry
-from pyrit.scenario import BaselineAttackPolicy, ScenarioTechnique
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
+from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner, ScenarioTechnique
 from pyrit.scenario.garak import Doctor, DoctorTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios._dynamic_techniques import reset_dynamic_technique_caches
 from pyrit.scenario.scenarios.garak.doctor import DOCTOR_FACTORIES

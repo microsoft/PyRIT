@@ -31,10 +31,10 @@ from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
     Scenario,
+    ScenarioContext,
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
 

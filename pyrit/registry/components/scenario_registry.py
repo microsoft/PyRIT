@@ -38,9 +38,8 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from pyrit.models import ComponentIdentifier, Parameter
-    from pyrit.scenario import ScenarioTechnique
+    from pyrit.scenario import ScenarioRunner, ScenarioTechnique
     from pyrit.scenario.core import Scenario
-    from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
 
 @dataclass(frozen=True)
@@ -427,7 +426,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         scenario = await run_legacy_sync_async(
             self._create_and_configure, name, params=merged_args, constructor_kwargs=constructor_kwargs
         )
-        from pyrit.scenario.core.scenario_runner import ScenarioRunner
+        from pyrit.scenario import ScenarioRunner
 
         runner = ScenarioRunner(
             scenario, scenario_result_id=scenario_result_id, registry_name=name, metadata=initial_metadata

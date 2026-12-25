@@ -558,7 +558,7 @@ class RedTeamAgent(Scenario):
     def _get_composite_converter_types(self, composite: FoundryComposite) -> list[type[Converter]]:
         return [self._CONVERTER_SPECIFICATIONS[converter].factory for converter in composite.converters]
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Add the converters of the composites that a technique is in.
 
@@ -568,7 +568,7 @@ class RedTeamAgent(Scenario):
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, factory)
+        technique = super()._resolve_technique(name, factory=factory)
         chains = [
             self._get_composite_converter_types(composite)
             for composite in self._get_composites()

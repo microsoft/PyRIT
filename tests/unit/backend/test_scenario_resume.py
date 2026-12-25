@@ -64,6 +64,8 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     IncompatibleTechniquePolicy,
+    ScenarioContext,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import (
     AtomicAttack,
@@ -75,8 +77,6 @@ from pyrit.scenario.core import (
     override_default_adversarial_target,
 )
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.scenario.scenarios.foundry import RedTeamAgent

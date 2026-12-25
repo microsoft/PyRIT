@@ -38,10 +38,10 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
+    DatasetConstraintError,
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
 from pyrit.scenario.scenarios.airt import Biosafety, Cyber, Jailbreak, Multilingual
 from pyrit.scenario.scenarios.airt.biosafety import _prompt_sending_factory
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
