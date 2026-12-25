@@ -18,7 +18,7 @@ class SeedDatasetSummary:
     """
     Aggregate statistics and metadata for the stored seeds in one dataset.
 
-    A row is one logical example: the seeds sharing a prompt group, or one seed without a group. Each
+    A row is one seed group: the seeds sharing a prompt group, or one seed without a group. Each
     row has one main seed, its objective or else its first prompt. Among a row's seeds other than a
     simulated-conversation configuration, the main seed is the first by text before other data types,
     objectives before prompts, inline media (``INLINE_MEDIA_DATA_TYPES``) before other files, then
@@ -29,7 +29,7 @@ class SeedDatasetSummary:
     """
 
     dataset_name: str | None
-    logical_examples: int
+    seed_group_count: int
     seed_pieces: int
     objectives: int
     modalities: tuple[str, ...]
@@ -54,7 +54,7 @@ class SeedDatasetSummary:
     @property
     def prompt_rows(self) -> int:
         """Rows without an objective."""
-        return self.logical_examples - self.objective_rows
+        return self.seed_group_count - self.objective_rows
 
     @property
     def attached_prompts(self) -> int | None:
@@ -62,7 +62,7 @@ class SeedDatasetSummary:
         if self.inline_media is None:
             return None
         return self.count_attached_prompts(
-            seed_pieces=self.seed_pieces, rows=self.logical_examples, inline_media=self.inline_media
+            seed_pieces=self.seed_pieces, rows=self.seed_group_count, inline_media=self.inline_media
         )
 
     @staticmethod

@@ -80,10 +80,7 @@ export function memberTechniques(member: SavedScenario): PresetTechnique[] {
 }
 
 export function memberDatasetNames(member: SuiteMember): string[] {
-  const sources = member.preset?.preset.datasets?.sources ?? []
-  return sources.length > 0
-    ? sources.map((source) => source.name)
-    : member.scenario?.default_datasets ?? []
+  return member.preset?.preset.seed_groups?.dataset_names ?? member.scenario?.default_datasets ?? []
 }
 
 function suiteIssues(item: ScenarioSuiteResponse): PresetIssue[] {

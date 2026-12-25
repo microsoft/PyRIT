@@ -1,97 +1,97 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Scanner and shell share strict edit-only dataset parsing."""
-
-from contextlib import nullcontext
+"""Scanner and shell read the dataset flags the same way."""
 
 import pytest
 
-from pyrit.cli._cli_args import build_dataset_request_fields, parse_run_arguments
+from pyrit.cli._cli_args import build_seed_group_query_fields, parse_list_targets_arguments, parse_run_arguments
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
+from pyrit.models import Parameter, SeedGroupQuery
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "expected"),
     [
-        "--datasets harmbench --dataset-names other",
-        "--max-per-dataset 2 --max-dataset-size 4",
-        "--max-total all --dataset-names harmbench",
-        "--dataset-fetch never --max-dataset-size default",
+        ("", None),
+        ("--datasets a b", SeedGroupQuery(dataset_names=["a", "b"])),
+        ("--datasets garak:web", SeedGroupQuery(dataset_names=["garak:web"])),
+        ("--max-objectives 7", SeedGroupQuery(max_seed_groups=7)),
+        ("--max-objectives all", SeedGroupQuery(max_seed_groups="all")),
+        ("--max-objectives default", SeedGroupQuery(max_seed_groups=None)),
+        ("--dataset-filters data_types=text,image_path", SeedGroupQuery(data_types=["text", "image_path"])),
+        (
+            "--datasets a --max-objectives 3 --dataset-filters harm_categories=cyber",
+            SeedGroupQuery(dataset_names=["a"], max_seed_groups=3, harm_categories=["cyber"]),
+        ),
     ],
 )
-def test_scanner_and_shell_reject_mixed_dataset_flags(flags: str) -> None:
+def test_scanner_and_shell_build_the_same_query(flags: str, expected: SeedGroupQuery | None) -> None:
     parsed = parse_args(["run", "test", "--target", "target", *flags.split()])
-    with pytest.raises(ValueError, match="Do not mix"):
+    request = _build_run_request(parsed_args=parsed, scenario_name="test")
+    shell = build_seed_group_query_fields(parse_run_arguments(args_string=f"test {flags}"))
+    assert request.seed_groups == shell.get("seed_groups") == expected
+    assert ("seed_groups" in request.model_fields_set) == bool(flags)
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ("--dataset-names harmbench", "--dataset-names was replaced by --datasets NAME"),
+        ("--max-dataset-size 4", "--max-dataset-size was replaced by --max-objectives N"),
+        ("--max-total 4", "--max-total was renamed to --max-objectives."),
+        ("--max-per-dataset 2", "--max-per-dataset was removed. Use --max-objectives N"),
+        ("--max-per-dataset", "--max-per-dataset was removed. Use --max-objectives N"),
+        ("--max-dataset-size=5", "--max-dataset-size was replaced by --max-objectives N"),
+        ("--datasets harmbench:5", "Use '--datasets harmbench', and '--max-objectives N' for the whole run"),
+        ("--datasets harmbench:all", "Use '--datasets harmbench', and '--max-objectives N' for the whole run"),
+        ("--max-objectives 0", "positive"),
+        ("--max-objectives -1", "positive"),
+        ("--dataset-filters authors=me", "Unknown dataset filter 'authors'"),
+    ],
+)
+def test_scanner_and_shell_refuse_bad_and_removed_dataset_flags(
+    *, flags: str, message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["run", "test", "--target", "target", *flags.split()])
+    assert message in " ".join(capsys.readouterr().err.split())
+    with pytest.raises(ValueError, match=message.replace("(", r"\(")):
+        parse_run_arguments(args_string=f"test {flags}")
+
+
+def test_shell_does_not_suggest_a_removed_flag() -> None:
+    with pytest.raises(ValueError, match="Valid arguments") as error:
+        parse_run_arguments(args_string="test --bogus 1")
+    assert "--max-objectives" in str(error.value)
+    assert "--max-per-dataset" not in str(error.value)
+
+
+def test_scanner_and_shell_refuse_a_removed_flag_a_scenario_declares(capsys: pytest.CaptureFixture[str]) -> None:
+    declared = [Parameter(name="max_dataset_size", description="Its own.", param_type=int)]
+    with pytest.raises(SystemExit):
+        parse_args(["run", "test", "--target", "target", "--max-dataset-size", "3"])
+    assert "--max-dataset-size was replaced" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="--max-dataset-size was replaced"):
+        parse_run_arguments(args_string="test --max-dataset-size 3", declared_params=declared)
+
+
+def test_shell_list_targets_gives_no_run_advice_for_a_removed_flag() -> None:
+    with pytest.raises(ValueError, match="Unknown argument: --max-per-dataset"):
+        parse_list_targets_arguments(args_string="--max-per-dataset 3")
+
+
+def test_scanner_and_shell_refuse_a_dataset_named_twice() -> None:
+    parsed = parse_args(["run", "test", "--target", "target", "--datasets", "name", "name"])
+    with pytest.raises(ValueError, match="name"):
         _build_run_request(parsed_args=parsed, scenario_name="test")
-    with pytest.raises(ValueError, match="Do not mix"):
-        build_dataset_request_fields(parse_run_arguments(args_string="test " + flags))
+    with pytest.raises(ValueError, match="name"):
+        build_seed_group_query_fields(parse_run_arguments(args_string="test --datasets name name"))
 
 
-@pytest.mark.parametrize(
-    "flags",
-    [
-        "--datasets name:0",
-        "--datasets name:4:all",
-        "--datasets name name",
-        "--dataset-fetch sometimes",
-        "--max-total -1",
-    ],
-)
-def test_shell_rejects_malformed_datasets(flags: str) -> None:
-    with pytest.raises(ValueError):
-        build_dataset_request_fields(parse_run_arguments(args_string="test " + flags))
-
-
-@pytest.mark.parametrize("source_flags", ["--datasets harmbench:all", "--dataset-names harmbench"])
-def test_common_filters_work_with_either_form(source_flags: str) -> None:
-    flags = source_flags + " --dataset-filters data_types=text,image_path"
-    with pytest.warns(DeprecationWarning) if "--dataset-names" in flags else nullcontext():
-        fields = build_dataset_request_fields(parse_run_arguments(args_string="test " + flags))
-    if "datasets" in fields:
-        assert fields["datasets"].filters == {"data_types": ["text", "image_path"]}
-    else:
-        assert fields["dataset_filters"] == {"data_types": ["text", "image_path"]}
-
-
-@pytest.mark.parametrize("policy", ["never", "if_missing", "always"])
-def test_scanner_and_shell_accept_dataset_fetch_policy(policy: str, recwarn: pytest.WarningsRecorder) -> None:
-    flags = f"--datasets harmbench --dataset-fetch {policy}"
-    parsed = parse_args(["run", "test", "--target", "target", *flags.split()])
-    scanner = _build_run_request(parsed_args=parsed, scenario_name="test")
-    shell = build_dataset_request_fields(parse_run_arguments(args_string="test " + flags))
-    assert scanner.datasets == shell["datasets"]
-    assert scanner.datasets is not None
-    assert scanner.datasets.fetch == policy
-    deprecations = [warning for warning in recwarn if "--dataset-fetch never" in str(warning.message)]
-    assert len(deprecations) == (2 if policy == "never" else 0)
-
-
-def test_dataset_fetch_never_warns_with_a_visible_note(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.warns(
-        DeprecationWarning, match=r"--dataset-fetch never is deprecated and will be removed in 1\.4\.0"
-    ) as record:
-        fields = build_dataset_request_fields(parse_run_arguments(args_string="test --dataset-fetch never"))
-    assert len(record) == 1
-    assert fields["datasets"].fetch == "never"
-    assert "'--dataset-fetch never' is deprecated; use '--dataset-fetch if_missing'" in capsys.readouterr().err
-
-
-def test_scanner_lists_dataset_fetch_choices(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as error:
-        parse_args(["run", "test", "--dataset-fetch", "sometimes"])
-    assert error.value.code == 2
-    message = capsys.readouterr().err
-    assert "invalid choice" in message
-    assert "sometimes" in message
-    for policy in ("never", "if_missing", "always"):
-        assert policy in message
-
-
-def test_scanner_fetch_help_preserves_scenario_default(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as error:
-        parse_args(["run", "--help"])
-    assert error.value.code == 0
-    help_text = " ".join(capsys.readouterr().out.split())
-    assert "--dataset-fetch {never,if_missing,always}" in help_text
-    assert "omission keeps scenario settings" in help_text
+def test_scanner_and_shell_refuse_the_removed_dataset_fetch_flag() -> None:
+    parsed = parse_args(["run", "test", "--target", "target", "--dataset-fetch", "always"])
+    # The scanner refuses unknown arguments once it knows the scenario's own flags.
+    assert parsed._unknown_args == ["--dataset-fetch", "always"]
+    with pytest.raises(ValueError, match="--dataset-fetch"):
+        parse_run_arguments(args_string="test --dataset-fetch always")

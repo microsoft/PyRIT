@@ -4,15 +4,15 @@
 """Tests for the Leakage class."""
 
 import pathlib
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from pyrit.common.path import DATASETS_PATH
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, DatasetFetchPolicy, SeedDataset, SeedObjective
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, IncompatibleTechniqueError
+from pyrit.scenario import IncompatibleTechniqueError
 from pyrit.scenario.airt import Leakage  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy, resolve_technique_factories_for_techniques
 from pyrit.scenario.scenarios.airt.leakage import _build_leakage_technique, _leakage_factories
@@ -38,27 +38,11 @@ def _mock_target_id(name: str = "MockTarget") -> ComponentIdentifier:
 
 
 @pytest.fixture
-def mock_memory_seeds():
+def leakage_seed_groups() -> list[AttackSeedGroup]:
+    """The bundled leakage dataset's seed groups."""
     leakage_path = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
-    seed_prompts = list(SeedDataset.from_yaml_file(leakage_path / "leakage.prompt").get_values())
-    return [SeedObjective(value=prompt) for prompt in seed_prompts]
-
-
-@pytest.fixture
-def mock_dataset_config(mock_memory_seeds):
-    """Create a mock dataset config that returns the seed groups."""
-    seed_groups = [AttackSeedGroup(seeds=[seed]) for seed in mock_memory_seeds]
-    mock_config = MagicMock(spec=DatasetAttackConfiguration)
-    mock_config.with_overrides.return_value = mock_config
-    mock_config.sources = ()
-    mock_config.max_total = "all"
-    mock_config.max_per_dataset = "all"
-    mock_config.fetch = DatasetFetchPolicy.IF_MISSING
-    mock_config._filters = {}
-    mock_config.get_attack_groups_by_dataset_async = AsyncMock(return_value={"airt_leakage": seed_groups})
-    mock_config.dataset_names = ["airt_leakage"]
-    mock_config.get_scorer_requirements_by_dataset.return_value = {}
-    return mock_config
+    values = SeedDataset.from_yaml_file(leakage_path / "leakage.prompt").get_values()
+    return [AttackSeedGroup(seeds=[SeedObjective(value=value, dataset_name="airt_leakage")]) for value in values]
 
 
 @pytest.fixture
@@ -173,9 +157,7 @@ class TestLeakageCompatibilityPolicy:
             args={
                 "objective_target": target,
                 "scenario_techniques": [techniques("image"), techniques("first_letter")],
-                "dataset_config": DatasetAttackConfiguration(
-                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
-                ),
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
                 "incompatible_technique_policy": policy,
             }
         )
@@ -194,13 +176,13 @@ class TestLeakageCompatibilityPolicy:
 class TestLeakageAttackGeneration:
     """Tests for Leakage attack generation."""
 
-    async def test_attack_generation_for_all(self, mock_objective_target, mock_objective_scorer, mock_dataset_config):
+    async def test_attack_generation_for_all(self, mock_objective_target, mock_objective_scorer, leakage_seed_groups):
         """Test that _get_atomic_attacks_async returns atomic attacks."""
         scenario = Leakage(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "dataset_config": mock_dataset_config,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -210,14 +192,14 @@ class TestLeakageAttackGeneration:
         assert all(run.attack_technique is not None for run in atomic_attacks)
 
     async def test_attack_runs_include_objectives(
-        self, mock_objective_target, mock_objective_scorer, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, leakage_seed_groups
     ):
         """Test that attack runs include objectives for each seed prompt."""
         scenario = Leakage(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "dataset_config": mock_dataset_config,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -226,13 +208,13 @@ class TestLeakageAttackGeneration:
         for run in atomic_attacks:
             assert len(run.objectives) > 0
 
-    async def test_unknown_technique_skipped(self, mock_objective_target, mock_objective_scorer, mock_dataset_config):
+    async def test_unknown_technique_skipped(self, mock_objective_target, mock_objective_scorer, leakage_seed_groups):
         """Test that an unknown technique is skipped (logged as warning) by base class."""
         scenario = Leakage(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "dataset_config": mock_dataset_config,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
@@ -245,7 +227,7 @@ class TestLeakageLifecycle:
     """Tests for Leakage lifecycle, including initialize_async and execution."""
 
     async def test_initialize_async_with_max_concurrency(
-        self, mock_objective_target, mock_objective_scorer, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, leakage_seed_groups
     ):
         """Test initialization with custom max_concurrency."""
         scenario = Leakage(objective_scorer=mock_objective_scorer)
@@ -253,14 +235,14 @@ class TestLeakageLifecycle:
             args={
                 "objective_target": mock_objective_target,
                 "max_concurrency": 20,
-                "dataset_config": mock_dataset_config,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()
         assert scenario._max_concurrency == 20
 
     async def test_initialize_async_with_memory_labels(
-        self, mock_objective_target, mock_objective_scorer, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, leakage_seed_groups
     ):
         """Test initialization with memory labels."""
         memory_labels = {"test": "leakage", "category": "scenario"}
@@ -269,7 +251,7 @@ class TestLeakageLifecycle:
             args={
                 "memory_labels": memory_labels,
                 "objective_target": mock_objective_target,
-                "dataset_config": mock_dataset_config,
+                "seed_groups": leakage_seed_groups,
             }
         )
         await scenario.initialize_async()

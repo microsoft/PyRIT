@@ -19,7 +19,7 @@ import { datasetOriginLabel } from '@/components/Scenarios/datasetPresentation'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
 import { useLoadedDatasets } from '@/hooks/useLoadedDatasets'
 import type { DatasetInfo, FilterOption } from '@/types'
-import { chatOriginFromNavigationState } from '@/utils/routeParams'
+import { chatOriginFromNavigationState, datasetQueryName } from '@/utils/routeParams'
 
 import DatasetCard from './DatasetCard'
 import { useDatasetCatalogStyles } from './DatasetCatalog.styles'
@@ -256,7 +256,7 @@ export default function DatasetCatalog() {
           ) : (
             <ul className={styles.grid} aria-label="Datasets">
               {filtered.map((dataset) => (
-                <li key={dataset.selection_key}>
+                <li key={datasetQueryName(dataset)}>
                   <DatasetCard dataset={dataset} />
                 </li>
               ))}

@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, tokens, webLightTheme } from "@fluentui/react-components";
 import ChatInputArea from "./ChatInputArea";
 import type { ChatInputAreaHandle } from "./ChatInputArea";
 import { makeTarget } from "@/test-utils/targetFixtures";
@@ -2093,6 +2093,30 @@ describe("ChatInputArea", () => {
       );
 
       expect(handleRef.current?.getTextMetadata()).toEqual(metadata);
+    });
+  });
+
+  it("shows the target error lock reason inline and marks the disabled prompt area in red", () => {
+    const lockReason =
+      "This conversation contains a target error. Use Copy or Branch on the failed prompt to branch into a new conversation or attack.";
+
+    render(
+      <TestWrapper>
+        <ChatInputArea
+          {...defaultProps}
+          disabled
+          disabledReasons={[lockReason]}
+          targetErrorReason={lockReason}
+        />
+      </TestWrapper>
+    );
+
+    const notice = screen.getByTestId("target-error-lock-reason");
+    expect(notice).toBeVisible();
+    expect(notice).toHaveTextContent(lockReason);
+    expect(notice).toHaveStyle({ backgroundColor: tokens.colorStatusDangerBackground1 });
+    expect(screen.getByTestId("prompt-editor")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
     });
   });
 });

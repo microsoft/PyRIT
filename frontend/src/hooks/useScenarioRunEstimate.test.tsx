@@ -8,7 +8,7 @@ import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from './useScenarioRunEs
 jest.mock('@/services/api', () => ({ scenariosApi: { estimateRun: jest.fn() } }))
 const estimateRun = jest.mocked(scenariosApi.estimateRun)
 
-function response(total: number, maxTotal: number | 'all' = 'all'): ScenarioRunSizeEstimateResponse {
+function response(total: number, maxSeedGroups: number | 'all' = 'all'): ScenarioRunSizeEstimateResponse {
   return {
     dataset_size: { kind: 'bounded', value: total },
     dataset_limit: { state: 'scenario_default' },
@@ -16,7 +16,9 @@ function response(total: number, maxTotal: number | 'all' = 'all'): ScenarioRunS
     components: [{ label: 'Attacks', count: total, is_baseline: false, note: null }],
     datasets: [],
     note: null,
-    effective_datasets: { sources: [], max_per_dataset: 'all', max_total: maxTotal, fetch: 'if_missing', filters: {} },
+    effective_datasets: {
+      required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: maxSeedGroups,
+    },
   } as unknown as ScenarioRunSizeEstimateResponse
 }
 
@@ -110,7 +112,6 @@ describe('useScenarioRunEstimate', () => {
 
     await act(async () => { slow.resolve(response(1)) })
 
-    expect(view.result.current.current?.status).toBe('resolved')
     expect(view.result.current.state.status === 'available' && view.result.current.state.estimate.total).toBe(9)
   })
 
@@ -128,47 +129,31 @@ describe('useScenarioRunEstimate', () => {
     expect(state.status === 'stale' && state.estimate.total).toBe(4)
   })
 
-  it('refreshes allowed datasets without the rejected edits and keeps the edited settings', async () => {
+  it('refreshes allowed datasets without the rejected edits', async () => {
     estimateRun
       .mockResolvedValueOnce(response(4, 7))
       .mockRejectedValueOnce({ isAxiosError: true, response: { status: 422, data: { detail: 'bad source' } } })
       .mockResolvedValueOnce(response(4, 'all'))
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
-    view.rerender({ request: { techniques: ['a'], datasets: { sources: [{ name: 'nope' }] } } })
+    view.rerender({ request: { techniques: ['a'], seed_groups: { dataset_names: ['nope'] } } })
     await settle()
 
     expect(estimateRun).toHaveBeenCalledTimes(3)
     expect(estimateRun.mock.calls[2][1]).toEqual({ techniques: ['a'] })
-    expect(view.result.current.datasetProjection?.effective_datasets?.max_total).toBe(7)
+    expect(view.result.current.datasetProjection?.effective_datasets?.max_seed_groups).toBe('all')
   })
 
   it.each([
-    [400, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [422, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [503, 'The backend estimate could not be refreshed.', null],
-  ])('labels a %i without an earlier estimate as %s', async (status, label, rejection) => {
+    [400, 'Fix the configuration to request an estimate.'],
+    [422, 'Fix the configuration to request an estimate.'],
+    [503, 'The backend estimate could not be refreshed.'],
+  ])('labels a %i without an earlier estimate as %s', async (status, label) => {
     estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status, data: { detail: 'Select a dataset.' } } })
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
 
     expect(view.result.current.state).toMatchObject({ status: 'unavailable', label, note: 'Select a dataset.' })
-    // Only a rejected configuration, not an unavailable backend, reports the server's rejection.
-    expect(view.result.current.rejection).toBe(rejection)
-  })
-
-  it('reports a rejection only for the request the server rejected', async () => {
-    estimateRun
-      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 400, data: { detail: 'Select a dataset.' } } })
-      .mockResolvedValueOnce(response(3))
-    const view = renderEstimate({ request: { techniques: ['a'] } })
-    await settle()
-    expect(view.result.current.rejection).toBe('Select a dataset.')
-
-    view.rerender({ request: { techniques: ['a'], datasets: { sources: [{ name: 'ds_a' }] } } })
-    expect(view.result.current.rejection).toBeNull()
-    await settle()
-    expect(view.result.current.rejection).toBeNull()
   })
 
   it('reports why no request could be built instead of calling the backend', async () => {
@@ -181,7 +166,6 @@ describe('useScenarioRunEstimate', () => {
       label: 'Complete the required configuration to request an estimate.',
       note: 'Select a target.',
     })
-    expect(view.result.current.rejection).toBeNull()
   })
 
   it.each([

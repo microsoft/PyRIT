@@ -3,7 +3,6 @@
 
 import json
 from typing import Any
-from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -235,18 +234,6 @@ async def test_list_patterns_keep_all_and_example_exact_lists_keep_any_async(sql
     assert {members[0].value for members in groups.values()} == {"both", "last"}
 
 
-async def test_candidate_filter_uses_the_same_contract_async(sqlite_instance: MemoryInterface) -> None:
-    batch = await sqlite_instance.prepare_seed_batch_async(
-        seeds=[SeedPrompt(value="100%"), SeedPrompt(value="100X")], added_by="test"
-    )
-    literal_seeds = await sqlite_instance.filter_seed_candidates_async(seeds=batch.seeds, filters={"value": "100%"})
-    pattern_seeds = await sqlite_instance.filter_seed_candidates_async(
-        seeds=batch.seeds, filters={"value_pattern": "100%"}
-    )
-    assert [seed.value for seed in literal_seeds] == ["100%"]
-    assert [seed.value for seed in pattern_seeds] == ["100%", "100X"]
-
-
 @pytest.mark.parametrize(
     "filters, error",
     [
@@ -263,33 +250,11 @@ async def test_candidate_filter_uses_the_same_contract_async(sqlite_instance: Me
         ],
     ],
 )
-async def test_empty_candidate_filters_validate_without_database_async(
+async def test_invalid_seed_filters_raise_async(
     *, sqlite_instance: MemoryInterface, filters: dict[str, Any], error: str
 ) -> None:
-    with patch.object(sqlite_instance, "_run_database_operation_async", new_callable=AsyncMock) as operation:
-        with pytest.raises(ValueError, match=error):
-            await sqlite_instance.filter_seed_candidates_async(seeds=[], filters=filters)
-        operation.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "filters",
-    [
-        {},
-        {"value": ""},
-        {"value_pattern": ""},
-        {"value_pattern": "text%"},
-        {"authors_patterns": []},
-        {"authors_patterns": ["text%"]},
-        {"dataset_name": "exact", "dataset_name_pattern": "text/"},
-    ],
-)
-async def test_valid_empty_candidate_filters_preserve_shortcut_async(
-    *, sqlite_instance: MemoryInterface, filters: dict[str, Any]
-) -> None:
-    with patch.object(sqlite_instance, "_run_database_operation_async", new_callable=AsyncMock) as operation:
-        assert await sqlite_instance.filter_seed_candidates_async(seeds=[], filters=filters) == []
-        operation.assert_not_called()
+    with pytest.raises(ValueError, match=error):
+        await sqlite_instance.get_seeds_async(**filters)
 
 
 def test_analytics_pattern_query_round_trips_and_conflicts_are_rejected() -> None:
