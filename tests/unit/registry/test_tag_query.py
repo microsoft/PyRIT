@@ -102,6 +102,21 @@ class TestTagQueryOperators:
         assert q.matches({"c"}) is True
         assert q.matches({"d"}) is False
 
+    def test_invert_negates_leaf_and_composite_queries(self) -> None:
+        q = ~(TagQuery.all("a") & TagQuery.any_of("b", "c"))
+        assert q.matches({"a", "b"}) is False
+        assert q.matches({"a", "c"}) is False
+        assert q.matches({"a"}) is True
+        assert q.matches({"b"}) is True
+        assert (~~TagQuery.all("a")).matches({"a"}) is True
+
+    def test_non_tag_query_operands_raise_type_error(self) -> None:
+        q = TagQuery.all("a")
+        with pytest.raises(TypeError):
+            _ = q & "a"  # type: ignore[operator]
+        with pytest.raises(TypeError):
+            _ = q | 123  # type: ignore[operator]
+
 
 # ---------------------------------------------------------------------------
 # Filter
@@ -148,6 +163,12 @@ class TestTagQueryValidation:
     def test_and_requires_at_least_two_children(self) -> None:
         with pytest.raises(ValueError, match="'and' TagQuery must have at least 2 children"):
             TagQuery(_op="and", _children=(TagQuery(),))
+
+    def test_not_requires_exactly_one_child(self) -> None:
+        with pytest.raises(ValueError, match="'not' TagQuery must have exactly 1 child"):
+            TagQuery(_op="not", _children=())
+        with pytest.raises(ValueError, match="'not' TagQuery must have exactly 1 child"):
+            TagQuery(_op="not", _children=(TagQuery(), TagQuery()))
 
     def test_or_requires_at_least_two_children(self) -> None:
         with pytest.raises(ValueError, match="'or' TagQuery must have at least 2 children"):
