@@ -677,8 +677,8 @@ class TestAdversarialBenchmarkInit:
             patch.object(AttackSeedGroupSelector, "select_async", new_callable=AsyncMock, return_value={}),
             patch.object(bench, "_build_atomic_attacks_async", new_callable=AsyncMock, return_value=[]),
         ):
+            runner = ScenarioRunner(bench)
             with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
-                runner = ScenarioRunner(bench)
                 await runner.prepare_async()
 
         assert {
