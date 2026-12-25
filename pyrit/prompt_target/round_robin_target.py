@@ -91,6 +91,7 @@ class RoundRobinTarget(PromptTarget):
                 non-positive values, inner targets have different configurations, or targets
                 lack required capabilities.
         """
+        targets = list(targets)
         if len(targets) < 2:
             raise ValueError(f"RoundRobinTarget requires at least 2 targets, got {len(targets)}.")
 
@@ -116,8 +117,8 @@ class RoundRobinTarget(PromptTarget):
                 f"All targets must be the same concrete class. Target 0 is {first_type.__name__}, but {details}."
             )
 
-        weights = weights or [1] * len(targets)
-        if any(w <= 0 for w in weights):
+        weights = [1] * len(targets) if weights is None else list(weights)
+        if any(not _is_positive_int(w) for w in weights):
             raise ValueError("All weights must be positive integers.")
 
         # Validate all inner targets have identical configurations (capabilities,
@@ -159,6 +160,16 @@ class RoundRobinTarget(PromptTarget):
             list[PromptTarget]: A copy of the inner targets.
         """
         return list(self._targets)
+
+    @property
+    def weights(self) -> list[int]:
+        """
+        The relative integer weights for each inner target.
+
+        Returns:
+            list[int]: A copy of the target weights.
+        """
+        return list(self._weights)
 
     def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
         """
@@ -452,6 +463,11 @@ class RoundRobinTarget(PromptTarget):
             params={"weights": self._weights},
             targets=[t.get_identifier() for t in self._targets],
         )
+
+
+def _is_positive_int(value: object) -> bool:
+    """Return True if value is a positive int (allowing int subclasses, excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _validate_configuration_consistency(targets: list[PromptTarget]) -> None:
