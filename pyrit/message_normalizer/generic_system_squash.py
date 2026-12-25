@@ -129,7 +129,8 @@ class GenericSystemSquashNormalizer(MessageListNormalizer[Message]):
                 original_value=f"### Instructions ###\n\n{system_content}\n\n######\n\n{text_piece.converted_value}",
                 conversation_id=text_piece.conversation_id,
                 sequence=text_piece.sequence,
-                prompt_metadata=propagated_metadata,
+                # The text piece's own metadata (e.g. its JSON schema) wins over the first piece's.
+                prompt_metadata={**propagated_metadata, **text_piece.prompt_metadata},
             )
             squashed_pieces = (
                 list(user_message.message_pieces[:text_piece_index])
