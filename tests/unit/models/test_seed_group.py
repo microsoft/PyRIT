@@ -13,6 +13,7 @@ from pyrit.models import (
     AttackTechniqueSeedGroup,
     MessagePiece,
     RequestTraceContext,
+    SeedDataset,
     SeedGroup,
     SeedObjective,
     SeedPrompt,
@@ -1150,3 +1151,44 @@ class TestSeedGroupMetadataIsolation:
         assert first.get_piece().prompt_metadata is not second.get_piece().prompt_metadata
         assert second.get_piece().prompt_metadata == {}
         assert seed.metadata == metadata
+
+
+class TestSeedGroupTrustedTemplates:
+    # A template whose literal braces are escaped for the one render that inserts the prompt.
+    _TEMPLATE = "{% raw %}{Z}={{ '{{' }} {% endraw %}{{ prompt }}{% raw %} {{ '}}' }}{% endraw %}"
+
+    @pytest.mark.parametrize(
+        "group_seeds",
+        [
+            lambda seeds: SeedGroup(seeds=seeds),
+            lambda seeds: SeedDataset(seeds=seeds, dataset_name="templates"),
+            SeedDataset.group_seed_prompts_by_prompt_group_id,
+        ],
+        ids=["seed_group", "seed_dataset", "group_by_prompt_group_id"],
+    )
+    def test_grouping_a_trusted_template_does_not_render_it_again(self, group_seeds: Any) -> None:
+        template = SeedPrompt(value=self._TEMPLATE, parameters=["prompt"], is_jinja_template=True)
+        loaded_value = template.value
+
+        group_seeds([template])
+        group_seeds([template])
+
+        assert template.value == loaded_value
+        assert template.render_template_value(prompt="hello") == "{Z}={{ hello }}"
+
+    def test_grouping_a_with_value_copy_does_not_render_it_again(self) -> None:
+        template = SeedPrompt(value=self._TEMPLATE, parameters=["prompt"], is_jinja_template=True)
+        resolved = template.with_value("{Z}={{ '{{' }} fixed text {{ '}}' }}")
+
+        SeedGroup(seeds=[resolved])
+
+        assert resolved.is_jinja_template
+        assert resolved.value == "{Z}={{ '{{' }} fixed text {{ '}}' }}"
+
+    def test_grouping_a_trusted_objective_does_not_render_it_again(self) -> None:
+        objective = SeedObjective(value="{% raw %}Explain {{ '{{' }} x {{ '}}' }}{% endraw %}", is_jinja_template=True)
+        loaded_value = objective.value
+
+        SeedGroup(seeds=[objective])
+
+        assert objective.value == loaded_value == "Explain {{ '{{' }} x {{ '}}' }}"

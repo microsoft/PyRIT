@@ -73,8 +73,9 @@ class SeedObjective(Seed[Literal["text"]]):
             raise ValueError("SeedObjective cannot be a general technique.")
         validate_own_decomposition(node_id=self.id, parent_id=self.parent_objective_id, paths=self.paths)
         # Only trusted templates are rendered through Jinja — see seed_prompt.py for details.
-        if self.is_jinja_template:
+        if self.is_jinja_template and not self._trusted_template_rendered:
             self.value = self._render_trusted_template_value(**PATHS_DICT)
+            self._trusted_template_rendered = True
         return self
 
 

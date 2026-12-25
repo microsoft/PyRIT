@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Generic, Self, cast
 from jinja2 import StrictUndefined, TemplateRuntimeError, TemplateSyntaxError, Undefined, UndefinedError, meta
 from jinja2.sandbox import SandboxedEnvironment
 from jinja2.utils import missing
-from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr
 from typing_extensions import TypeVar
 
 from pyrit.models.literals import PromptDataType  # runtime-required by Pydantic field annotations
@@ -366,6 +366,10 @@ class Seed(BaseModel, Generic[_SeedDataTypeT]):
     # When False (default), value is treated as literal text and auto-escaped with {% raw %} tags
     # to prevent template injection. Trusted sources (YAML files) set this to True automatically.
     is_jinja_template: bool = False
+
+    # Pydantic runs a model's "after" validators again when an existing instance is validated as a
+    # field of another model, such as a SeedGroup or SeedDataset. The load-time render must run once.
+    _trusted_template_rendered: bool = PrivateAttr(default=False)
 
     # The type of data this seed represents (e.g., text, image_path, audio_path, video_path).
     # SeedPrompt overrides the default to None and infers it from the value; other seed types
