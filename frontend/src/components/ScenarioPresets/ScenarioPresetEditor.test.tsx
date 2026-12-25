@@ -12,12 +12,12 @@ import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type {
   Parameter,
   RegisteredScenario,
-  ScenarioDatasetRequest,
   ScenarioDatasetSettings,
   ScenarioPreset,
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateResponse,
   ScorerInstance,
+  SeedGroupQuery,
 } from '@/types'
 
 import ScenarioPresetEditor from './ScenarioPresetEditor'
@@ -26,8 +26,8 @@ jest.mock('@/services/api', () => ({
   datasetsApi: {
     listDatasets: jest.fn().mockResolvedValue({
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, seed_pieces: null, objectives: null, modalities: ['text'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, seed_pieces: null, objectives: null, modalities: ['text'],
         harm_categories: ['violence'], has_unlabeled_harm_categories: false,
       })),
     }),
@@ -40,14 +40,15 @@ jest.mock('@/services/api', () => ({
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({
       items: ['harmbench', 'xstest'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text'], harm_categories: ['violence'],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, modalities: ['text'], harm_categories: ['violence'],
         has_unlabeled_harm_categories: false,
       })),
     }),
     loadDatasets: jest.fn(),
     getScenario: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
   },
 }))
 
@@ -55,6 +56,7 @@ const mockGet = scenarioPresetsApi.get as jest.Mock
 const mockUpdate = scenarioPresetsApi.update as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockListGenerators = promptGeneratorsApi.list as jest.Mock
 
 const mockNavigate = jest.fn()
@@ -76,16 +78,12 @@ const STORED_PRESET: ScenarioPreset = {
 }
 
 
-/** What the API returns for a preset that pinned two datasets: every field is present, each unset one as its default. */
-const API_DATASETS: ScenarioDatasetRequest = {
-  sources: [
-    { name: 'harmbench', max_size: 'default', fetch: null },
-    { name: 'xstest', max_size: 'default', fetch: null },
-  ],
-  max_per_dataset: 'default',
-  max_total: 'default',
-  fetch: null,
-  filters: null,
+/** What the API returns for a preset that pinned two datasets: every field is present, each unset one as `null`. */
+const API_SEED_GROUPS: SeedGroupQuery = {
+  dataset_names: ['harmbench', 'xstest'],
+  harm_categories: null,
+  data_types: null,
+  max_seed_groups: null,
 }
 
 function apiError(status: number, detail: string): unknown {
@@ -96,12 +94,8 @@ function apiError(status: number, detail: string): unknown {
 }
 
 
-/** Drives the shared dataset table's limit popover the same way its own suite does. */
 async function editLimit(user: ReturnType<typeof userEvent.setup>, label: string, value: string): Promise<void> {
-  await user.click(await screen.findByRole('button', { name: `Edit ${label}` }))
-  const all = screen.getByRole('checkbox', { name: `All available for ${label}` })
-  if (all instanceof HTMLInputElement && all.checked) await user.click(all)
-  const input = screen.getByRole('textbox', { name: label })
+  const input = await screen.findByRole('textbox', { name: label })
   await user.clear(input)
   await user.type(input, value)
 }
@@ -197,7 +191,7 @@ let restoreRouterRequest: (() => void) | null = null
 beforeEach(() => {
   restoreRouterRequest = installRouterTestRequest()
   jest.clearAllMocks()
-  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockListGenerators]) {
+  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockGetReadiness, mockListGenerators]) {
     mock.mockReset()
   }
   mockListGenerators.mockResolvedValue({ items: [] })
@@ -205,6 +199,7 @@ beforeEach(() => {
 
   mockGetScenario.mockResolvedValue(SCENARIO)
   mockEstimateRun.mockResolvedValue(SCENARIO.default_run_size)
+  mockGetReadiness.mockResolvedValue({ bindings: [], issues: [] })
   mockGet.mockResolvedValue({ preset: STORED_PRESET, version: 'v1', issues: [] })
   mockUpdate.mockResolvedValue({ preset: STORED_PRESET, version: 'v2', issues: [] })
 })
@@ -486,6 +481,31 @@ describe('ScenarioPresetEditor edit mode', () => {
       ))
     })
 
+    it('checks readiness with the stored scorer and shows what readiness finds wrong with it', async () => {
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      mockGetReadiness.mockResolvedValue({
+        bindings: [],
+        issues: [{
+          role: 'objective_scorer', component: 'foundry.red_team_agent',
+          reason: 'TrueFalseInverterScorer does not support OutputMatches conditions.',
+          remediation: "Select an objective scorer that meets this scenario's requirements.",
+        }],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const problems = await screen.findByLabelText('Preset configuration issues')
+      expect(problems).toHaveTextContent('TrueFalseInverterScorer does not support OutputMatches conditions.')
+      expect(mockGetReadiness).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } }),
+        expect.any(AbortSignal),
+      )
+    })
+
     it('leaves a stored scorer clean and guards an edit that only changes the scorer', async () => {
       const user = userEvent.setup()
       mockUseNavigate.mockImplementation(
@@ -624,13 +644,12 @@ describe('ScenarioPresetEditor edit mode', () => {
 
     await user.click(await screen.findByRole('combobox', { name: 'Add dataset' }))
     await user.click(screen.getByRole('option', { name: 'xstest (Unknown)', exact: true }))
-    await editLimit(user, 'Maximum objectives', '25')
+    await editLimit(user, 'Maximum total seed groups', '25')
     await user.click(screen.getByTestId('save-preset-btn'))
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
     const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
-    expect(saved.datasets?.sources?.map((source) => source.name)).toEqual(['harmbench', 'xstest'])
-    expect(saved.datasets?.max_total).toBe(25)
+    expect(saved.seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_seed_groups: 25 })
   })
 
   it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
@@ -665,8 +684,8 @@ describe('ScenarioPresetEditor edit mode', () => {
   it('offers only Browse datasets when the scenario takes only named datasets', async () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       dataset_options: {
-        mode: 'subset', allowed_names: ['harmbench', 'xstest'], max_selected: null, per_dataset_limit: true,
-        total_limit: true, supports_overrides: true, filters: true, source_settings: true,
+        mode: 'subset', allowed_names: ['harmbench', 'xstest'], max_selected: null,
+        total_limit: true, supports_overrides: true, filters: true,
       },
     }))
     renderEdit()
@@ -682,15 +701,14 @@ describe('ScenarioPresetEditor edit mode', () => {
     const user = userEvent.setup()
     renderEdit()
 
-    await editLimit(user, 'Maximum objectives', '0')
-    await user.keyboard('{Escape}')
+    await editLimit(user, 'Maximum total seed groups', '0')
     await user.click(screen.getByTestId('save-preset-btn'))
 
     await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('offers no objective cap on a scenario that sizes itself by prompt generation', async () => {
+  it('offers no seed group maximum on a scenario that sizes itself by prompt generation', async () => {
     const generativeScenario = makeScenario({
       default_run_size: {
         dataset_size: { kind: 'indeterminate', detail: 'Generated at run time.' },
@@ -705,7 +723,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Edit Maximum objectives' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Maximum total seed groups' })).not.toBeInTheDocument()
   })
 
   it('leaves the editor without saving when cancelled', async () => {
@@ -939,7 +957,7 @@ describe('ScenarioPresetEditor leave guard', () => {
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
     mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets: API_DATASETS },
+      preset: { ...STORED_PRESET, seed_groups: API_SEED_GROUPS },
       version: 'v1',
       issues: [],
     })
@@ -976,10 +994,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     mockGet.mockResolvedValue({
       preset: {
         ...STORED_PRESET,
-        datasets: {
-          ...API_DATASETS,
-          filters: { harm_categories: ['hate', 'violence'] },
-        },
+        seed_groups: { ...API_SEED_GROUPS, harm_categories: ['hate', 'violence'] },
       },
       version: 'v1',
       issues: [],
@@ -1023,10 +1038,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     mockGet.mockResolvedValue({
       preset: {
         ...STORED_PRESET,
-        datasets: {
-          ...API_DATASETS,
-          filters: { harm_categories: ['hate', 'violence'], data_types: ['text'] },
-        },
+        seed_groups: { ...API_SEED_GROUPS, harm_categories: ['hate', 'violence'], data_types: ['text'] },
       },
       version: 'v1',
       issues: [],
@@ -1062,7 +1074,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     const restoreListing = await listThreeHarmCategories()
     // The API returns null for a preset that stored no filters, and the table drops the
     // key again once every value is selected, so the request ends without it.
-    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, datasets: API_DATASETS }, version: 'v1', issues: [] })
+    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: API_SEED_GROUPS }, version: 'v1', issues: [] })
     try {
       renderEdit()
 
@@ -1085,18 +1097,17 @@ describe('ScenarioPresetEditor leave guard', () => {
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
     mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets: { ...API_DATASETS, max_total: 20 } },
+      preset: { ...STORED_PRESET, seed_groups: { ...API_SEED_GROUPS, max_seed_groups: 20 } },
       version: 'v1',
       issues: [],
     })
     renderEdit()
 
-    // A reset drops max_total from the request, so typing it again appends the key after
+    // A reset drops max_seed_groups from the request, so typing it again appends the key after
     // the fields the API had returned ahead of it.
-    await editLimit(user, 'Maximum objectives', '30')
-    await user.click(screen.getByRole('button', { name: /^Reset to / }))
-    await user.click(screen.getByRole('button', { name: 'Done' }))
-    await editLimit(user, 'Maximum objectives', '20')
+    await editLimit(user, 'Maximum total seed groups', '30')
+    await user.clear(screen.getByRole('textbox', { name: 'Maximum total seed groups' }))
+    await editLimit(user, 'Maximum total seed groups', '20')
 
     await expectToLeaveWithoutPrompt(user)
   })
@@ -1106,31 +1117,12 @@ describe('ScenarioPresetEditor leave guard', () => {
     mockUseNavigate.mockImplementation(
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
-    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, datasets: API_DATASETS }, version: 'v1', issues: [] })
+    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: API_SEED_GROUPS }, version: 'v1', issues: [] })
     renderEdit()
 
-    // The API spells an unset total out as 'default', and the table writes nothing instead.
-    await editLimit(user, 'Maximum objectives', '20')
-    await user.click(screen.getByRole('button', { name: /^Reset to / }))
-
-    await expectToLeaveWithoutPrompt(user)
-  })
-
-  it('does not treat a reset dataset limit as an edit', async () => {
-    const user = userEvent.setup()
-    mockUseNavigate.mockImplementation(
-      jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
-    )
-    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, datasets: API_DATASETS }, version: 'v1', issues: [] })
-    renderEdit()
-
-    await user.click(await screen.findByRole('button', { name: 'Remove harmbench' }))
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'harmbench (Unknown)', exact: true }))
-    // The picker adds the dataset back without its unset fields, and resetting its limit
-    // leaves an explicit 'default' behind.
-    await editLimit(user, 'harmbench objective limit', '10')
-    await user.click(screen.getByRole('button', { name: /^Reset to / }))
+    // The API spells an unset total out as null, and the table writes nothing instead.
+    await editLimit(user, 'Maximum total seed groups', '20')
+    await user.clear(screen.getByRole('textbox', { name: 'Maximum total seed groups' }))
 
     await expectToLeaveWithoutPrompt(user)
   })
@@ -1167,23 +1159,17 @@ describe('ScenarioPresetEditor leave guard', () => {
 
 describe('ScenarioPresetEditor dataset projection', () => {
   const defaults: ScenarioDatasetSettings = {
-    sources: [{ name: 'harmbench', max_size: 5, fetch: 'if_missing', configured_provider: false }],
-    max_per_dataset: 5,
-    max_total: 'all',
-    fetch: 'if_missing',
-    filters: {},
+    required_datasets: [],
+    dataset_names: ['harmbench'],
+    harm_categories: [],
+    data_types: [],
+    max_seed_groups: 8,
   }
 
-  function projection(limit: number | 'all'): ScenarioRunSizeEstimateResponse {
-    return {
-      ...SCENARIO.default_run_size,
-      dataset_defaults: defaults,
-      effective_datasets: {
-        ...defaults,
-        max_per_dataset: limit,
-        sources: [{ ...defaults.sources[0], max_size: limit }],
-      },
-    }
+  /** An estimate whose dataset defaults carry this maximum, which the form shows. */
+  function projection(maxSeedGroups: number): ScenarioRunSizeEstimateResponse {
+    const settings = { ...defaults, max_seed_groups: maxSeedGroups }
+    return { ...SCENARIO.default_run_size, dataset_defaults: settings, effective_datasets: settings }
   }
 
   beforeEach(() => {
@@ -1195,81 +1181,20 @@ describe('ScenarioPresetEditor dataset projection', () => {
     jest.useRealTimers()
   })
 
-  it.each([
-    { limit: 2, text: 'Up to 2 of 8' },
-    { limit: 'all', text: '8 examples' },
-  ] as const)('shows the effective size for max_per_dataset=$limit', async ({ limit, text }) => {
-    const datasets = { max_per_dataset: limit }
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets },
-      version: 'v1',
-      issues: [],
-    })
-    mockEstimateRun.mockResolvedValue(projection(limit))
+  it('shows the stored seed query and estimates with it', async () => {
+    const seedGroups: SeedGroupQuery = { dataset_names: ['xstest'], max_seed_groups: 2 }
+    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: seedGroups }, version: 'v1', issues: [] })
 
     renderEdit()
 
-    const row = await screen.findByRole('row', { name: /harmbench/ })
-    expect(await within(row).findByText(text)).toBeInTheDocument()
-    expect(mockEstimateRun).toHaveBeenCalledWith(
+    expect(await screen.findByRole('row', { name: /xstest/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('2')
+    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
       STORED_PRESET.scenario_name,
-      expect.objectContaining({ techniques: ['crescendo'], datasets, include_baseline: false }),
+      expect.objectContaining({ techniques: ['crescendo'], seed_groups: seedGroups, include_baseline: false }),
       expect.any(AbortSignal),
-    )
-  })
-
-  it('uses projected limits for a source that is not in the scenario defaults', async () => {
-    const datasets = { sources: [{ name: 'xstest' }], max_per_dataset: 2 }
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets },
-      version: 'v1',
-      issues: [],
-    })
-    mockEstimateRun.mockResolvedValue({
-      ...projection(2),
-      effective_datasets: {
-        ...defaults,
-        max_per_dataset: 2,
-        sources: [{ name: 'xstest', max_size: 2, fetch: 'if_missing', configured_provider: false }],
-      },
-    })
-
-    renderEdit()
-
-    const row = await screen.findByRole('row', { name: /xstest/ })
-    expect(await within(row).findByText('Up to 2 of 8')).toBeInTheDocument()
-  })
-
-  it('preserves a source-specific cap while projecting the inherited per-dataset cap', async () => {
-    const sourceDefaults: ScenarioDatasetSettings = {
-      ...defaults,
-      sources: [
-        { ...defaults.sources[0], max_size: 3 },
-        { ...defaults.sources[0], name: 'xstest' },
-      ],
-    }
-    mockGetScenario.mockResolvedValue(makeScenario({ dataset_defaults: sourceDefaults }))
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets: { max_per_dataset: 2 } },
-      version: 'v1',
-      issues: [],
-    })
-    mockEstimateRun.mockResolvedValue({
-      ...projection(2),
-      dataset_defaults: sourceDefaults,
-      effective_datasets: {
-        ...sourceDefaults,
-        max_per_dataset: 2,
-        sources: [sourceDefaults.sources[0], { ...sourceDefaults.sources[1], max_size: 2 }],
-      },
-    })
-
-    renderEdit()
-
-    const inherited = await screen.findByRole('row', { name: /xstest/ })
-    expect(await within(inherited).findByText('Up to 2 of 8')).toBeInTheDocument()
-    const pinned = screen.getByRole('row', { name: /harmbench/ })
-    expect(within(pinned).getByText('Up to 3 of 8')).toBeInTheDocument()
+    ))
   })
 
   it('reports projection errors without preventing a preset from being saved', async () => {
@@ -1285,11 +1210,59 @@ describe('ScenarioPresetEditor dataset projection', () => {
     await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
   })
 
+  it('shows the configuration problem readiness and the estimate both reject once, as a launch problem', async () => {
+    mockEstimateRun.mockRejectedValue({
+      isAxiosError: true, response: { status: 400, data: { detail: 'This scenario requires techniques: crescendo.' } },
+    })
+    mockGetReadiness.mockResolvedValue({
+      bindings: [],
+      issues: [
+        { role: 'objective_target', component: 'x', reason: 'objective_target is required; no target selected.',
+          remediation: 'Pick one.' },
+        { role: 'configuration', component: 'x', reason: 'This scenario requires techniques: crescendo.',
+          remediation: 'Select every technique this scenario requires.' },
+      ],
+    })
+
+    renderEdit()
+
+    const problems = await screen.findByLabelText('Preset configuration issues')
+    expect(problems).toHaveTextContent("This configuration can't launch:")
+    expect(within(problems).getByRole('listitem')).toHaveTextContent(
+      'This scenario requires techniques: crescendo. Select every technique this scenario requires.',
+    )
+    expect(await screen.findByText('Dataset preview could not be updated.')).toBeInTheDocument()
+    expect(screen.getAllByText(/This scenario requires techniques: crescendo\./)).toHaveLength(1)
+    // A preset names no target; whoever launches it picks one.
+    expect(screen.queryByText(/objective_target is required/)).not.toBeInTheDocument()
+    expect(mockGetReadiness).toHaveBeenCalledWith(
+      mockEstimateRun.mock.calls[0][0], mockEstimateRun.mock.calls[0][1], expect.any(AbortSignal),
+    )
+  })
+
+  it('says when readiness could not check the configuration and checks again on Retry', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    mockGetReadiness.mockRejectedValueOnce({
+      isAxiosError: true, response: { status: 503, data: { detail: 'Try again later.' } },
+    })
+
+    renderEdit()
+
+    const failure = await screen.findByLabelText('Preset readiness error')
+    expect(failure).toHaveTextContent('Could not check whether this preset can launch: Try again later.')
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
+    await user.click(within(failure).getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
+  })
+
   it('ignores a pending projection after the operator resets the datasets', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     let complete: (value: ScenarioRunSizeEstimateResponse) => void = () => {}
     mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets: { max_per_dataset: 2 } },
+      preset: { ...STORED_PRESET, seed_groups: { dataset_names: ['xstest'] } },
       version: 'v1',
       issues: [],
     })
@@ -1307,9 +1280,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     await act(async () => { complete(projection(2)) })
 
-    const row = screen.getByRole('row', { name: /harmbench/ })
-    expect(within(row).getByText('Up to 5 of 8')).toBeInTheDocument()
-    expect(within(row).queryByText('Up to 2 of 8')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '5')
   })
 
   it('stops the preview spinner when an invalid edit cancels the pending request', async () => {
@@ -1546,10 +1517,11 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
 
 describe('ScenarioPresetEditor compatible-only datasets', () => {
   const POLICY = makeScenario({
-    dataset_defaults: { sources: [], max_per_dataset: 'all', max_total: 'all', fetch: 'if_missing', filters: {} },
+    dataset_defaults: {
+      required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all',
+    },
     dataset_options: {
-      mode: 'any', allowed_names: [], per_dataset_limit: true, total_limit: true, supports_overrides: true,
-      filters: true, compatible_only: true,
+      mode: 'any', allowed_names: [], total_limit: true, supports_overrides: true, filters: true, compatible_only: true,
     },
   })
   const listing = scenariosApi.listCompatibleDatasets as jest.Mock
@@ -1560,11 +1532,11 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     listing.mockRejectedValueOnce(apiError(503, 'Compatible listing unavailable.')).mockResolvedValueOnce({ items: [] })
     renderEdit()
 
-    expect(await screen.findByText('Compatible listing unavailable.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Retry loading compatible datasets' }))
+    expect(await screen.findByText("Couldn't load this scenario's datasets: Compatible listing unavailable."))
+      .toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
     expect(await screen.findByText('No compatible datasets available.')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
   })
 
   it('does not treat adding and removing the only dataset as an edit', async () => {
@@ -1581,39 +1553,7 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     await user.click(await screen.findByRole('option', { name: 'harmbench (Unknown)', exact: true }))
     await user.click(await screen.findByRole('button', { name: 'Remove harmbench' }))
 
-    // Removing the last dataset leaves an empty list where the stored preset had no sources at all.
+    // Removing the last dataset leaves an empty list where the stored preset had no dataset names at all.
     await expectToLeaveWithoutPrompt(user)
-  })
-})
-
-describe('ScenarioPresetEditor dataset loading', () => {
-  it('shows the two-stop loading choice, saves only the scan-level policy, and never loads datasets', async () => {
-    const user = userEvent.setup()
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
-      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-      logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
-      attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
-      has_unlabeled_harm_categories: false,
-    }] })
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, datasets: { fetch: 'never', sources: [{ name: 'harmbench', fetch: 'always' }] } },
-      version: 'v1',
-      issues: [],
-    })
-    renderEdit()
-
-    const group = await screen.findByRole('radiogroup', { name: 'Dataset loading' })
-    expect(within(group).getAllByRole('radio')).toHaveLength(2)
-    expect(within(group).getByRole('radio', { name: 'Cached' })).toBeChecked()
-    await user.click(within(group).getByRole('radio', { name: 'Regenerate' }))
-    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      STORED_PRESET.name,
-      expect.objectContaining({ datasets: { fetch: 'always', sources: [{ name: 'harmbench' }] } }),
-      'v1',
-    ))
-    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
-    expect(screen.queryByRole('button', { name: /Load datasets/ })).not.toBeInTheDocument()
   })
 })

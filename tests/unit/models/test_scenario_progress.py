@@ -89,6 +89,12 @@ def test_technique_label_counts_baselines_as_baseline(
     assert group.technique_label == expected
 
 
+@pytest.mark.parametrize("trial_index", [0, -1])
+def test_trial_index_counts_from_one(trial_index: int) -> None:
+    with pytest.raises(ValidationError, match="trial_index"):
+        ScenarioRunPlanAtomicGroup.model_validate({**_group().model_dump(), "trial_index": trial_index})
+
+
 def test_run_plan_rejects_empty_adaptive_choices() -> None:
     payload = _group().model_dump()
     payload["selected_technique_eval_hashes"] = []

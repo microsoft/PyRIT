@@ -8,6 +8,7 @@ import pytest
 from unit.mocks import get_mock_target_identifier
 
 from pyrit.common.random_context import configure_random_seed
+from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.converter import ImagePromptStyleConverter
 from pyrit.models import Message, MessagePiece
 from pyrit.prompt_target import PromptTarget
@@ -270,6 +271,22 @@ def test_list_available_filters() -> None:
     assert isinstance(filters, list)
     assert "gritty_documentary" in filters
     assert len(filters) > 0
+
+
+def test_list_available_variations_returns_sorted_variation_names() -> None:
+    filter_file = ImagePromptStyleConverter.IMAGE_PROMPT_STYLE_DIR / "gritty_documentary.yaml"
+    with open(filter_file, encoding="utf-8") as f:
+        expected = sorted(safe_load_yaml(f)["variations"])
+    variations = ImagePromptStyleConverter.list_available_variations(filter_name="gritty_documentary")
+    assert variations == expected
+    assert "bodycam_footage" in variations
+
+
+def test_list_available_variations_malformed_filter_raises(monkeypatch, tmp_path) -> None:
+    (tmp_path / "broken.yaml").write_text("style_instructions: some style\n")
+    monkeypatch.setattr(ImagePromptStyleConverter, "IMAGE_PROMPT_STYLE_DIR", tmp_path)
+    with pytest.raises(ValueError, match="missing required key 'variations'"):
+        ImagePromptStyleConverter.list_available_variations(filter_name="broken")
 
 
 async def test_convert_async_with_specific_variation(mock_target) -> None:

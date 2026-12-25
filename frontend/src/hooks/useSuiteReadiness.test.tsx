@@ -68,7 +68,7 @@ describe('useSuiteReadiness', () => {
     expect(getReadiness).toHaveBeenLastCalledWith('nightly', FIRST, expect.any(AbortSignal))
   })
 
-  it('aborts an unanswered check on retry and ignores its late answer', async () => {
+  it('waits for an unanswered check on retry, then checks again and ignores the earlier answer', async () => {
     let answerFirst: (readiness: ScenarioReadiness) => void = () => undefined
     getReadiness
       .mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve }))
@@ -77,9 +77,11 @@ describe('useSuiteReadiness', () => {
     const firstSignal = getReadiness.mock.calls[0]?.[2]
 
     act(() => result.current.retry())
+    expect(getReadiness).toHaveBeenCalledTimes(1)
     await act(async () => { answerFirst(READY) })
 
-    expect(firstSignal?.aborted).toBe(true)
+    expect(firstSignal?.aborted).toBe(false)
+    expect(getReadiness).toHaveBeenCalledTimes(2)
     expect(result.current.readiness).toEqual({ state: 'loading' })
   })
 })

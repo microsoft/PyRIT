@@ -1,63 +1,36 @@
-import { useState } from 'react'
+import { Input } from '@fluentui/react-components'
 
-import { Button, Checkbox, Field, Input, Popover, PopoverSurface, PopoverTrigger, Text } from '@fluentui/react-components'
-
-import type { ScenarioDatasetLimit } from '@/types'
+import type { SeedGroupLimit } from '@/types'
+import HelpField from '@/components/HelpField'
+import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { parseCaseLimit } from './datasetPresentation'
 
 interface DatasetLimitControlProps {
-  label: string
-  value: ScenarioDatasetLimit | null | undefined
-  defaultValue: number | 'all'
-  text?: string
-  showLabel?: boolean
-  hint?: string | undefined
+  value: SeedGroupLimit | null | undefined
+  defaultValue: SeedGroupLimit
+  /** Typed text that isn't a valid maximum yet, kept until it is one. */
   draft?: string | undefined
+  error?: string | undefined
   disabled: boolean
-  onChange: (value: ScenarioDatasetLimit) => void
+  onChange: (value: number | 'default') => void
   onDraftChange: (text: string | null) => void
 }
 
+/** The run's maximum. An empty box shows what the run uses in gray: the scenario's default, or a saved "all". */
 export default function DatasetLimitControl({
-  label, value, defaultValue, text, showLabel = true, hint, draft, disabled, onChange, onDraftChange,
+  value, defaultValue, draft, error, disabled, onChange, onDraftChange,
 }: DatasetLimitControlProps) {
   const styles = useScenarioDatasetTableStyles()
-  const [open, setOpen] = useState(false)
-  const limit = typeof value === 'number' || value === 'all' ? value : defaultValue
-  const invalid = draft !== undefined && parseCaseLimit(draft) === null
-  const control = <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-    <PopoverTrigger disableButtonEnhancement>
-      <Button appearance="transparent" className={styles.limitButton} disabled={disabled}
-        aria-label={`Edit ${label}`}>{text ?? (limit === 'all' ? 'All available' : `Up to ${limit.toLocaleString()}`)}</Button>
-    </PopoverTrigger>
-    <PopoverSurface aria-label={`Edit ${label}`}>
-      <div className={styles.limitEditor}>
-        <Field label={label} validationState={invalid ? 'error' : 'none'}
-          validationMessage={invalid ? 'Enter a positive integer.' : null}>
-          <Input aria-label={label} inputMode="numeric" disabled={disabled || limit === 'all'}
-            value={draft ?? (limit === 'all' ? '' : String(limit))}
-            onChange={(_, data) => {
-              onDraftChange(data.value)
-              const parsed = parseCaseLimit(data.value)
-              if (parsed !== null) onChange(parsed)
-            }} />
-        </Field>
-        <Checkbox label="Use all available" aria-label={`All available for ${label}`} checked={limit === 'all'} disabled={disabled}
-          onChange={(_, data) => {
-            onDraftChange(null)
-            onChange(data.checked ? 'all' : typeof defaultValue === 'number' ? defaultValue : 1)
-          }} />
-        {hint && <Text size={200}>{hint}</Text>}
-        <div className={styles.controls}>
-          <Button className={styles.button} disabled={disabled} onClick={() => {
-            onDraftChange(null)
-            onChange('default')
-          }}>Reset to {defaultValue === 'all' ? 'all available' : defaultValue}</Button>
-          <Button className={styles.button} disabled={disabled || invalid} onClick={() => setOpen(false)}>Done</Button>
-        </div>
-      </div>
-    </PopoverSurface>
-  </Popover>
-  return showLabel ? <div className={styles.totalLimit}><Text>{label}:</Text>{control}</div> : control
+  return <HelpField label="Maximum total seed groups" help={HELP_DEFINITIONS.maxSeedGroups}
+    validationState={error ? 'error' : 'none'} {...(error ? { validationMessage: error } : {})}>
+    <Input className={styles.limitInput} inputMode="numeric" disabled={disabled} data-dataset-limit
+      placeholder={(value ?? defaultValue) === 'all' ? 'All available' : String(defaultValue)}
+      value={draft ?? (typeof value === 'number' ? String(value) : '')}
+      onChange={(_, data) => {
+        const limit = data.value.trim() === '' ? 'default' : parseCaseLimit(data.value)
+        onDraftChange(limit === null ? data.value : null)
+        if (limit !== null) onChange(limit)
+      }} />
+  </HelpField>
 }

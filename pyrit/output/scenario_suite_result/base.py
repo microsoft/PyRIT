@@ -16,7 +16,12 @@ from pyrit.models import (
     ScenarioSuiteExecutionMetadata,
     ScenarioSuiteExecutionSummary,
 )
-from pyrit.output._derivation import SuiteEntryStatistics, TargetInfo, resolve_target_info, suite_entry_statistics
+from pyrit.output._derivation import (
+    SuiteEntryStatistics,
+    TargetInfo,
+    resolve_target_info,
+    suite_entry_populations,
+)
 from pyrit.output.base import PrinterBase
 
 
@@ -26,6 +31,7 @@ class SuiteReportEntry(NamedTuple):
     entry: ScenarioSuiteExecutionEntrySummary
     statistics: SuiteEntryStatistics | None
     objective_target_identifier: ComponentIdentifier | None = None
+    baseline_statistics: SuiteEntryStatistics | None = None
 
     @property
     def error(self) -> str | None:
@@ -109,11 +115,13 @@ class ScenarioSuiteResultPrinterBase(PrinterBase):
             result = results.get(entry.run.scenario_result_id) if entry.run is not None else None
             if result is not None:
                 self._validate_result(execution=execution, entry=entry, result=result)
+            statistics, baseline_statistics = suite_entry_populations(result) if result is not None else (None, None)
             report.append(
                 SuiteReportEntry(
                     entry=entry,
-                    statistics=suite_entry_statistics(result) if result is not None else None,
+                    statistics=statistics,
                     objective_target_identifier=result.objective_target_identifier if result is not None else None,
+                    baseline_statistics=baseline_statistics,
                 )
             )
         return report

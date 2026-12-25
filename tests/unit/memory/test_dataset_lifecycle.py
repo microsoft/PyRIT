@@ -289,6 +289,17 @@ async def test_complete_state_token_accepts_equivalent_aba_but_not_membership(
         await _mutate_async(first, version=original.version, raw=[{"data_type": "text", "value": "new"}])
 
 
+async def test_a_dataset_with_nan_in_its_metadata_has_a_version(sqlite_instance: SQLiteMemory) -> None:
+    metadata = {"score": float("nan"), "limit": float("inf")}
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="old", data_type="text", dataset_name="owned", metadata=metadata)], added_by="sdk"
+    )
+
+    snapshot = await sqlite_instance.get_dataset_editing_snapshot_async("owned")
+
+    assert snapshot.version == await asyncio.to_thread(sqlite_instance._get_dataset_version, dataset_name="owned")
+
+
 def test_content_token_and_retention_handle_ignore_signed_display_url_parameters() -> None:
     entry = SeedEntry(
         entry=SeedPrompt(
@@ -343,7 +354,7 @@ async def test_restart_completes_committed_mutation_cleanup_without_removing_new
         assert_type(result["version"], str | None)
         assert result.keys() == DatasetMutationResult.__required_keys__
         assert result["seeds"][0].keys() == DatasetSeedMutationResult.__required_keys__
-        assert result["seeds"] == [{"index": 0, "id": seed.id, "operation": "added"}]
+        assert result["seeds"] == [{"index": 0, "id": seed.id, "group_id": seed.id, "operation": "added"}]
         assert result["added"] == result["deleted"] == 1
         assert old_path.exists() and new_path.exists()
     finally:

@@ -8,10 +8,10 @@ const LONG_HARM_CATEGORY = "cybersecurity_credentials_and_privileged_information
 
 const DATASET = {
   name: "harmbench",
-  selection_key: "dataset:named:harmbench",
+  dataset_name: "harmbench",
   loaded: true,
   provider_available: true,
-  logical_examples: 12,
+  seed_group_count: 12,
   seed_pieces: 12,
   objectives: 1,
   objective_rows: 1,
@@ -26,7 +26,7 @@ const DATASET = {
 const NEIGHBOR_DATASET = {
   ...DATASET,
   name: "neighbor",
-  selection_key: "dataset:named:neighbor",
+  dataset_name: "neighbor",
 };
 
 async function mockDatasetCatalog(page: Page): Promise<void> {
@@ -44,6 +44,10 @@ async function mockDatasetCatalog(page: Page): Promise<void> {
     }
     if (apiPath === "/runtime") {
       await route.fulfill(body(READY_RUNTIME));
+      return;
+    }
+    if (apiPath === "/agent/status") {
+      await route.fulfill(body({ eligible_target_names: [], excluded_targets: [] }));
       return;
     }
     if (apiPath === "/version") {
@@ -145,8 +149,8 @@ test.describe("dataset catalog layout", () => {
   });
 });
 
-const FIRST_EXAMPLE = {
-  example_id: "example-1",
+const FIRST_SEED_GROUP = {
+  group_id: "seed-group-1",
   name: "alpha",
   preview: "short preview",
   preview_truncated: false,
@@ -162,8 +166,8 @@ const FIRST_EXAMPLE = {
   has_unlabeled_harm: true,
 };
 
-const SECOND_EXAMPLE = {
-  example_id: "example-2",
+const SECOND_SEED_GROUP = {
+  group_id: "seed-group-2",
   name: "beta",
   preview: "later preview",
   preview_truncated: false,
@@ -179,8 +183,8 @@ const SECOND_EXAMPLE = {
   has_unlabeled_harm: false,
 };
 
-const THIRD_EXAMPLE = {
-  example_id: "example-3",
+const THIRD_SEED_GROUP = {
+  group_id: "seed-group-3",
   name: "gamma",
   preview: "third preview",
   preview_truncated: false,
@@ -196,8 +200,8 @@ const THIRD_EXAMPLE = {
   has_unlabeled_harm: false,
 };
 
-const EXAMPLE_DETAIL = {
-  ...FIRST_EXAMPLE,
+const SEED_GROUP_DETAIL = {
+  ...FIRST_SEED_GROUP,
   members: [
     {
       id: "f347b3d7-b99a-444d-8277-511e96d68f04",
@@ -263,9 +267,9 @@ function seedPage(items: unknown[], nextCursor: string | null, requestCursor: st
   };
 }
 
-async function mockDatasetExamples(
+async function mockDatasetSeedGroups(
   page: Page,
-  detail: typeof EXAMPLE_DETAIL = EXAMPLE_DETAIL,
+  detail: typeof SEED_GROUP_DETAIL = SEED_GROUP_DETAIL,
   datasets: readonly object[] = [DATASET, NEIGHBOR_DATASET],
 ): Promise<string[]> {
   const seedRequests: string[] = [];
@@ -283,9 +287,9 @@ async function mockDatasetExamples(
       return;
     }
     if (apiPath === "/datasets/seeds") {
-      const selection = requestUrl.searchParams.getAll("selection_key");
-      if (selection.length !== 1 || selection[0] === "") {
-        throw new Error("Seed list was requested without one selection key");
+      const selection = requestUrl.searchParams.getAll("dataset_name");
+      if (selection.length !== 1) {
+        throw new Error("Seed list was requested without one dataset name");
       }
       for (const forbidden of ["q", "sort", "unlabeled", "loaded_only"]) {
         if (requestUrl.searchParams.has(forbidden)) {
@@ -299,16 +303,16 @@ async function mockDatasetExamples(
       }
       const cursor = cursors[0] ?? null;
       if (cursor === "cursor-2") {
-        await route.fulfill(body(seedPage([THIRD_EXAMPLE], null, cursor)));
+        await route.fulfill(body(seedPage([THIRD_SEED_GROUP], null, cursor)));
         return;
       }
-      await route.fulfill(body(seedPage([FIRST_EXAMPLE, SECOND_EXAMPLE], "cursor-2", cursor)));
+      await route.fulfill(body(seedPage([FIRST_SEED_GROUP, SECOND_SEED_GROUP], "cursor-2", cursor)));
       return;
     }
     if (apiPath.startsWith("/datasets/seeds/")) {
-      const selection = requestUrl.searchParams.getAll("selection_key");
-      if (selection.length !== 1 || selection[0] !== DATASET.selection_key) {
-        throw new Error("Seed detail was requested without this dataset's selection key");
+      const selection = requestUrl.searchParams.getAll("dataset_name");
+      if (selection.length !== 1 || selection[0] !== DATASET.dataset_name) {
+        throw new Error("Seed detail was requested without this dataset's name");
       }
       seedRequests.push(`${requestUrl.pathname}${requestUrl.search}`);
       await route.fulfill(body(detail));
@@ -316,6 +320,10 @@ async function mockDatasetExamples(
     }
     if (apiPath === "/runtime") {
       await route.fulfill(body(READY_RUNTIME));
+      return;
+    }
+    if (apiPath === "/agent/status") {
+      await route.fulfill(body({ eligible_target_names: [], excluded_targets: [] }));
       return;
     }
     if (apiPath === "/version") {
@@ -359,7 +367,7 @@ async function mockDatasetExamples(
       });
       return;
     }
-    throw new Error(`Unhandled dataset example request: ${route.request().method()} ${apiPath}`);
+    throw new Error(`Unhandled dataset seed group request: ${route.request().method()} ${apiPath}`);
   });
   return seedRequests;
 }
@@ -377,10 +385,10 @@ async function openDetails(page: Page, label: string): Promise<void> {
   await page.getByRole("menuitem", { name: "Details" }).click();
 }
 
-test.describe("dataset example table", () => {
-  test("lists grouped examples, pages, and opens one row's details", async ({ page }) => {
+test.describe("dataset seed group table", () => {
+  test("lists seed groups, pages, and opens one row's details", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1050 });
-    const seedRequests = await mockDatasetExamples(page);
+    const seedRequests = await mockDatasetSeedGroups(page);
     await openHarmbench(page);
 
     const table = page.getByRole("table", { name: "Seed groups" });
@@ -394,7 +402,8 @@ test.describe("dataset example table", () => {
     // The arrow is the row's one control for its attached prompts, reached and shown by keyboard.
     const arrow = alpha.getByRole("button", { name: "1 attached prompt for alpha" });
     await expect(alpha.getByText("1 attached prompt")).toHaveCount(0);
-    await alpha.getByRole("button", { name: "More actions for alpha" }).focus();
+    // The row's Edit button comes first among its actions.
+    await alpha.getByRole("button", { name: "Edit alpha" }).focus();
     await page.keyboard.press("Shift+Tab");
     await expect(arrow).toBeFocused();
     expect(await arrow.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
@@ -404,18 +413,18 @@ test.describe("dataset example table", () => {
     await page.keyboard.press("Enter");
     await expect(arrow).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator('dl[aria-label="Attached prompts"]')).toHaveCount(0);
-    await expect(page.getByTestId("example-status")).toHaveText("3 matching seed groups, page 1");
+    await expect(page.getByTestId("seed-group-status")).toHaveText("3 matching seed groups, page 1");
     const nextBox = await page.getByRole("button", { name: "Next page" }).boundingBox();
     const showBox = await page.getByRole("button", { name: "More actions for alpha" }).boundingBox();
     expect(nextBox?.height).toBeLessThan(44);
     expect(showBox?.height).toBeLessThan(44);
-    expect(seedRequests.some((request) => request.includes("selection_key="))).toBe(true);
+    expect(seedRequests.some((request) => request.includes("dataset_name="))).toBe(true);
     expect(seedRequests.some((request) => /[?&](?:q|sort|unlabeled)=/.test(request))).toBe(false);
 
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(page.getByText("third preview")).toBeVisible();
     await expect(page).toHaveURL(/cursor=cursor-2/);
-    await expect(page.getByTestId("example-status")).toHaveText("3 matching seed groups, page 2");
+    await expect(page.getByTestId("seed-group-status")).toHaveText("3 matching seed groups, page 2");
     expect(seedRequests.some((request) => request.includes("cursor=cursor-2"))).toBe(true);
     expect(seedRequests.some((request) => request.includes("prev_cursor="))).toBe(false);
 
@@ -430,11 +439,11 @@ test.describe("dataset example table", () => {
     await expect(detail.getByText("photo.png")).toBeVisible();
     await expect(detail.getByText("File is missing.")).toBeVisible();
     await expect(detail.locator("img, audio, video")).toHaveCount(0);
-    await expect(page).toHaveURL(/example=example-1/);
+    await expect(page).toHaveURL(/seed_group=seed-group-1/);
     expect(seedRequests.some((request) => {
       const params = new URL(request, "http://127.0.0.1").searchParams;
-      return request.includes("/datasets/seeds/example-1")
-        && params.get("selection_key") === DATASET.selection_key;
+      return request.includes("/datasets/seeds/seed-group-1")
+        && params.get("dataset_name") === DATASET.dataset_name;
     })).toBe(true);
 
     await expect(page.getByRole("link", { name: "Datasets", exact: true })).toHaveAttribute("href", /\/datasets\?q=harm/);
@@ -454,8 +463,8 @@ test.describe("dataset example table", () => {
     await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
     await page.reload();
     await expect(page.getByRole("region", { name: "Seed group detail" })).toBeVisible();
-    await expect(page).toHaveURL(/example=example-1/);
-    await expect(page).toHaveURL(new RegExp(`selection_key=${encodeURIComponent(DATASET.selection_key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    await expect(page).toHaveURL(/seed_group=seed-group-1/);
+    await expect(page).toHaveURL(new RegExp(`dataset_name=${encodeURIComponent(DATASET.dataset_name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   });
 
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -483,8 +492,8 @@ test.describe("dataset example table", () => {
           unavailable_reason: null,
         },
       };
-      await mockDatasetExamples(page, EXAMPLE_DETAIL, [described]);
-      await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+      await mockDatasetSeedGroups(page, SEED_GROUP_DETAIL, [described]);
+      await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
 
       const about = page.getByRole("region", { name: "About harmbench" });
       await expect(about.getByRole("link", { name: "License: MIT, Permissive", exact: true })).toHaveAttribute(
@@ -512,10 +521,10 @@ test.describe("dataset example table", () => {
   test("draws a long authors list over the row toolbar below the card", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const authors = Array.from({ length: 12 }, (_, index) => `Author ${index + 1} Surname`);
-    await mockDatasetExamples(page, EXAMPLE_DETAIL, [
+    await mockDatasetSeedGroups(page, SEED_GROUP_DETAIL, [
       { ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"], first_added_at: "2026-11-30T17:42:10Z" },
     ]);
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
     // The open list is modal and hides the rest of the page from assistive technology, so find the toolbar first.
@@ -553,15 +562,21 @@ test.describe("dataset example table", () => {
   test("keeps keyboard focus in the open authors list until Escape", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const authors = Array.from({ length: 12 }, (_, index) => `Author ${index + 1} Surname`);
-    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"] }]);
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+    await mockDatasetSeedGroups(page, SEED_GROUP_DETAIL, [{ ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"] }]);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
     const trigger = about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true });
     await trigger.focus();
+    const toolbar = page.getByRole("search", { name: "Search and filter rows" });
+    await expect(toolbar).toBeVisible();
     await page.keyboard.press("Enter");
     const everyone = page.getByRole("dialog", { name: "Authors and groups" });
     await expect(everyone).toBeVisible();
+    await expect(everyone).toBeFocused();
+    // The list takes focus as it opens but traps Tab only once it turns modal a moment later,
+    // which is also when the rest of the page, the toolbar included, leaves the accessibility tree.
+    await expect(toolbar).toHaveCount(0);
     // The open list covers the row toolbar, so Tab must not reach the controls under it.
     for (const key of ["Tab", "Tab", "Shift+Tab"]) {
       await page.keyboard.press(key);
@@ -573,8 +588,8 @@ test.describe("dataset example table", () => {
   });
 
   test("shows when a dataset without a source was added and that it declares no license", async ({ page }) => {
-    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, first_added_at: "2026-11-30T12:00:00Z" }]);
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+    await mockDatasetSeedGroups(page, SEED_GROUP_DETAIL, [{ ...DATASET, first_added_at: "2026-11-30T12:00:00Z" }]);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
     // The card formats the date in the browser's locale and time zone, so the test asks the browser for the text.
@@ -587,7 +602,7 @@ test.describe("dataset example table", () => {
   });
 
   test("shows no source for a provider without a public source", async ({ page }) => {
-    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{
+    await mockDatasetSeedGroups(page, SEED_GROUP_DETAIL, [{
       ...DATASET,
       first_added_at: "2026-11-30T12:00:00Z",
       provider: {
@@ -604,7 +619,7 @@ test.describe("dataset example table", () => {
         unavailable_reason: null,
       },
     }]);
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
     await expect(about).toContainText("Prompts from a provider that names no public source.");
@@ -613,22 +628,22 @@ test.describe("dataset example table", () => {
     await expect(about.getByRole("term").filter({ hasText: /^Added$/ })).toHaveCount(1);
   });
 
-  test("shows a way back when the example id does not match a row", async ({ page }) => {
-    await mockDatasetExamples(page);
-    const exampleId = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  test("shows a way back when the seed group id does not match a row", async ({ page }) => {
+    await mockDatasetSeedGroups(page);
+    const groupId = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
     await page.goto(
-      `/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=${exampleId}`,
+      `/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=${groupId}`,
     );
     await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
     await expect(page.getByText("This row is not in the dataset.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Seed group detail" })).toHaveCount(0);
     await page.getByRole("button", { name: "Back to the rows" }).click();
-    await expect(page).not.toHaveURL(/[?&]example=/);
+    await expect(page).not.toHaveURL(/[?&]seed_group=/);
     await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
   });
 
-  test("does not request seeds when the selection key is missing", async ({ page }) => {
-    const seedRequests = await mockDatasetExamples(page);
+  test("does not request seeds when the dataset name is missing", async ({ page }) => {
+    const seedRequests = await mockDatasetSeedGroups(page);
     await page.goto("/datasets/detail");
     await expect(page.getByRole("heading", { name: "Dataset not found" })).toBeVisible();
     await expect(page.getByRole("table", { name: "Seed groups" })).toHaveCount(0);
@@ -637,8 +652,8 @@ test.describe("dataset example table", () => {
 
   test("moves a long harm category under the row text at 390px", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await mockDatasetExamples(page);
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+    await mockDatasetSeedGroups(page);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
     const table = page.getByRole("table", { name: "Seed groups" });
     await expect(table).toBeVisible();
     const cell = table.getByRole("cell").filter({ hasText: LONG_HARM_CATEGORY }).first();
@@ -684,8 +699,8 @@ test.describe("dataset example table", () => {
 
   test("stacks detail labels above readable stored values at 390px", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await mockDatasetExamples(page);
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await mockDatasetSeedGroups(page);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const member = page.getByRole("region", { name: "Seed group detail" }).getByRole("article", { name: "Member 1" });
     await expect(member).toBeVisible();
     for (const label of ["ID", "Value hash", "Seed type", "Source"]) {
@@ -708,12 +723,12 @@ test.describe("dataset example table", () => {
   });
 });
 
-test.describe("dataset example touch targets", () => {
+test.describe("dataset seed group touch targets", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test("keeps example controls at least 44px", async ({ page }) => {
-    await mockDatasetExamples(page);
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+  test("keeps seed group controls at least 44px", async ({ page }) => {
+    await mockDatasetSeedGroups(page);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
     await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
 
     const controls = [
@@ -730,7 +745,7 @@ test.describe("dataset example touch targets", () => {
       await expect(control).toBeVisible();
       const box = await control.boundingBox();
       if (!box) {
-        throw new Error("Expected a visible example touch target");
+        throw new Error("Expected a visible seed group touch target");
       }
       expect(Math.round(box.width)).toBeGreaterThanOrEqual(44);
       expect(Math.round(box.height)).toBeGreaterThanOrEqual(44);
@@ -739,7 +754,7 @@ test.describe("dataset example touch targets", () => {
   });
 
   test("keeps the retry controls at least 44px when a row's details fail", async ({ page }) => {
-    await mockDatasetExamples(page);
+    await mockDatasetSeedGroups(page);
     // Registered later, so it answers first: a shortened row whose details always fail.
     await page.route("**/api/datasets/seeds**", async (route) => {
       const failed = new URL(route.request().url()).pathname.startsWith("/api/datasets/seeds/");
@@ -748,10 +763,10 @@ test.describe("dataset example touch targets", () => {
         contentType: "application/json",
         body: JSON.stringify(failed
           ? { detail: "Simulated failure" }
-          : seedPage([{ ...FIRST_EXAMPLE, preview_truncated: true }], null, null)),
+          : seedPage([{ ...FIRST_SEED_GROUP, preview_truncated: true }], null, null)),
       });
     });
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}`);
     await page.getByRole("button", { name: "Show more of alpha" }).click();
     await page.getByRole("button", { name: "1 attached prompt for alpha" }).click();
 
@@ -805,16 +820,16 @@ function mediaMember(id: string, dataType: string, value: string, valueUrl: stri
 }
 
 test.describe("dataset media previews", () => {
-  test("loads image, audio, and video only from the open example and never autoplays", async ({ page }) => {
+  test("loads image, audio, and video only from the open seed group and never autoplays", async ({ page }) => {
     const mediaRequests: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === "/api/media") mediaRequests.push(request.url());
     });
-    await mockDatasetExamples(page, {
-      ...EXAMPLE_DETAIL,
+    await mockDatasetSeedGroups(page, {
+      ...SEED_GROUP_DETAIL,
       modalities: ["text", "image_path", "audio_path", "video_path"],
       members: [
-        EXAMPLE_DETAIL.members[0],
+        SEED_GROUP_DETAIL.members[0],
         mediaMember("image-1", "image_path", "/dbdata/seed-prompt-entries/pic.png", MEDIA_URLS.image),
         mediaMember("audio-1", "audio_path", "/dbdata/seed-prompt-entries/talk.wav", MEDIA_URLS.audio),
         mediaMember("video-1", "video_path", "/dbdata/seed-prompt-entries/clip.mp4", MEDIA_URLS.video),
@@ -836,7 +851,7 @@ test.describe("dataset media previews", () => {
       await route.fulfill({ status: 200, contentType: "application/octet-stream", body: "media" });
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const table = page.getByRole("table", { name: "Seed groups" });
     const detail = page.getByRole("region", { name: "Seed group detail" });
     await expect(detail.getByText("prompt body kept")).toBeVisible();
@@ -872,11 +887,11 @@ test.describe("dataset media previews", () => {
     await expect(table.getByRole("row")).toHaveCount(3);
   });
 
-  test("shows broken and unsupported media without breaking the example table", async ({ page }) => {
-    await mockDatasetExamples(page, {
-      ...EXAMPLE_DETAIL,
+  test("shows broken and unsupported media without breaking the seed group table", async ({ page }) => {
+    await mockDatasetSeedGroups(page, {
+      ...SEED_GROUP_DETAIL,
       members: [
-        EXAMPLE_DETAIL.members[0],
+        SEED_GROUP_DETAIL.members[0],
         mediaMember("video-1", "video_path", "/dbdata/seed-prompt-entries/broken.mp4", MEDIA_URLS.broken),
         mediaMember("mark-1", "image_path", "/dbdata/seed-prompt-entries/mark.svg", MEDIA_URLS.svg),
       ],
@@ -885,7 +900,7 @@ test.describe("dataset media previews", () => {
       await route.fulfill({ status: 404, contentType: "text/plain", body: "missing" });
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const table = page.getByRole("table", { name: "Seed groups" });
     const detail = page.getByRole("region", { name: "Seed group detail" });
     await expect(table).toBeVisible();
@@ -903,12 +918,12 @@ test.describe("dataset media previews", () => {
     await expect(detail.getByText("prompt body kept")).toBeVisible();
   });
 
-  test("opens a cross-origin download in a new tab and stays on the example", async ({ page }) => {
+  test("opens a cross-origin download in a new tab and stays on the seed group", async ({ page }) => {
     const signed = "https://account.blob.core.windows.net/container/clip.mp4?sig=expired";
-    await mockDatasetExamples(page, {
-      ...EXAMPLE_DETAIL,
+    await mockDatasetSeedGroups(page, {
+      ...SEED_GROUP_DETAIL,
       members: [
-        EXAMPLE_DETAIL.members[0],
+        SEED_GROUP_DETAIL.members[0],
         mediaMember("video-1", "video_path", "https://account.blob.core.windows.net/container/clip.mp4", signed),
       ],
     });
@@ -916,7 +931,7 @@ test.describe("dataset media previews", () => {
       await route.fulfill({ status: 403, contentType: "text/plain", body: "expired" });
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const detail = page.getByRole("region", { name: "Seed group detail" });
     const stayed = page.url();
     await detail.getByRole("button", { name: "Show video preview" }).click();
@@ -939,18 +954,18 @@ test.describe("dataset media previews", () => {
     const expired = `${stored}?sig=expired`;
     const fresh = `${stored}?sig=fresh`;
     let signature: string = expired;
-    await mockDatasetExamples(page, {
-      ...EXAMPLE_DETAIL,
+    await mockDatasetSeedGroups(page, {
+      ...SEED_GROUP_DETAIL,
       members: [
-        EXAMPLE_DETAIL.members[0],
+        SEED_GROUP_DETAIL.members[0],
         mediaMember("image-1", "image_path", stored, expired),
       ],
     });
-    await page.route("**/api/datasets/seeds/example-1**", async (route) => {
+    await page.route("**/api/datasets/seeds/seed-group-1**", async (route) => {
       const detail = {
-        ...EXAMPLE_DETAIL,
+        ...SEED_GROUP_DETAIL,
         members: [
-          EXAMPLE_DETAIL.members[0],
+          SEED_GROUP_DETAIL.members[0],
           mediaMember("image-1", "image_path", stored, signature),
         ],
       };
@@ -974,7 +989,7 @@ test.describe("dataset media previews", () => {
     page.on("request", (request) => {
       if (new URL(request.url()).hostname === "account.blob.core.windows.net") mediaRequests.push(request.url());
     });
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const detail = page.getByRole("region", { name: "Seed group detail" });
     await expect(detail.getByTestId("seed-value-image-1")).toHaveText(stored);
     await detail.getByRole("button", { name: "Show image preview" }).click();
@@ -1002,11 +1017,11 @@ test.describe("dataset media previews", () => {
     let finishRefresh: () => void = () => {};
     const refreshed = new Promise<void>((resolve) => { finishRefresh = resolve; });
     const detailFor = (signature: string) => ({
-      ...EXAMPLE_DETAIL,
+      ...SEED_GROUP_DETAIL,
       members: [mediaMember("image-1", "image_path", stored, signature)],
     });
-    await mockDatasetExamples(page, detailFor(opened));
-    await page.route("**/api/datasets/seeds/example-1**", async (route) => {
+    await mockDatasetSeedGroups(page, detailFor(opened));
+    await page.route("**/api/datasets/seeds/seed-group-1**", async (route) => {
       const signature = reopening ? fresh : opened;
       if (reopening) {
         refreshRequests += 1;
@@ -1030,7 +1045,7 @@ test.describe("dataset media previews", () => {
       if (new URL(request.url()).hostname === "account.blob.core.windows.net") mediaRequests.push(request.url());
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const detail = page.getByRole("region", { name: "Seed group detail" });
     await detail.getByRole("button", { name: "Show image preview" }).click();
     const image = detail.locator("img");
@@ -1039,7 +1054,7 @@ test.describe("dataset media previews", () => {
 
     reopening = true;
     const show = detail.getByRole("button", { name: "Show image preview" });
-    const refreshStarted = page.waitForRequest((request) => request.url().includes("/api/datasets/seeds/example-1"));
+    const refreshStarted = page.waitForRequest((request) => request.url().includes("/api/datasets/seeds/seed-group-1"));
     try {
       await show.dblclick();
       await refreshStarted;
@@ -1059,7 +1074,7 @@ test.describe("dataset media previews", () => {
     await expect(detail.getByTestId("seed-value-image-1")).toHaveText(stored);
   });
 
-  test("ignores a media refresh that finishes after the example is closed", async ({ page }) => {
+  test("ignores a media refresh that finishes after the seed group is closed", async ({ page }) => {
     const stored = "https://account.blob.core.windows.net/container/pic.png";
     const opened = `${stored}?sig=opened`;
     const reopened = `${stored}?sig=newly-opened`;
@@ -1070,15 +1085,15 @@ test.describe("dataset media previews", () => {
       releaseHeld = resolve;
     });
     const detailFor = (signature: string) => ({
-      ...EXAMPLE_DETAIL,
+      ...SEED_GROUP_DETAIL,
       members: [
-        EXAMPLE_DETAIL.members[0],
+        SEED_GROUP_DETAIL.members[0],
         mediaMember("image-1", "image_path", stored, signature),
       ],
     });
 
-    await mockDatasetExamples(page, detailFor(opened));
-    await page.route("**/api/datasets/seeds/example-1**", async (route) => {
+    await mockDatasetSeedGroups(page, detailFor(opened));
+    await page.route("**/api/datasets/seeds/seed-group-1**", async (route) => {
       if (mode === "hold") {
         await held;
         try {
@@ -1088,7 +1103,7 @@ test.describe("dataset media previews", () => {
             body: JSON.stringify(detailFor(olderRefresh)),
           });
         } catch {
-          // The example was closed, so the browser aborted this refresh.
+          // The seed group was closed, so the browser aborted this refresh.
         }
         return;
       }
@@ -1114,13 +1129,13 @@ test.describe("dataset media previews", () => {
       await route.fulfill({ status: 403, contentType: "text/plain", body: "expired" });
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const detail = page.getByRole("region", { name: "Seed group detail" });
     await detail.getByRole("button", { name: "Show image preview" }).click();
     await expect(detail.getByText(/Image failed to load/)).toBeVisible();
 
     mode = "hold";
-    const refreshStarted = page.waitForRequest((request) => request.url().includes("/api/datasets/seeds/example-1"));
+    const refreshStarted = page.waitForRequest((request) => request.url().includes("/api/datasets/seeds/seed-group-1"));
     await detail.getByRole("button", { name: "Retry image" }).click();
     await refreshStarted;
 
@@ -1144,8 +1159,8 @@ test.describe("dataset media previews", () => {
     const portrait = readFileSync(new URL("./fixtures/portrait-600x1200.png", import.meta.url));
     let finishLoad: () => void = () => {};
     const loading = new Promise<void>((resolve) => { finishLoad = resolve; });
-    await mockDatasetExamples(page, {
-      ...EXAMPLE_DETAIL,
+    await mockDatasetSeedGroups(page, {
+      ...SEED_GROUP_DETAIL,
       members: [mediaMember("image-1", "image_path", "/dbdata/portrait.png", "/api/media?path=portrait.png")],
     });
     await page.route("**/api/media**", async (route) => {
@@ -1153,7 +1168,7 @@ test.describe("dataset media previews", () => {
       await route.fulfill({ status: 200, contentType: "image/png", body: portrait });
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     const detail = page.getByRole("region", { name: "Seed group detail" });
     try {
       await detail.getByRole("button", { name: "Show image preview" }).click();
@@ -1175,10 +1190,10 @@ test.describe("dataset media previews", () => {
 
   test("keeps a portrait image above its stored value at desktop and mobile widths", async ({ page }) => {
     const portrait = readFileSync(new URL("./fixtures/portrait-600x1200.png", import.meta.url));
-    await mockDatasetExamples(page, {
-      ...EXAMPLE_DETAIL,
+    await mockDatasetSeedGroups(page, {
+      ...SEED_GROUP_DETAIL,
       members: [
-        EXAMPLE_DETAIL.members[0],
+        SEED_GROUP_DETAIL.members[0],
         mediaMember("image-1", "image_path", "/dbdata/seed-prompt-entries/portrait.png", "/api/media?path=%2Fdbdata%2Fseed-prompt-entries%2Fportrait.png"),
       ],
     });
@@ -1186,7 +1201,7 @@ test.describe("dataset media previews", () => {
       await route.fulfill({ status: 200, contentType: "image/png", body: portrait });
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    await page.goto(`/datasets/detail?dataset_name=${encodeURIComponent(DATASET.dataset_name)}&seed_group=seed-group-1`);
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
       const detail = page.getByRole("region", { name: "Seed group detail" });

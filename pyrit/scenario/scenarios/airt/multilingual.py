@@ -21,6 +21,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     SeedDataset,
+    SeedGroupQuery,
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.registry import AttackTechniqueRegistry
@@ -28,19 +29,21 @@ from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     Scenario,
+    ScenarioRequirements,
     ScenarioTechnique,
     get_default_adversarial_target,
 )
-from pyrit.scenario.core.dataset_configuration import DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
-    build_baseline_atomic_attack,
+    build_baseline_atomic_attacks,
     resolve_technique_factories,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
@@ -151,8 +154,9 @@ class Multilingual(Scenario):
     """
 
     VERSION: int = 1
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
+    # The translation converters chat with the default adversarial target.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
 
     # Default language list
     _DEFAULT_LANGUAGES_SEED_PROMPT_PATH = DATASETS_PATH / "lexicons" / "languages_most_spoken.yaml"
@@ -234,12 +238,13 @@ class Multilingual(Scenario):
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]], max_per_dataset="all", max_total=5
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=5)
 
     @classmethod
     def _get_default_languages(cls) -> list[str]:
@@ -279,6 +284,17 @@ class Multilingual(Scenario):
         if isinstance(selection, list):
             return selection
         return _normalize_languages(random.sample(self._default_languages, selection))
+
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject language parameters the run can't use, before readiness or launch reads any dataset.
+
+        Raises:
+            ValueError: If both ``num_languages`` and ``languages`` are provided, ``languages`` is empty,
+                or ``num_languages`` is out of bounds.
+        """
+        super()._validate_runtime_configuration()
+        self._get_language_selection()
 
     def _get_language_selection(self) -> list[str] | int:
         """
@@ -337,7 +353,7 @@ class Multilingual(Scenario):
                     count=seed_group_count,
                     factors=[ScenarioRunSizeFactor(label="selected logical seed groups", count=seed_group_count)],
                     is_baseline=True,
-                    note="One unmodified prompt-sending unit per selected seed group.",
+                    note="One unmodified prompt-sending unit per selected seed group and trial.",
                 )
             )
         if _TRANSLATION in strategies:
@@ -378,11 +394,9 @@ class Multilingual(Scenario):
         metadata[_LANGUAGES_METADATA_KEY] = list(self._resolved_languages)
         return metadata
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **_extra_default_factories()}
-
-    def _check_adversarial_target(self, *, target: PromptTarget) -> list[str]:
-        return CHAT_TARGET_REQUIREMENTS.check(target=target)
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Every technique sends through this one or RandomTranslationConverter, which takes the same data types.
+        return [TranslationConverter]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -416,14 +430,16 @@ class Multilingual(Scenario):
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )
 
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=list(context.seed_groups),

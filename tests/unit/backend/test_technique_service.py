@@ -32,6 +32,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -62,7 +63,7 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
-from pyrit.scenario import DatasetAttackConfiguration, Scenario, ScenarioTechnique
+from pyrit.scenario import Scenario, ScenarioTechnique
 from pyrit.scenario.core import AttackTechniqueFactory
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Leakage, RapidResponse
@@ -76,7 +77,7 @@ from unit.async_utils import (
     wait_for_event_async,
     wait_for_worker_ready_async,
 )
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
 
 pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
@@ -635,6 +636,9 @@ async def test_launch_survives_registration_between_resolution_and_construction_
     scenarios = ScenarioRegistry.get_registry_singleton()
     TargetRegistry.get_registry_singleton().instances.register(target, name="local")
     service = ScenarioRunService()
+    await service._memory.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="local objective", dataset_name="local")], added_by="test"
+    )
     initialize = service._initialize_scenario_async
 
     async def register_then_initialize_async(
@@ -653,13 +657,6 @@ async def test_launch_survives_registration_between_resolution_and_construction_
             patch.object(Scenario, "_get_default_objective_scorer", return_value=scorer),
             patch.object(scenarios, "_discover"),
             patch.object(service, "_initialize_scenario_async", side_effect=register_then_initialize_async),
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-            patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
-                new_callable=AsyncMock,
-                return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
-            ),
         ):
             scenarios.register_class(RapidResponse, name="airt.rapid_response")
             prepared = await service._prepare_run_async(
@@ -667,6 +664,7 @@ async def test_launch_survives_registration_between_resolution_and_construction_
                     scenario_name="airt.rapid_response",
                     target_name="local",
                     techniques=["base"],
+                    seed_groups=SeedGroupQuery(dataset_names=["local"]),
                     include_baseline=False,
                 )
             )
@@ -735,18 +733,11 @@ async def test_rest_create_and_initialize_numeric_boundary_async(registry: Attac
         args={
             "objective_target": target,
             "scenario_techniques": [scenario._technique_class("zero_attempts")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]
-            ),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])],
             "include_baseline": False,
         }
     )
-    with patch.object(
-        DatasetAttackConfiguration,
-        "get_attack_groups_by_dataset_async",
-        new_callable=AsyncMock,
-        return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
-    ):
+    with patch_resolved_attack_groups({"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}):
         await scenario.initialize_async()
     assert len(scenario._atomic_attacks) == 1
     attack = scenario._atomic_attacks[0].attack_technique.attack
@@ -790,7 +781,9 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
         try:
             before_estimate = await service._get_default_run_size_estimate_async(metadata=metadata)
             before_summaries = run_service._get_scenario_technique_summaries(scenario_name="airt.rapid_response")
-            request = ScenarioRunSizeEstimateRequest(techniques=["all"], max_dataset_size=1, include_baseline=False)
+            request = ScenarioRunSizeEstimateRequest(
+                techniques=["all"], seed_groups=SeedGroupQuery(max_seed_groups=1), include_baseline=False
+            )
             before_key = service._build_configured_estimate_key(
                 scenario_name="airt.rapid_response", scenario_class=RapidResponse, request=request
             )
@@ -829,17 +822,12 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
                 args={
                     "objective_target": target,
                     "scenario_techniques": [current._technique_class("runtime_new")],
-                    "dataset_config": DatasetAttackConfiguration(
-                        seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]
-                    ),
+                    "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])],
                     "include_baseline": False,
                 }
             )
-            with patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
-                new_callable=AsyncMock,
-                return_value={"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]},
+            with patch_resolved_attack_groups(
+                {"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}
             ):
                 await current.initialize_async()
             assert len(current._atomic_attacks) == 1
@@ -1126,7 +1114,7 @@ async def test_a_saved_technique_file_with_the_name_is_a_conflict_that_leaves_th
     saving_catalog: AttackTechniqueRegistry, tmp_path: Path
 ) -> None:
     storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TECHNIQUES, source=str(tmp_path))
-    storage.create_recipe(name="base64_send", recipe=TechniqueRecipe(type="PromptSendingAttack"))
+    storage.save_recipe(name="base64_send", recipe=TechniqueRecipe(type="PromptSendingAttack"), expected_version=None)
     before = (tmp_path / "techniques" / "base64_send.json").read_bytes()
 
     with pytest.raises(SavedEntryConflictError, match="A saved technique named 'base64_send' already exists."):
@@ -1291,6 +1279,19 @@ def test_rest_create_passes_the_owner_and_maps_save_errors(
         "/srv/registry-recipes",
         True,
     )
+
+
+def test_rest_create_gives_no_field_for_a_conflict_over_a_deleted_entry(compatibility_headers: dict[str, str]) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    deleted = "Target 'attacker' was deleted while this was being saved, so it can't be saved now."
+    with patch("pyrit.backend.routes.techniques.get_technique_service") as get_service:
+        get_service.return_value.create_async = AsyncMock(side_effect=SavedEntryConflictError(deleted, field=None))
+
+        response = client.post(
+            "/api/techniques", json={"name": "red_team", "type": "RedTeamingAttack", "persist": True}
+        )
+
+    assert (response.status_code, response.json()) == (409, {"detail": deleted})
 
 
 def test_rest_create_records_no_owner_when_not_saving(compatibility_headers: dict[str, str]) -> None:

@@ -21,11 +21,19 @@ from pyrit.common import REQUIRED_VALUE
 from pyrit.models import (
     AttackOutcome,
     Parameter,
+    RequirementSummary,
     RetryEvent,
     ScenarioDatasetOptions,
+    ScenarioRequirementsSummary,
     ScenarioRunListItem,
     ScenarioRunState,
+    SeedGroupDrawDatasetReport,
+    SeedGroupDrawReport,
+    SeedGroupDrawSkipReason,
     TargetCapabilities,
+    TargetHealth,
+    TargetHealthProblem,
+    TargetHealthStatus,
     TargetIdentifier,
 )
 from pyrit.models.catalog import (
@@ -241,6 +249,25 @@ def test_print_scenario_list_minimal_fields(capsys):
     captured = capsys.readouterr()
     assert "min" in captured.out
     assert "MinScenario" in captured.out
+    assert "Requirements:" not in captured.out
+
+
+def test_print_scenario_list_shows_each_role_with_requirements(capsys):
+    requirements = ScenarioRequirementsSummary(
+        seed_group=[
+            RequirementSummary(name="assert_generation", description="ASSERT generation metadata"),
+            RequirementSummary(name="policy", description="policy taxonomy"),
+        ],
+        baseline_seed_group=[RequirementSummary(name="required_user_prompt", description="a stored user prompt")],
+        adversarial_chat=[RequirementSummary(name="supports_multi_turn", description="multi-turn")],
+    )
+    _output.print_scenario_list(items=[_make_scenario(requirements=requirements)])
+    assert (
+        "    Requirements:\n"
+        "      Datasets: ASSERT generation metadata; policy taxonomy\n"
+        "      Baseline datasets (others only skip the baseline): a stored user prompt\n"
+        "      Adversarial chat (may depend on the selected techniques): multi-turn\n"
+    ) in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("min_selected", "suffix"), [(None, ""), (1, "; at least 1 required")])
@@ -400,6 +427,46 @@ def test_print_target_list_full(capsys):
     assert "Model: claude-sonnet" in captured.out
     assert "minimal" in captured.out
     assert "Total targets: 3" in captured.out
+
+
+def test_print_target_list_shows_health(capsys):
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected it (HTTP 401).")
+
+    _output.print_target_list(items=[_make_target(health=health), _make_target(target_registry_name="unchecked")])
+
+    out = capsys.readouterr().out
+    assert out.count("Health:") == 1
+    assert "Health: unhealthy. The provider rejected it (HTTP 401)." in out
+
+
+@pytest.mark.parametrize(
+    ("problem", "allowed", "hint"),
+    [
+        (
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            True,
+            "Update its credentials with 'pyrit_scan set-target-credential mine'.",
+        ),
+        (
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            False,
+            "It doesn't allow credential updates, so ask whoever set it up.",
+        ),
+        (TargetHealthProblem.NOT_FOUND, True, None),
+    ],
+)
+def test_print_target_health_says_how_to_replace_rejected_credentials(capsys, problem, allowed, hint):
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, problem=problem, reason="The provider refused it.")
+    target = _make_target(target_registry_name="mine", health=health, allow_credential_updates=allowed)
+
+    _output.print_target_health(target=target)
+
+    out = capsys.readouterr().out
+    assert "Target 'mine' is unhealthy. The provider refused it." in out
+    if hint is None:
+        assert "credential" not in out
+    else:
+        assert hint in out
 
 
 # ---------------------------------------------------------------------------
@@ -655,6 +722,16 @@ def test_print_scenario_run_summary_with_error(capsys):
     assert "boom" in captured.out
 
 
+@pytest.mark.parametrize(("error_type", "hinted"), [("TargetUnhealthyError", True), ("RuntimeError", False)])
+def test_print_scenario_run_summary_hints_at_fixing_an_unhealthy_target(capsys, error_type, hinted):
+    run = _make_run(status=ScenarioRunState.FAILED, error="Target X is unhealthy.", error_type=error_type)
+
+    _output.print_scenario_run_summary(run=run)
+
+    out = capsys.readouterr().out
+    assert ("pyrit_scan check-target <name>" in out) is hinted
+
+
 def test_print_scenario_run_summary_lists_failed_attacks(capsys):
     run = _make_run(
         scenario_name="failing",
@@ -704,6 +781,22 @@ def test_print_scenario_run_summary_hides_retry_line_when_zero(capsys):
     assert "Retries:" not in capsys.readouterr().out
 
 
+def test_print_seed_group_draw_once_prints_the_report_when_the_server_has_drawn(capsys):
+    draw = SeedGroupDrawReport(
+        checked_count=3,
+        kept_count=1,
+        max_seed_groups=5,
+        datasets=[SeedGroupDrawDatasetReport(name="harmbench", checked_count=3, kept_count=1)],
+        skip_reasons=[SeedGroupDrawSkipReason(reason="has a system prompt", count=2)],
+    )
+    assert _output.print_seed_group_draw_once(run=_make_run(), shown=False) is False
+    assert capsys.readouterr().out == ""
+    assert _output.print_seed_group_draw_once(run=_make_run(seed_group_draw=draw), shown=False) is True
+    assert draw.text in capsys.readouterr().out
+    assert _output.print_seed_group_draw_once(run=_make_run(seed_group_draw=draw), shown=True) is True
+    assert capsys.readouterr().out == ""
+
+
 # ---------------------------------------------------------------------------
 # print_scenario_result_async
 # ---------------------------------------------------------------------------
@@ -717,6 +810,26 @@ async def test_print_scenario_result_async_delegates_to_output_helper():
         await _output.print_scenario_result_async(result=fake_scenario, format="json")
 
     mock_output.assert_awaited_once_with(fake_scenario, format="json", sink=None)
+
+
+@pytest.mark.parametrize(
+    ("output_format", "show_seed_group_draw", "printed"),
+    [("pretty", True, True), ("pretty", False, False), ("json", True, False)],
+)
+async def test_print_scenario_result_async_prints_the_draw_only_in_pretty_output(
+    *,
+    capsys,
+    output_format: Literal["pretty", "json"],
+    show_seed_group_draw: bool,
+    printed: bool,
+):
+    draw = SeedGroupDrawReport(checked_count=3, kept_count=1, max_seed_groups=5)
+    result = make_scenario_result(attack_results={}, metadata={"seed_group_draw": draw.model_dump(mode="json")})
+    with patch("pyrit.output.output_scenario_async", new_callable=AsyncMock):
+        await _output.print_scenario_result_async(
+            result=result, format=output_format, show_seed_group_draw=show_seed_group_draw
+        )
+    assert (draw.text in capsys.readouterr().out) == printed
 
 
 # ---------------------------------------------------------------------------
@@ -970,8 +1083,8 @@ async def test_print_conversations_async_shows_requested_orchestration_envelope_
     assert "Total attacks: 1" in out
 
 
-async def test_print_full_async_json_shows_requested_orchestration_envelope_without_fetching(capsys):
-    result, envelope, _ = _adaptive_result_with_envelope()
+async def test_print_full_async_json_shows_requested_orchestration_envelope_with_its_steps(capsys):
+    result, envelope, children = _adaptive_result_with_envelope()
     client = _EmptyConversationRejectingClient()
 
     await _output.print_full_async(
@@ -983,10 +1096,62 @@ async def test_print_full_async_json_shows_requested_orchestration_envelope_with
     )
 
     [entry] = json.loads(capsys.readouterr().out)["conversations"]
-    assert client.requested_conversation_ids == []
-    assert entry["id"] == envelope.attack_result_id
-    assert entry["conversation_id"] == ""
-    assert entry["messages"] == []
+    # The envelope has no conversation of its own; its steps are the scenario's own results, so only their
+    # conversations are fetched.
+    assert client.requested_conversation_ids == [child.conversation_id for child in children]
+    assert (entry["id"], entry["conversation_id"], entry["messages"]) == (envelope.attack_result_id, "", [])
+    assert [(step["index"], step["conversation"]["id"]) for step in entry["steps"]] == [
+        (1, children[0].attack_result_id),
+        (2, children[1].attack_result_id),
+    ]
+
+
+class _FakeRestClient(_FakeMessagesClient):
+    """Serves stored attack summaries and conversations, recording the attacks it reads."""
+
+    def __init__(self, *, summaries, by_conversation):
+        super().__init__(by_conversation)
+        self._summaries = summaries
+        self.requested_attack_ids = []
+
+    async def get_attack_async(self, *, attack_result_id):
+        self.requested_attack_ids.append(attack_result_id)
+        return self._summaries.get(attack_result_id)
+
+
+@pytest.mark.parametrize("fmt", ["json", "html"])
+async def test_print_full_async_includes_linked_steps_fetched_over_rest(fmt, capsys):
+    from pyrit.backend.mappers import attack_result_to_summary_async
+    from pyrit.models import (
+        AttackResult,
+        ConversationStats,
+        DecompositionResultMetadata,
+        DecompositionStepRecord,
+    )
+
+    step = AttackResult(conversation_id="step-conv", objective="step request", outcome=AttackOutcome.SUCCESS)
+    summary = await attack_result_to_summary_async(step, stats=ConversationStats(message_count=2))
+    decomposition = AttackResult(
+        conversation_id="",
+        objective="root objective",
+        outcome=AttackOutcome.SUCCESS,
+        metadata=DecompositionResultMetadata(
+            steps=(DecompositionStepRecord(result_id=step.attack_result_id, status="answered"),)
+        ).to_metadata(),
+    )
+    result = make_scenario_result(attack_results={"decomposition": [decomposition]})
+    client = _FakeRestClient(
+        summaries={step.attack_result_id: summary.model_dump(mode="json")},
+        by_conversation={"step-conv": _scored_conversation(scores=[])},
+    )
+
+    await _output.print_full_async(result=result, client=client, scenario_result_id="SID", format=fmt)
+
+    out = capsys.readouterr().out
+    assert client.requested_attack_ids == [step.attack_result_id]
+    assert step.attack_result_id in out
+    assert "step request" in out
+    assert "sure thing" in out
 
 
 # ---------------------------------------------------------------------------

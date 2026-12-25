@@ -22,7 +22,7 @@ import shlex
 import sys
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, get_args
 from uuid import UUID
 
 from pyrit.common import print_deprecation_message
@@ -33,7 +33,7 @@ from pyrit.common.cli_helpers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pyrit.models import Parameter
 
@@ -176,90 +176,66 @@ def parse_dataset_limit(value: str) -> int | Literal["all", "default"]:
     return normalize_dataset_limit(value)
 
 
-def parse_dataset_source(value: str) -> Any:
+def parse_dataset_name(value: str) -> str:
     """
-    Parse a named source with an optional source cap.
+    Parse one dataset name, refusing the ``NAME:N`` limits earlier releases took.
 
     Returns:
-        DatasetSourceInput: Validated named source.
+        str: The dataset name.
 
     Raises:
-        ValueError: If the token is malformed.
+        ValueError: If the name is blank or has a limit.
     """
-    from pyrit.models import DatasetSourceInput
-
-    parts = value.split(":")
-    if len(parts) > 2 or not parts[0].strip():
-        raise ValueError("Expected dataset name[:positive-limit|all|default].")
-    return DatasetSourceInput(name=parts[0], max_size=parse_dataset_limit(parts[1]) if len(parts) == 2 else "default")
-
-
-def parse_dataset_fetch(value: str) -> str:
-    """
-    Validate the global preparation policy without importing dataset providers. ``never`` is deprecated.
-
-    Returns:
-        str: Validated preparation policy.
-
-    Raises:
-        ValueError: If the policy is unsupported.
-    """
-    from pyrit.models import DatasetFetchPolicy
-
-    if value not in {policy.value for policy in DatasetFetchPolicy}:
-        choices = ", ".join(f"'{policy.value}'" for policy in DatasetFetchPolicy)
-        raise ValueError(f"Dataset fetch must be one of: {choices}.")
+    name, _, limit = value.rpartition(":")
+    if name and (limit.isdecimal() or limit in ("all", "default")):
+        raise ValueError(
+            f"'{value}' sets a limit for one dataset, which scans no longer take. "
+            f"Use '--datasets {name}', and '--max-objectives N' for the whole run."
+        )
+    if not value.strip():
+        raise ValueError("Dataset names must be non-empty.")
     return value
 
 
-def build_dataset_request_fields(args: dict[str, Any]) -> dict[str, Any]:
+REMOVED_DATASET_FLAGS: dict[str, str] = {
+    "--dataset-names": "--dataset-names was replaced by --datasets NAME...",
+    "--max-dataset-size": "--max-dataset-size was replaced by --max-objectives N, the most objectives the run draws.",
+    "--max-total": "--max-total was renamed to --max-objectives.",
+    "--max-per-dataset": "--max-per-dataset was removed. Use --max-objectives N, the most objectives the run draws "
+    "from all of its datasets.",
+}
+
+
+class RefuseRemovedDatasetFlag(argparse.Action):
+    """Refuse a removed flag, with or without a value, by saying what replaces it."""
+
+    def __call__(  # pyrit-keyword-only-exempt argparse calls an action with positional arguments
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> NoReturn:
+        """Exit with the flag's replacement."""
+        parser.error(REMOVED_DATASET_FLAGS[self.option_strings[0]])
+
+
+def build_seed_group_query_fields(args: dict[str, Any]) -> dict[str, Any]:
     """
-    Build the same edit-only dataset request for scanner and shell.
+    Build the ``seed_groups`` field of a run request for scanner and shell.
 
     Returns:
-        dict[str, Any]: Either the new request or legacy dataset fields.
-
-    Raises:
-        ValueError: If new and deprecated flags are mixed.
+        dict[str, Any]: The query, or nothing when no dataset flag was used.
     """
-    from pyrit.models import ScenarioDatasetRequest
+    from pyrit.models import SeedGroupQuery
 
-    new_keys = ("datasets", "max_per_dataset", "max_total", "dataset_fetch")
-    new_form = any(args.get(key) is not None for key in new_keys)
-    if new_form and any(args.get(key) is not None for key in ("dataset_names", "max_dataset_size")):
-        raise ValueError(
-            "Do not mix --datasets/--max-per-dataset/--max-total/--dataset-fetch with deprecated dataset flags."
-        )
-    filters = collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else None
-    if new_form:
-        # TODO(PyRIT 1.4): Remove the 'never' choice.
-        if args.get("dataset_fetch") == "never":
-            print_deprecation_message(
-                old_item="--dataset-fetch never", new_item="--dataset-fetch if_missing", removed_in="1.4.0"
-            )
-            # DeprecationWarning is suppressed by default in a CLI, so also print a visible note.
-            print("Note: '--dataset-fetch never' is deprecated; use '--dataset-fetch if_missing'.", file=sys.stderr)
-        return {
-            "datasets": ScenarioDatasetRequest(
-                sources=args.get("datasets"),
-                max_per_dataset=args.get("max_per_dataset") or "default",
-                max_total=args.get("max_total") or "default",
-                fetch=args.get("dataset_fetch"),
-                filters=filters,
-            )
-        }
-    fields: dict[str, Any] = {}
-    for key in ("dataset_names", "max_dataset_size"):
-        if args.get(key) is not None:
-            print_deprecation_message(
-                old_item="--" + key.replace("_", "-"),
-                new_item="--datasets" if key == "dataset_names" else "--max-total",
-                removed_in="1.4.0",
-            )
-            fields[key] = args[key]
-    if filters:
-        fields["dataset_filters"] = filters
-    return fields
+    values = {
+        "dataset_names": args.get("datasets"),
+        "max_seed_groups": args.get("max_objectives"),
+        **(collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else {}),
+    }
+    query = SeedGroupQuery.model_validate({name: value for name, value in values.items() if value is not None})
+    return {"seed_groups": query} if query.model_fields_set else {}
 
 
 # ---------------------------------------------------------------------------
@@ -409,6 +385,9 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
     return validated_labels
 
 
+_DATASET_FILTERS = ("harm_categories", "data_types")
+
+
 def parse_dataset_filter(arg: str) -> tuple[str, str]:
     """
     Parse a single ``KEY=VALUE`` dataset-filter token from the CLI.
@@ -426,15 +405,15 @@ def parse_dataset_filter(arg: str) -> tuple[str, str]:
             server can coerce and validate it.
 
     Raises:
-        ValueError: If the token is not in ``KEY=VALUE`` form or the key is empty. Argparse
+        ValueError: If the token is not in ``KEY=VALUE`` form or the key is unknown. Argparse
             converts this into a clean CLI error; the shell catches it directly.
     """
     if "=" not in arg:
         raise ValueError(f"Dataset filter must be in KEY=VALUE form, got: {arg!r}")
     key, _, value = arg.partition("=")
     key = key.strip()
-    if not key:
-        raise ValueError(f"Dataset filter key cannot be empty in: {arg!r}")
+    if key not in _DATASET_FILTERS:
+        raise ValueError(f"Unknown dataset filter {key!r} in {arg!r}. Use one of: {', '.join(_DATASET_FILTERS)}.")
     return key, value
 
 
@@ -445,8 +424,7 @@ def collapse_dataset_filters(tokens: list[tuple[str, str]]) -> dict[str, list[st
     Repeating a key (e.g. ``harm_categories=cyber harm_categories=violence``) would otherwise be
     silently collapsed by ``dict(...)`` to the last value, dropping earlier constraints. Since
     list-valued filters accept comma-separated values, a repeated key is almost certainly a
-    mistake, so this fails loud instead. Each value is coerced into a list of tokens (comma
-    splitting is CLI input parsing); the server-side request model validates the keys.
+    mistake, so this fails loud instead. Each value is coerced into a list of tokens.
 
     Args:
         tokens (list[tuple[str, str]]): The parsed ``(key, value)`` pairs.
@@ -487,21 +465,6 @@ def _coerce_filter_values(value: str) -> list[str]:
 # Shared argument help text
 # ---------------------------------------------------------------------------
 
-# Per-key help for --dataset-filters. Kept in sync with
-# pyrit.models.catalog.scenario.DATASET_FILTERS (this module deliberately avoids importing
-# pyrit.models to keep argument-parsing startup fast); tests/unit/cli/test_pyrit_scan.py pins
-# the key sets equal so the two cannot drift.
-#
-# Each value states this key's comma-list semantics, because those differ per field (the actual
-# behavior lives in get_seeds, in pyrit.memory). When you add a key here to match a new
-# DATASET_FILTERS entry, the surrounding entries model the expected one-line semantics note --
-# write one for the new key too.
-_DATASET_FILTER_HELP: dict[str, str] = {
-    "harm_categories": "matches seeds tagged with ALL given values (AND, substring match), "
-    "so harm_categories=cyber,violence is an intersection",
-    "data_types": "matches seeds of ANY given value (OR, exact match), so data_types=text,image_path is a union",
-}
-
 ARG_HELP = {
     "config_file": CONFIG_FILE_HELP,
     "initializers": (
@@ -517,21 +480,21 @@ ARG_HELP = {
     "role_play_movie_script:converter.translation_spanish:converter.leetspeak. The converter is appended on top of "
     "the technique's built-in converters. Use the list-converters command to see registered converter names",
     "max_concurrency": "Maximum number of concurrent attack executions (must be >= 1)",
-    "max_retries": "Maximum number of automatic retries on exception (must be >= 0)",
+    "max_retries": (
+        "Budget of unplanned failures: how many objectives may end incomplete "
+        "(each trial counts separately) before the run stops and fails; retries rerun only unfinished "
+        "work (must be >= 0)"
+    ),
     "memory_labels": 'Additional labels as JSON string (e.g., \'{"experiment": "test1"}\')',
     "database": "Database type to use for memory storage",
     "log_level": "Logging level",
-    "dataset_names": "Deprecated; use --datasets. List of dataset names instead of scenario defaults "
-    "(e.g., harmbench advbench). "
-    "Retains source settings for names already selected by the scenario",
-    "max_dataset_size": "Deprecated; use --max-total. Total attack-group limit "
-    "(positive integer, 'default', or 'all'). "
-    "Omit to retain the scenario default. Per-dataset limits still apply",
-    "dataset_filters": "Dataset seed filters as KEY=VALUE tokens "
-    "(e.g., harm_categories=cyber data_types=text). Keys filter seeds before sizing. "
-    "List values may be comma-separated, but semantics differ per key: "
-    + "; ".join(f"{key} {semantics}" for key, semantics in _DATASET_FILTER_HELP.items())
-    + ".",
+    "datasets": "Datasets to draw objectives from, instead of the scenario's default (e.g., harmbench advbench)",
+    "max_objectives": "The most objectives to run, drawn at random from all the chosen datasets, or 'all' for every "
+    "one the run can use. Each selected technique can run on every one. Omit for the scenario's default",
+    "dataset_filters": "Draw only seed groups (an objective with any prompts that go with it) that match, as "
+    "KEY=VALUE tokens with comma-separated values (e.g., harm_categories=cyber,violence data_types=text). "
+    "harm_categories keeps seed groups with any of the values as a whole category, and data_types keeps those "
+    "with a seed of any of the types",
     "target": "Name of a registered target from the TargetRegistry to use as the objective target. "
     "Targets are registered by initializers (e.g., 'target' initializer). "
     "Use the list-targets command to see available target names after initializers have run",
@@ -734,16 +697,6 @@ _LOG_LEVEL_ARG = _ArgSpec(
     result_key="log_level",
     parser=lambda v: validate_log_level(log_level=v),
 )
-_DATASET_NAMES_ARG = _ArgSpec(
-    flags=["--dataset-names"],
-    result_key="dataset_names",
-    multi_value=True,
-)
-_MAX_DATASET_SIZE_ARG = _ArgSpec(
-    flags=["--max-dataset-size"],
-    result_key="max_dataset_size",
-    parser=parse_dataset_limit,
-)
 _DATASET_FILTERS_ARG = _ArgSpec(
     flags=["--dataset-filters"],
     result_key="dataset_filters",
@@ -764,13 +717,9 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _MAX_RETRIES_ARG,
     _MEMORY_LABELS_ARG,
     _OPERATION_ID_ARG,
-    _DATASET_NAMES_ARG,
-    _MAX_DATASET_SIZE_ARG,
     _DATASET_FILTERS_ARG,
-    _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_source),
-    _ArgSpec(flags=["--max-per-dataset"], result_key="max_per_dataset", parser=parse_dataset_limit),
-    _ArgSpec(flags=["--max-total"], result_key="max_total", parser=parse_dataset_limit),
-    _ArgSpec(flags=["--dataset-fetch"], result_key="dataset_fetch", parser=parse_dataset_fetch),
+    _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_name),
+    _ArgSpec(flags=["--max-objectives"], result_key="max_objectives", parser=parse_dataset_limit),
     _TARGET_ARG,
 ]
 
@@ -864,6 +813,9 @@ def parse_run_arguments(*, args_string: str, declared_params: list[Parameter] | 
 
     if not parts:
         raise ValueError("No scenario name provided")
+    for part in parts[1:]:
+        if (removed := REMOVED_DATASET_FLAGS.get(part.partition("=")[0])) is not None:
+            raise ValueError(removed)
 
     augmented_specs: list[_ArgSpec] = list(_RUN_ARG_SPECS)
     if declared_params:

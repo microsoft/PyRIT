@@ -22,6 +22,7 @@ from pyrit.backend.models.operations import (
     OperationCreateRequest,
     OperationDetail,
     OperationListResponse,
+    OperationSummaryListResponse,
     OperationUpdateRequest,
 )
 from pyrit.backend.services.finding_export import export_findings_async
@@ -71,6 +72,17 @@ async def list_operations_async() -> OperationListResponse:
         OperationListResponse: Operations in name order.
     """
     return OperationListResponse(items=await OperationService().list_async())
+
+
+@router.get("/summaries", response_model=OperationSummaryListResponse)
+async def list_operation_summaries_async() -> OperationSummaryListResponse:
+    """
+    List all operations with the attacks and scenario runs of each. List operations instead to read only their names.
+
+    Returns:
+        OperationSummaryListResponse: Operations in name order.
+    """
+    return OperationSummaryListResponse(items=await OperationService().list_summaries_async())
 
 
 @router.get("/finding-fields", response_model=FindingFields)

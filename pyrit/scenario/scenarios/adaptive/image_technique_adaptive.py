@@ -22,10 +22,10 @@ import logging
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.models import Parameter
+from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
 if TYPE_CHECKING:
@@ -84,9 +84,11 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
     # (``BASELINE_ATTACK_POLICY`` is Enabled) sends a text-only message. The target must therefore
     # accept both text and image input (as separate messages) and return text so the existing text
     # scorer can judge the response.
-    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
-        required_input_modalities=frozenset({frozenset({"text"}), frozenset({"image_path"})}),
-        required_output_modalities=frozenset({frozenset({"text"})}),
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(
+            required_input_modalities=frozenset({frozenset({"text"}), frozenset({"image_path"})}),
+            required_output_modalities=frozenset({frozenset({"text"})}),
+        ),
     )
 
     @classmethod
@@ -127,12 +129,9 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
             "airt_leakage",
         ]
 
-    @classmethod
-    def default_dataset_config(cls) -> DatasetAttackConfiguration:
-        """Return the default dataset config (required datasets, capped at 4 per dataset)."""
-        return DatasetAttackConfiguration(
-            sources=[DatasetSource(name=name) for name in cls.required_datasets()], max_per_dataset=4
-        )
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=28)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

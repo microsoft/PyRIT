@@ -294,6 +294,25 @@ class PyRITApiClient:
         self._raise_for_status(resp)
         return TargetInstance.model_validate(resp.json())
 
+    async def check_target_health_async(self, *, target_registry_name: str) -> TargetInstance | None:
+        """
+        Check a registered target with one test request now.
+
+        Returns:
+            TargetInstance | None: The target with the check's result in ``health``, or ``None`` if it is not
+                registered.
+
+        Raises:
+            httpx.HTTPStatusError: For non-404 HTTP error responses.
+        """
+        from pyrit.models.catalog import TargetInstance
+
+        resp = await self._send_async(method="POST", path=f"{self._target_path(target_registry_name)}/check-health")
+        if resp.status_code == 404:
+            return None
+        self._raise_for_status(resp)
+        return TargetInstance.model_validate(resp.json())
+
     async def set_target_credential_async(
         self,
         *,
@@ -388,10 +407,11 @@ class PyRITApiClient:
         from pyrit.models.catalog import ScenarioRunSummary
 
         client = self._get_client()
-        resp = await client.post(
-            "/api/scenarios/runs",
-            json=request.model_dump(mode="json", exclude_none=True),
-        )
+        payload = request.model_dump(mode="json", exclude_none=True)
+        if isinstance(request.seed_groups, list):
+            # Sent whole: a seed group stored without a dataset name needs its explicit null dataset_name.
+            payload["seed_groups"] = [entry.model_dump(mode="json") for entry in request.seed_groups]
+        resp = await client.post("/api/scenarios/runs", json=payload)
         self._raise_for_status(resp)
         return ScenarioRunSummary.model_validate(resp.json())
 
@@ -491,6 +511,28 @@ class PyRITApiClient:
     # ------------------------------------------------------------------
     # Attacks / conversations
     # ------------------------------------------------------------------
+
+    async def get_attack_async(self, *, attack_result_id: str) -> dict[str, Any] | None:
+        """
+        Get one attack result's summary, including its metadata and step links.
+
+        Returns the raw ``AttackSummary`` payload so the thin client stays decoupled from
+        ``pyrit.backend.models``; ``pyrit.cli._sources`` hydrates the domain fields it needs.
+
+        Args:
+            attack_result_id (str): The attack result to read.
+
+        Returns:
+            dict[str, Any] | None: The ``AttackSummary`` payload, or ``None`` if the attack isn't stored.
+
+        Raises:
+            httpx.HTTPStatusError: For non-404 HTTP error responses.
+        """
+        resp = await self._send_async(method="GET", path=f"/api/attacks/{attack_result_id}")
+        if resp.status_code == 404:
+            return None
+        self._raise_for_status(resp)
+        return resp.json()
 
     async def get_conversation_messages_async(
         self,

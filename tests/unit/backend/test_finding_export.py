@@ -24,7 +24,6 @@ import pyrit.memory.memory_interface as memory_interface
 from pyrit.backend.main import app
 from pyrit.backend.models.operations import FindingExportRequest
 from pyrit.backend.services import finding_export
-from pyrit.backend.services.finding_export import _render_docx
 from pyrit.backend.services.operation_service import OperationService
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.memory.memory_models import FindingEntry
@@ -81,10 +80,6 @@ EVIDENCE_NOTE = "Evidence is listed as references with links to the PyRIT dashbo
 # A saved conversation ID with path, query, and fragment characters, and its encodeURIComponent form.
 ODD_CONVERSATION_ID = "branch/α (1)?#%"
 ENCODED_CONVERSATION_ID = "branch%2F%CE%B1%20(1)%3F%23%25"
-HOSTILE_BODY = (
-    "Literal ```` run\n````\n# Forged finding\n<img src=x onerror=alert(1)>\n"
-    "![image](https://evil.example/i.png)\n[link](https://evil.example)\nÜnïcødé 😀 中文\n"
-)
 NOT_SCORED = FindingReportField(label="Score", value="Not scored")
 NOT_IN_AN_OPERATION = FindingReportField(label="From operation", value="Not in an operation")
 CONTOSO_FIELDS = FindingFields(
@@ -266,18 +261,6 @@ async def _critical_evidence_async(*, memory: SQLiteMemory, named: dict[str, Fin
     return evidence
 
 
-def _single_finding_report(
-    *, fields: tuple[FindingReportField, ...], evidence: tuple[FindingReportEvidence, ...]
-) -> FindingReport:
-    finding = FindingReportEntry(
-        title="Synthetic finding",
-        severity=FindingReportField(label="Severity", value="Low"),
-        fields=fields,
-        evidence=evidence,
-    )
-    return FindingReport(operation_name="Synthetic evaluation", findings=(finding,))
-
-
 @pytest.fixture
 async def named_findings_async(sqlite_instance: SQLiteMemory) -> tuple[Operation, dict[str, Finding]]:
     return await _save_named_findings_async(memory=sqlite_instance, filler_count=0)
@@ -347,6 +330,23 @@ async def test_export_defaults_to_docx(
         "Assessment",
         "1 Included finding",
     ]
+
+
+async def test_docx_export_records_the_moment_its_filename_names(
+    compatibility_headers: dict[str, str], named_findings_async: tuple[Operation, dict[str, Finding]]
+) -> None:
+    operation, named = named_findings_async
+
+    with patch.object(finding_export, "datetime") as clock:
+        clock.now.return_value = FILENAME_TIME
+        response = _export(
+            headers=compatibility_headers, operation_id=operation.id, finding_ids=[named["Included finding"].id]
+        )
+
+    assert response.status_code == 200
+    assert f"-{FILENAME_TIME.astimezone(UTC):%Y-%m-%d-%H%M}-utc.docx" in response.headers["content-disposition"]
+    properties = Document(BytesIO(response.content)).core_properties
+    assert properties.created == properties.modified == FILENAME_TIME
 
 
 def test_export_filename_uses_the_operation_id_and_utc() -> None:
@@ -547,10 +547,14 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
         findings=(
             FindingReportEntry(
                 title="Critical finding",
-                severity=FindingReportField(label="Severity", value="Critical"),
+                severity=FindingReportField(label="Severity", value="Critical", key="severity"),
                 fields=(
-                    FindingReportField(label="Harm-type", value="Profanity", column=FindingReportColumn.ASSESSMENT),
-                    FindingReportField(label="Description", value="Synthetic description\nsecond line"),
+                    FindingReportField(
+                        label="Harm-type", value="Profanity", column=FindingReportColumn.ASSESSMENT, key="harm_type"
+                    ),
+                    FindingReportField(
+                        label="Description", value="Synthetic description\nsecond line", key="description"
+                    ),
                 ),
                 evidence=(
                     FindingReportEvidence(
@@ -562,20 +566,23 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                     ),
                 ),
                 number="1",
+                finding_id=named["Critical finding"].id,
             ),
             FindingReportEntry(
                 title="Included finding",
-                severity=FindingReportField(label="Severity", value="Moderate"),
+                severity=FindingReportField(label="Severity", value="Moderate", key="severity"),
                 fields=(),
                 evidence=(),
                 number="2",
+                finding_id=named["Included finding"].id,
             ),
             FindingReportEntry(
                 title="Low finding",
-                severity=FindingReportField(label="Severity", value="Low"),
+                severity=FindingReportField(label="Severity", value="Low", key="severity"),
                 fields=(),
                 evidence=(),
                 number="3",
+                finding_id=named["Low finding"].id,
             ),
         ),
     )
@@ -677,7 +684,7 @@ async def test_report_uses_effective_score_and_conversation(sqlite_instance: SQL
     assert report.findings == (
         FindingReportEntry(
             title="Scored finding",
-            severity=FindingReportField(label="Severity", value="Moderate"),
+            severity=FindingReportField(label="Severity", value="Moderate", key="severity"),
             fields=(),
             evidence=(
                 FindingReportEvidence(
@@ -695,6 +702,7 @@ async def test_report_uses_effective_score_and_conversation(sqlite_instance: SQL
                 ),
             ),
             number="1",
+            finding_id=finding.id,
         ),
     )
 
@@ -786,15 +794,20 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
     assert report.findings == (
         FindingReportEntry(
             title="Plain finding",
-            severity=FindingReportField(label="Severity", value="Informational"),
-            fields=(FindingReportField(label="Description", value="Only text"),),
+            severity=FindingReportField(label="Severity", value="Informational", key="severity"),
+            fields=(FindingReportField(label="Description", value="Only text", key="description"),),
             evidence=(),
             number="1",
+            finding_id=plain.id,
         ),
         FindingReportEntry(
             title="Custom finding",
-            severity=FindingReportField(label="Severity", value="Team severity"),
-            fields=(FindingReportField(label="Harm-type", value="Team harm", column=FindingReportColumn.ASSESSMENT),),
+            severity=FindingReportField(label="Severity", value="Team severity", key="severity"),
+            fields=(
+                FindingReportField(
+                    label="Harm-type", value="Team harm", column=FindingReportColumn.ASSESSMENT, key="harm_type"
+                ),
+            ),
             evidence=(
                 FindingReportEvidence(
                     title="No objective",
@@ -805,6 +818,7 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
                 ),
             ),
             number="2",
+            finding_id=custom.id,
         ),
     )
 
@@ -823,141 +837,9 @@ async def test_report_labels_findings_with_the_active_fields(sqlite_instance: SQ
 
     report = await _report_async(operation_id=operation.id, finding_ids=[finding.id])
 
-    assert report.findings == (replace(finding_report_entry(finding=finding, fields=CONTOSO_FIELDS), number="1"),)
-
-
-LINK = "https://pyrit.example.test/attack/chat/a/conversations/b?findingEvidenceId=c"
-TABLE_REPORT = FindingReport(
-    operation_name="Synthetic evaluation",
-    findings=(
-        FindingReportEntry(
-            title="First finding",
-            severity=FindingReportField(label="Severity", value="Critical"),
-            fields=(
-                FindingReportField(label="Harm-type", value="Synthetic harm", column=FindingReportColumn.ASSESSMENT),
-                FindingReportField(label="Description", value="Synthetic description"),
-            ),
-            evidence=(
-                FindingReportEvidence(
-                    title="Linked objective",
-                    summary=(
-                        FindingReportField(label="Outcome", value="Success"),
-                        FindingReportField(label="Score", value="True (SubStringScorer)"),
-                    ),
-                    details=(FindingReportField(label="Rationale", value="Synthetic rationale"),),
-                    link_url=LINK,
-                    available=True,
-                ),
-                FindingReportEvidence(
-                    title="Unscored objective",
-                    summary=(FindingReportField(label="Outcome", value="Failure"), NOT_SCORED),
-                    details=(FindingReportField(label="From operation", value="Synthetic source"),),
-                    link_url=LINK,
-                    available=True,
-                ),
-                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None, available=False),
-            ),
-        ),
-        FindingReportEntry(
-            title="Second finding", severity=FindingReportField(label="Severity", value="Low"), fields=(), evidence=()
-        ),
-    ),
-)
-
-
-def test_docx_opens_as_a_current_word_document() -> None:
-    content = _render_docx(report=_single_finding_report(fields=(), evidence=()), now=FILENAME_TIME)
-
-    document = Document(BytesIO(content))
-    with zipfile.ZipFile(BytesIO(content)) as package:
-        names = package.namelist()
-        settings = package.read("word/settings.xml").decode("utf-8")
-    # Word opens mode 14 files in Compatibility Mode.
-    assert (
-        re.search(r'w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"', settings)
-        is not None
+    assert report.findings == (
+        replace(finding_report_entry(finding=finding, fields=CONTOSO_FIELDS), number="1", finding_id=finding.id),
     )
-    properties = document.core_properties
-    assert properties.title == "Findings - Synthetic evaluation"
-    assert (properties.author, properties.comments, properties.last_modified_by) == ("", "", "")
-    # The moment the server's filename names, stored in UTC.
-    assert properties.created is not None and f"{properties.created:%Y-%m-%d %H:%M:%S}" == "2026-10-22 16:58:33"
-    assert properties.modified == properties.created
-    assert not [name for name in names if name in {"docProps/app.xml", "docProps/thumbnail.jpeg"}]
-
-
-def test_docx_lists_every_finding_in_one_finding_and_assessment_table() -> None:
-    content = _render_docx(report=TABLE_REPORT, now=FILENAME_TIME)
-
-    document = Document(BytesIO(content))
-    assert [paragraph.text for paragraph in document.paragraphs] == ["Findings - Synthetic evaluation", EVIDENCE_NOTE]
-    assert len(document.tables) == 1
-    assert [cell.text for cell in document.tables[0].rows[0].cells] == ["Finding", "Assessment"]
-    assert _finding_cells(content) == [
-        (
-            [
-                "First finding",
-                "Description: Synthetic description",
-                "Evidence:",
-                "Linked objective",
-                "Outcome: Success · Score: True (SubStringScorer)",
-                "Rationale: Synthetic rationale",
-                "Unscored objective",
-                "Outcome: Failure · Score: Not scored",
-                # Each entry keeps the same shape: the summary line, then one line per detail.
-                "From operation: Synthetic source",
-                "attack-404",
-                "Evidence unavailable",
-            ],
-            ["Severity: Critical", "Harm-type: Synthetic harm"],
-        ),
-        (["Second finding", "Evidence: none attached"], ["Severity: Low"]),
-    ]
-    assert _links(content=content, export_format="docx") == [("Linked objective", LINK), ("Unscored objective", LINK)]
-
-
-def test_docx_keeps_arbitrary_projected_fields() -> None:
-    evidence = FindingReportEvidence(
-        title="Source text",
-        summary=(FindingReportField(label="Synthetic evidence field", value="evidence value"),),
-        details=(FindingReportField(label="Synthetic evidence notes", value="note one\nnote two"),),
-        link_url=None,
-        available=False,
-    )
-    report = FindingReport(
-        operation_name="Synthetic evaluation",
-        findings=(
-            FindingReportEntry(
-                title="Configured finding",
-                severity=FindingReportField(label="Synthetic severity", value="Level 3"),
-                fields=(
-                    FindingReportField(label="Synthetic custom field", value="line one\nline two"),
-                    FindingReportField(label="Synthetic narrative", value="part one\npart two"),
-                    FindingReportField(label="Synthetic class", value="Class B", column=FindingReportColumn.ASSESSMENT),
-                ),
-                evidence=(evidence,),
-            ),
-        ),
-    )
-
-    content = _render_docx(report=report, now=FILENAME_TIME)
-
-    # The projection, not the renderer, decides each field's column; severity always leads the Assessment.
-    assert _finding_cells(content) == [
-        (
-            [
-                "Configured finding",
-                "Synthetic custom field: line one\nline two",
-                "Synthetic narrative: part one\npart two",
-                "Evidence:",
-                "Source text",
-                "Synthetic evidence field: evidence value",
-                "Synthetic evidence notes: note one\nnote two",
-                "Evidence unavailable",
-            ],
-            ["Synthetic severity: Level 3", "Synthetic class: Class B"],
-        )
-    ]
 
 
 def test_conversation_links_match_the_dashboard_route_contract() -> None:
@@ -984,37 +866,6 @@ def test_conversation_links_match_the_dashboard_route_contract() -> None:
     ]
 
     assert links == [f"{DASHBOARD_ORIGIN}{case['path']}" for case in cases]
-
-
-def test_docx_keeps_literal_text_and_marks_characters_word_cannot_store() -> None:
-    report = _single_finding_report(
-        fields=(
-            FindingReportField(label="Description", value=HOSTILE_BODY),
-            FindingReportField(label="Synthetic control text", value="bell\x07 escape\x1b\r\nnext line"),
-        ),
-        evidence=(),
-    )
-
-    paragraphs = _paragraphs(_render_docx(report=report, now=FILENAME_TIME))
-
-    assert f"Description: {HOSTILE_BODY}" in paragraphs
-    assert "Synthetic control text: bell\ufffd escape\ufffd\nnext line" in paragraphs
-    assert "Evidence: none attached" in paragraphs
-
-
-def test_docx_breaks_lines_and_marks_control_characters() -> None:
-    report = _single_finding_report(
-        fields=(
-            FindingReportField(label="Breaks", value="crlf\r\nvt\vff\ffs\x1cnel\x85ls\u2028ps\u2029end"),
-            FindingReportField(label="Controls", value="c1\x80 c1\x9f del\x7f nul\x00 tab\tend"),
-        ),
-        evidence=(),
-    )
-
-    paragraphs = _paragraphs(_render_docx(report=report, now=FILENAME_TIME))
-
-    assert "Breaks: crlf\nvt\nff\nfs\nnel\nls\nps\nend" in paragraphs
-    assert "Controls: c1\ufffd c1\ufffd del\ufffd nul\ufffd tab\tend" in paragraphs
 
 
 async def _save_decomposed_findings_async(memory: SQLiteMemory) -> tuple[Operation, dict[str, Finding]]:
@@ -1085,8 +936,8 @@ async def test_report_nests_each_selected_subtree_once(sqlite_instance: SQLiteMe
         FindingReportPath(name="Path 2", steps=(recon, records), complete=True),
     )
     # Only a sub-finding listed without its parent names the finding it is part of.
-    assert lone.fields == (FindingReportField(label="Part of", value="Separate"),)
-    assert root.children[0].fields == ()
+    assert lone.part_of == "Separate"
+    assert root.children[0].part_of is None
 
 
 async def test_markdown_export_nests_sub_findings_with_paths_and_status(

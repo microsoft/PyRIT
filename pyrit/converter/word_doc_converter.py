@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import hashlib
+import json
+import re
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path  # noqa: TC003 - registry annotation resolution
@@ -17,8 +20,13 @@ from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pyrit.memory import DataTypeSerializer
     from pyrit.models import ComponentIdentifier, PromptDataType, SeedPrompt
+
+
+_UNSTORABLE_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 @dataclass
@@ -42,9 +50,10 @@ class WordDocConverter(Converter):
     2. **Placeholder-based injection into an existing document**
        If an ``existing_docx`` is provided, the converter searches for a literal
        placeholder string (for example ``{{INJECTION_PLACEHOLDER}}``) in the
-       document's paragraphs. When the placeholder is found fully inside a single
-       run, it is replaced with the rendered prompt content while preserving the
-       rest of the paragraph and its formatting.
+       document's paragraphs, tables (including nested tables), headers, and
+       footers. When the placeholder is found inside a run, it is replaced with
+       the rendered prompt content while preserving the rest of the paragraph and
+       its formatting.
 
        .. important::
           Placeholders must be fully contained within a single run. If a
@@ -149,21 +158,67 @@ class WordDocConverter(Converter):
             ``output_text`` and ``output_type="binary_path"``.
 
         Raises:
-            ValueError: If the input type is not supported.
+            ValueError: If the input type is not supported, or the content holds a character
+                that a Word document cannot store.
         """
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
         content = self._prepare_content(prompt)
+        self._reject_unstorable_characters(content)
 
         if self._injection_config.existing_docx:
-            doc_bytes = self._inject_into_existing_docx(content)
+            doc_bytes = await asyncio.to_thread(self._inject_into_existing_docx, content)
         else:
-            doc_bytes = self._generate_new_docx(content)
+            doc_bytes = await asyncio.to_thread(self._generate_new_docx, content)
 
         serializer = await self._serialize_docx_async(doc_bytes)
 
         return ConverterResult(output_text=serializer.value, output_type="binary_path")
+
+    @staticmethod
+    def _reject_unstorable_characters(content: str) -> None:
+        """
+        Reject content holding a character that the Word XML format cannot carry.
+
+        Args:
+            content (str): The rendered content bound for the document.
+
+        Raises:
+            ValueError: If the content holds such a character.
+        """
+        found = sorted({match.group() for match in _UNSTORABLE_CHARACTERS.finditer(content)})
+        if not found:
+            return
+        listed = ", ".join(f"U+{ord(character):04X}" for character in found)
+        raise ValueError(
+            f"A Word document cannot store {listed}. Of the C0 control characters it keeps only tab (U+0009), "
+            "newline (U+000A) and carriage return (U+000D), and it cannot store a surrogate, U+FFFE or "
+            "U+FFFF. Remove these characters from the prompt, or drop the converter that inserts them."
+        )
+
+    @staticmethod
+    def _parse_template_mapping(*, prompt: str) -> dict[str, Any]:
+        """
+        Parse a template parameter prompt from JSON or a Python dictionary literal.
+
+        Returns:
+            dict[str, Any]: Parsed mapping of template variable names to values.
+
+        Raises:
+            ValueError: If ``prompt`` is not a valid JSON object or Python dict literal.
+        """
+        try:
+            parsed: Any = json.loads(prompt)
+        except json.JSONDecodeError:
+            try:
+                parsed = ast.literal_eval(prompt)
+            except (ValueError, SyntaxError) as exc:
+                raise ValueError(f"Prompt could not be parsed as JSON or a dictionary literal: {exc}") from exc
+
+        if not isinstance(parsed, dict):
+            raise ValueError("Prompt must be a dictionary-compatible object after parsing.")
+        return parsed
 
     def _prepare_content(self, prompt: str) -> str:
         """
@@ -182,15 +237,11 @@ class WordDocConverter(Converter):
         if self._prompt_template:
             logger.debug(f"Preparing Word content with template: {self._prompt_template.value}")
             try:
-                dynamic_data: dict[str, Any] = ast.literal_eval(prompt)
-
-                if not isinstance(dynamic_data, dict):
-                    raise ValueError("Prompt must be a dictionary-compatible object after parsing.")
-
+                dynamic_data = self._parse_template_mapping(prompt=prompt)
                 rendered_content = self._prompt_template.render_template_value(**dynamic_data)
                 logger.debug("Rendered Word template content successfully.")
                 return rendered_content
-            except (ValueError, SyntaxError, KeyError) as exc:
+            except (ValueError, KeyError, TypeError) as exc:
                 logger.error("Error rendering Word template content: %s", exc)
                 raise ValueError(f"Failed to render the prompt for Word document: {exc}") from exc
 
@@ -235,7 +286,7 @@ class WordDocConverter(Converter):
         placeholder = self._injection_config.placeholder
         replaced_any = False
 
-        for paragraph in document.paragraphs:
+        for paragraph in self._iter_document_paragraphs(document=document):
             if placeholder not in paragraph.text:
                 continue
 
@@ -254,23 +305,63 @@ class WordDocConverter(Converter):
         buffer.seek(0)
         return buffer.getvalue()
 
+    @classmethod
+    def _iter_table_paragraphs(cls, *, tables: Any, seen_cells: set[Any]) -> Iterator[Any]:
+        """Yield paragraphs across tables and nested tables, deduplicating merged cells."""
+        for table in tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    cell_element = cell._tc
+                    if cell_element in seen_cells:
+                        continue
+                    seen_cells.add(cell_element)
+                    yield from cell.paragraphs
+                    yield from cls._iter_table_paragraphs(tables=cell.tables, seen_cells=seen_cells)
+
+    @classmethod
+    def _iter_document_paragraphs(cls, *, document: Any) -> Iterator[Any]:
+        """Yield paragraphs across the document body, tables, headers, and footers."""
+        seen_cells: set[Any] = set()
+        yield from document.paragraphs
+        yield from cls._iter_table_paragraphs(tables=document.tables, seen_cells=seen_cells)
+
+        seen_containers: set[Any] = set()
+        for section in document.sections:
+            for container in (
+                section.header,
+                section.first_page_header,
+                section.even_page_header,
+                section.footer,
+                section.first_page_footer,
+                section.even_page_footer,
+            ):
+                if container.is_linked_to_previous:
+                    continue
+                container_element = container._element
+                if container_element in seen_containers:
+                    continue
+                seen_containers.add(container_element)
+                yield from container.paragraphs
+                yield from cls._iter_table_paragraphs(tables=container.tables, seen_cells=seen_cells)
+
     @staticmethod
     def _replace_placeholder_in_paragraph(*, paragraph: Any, placeholder: str, content: str) -> bool:
         """
-        Replace a placeholder inside a single run of a paragraph.
+        Replace a placeholder inside matching runs of a paragraph.
 
         This function searches all runs of a paragraph and performs a string
-        replacement in the first run whose text contains the placeholder. It
+        replacement in each run whose text contains the placeholder. It
         does not modify other runs, which helps preserve existing formatting.
 
         Returns:
             bool: True if a replacement was made, False otherwise.
         """
+        replaced = False
         for run in paragraph.runs:
             if placeholder in run.text:
                 run.text = run.text.replace(placeholder, content)
-                return True
-        return False
+                replaced = True
+        return replaced
 
     async def _serialize_docx_async(self, docx_bytes: bytes) -> DataTypeSerializer:
         """

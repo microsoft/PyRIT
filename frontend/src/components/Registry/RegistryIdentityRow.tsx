@@ -10,6 +10,8 @@ interface RegistryIdentityRowProps {
   readonly identity: object | null
   /** A line shown above the identity JSON, such as where the entry comes from. */
   readonly identityHeading?: string | undefined
+  /** What a screen reader calls the row, when it shows something other than an identity. */
+  readonly label?: string | undefined
   readonly columns: number
   readonly expanded: boolean
   readonly onToggle: () => void
@@ -24,7 +26,7 @@ interface RegistryIdentityRowProps {
 }
 
 export default function RegistryIdentityRow({
-  name, identity, identityHeading, columns, expanded, onToggle, children, additionalRows, leadingCell,
+  name, identity, identityHeading, label, columns, expanded, onToggle, children, additionalRows, leadingCell,
   nameContent, nameCellClassName, rowClassName, rowTestId, rowProps,
 }: RegistryIdentityRowProps) {
   const styles = useRegistryIdentityRowStyles()
@@ -36,14 +38,14 @@ export default function RegistryIdentityRow({
         {leadingCell}
         <TableCell className={mergeClasses(styles.nameCell, nameCellClassName)}>
           {identity ? <IdentityDisclosureButton name={name} expanded={expanded} controlsId={detailsId}
-            className={styles.name} onToggle={onToggle} /> : <Text size={200}>{name}</Text>}
+            className={styles.name} label={label} onToggle={onToggle} /> : <Text size={200}>{name}</Text>}
           {nameContent ? <div className={styles.nameIndicators}>{nameContent}</div> : null}
         </TableCell>
         {children}
       </TableRow>
       {expanded && identity && <TableRow className={styles.row}>
         <TableCell colSpan={columns}>
-          <IdentityJson id={detailsId} name={name} identity={identity} heading={identityHeading} />
+          <IdentityJson id={detailsId} name={name} identity={identity} heading={identityHeading} label={label} />
         </TableCell>
       </TableRow>}
       {additionalRows}

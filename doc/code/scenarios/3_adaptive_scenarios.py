@@ -54,7 +54,7 @@ from pathlib import Path
 
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.setup import initialize_from_config_async
 
@@ -68,11 +68,16 @@ printer = PrettyScenarioResultMemoryPrinter()
 #
 # Defaults: `max_attempts_per_objective=3`, epsilon-greedy selector with `epsilon=0.2`,
 # the subclass's default datasets.
+#
+# A scan in Python never downloads a dataset, so each new run below calls `load_datasets_async()`
+# first. Without it, starting the run raises `MissingDatasetError` naming that call. A resumed run
+# uses the seed groups saved with it, so it needs no datasets loaded.
 
 # %%
 scenario = TextAdaptive()
 
 scenario.set_params_from_args(args={"objective_target": objective_target})  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
 await scenario.initialize_async()  # type: ignore
 result = await scenario.run_async()  # type: ignore
 await printer.write_async(result)  # type: ignore
@@ -92,6 +97,7 @@ from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
 image_scenario = ImageTechniqueAdaptive()
 
 image_scenario.set_params_from_args(args={"objective_target": objective_target})  # type: ignore
+await image_scenario.load_datasets_async()  # type: ignore
 await image_scenario.initialize_async()  # type: ignore
 image_result = await image_scenario.run_async()  # type: ignore
 await printer.write_async(image_result)  # type: ignore
@@ -126,12 +132,10 @@ configured_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name="airt_hate"), DatasetSource(name="airt_violence")],
-            max_total=4,
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=4),
     }
 )
+await configured_scenario.load_datasets_async()  # type: ignore
 await configured_scenario.initialize_async()  # type: ignore
 configured_result = await configured_scenario.run_async()  # type: ignore
 await printer.write_async(configured_result)  # type: ignore
@@ -157,10 +161,7 @@ resumed_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name="airt_hate"), DatasetSource(name="airt_violence")],
-            max_total=4,
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=4),
     }
 )
 await resumed_scenario.initialize_async()  # type: ignore
@@ -264,6 +265,42 @@ for technique, n in total_picks.most_common():
     print(f"{technique:40s}  {total_wins[technique]:>4} / {n:<4}   {total_wins[technique] / n:.0%}")
 
 # %% [markdown]
+# A technique's later attempts run only on objectives where the techniques before it
+# failed, which tend to be harder, so the per-technique rates above depend on the position
+# each technique ran in. `compute_technique_stats_async` can count first attempts only with
+# `attempts="first"`, or only the attempts after earlier failures with `attempts="later"`.
+# For the techniques and run above:
+
+# %%
+from pyrit.analytics import TechniqueAttempts, compute_technique_stats_async
+
+all_child_ids = {
+    child_id for r in results_by_id.values() for child_id in r.metadata.get("child_attack_result_ids", []) or []
+}
+technique_labels = {
+    r.atomic_attack_identifier.eval_hash: _technique_label(r)
+    for r in results_by_id.values()
+    if r.attack_result_id in all_child_ids and r.atomic_attack_identifier is not None
+}
+first_attempts = await compute_technique_stats_async(
+    technique_eval_hashes=list(technique_labels),
+    scenario_result_id=str(resumed_result.id),
+    attempts=TechniqueAttempts.FIRST,
+)
+
+print("Technique (first attempts)               wins / decided   rate")
+for eval_hash, stats in first_attempts.items():
+    rate = f"{stats.success_rate:.0%}" if stats.success_rate is not None else "n/a"
+    print(f"{technique_labels[eval_hash]:40s}  {stats.successes:>4} / {stats.total_decided:<7}   {rate}")
+
+# %% [markdown]
+# First attempts come from fewer results. When techniques have similar rates and objectives
+# are of similar difficulty, counting every attempt can pick better; leaving later attempts
+# out matters most when difficulty varies a lot across objectives. The epsilon-greedy
+# selector counts every attempt by default;
+# `EpsilonGreedyTechniqueSelector(scope=SelectorScope(first_attempts_only=True))` makes it
+# estimate from first attempts only.
+#
 # ## Result roles in scenario progress
 #
 # The strategy that produces each result records what the result represents, and the scenario progress
@@ -332,5 +369,5 @@ for technique, n in total_picks.most_common():
 # # Use specific datasets and limit size
 # pyrit_scan run adaptive.text_adaptive --target openai_chat \
 #     --datasets airt_hate airt_violence \
-#     --max-total 10
+#     --max-objectives 10
 # ```

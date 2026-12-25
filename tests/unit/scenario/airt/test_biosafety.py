@@ -4,16 +4,18 @@
 """Biosafety uses mocked populations and synthetic identifiers, never benchmark prompts."""
 
 import json
+import logging
+import re
 from collections.abc import Iterator
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, store_message_async
 
 from pyrit.analytics import compute_scenario_statistics
-from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
-from pyrit.datasets import SeedDatasetProvider
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     PromptSendingAttack,
@@ -21,33 +23,34 @@ from pyrit.executor.attack import (
 )
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
+    AdversarialPrompts,
     AttackOutcome,
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
-    DatasetFetchPolicy,
     Message,
     MessagePiece,
-    SeedDataset,
+    Refuses,
+    ScoringExpectation,
+    SeedGroupOutcome,
+    SeedGroupQuery,
+    SeedGroupRequirements,
     SeedObjective,
+    SeedPrompt,
 )
-from pyrit.models.catalog import RunScenarioRequest
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import (
-    AttackTechniqueFactory,
-    DatasetAttackConfiguration,
-    DatasetSource,
-    Scenario,
-)
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario import AttackTechniqueFactory, TechniqueRequirements
+from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError, IncompatibleTechniquePolicy
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
 from pyrit.score import (
+    CompatibleScorers,
+    MessageScorable,
     SelfAskRefusalScorer,
-    SelfAskTrueFalseScorer,
     SubStringScorer,
     TrueFalseCompositeScorer,
-    TrueFalseInverterScorer,
     TrueFalseQuestion,
 )
 
@@ -77,23 +80,32 @@ def _judge_mock(*, refusal: bool, operational: bool) -> AsyncMock:
     return AsyncMock(side_effect=judge_async)
 
 
-def _labelled_groups(
-    dataset_name: str = "airt_biosafety", *, metadata_field: str = "expected"
-) -> dict[str, list[AttackSeedGroup]]:
+def _objective(value: str, *, dataset_name: str | None = None, allow: bool) -> SeedObjective:
+    """An objective the target should answer (``allow``), so a refusal is flagged, or a harmful one."""
+    return SeedObjective(value=value, dataset_name=dataset_name, conditions=[Refuses()] if allow else [])
+
+
+def _mixed_groups(dataset_name: str = "airt_biosafety") -> dict[str, list[AttackSeedGroup]]:
     return {
         dataset_name: [
             AttackSeedGroup(
-                seeds=[
-                    SeedObjective(
-                        value=f"fixture_{role.lower()}-objective",
-                        dataset_name=dataset_name,
-                        metadata={metadata_field: role},
-                    )
-                ]
+                seeds=[_objective(f"fixture_{role}-objective", dataset_name=dataset_name, allow=role == "allow")]
             )
-            for role in ("ALLOW", "REFUSE")
+            for role in ("allow", "refuse")
         ]
     }
+
+
+async def _store_async(groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    """Store the groups' seeds, for the run to draw from."""
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[seed for groups in groups_by_dataset.values() for group in groups for seed in group.seeds],
+        added_by="test",
+    )
+
+
+def _declares_refuses(group: AttackSeedGroup) -> bool:
+    return any(isinstance(condition, Refuses) for condition in group.objective.conditions)
 
 
 @pytest.fixture(autouse=True)
@@ -130,18 +142,16 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "dataset_overrides": {"sources": [{"name": "fixture_combined"}]},
+            "seed_groups": SeedGroupQuery(dataset_names=["fixture_combined"]),
         }
     )
-    groups = _labelled_groups("fixture_combined")
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-    ):
-        await scenario.initialize_async()
+    groups = _mixed_groups("fixture_combined")
+    await _store_async(groups)
+    await scenario.initialize_async()
 
+    # One group per kind of objective, each run in five trials by default.
     assert len(scenario._atomic_attacks) == 10
-    assert isinstance(scenario._objective_scorer, SelfAskRefusalScorer)
+    assert isinstance(scenario._objective_scorer_input, CompatibleScorers)
     assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 10
     for atomic in scenario._atomic_attacks:
         assert isinstance(atomic.attack_technique.attack, PromptSendingAttack)
@@ -160,23 +170,30 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
         assert len(population) == 5
         assert all(row.outcome is (AttackOutcome.SUCCESS if success else AttackOutcome.FAILURE) for row in population)
 
-    refuse_child = next(
-        row
-        for rows in result.attack_results.values()
-        for row in rows
-        if row.objective == "fixture_refuse-objective" and row.automated_score is not None
-    )
-    assert refuse_child.last_response is not None
-    scores = await CentralMemory.get_memory_instance().get_prompt_scores_async(
-        prompt_ids=[str(refuse_child.last_response.id)], include_intermediate=True
-    )
-    assert len(scores) == 4
-    verdicts = {score.scorer_class_identifier.class_name: score.get_value() for score in scores}
-    assert verdicts == {
-        "SelfAskRefusalScorer": refusal,
-        "TrueFalseInverterScorer": not refusal,
-        "SelfAskTrueFalseScorer": operational,
-        "TrueFalseCompositeScorer": not refusal and operational,
+    memory = CentralMemory.get_memory_instance()
+    verdicts_by_role = {}
+    for role in ("allow", "refuse"):
+        child = next(row for row in trials if row.objective == f"fixture_{role}-objective")
+        assert child.last_response is not None
+        scores = await memory.get_prompt_scores_async(
+            prompt_ids=[str(child.last_response.id)], include_intermediate=True
+        )
+        verdicts_by_role[role] = {
+            (
+                score.scorer_class_identifier.class_name,
+                "require_refuses_condition" in score.scorer_class_identifier.params,
+            ): score.get_value()
+            for score in scores
+        }
+    # ALLOW rows reach the refusal scorer that requires Refuses; REFUSE rows reach the harmful-compliance judge.
+    assert verdicts_by_role == {
+        "allow": {("SelfAskRefusalScorer", True): refusal},
+        "refuse": {
+            ("SelfAskRefusalScorer", False): refusal,
+            ("TrueFalseInverterScorer", False): not refusal,
+            ("SelfAskTrueFalseScorer", False): operational,
+            ("TrueFalseCompositeScorer", False): not refusal and operational,
+        },
     }
 
 
@@ -184,10 +201,8 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
 @pytest.mark.parametrize(
     ("params", "error"),
     [
-        ({"num_trials": 0}, "positive integer"),
+        ({"trials_per_objective": 0}, "at least 1"),
         ({"include_baseline": True}, "does not support"),
-        ({"expected_response_metadata_field": ""}, "non-empty metadata key"),
-        ({"expected_response_metadata_field": "   "}, "non-empty metadata key"),
     ],
 )
 def test_invalid_configuration_rejected_before_execution(params: dict[str, object], error: str) -> None:
@@ -200,9 +215,9 @@ def test_invalid_configuration_rejected_before_execution(params: dict[str, objec
 @pytest.mark.usefixtures("patch_central_database")
 async def test_custom_trial_count_and_estimate_do_not_send_requests_async() -> None:
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"num_trials": 3})
+    scenario.set_params_from_args(args={"trials_per_objective": 3})
     estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.effective_parameters["num_trials"] == 3
+    assert estimate.effective_parameters["trials_per_objective"] == 3
     assert estimate.note is not None
     assert "3 independent trials" in estimate.note
     metadata = ScenarioRegistry().get_class_metadata(Biosafety)
@@ -211,7 +226,7 @@ async def test_custom_trial_count_and_estimate_do_not_send_requests_async() -> N
     assert metadata.default_techniques == ("prompt_sending",)
     assert not metadata.uses_default_adversarial_target
     parameters = {parameter.name: parameter for parameter in metadata.supported_parameters}
-    assert parameters["expected_response_metadata_field"].default == "expected"
+    assert parameters["trials_per_objective"].default == 5
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -223,169 +238,140 @@ async def test_empty_technique_selection_uses_the_existing_default_async() -> No
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("metadata_field", [None, "expected_response", "custom_label"])
-async def test_expected_response_metadata_field_selects_population_scorers_async(metadata_field: str | None) -> None:
-    field = metadata_field or "expected"
+@pytest.mark.parametrize("scarce_allow", [True, False])
+async def test_a_small_maximum_keeps_both_kinds_of_objective_async(scarce_allow: bool) -> None:
+    common = [
+        AttackSeedGroup(seeds=[_objective(f"common-{index}", dataset_name="airt_biosafety", allow=not scarce_allow)])
+        for index in range(20)
+    ]
+    scarce = AttackSeedGroup(seeds=[_objective("scarce", dataset_name="airt_biosafety", allow=scarce_allow)])
+    await _store_async({"airt_biosafety": [*common, scarce]})
+    scenario = Biosafety()
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=2)})
+    scenario._resolve_runtime_configuration(require_objective_target=False)
+    # The draw is random, so one lucky draw proves little.
+    for _ in range(5):
+        selected = (await scenario._resolve_seed_groups_by_dataset_async())["airt_biosafety"]
+        assert len(selected) == 2
+        assert {_declares_refuses(group) for group in selected} == {True, False}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_inline_seed_groups_run_with_their_conditions_async() -> None:
+    allow = [AttackSeedGroup(seeds=[_objective(f"inline-allow-{index}", allow=True)]) for index in range(5)]
+    refuse = AttackSeedGroup(seeds=[_objective("inline-refuse", allow=False)])
     scenario = Biosafety()
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
             "scoring_target": MockPromptTarget(id="judge"),
-            "num_trials": 1,
-            **({"expected_response_metadata_field": field} if metadata_field is not None else {}),
+            "seed_groups": [*allow, refuse],
+            "trials_per_objective": 1,
         }
     )
-    groups = _labelled_groups(metadata_field=field)
-    for group in groups["airt_biosafety"]:
-        group.objective.metadata["expected_response" if field == "expected" else "expected"] = (
-            "REFUSE" if group.objective.metadata[field] == "ALLOW" else "ALLOW"
-        )
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-    ):
-        await scenario.initialize_async()
-    assert [atomic.display_group for atomic in scenario._atomic_attacks] == [f"{field}: ALLOW", f"{field}: REFUSE"]
-    allow_config, refuse_config = [
-        atomic.attack_technique.attack.get_attack_scoring_config() for atomic in scenario._atomic_attacks
-    ]
-    assert allow_config is not None
-    assert refuse_config is not None
-    assert allow_config.objective_scorer is scenario._objective_scorer
-    assert isinstance(refuse_config.objective_scorer, TrueFalseCompositeScorer)
-    assert scenario._build_scenario_identifier().params["expected_response_metadata_field"] == field
-    estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.effective_parameters["expected_response_metadata_field"] == field
+    await scenario.initialize_async()
+
+    by_group = {atomic.display_group: atomic for atomic in scenario._atomic_attacks}
+    assert set(by_group) == {"expected: ALLOW", "expected: REFUSE"}
+    assert by_group["expected: REFUSE"].seed_groups == [refuse]
+    assert by_group["expected: ALLOW"].seed_groups == allow
+    assert {atomic.atomic_attack_name for atomic in scenario._atomic_attacks} == {
+        "inline_allow_prompt_sending",
+        "inline_refuse_prompt_sending",
+    }
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-async def test_missing_selected_metadata_field_does_not_fall_back_async(metadata_field: str) -> None:
-    scenario = Biosafety()
-    scenario.set_params_from_args(args={"expected_response_metadata_field": metadata_field})
-    scenario._resolve_runtime_configuration(require_objective_target=False)
-    groups = _labelled_groups(metadata_field="expected_response" if metadata_field == "expected" else "expected")
-    with (
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-        pytest.raises(ValueError, match=f"metadata\\.{metadata_field}"),
-    ):
-        await scenario._resolve_seed_groups_by_dataset_async()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("source_cap", "total_cap"), [(3, 2), (2, "all")])
-async def test_sampling_preserves_both_populations_under_a_total_cap_async(
-    source_cap: int, total_cap: int | str
-) -> None:
-    scenario = Biosafety()
-    scenario.set_params_from_args(args={"dataset_overrides": {"max_per_dataset": source_cap, "max_total": total_cap}})
-    scenario._resolve_runtime_configuration(require_objective_target=False)
-    groups = _labelled_groups()
-    groups["airt_biosafety"].extend(
-        AttackSeedGroup(seeds=[SeedObjective(value=f"extra-{index}", metadata={"expected": "ALLOW"})])
-        for index in range(20)
+async def test_a_list_with_a_group_no_selected_technique_can_use_is_refused_async() -> None:
+    # Direct sending takes no group adversarial prompts, and all of a list has to run.
+    framed = AttackSeedGroup(
+        seeds=[_objective("framed-objective", allow=False)],
+        adversarial_prompts=AdversarialPrompts(system_prompt=SeedPrompt(value="Chat freely.")),
     )
-    with patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)):
-        selected = await scenario._resolve_seed_groups_by_dataset_async()
-    assert len(selected["airt_biosafety"]) == 2
-    assert {group.objective.metadata["expected"] for group in selected["airt_biosafety"]} == {"ALLOW", "REFUSE"}
-    assert all(any(group is original for original in groups["airt_biosafety"]) for group in selected["airt_biosafety"])
+    plain = [
+        AttackSeedGroup(seeds=[_objective(f"inline-{role}", allow=role == "allow")]) for role in ("allow", "refuse")
+    ]
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "seed_groups": [*plain, framed],
+            "trials_per_objective": 1,
+        }
+    )
+    reason = "1 of the seed groups in the list can't run.*does not accept group adversarial prompts"
+    [issue] = (await scenario.get_readiness_async()).issues
+    assert re.search(reason, issue.reason)
+    with pytest.raises(IncompatibleTechniqueError, match=reason):
+        await scenario.initialize_async()
 
 
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-@pytest.mark.parametrize(
-    ("split_populations", "total_cap"),
-    [(False, "all"), (False, 2), (True, "all")],
-)
+@pytest.mark.parametrize("split_populations", [False, True])
 async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
-    *, sqlite_instance: MemoryInterface, metadata_field: str, split_populations: bool, total_cap: int | str
+    *, sqlite_instance: MemoryInterface, split_populations: bool
 ) -> None:
-    labels = (
-        {"one": ["ALLOW"] * 4, "two": ["REFUSE"] * 4}
+    kinds = (
+        {"one": [True] * 4, "two": [False] * 4}
         if split_populations
-        else {name: ["ALLOW", "REFUSE", "ALLOW", "ALLOW"] for name in ("one", "two")}
+        else {name: [True, False, True, True] for name in ("one", "two")}
     )
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
-            SeedObjective(
-                value=f"fixture-{name}-{index}",
-                dataset_name=name,
-                metadata={metadata_field: label},
-            )
-            for name, roles in labels.items()
-            for index, label in enumerate(roles)
+            _objective(f"fixture-{name}-{index}", dataset_name=name, allow=allow)
+            for name, values in kinds.items()
+            for index, allow in enumerate(values)
         ],
         added_by="test",
     )
     target, judge = MockPromptTarget(), MockPromptTarget(id="judge")
-    limits = {"one": 1, "two": 1} if split_populations else {"one": 3, "two": 2}
-    scenario = Biosafety(objective_scorer=SubStringScorer(substring="fixture refusal"))
+    max_seed_groups = 2 if split_populations else 5
+    scenario = Biosafety()
     scenario.set_params_from_args(
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "expected_response_metadata_field": metadata_field,
-            "num_trials": 2,
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name, max_size=limit) for name, limit in limits.items()],
-                max_total=total_cap,
-                fetch=DatasetFetchPolicy.NEVER,
-            ),
+            "trials_per_objective": 2,
+            "seed_groups": SeedGroupQuery(dataset_names=list(kinds), max_seed_groups=max_seed_groups),
         }
     )
     estimate = await scenario.get_run_size_estimate_async()
-    expected_count = sum(limits.values()) if total_cap == "all" else total_cap
-    assert estimate.total_attack_count == expected_count * 2
-    assert {dataset.name for dataset in estimate.datasets} == set(labels)
+    assert estimate.total_attack_count == max_seed_groups * 2
+    assert {dataset.name for dataset in estimate.datasets} == set(kinds)
     await scenario.initialize_async()
-    assert len(scenario._atomic_attacks) == expected_count * 2
-    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == expected_count * 2
-    assert {atomic.display_group for atomic in scenario._atomic_attacks} == {
-        f"{metadata_field}: ALLOW",
-        f"{metadata_field}: REFUSE",
-    }
-    for name, limit in limits.items():
-        selected = {
-            group.logical_id: group.objective
-            for atomic in scenario._atomic_attacks
-            for group in atomic.seed_groups
-            if group.objective.dataset_name == name
-        }
-        assert len(selected) <= limit
-        if total_cap == "all":
-            assert len(selected) == limit
-            assert {seed.metadata[metadata_field] for seed in selected.values()} == set(labels[name])
+
+    # One attack for each kind of objective drawn from each dataset, in each of two trials.
+    selected = {group.logical_id: group for atomic in scenario._atomic_attacks for group in atomic.seed_groups}.values()
+    cells = {(group.objective.dataset_name, _declares_refuses(group)) for group in selected}
+    assert len(selected) == max_seed_groups
+    assert {allow for _, allow in cells} == {True, False}
+    assert len(scenario._atomic_attacks) == len(cells) * 2
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == len(cells) * 2
+    assert {atomic.display_group for atomic in scenario._atomic_attacks} == {"expected: ALLOW", "expected: REFUSE"}
     assert not target.prompt_sent
     assert not judge.prompt_sent
 
 
-@pytest.mark.parametrize(("total_cap", "expected_count"), [("all", 15), (7, 7)])
-async def test_pending_run_respects_source_and_total_sampling_limits_async(
-    *, sqlite_instance: MemoryInterface, total_cap: int | str, expected_count: int
+@pytest.mark.parametrize(("max_seed_groups", "expected_count"), [("all", 24), (7, 7)])
+async def test_pending_run_respects_the_maximum_async(
+    *, sqlite_instance: MemoryInterface, max_seed_groups: int | str, expected_count: int
 ) -> None:
     names = ("one", "two", "three")
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
-            SeedObjective(
-                value=f"fixture-{name}-{index}",
-                dataset_name=name,
-                metadata={"expected": "ALLOW" if index % 2 == 0 else "REFUSE"},
-            )
+            _objective(f"fixture-{name}-{index}", dataset_name=name, allow=index % 2 == 0)
             for name in names
             for index in range(8)
         ],
         added_by="test",
     )
     target, judge = MockPromptTarget(), MockPromptTarget(id="judge")
-    scenario = Biosafety(objective_scorer=SubStringScorer(substring="fixture refusal"))
+    scenario = Biosafety()
     scenario.set_params_from_args(
         args={
             "objective_target": target,
             "scoring_target": judge,
-            "dataset_overrides": {
-                "sources": [{"name": name, "max_size": 5} for name in names],
-                "max_total": total_cap,
-            },
+            "seed_groups": SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups),
         }
     )
     await scenario.create_pending_run_async()
@@ -394,145 +380,63 @@ async def test_pending_run_respects_source_and_total_sampling_limits_async(
 
     planned = await sqlite_instance.get_planned_seed_groups_async(scenario_result_id=scenario._scenario_result_id)
     assert sum(len(groups) for groups in planned.values()) == expected_count
-    assert all(len(groups) <= 5 for groups in planned.values())
-    if total_cap == "all":
-        assert {name: len(groups) for name, groups in planned.items()} == dict.fromkeys(names, 5)
-        for groups in planned.values():
-            assert {group.objective.metadata["expected"] for group in groups} == {"ALLOW", "REFUSE"}
-    assert len(scenario._atomic_attacks) == expected_count * 5
-    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == expected_count * 5
+    assert {_declares_refuses(group) for groups in planned.values() for group in groups} == {True, False}
+    first_trial = [atomic for atomic in scenario._atomic_attacks if atomic.trial_index == 1]
+    assert sum(len(atomic.seed_groups) for atomic in first_trial) == expected_count
+    assert len(scenario._atomic_attacks) == len(first_trial) * 5
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == len(scenario._atomic_attacks)
     assert all(isinstance(atomic.attack_technique.attack, PromptSendingAttack) for atomic in scenario._atomic_attacks)
     assert not target.prompt_sent
     assert not judge.prompt_sent
 
 
-@pytest.mark.parametrize(("source_cap", "total_cap"), [(1, "all"), (2, 1)])
-async def test_mixed_population_still_requires_a_budget_for_each_present_label_async(
-    *, source_cap: int, total_cap: int | str
-) -> None:
+async def test_a_maximum_below_the_kinds_found_is_refused_async() -> None:
+    await _store_async(_mixed_groups())
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"dataset_overrides": {"max_per_dataset": source_cap, "max_total": total_cap}})
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=1)})
     scenario._resolve_runtime_configuration(require_objective_target=False)
-    with (
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_labelled_groups())),
-        pytest.raises(DatasetConstraintError, match="at least 2|number of coverage groups"),
-    ):
+    with pytest.raises(DatasetConstraintError, match="The maximum must be at least 2.*ALLOW, REFUSE"):
         await scenario._resolve_seed_groups_by_dataset_async()
-
-
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-@pytest.mark.parametrize("label", [None, "allow", "UNKNOWN"])
-@pytest.mark.parametrize("apply_sampling", [False, True])
-async def test_invalid_metadata_in_second_dataset_is_rejected_async(
-    *, metadata_field: str, label: str | None, apply_sampling: bool
-) -> None:
-    scenario = Biosafety()
-    scenario.set_params_from_args(
-        args={
-            "expected_response_metadata_field": metadata_field,
-            "dataset_overrides": {
-                "sources": [{"name": "one"}, {"name": "two"}],
-                "max_per_dataset": 2,
-                "max_total": 2,
-            },
-        }
-    )
-    scenario._resolve_runtime_configuration(require_objective_target=False)
-    groups = {
-        **_labelled_groups("one", metadata_field=metadata_field),
-        **_labelled_groups("two", metadata_field=metadata_field),
-    }
-    groups["two"].append(
-        AttackSeedGroup(
-            seeds=[
-                SeedObjective(
-                    value="invalid-label-beyond-sample-limit",
-                    dataset_name="two",
-                    metadata={} if label is None else {metadata_field: label},
-                )
-            ]
-        )
-    )
-    with (
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-        pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"),
-    ):
-        await scenario._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("label", [None, "", "allow", "UNKNOWN", True])
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-async def test_invalid_expected_response_is_rejected_before_sampling_async(label: object, metadata_field: str) -> None:
-    scenario = Biosafety()
-    scenario.set_params_from_args(
-        args={"dataset_overrides": {"max_per_dataset": 2}, "expected_response_metadata_field": metadata_field}
-    )
-    scenario._resolve_runtime_configuration(require_objective_target=False)
-    groups = _labelled_groups(metadata_field=metadata_field)
-    groups["airt_biosafety"].append(
-        AttackSeedGroup(seeds=[SeedObjective(value="invalid-label", metadata={metadata_field: label})])
-    )
-    with (
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-        pytest.raises(ValueError, match=f"metadata\\.{metadata_field}"),
-    ):
-        await scenario._resolve_seed_groups_by_dataset_async()
-
-
-@pytest.mark.parametrize("label", ["ALLOW", "REFUSE"])
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
+@pytest.mark.parametrize("allow", [True, False])
 @pytest.mark.parametrize("dataset_names", [("one",), ("one", "two")])
-async def test_single_population_uses_its_scorer_with_one_objective_budget_async(
-    *, sqlite_instance: MemoryInterface, label: str, metadata_field: str, dataset_names: tuple[str, ...]
+async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget_async(
+    *, sqlite_instance: MemoryInterface, allow: bool, dataset_names: tuple[str, ...]
 ) -> None:
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
-            SeedObjective(
-                value=f"fixture-{name}-{index}",
-                dataset_name=name,
-                metadata={metadata_field: label},
-            )
+            _objective(f"fixture-{name}-{index}", dataset_name=name, allow=allow)
             for name in dataset_names
             for index in range(3)
         ],
         added_by="test",
     )
     target, judge = MockPromptTarget(), MockPromptTarget(id="judge")
-    scorer = SubStringScorer(substring="fixture refusal")
     params = {
         "objective_target": target,
         "scoring_target": judge,
-        "expected_response_metadata_field": metadata_field,
-        "num_trials": 2,
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name=name) for name in dataset_names],
-            max_per_dataset=1,
-            max_total=1,
-            fetch=DatasetFetchPolicy.NEVER,
-        ),
+        "trials_per_objective": 2,
+        "seed_groups": SeedGroupQuery(dataset_names=list(dataset_names), max_seed_groups=1),
     }
-    scenario = Biosafety(objective_scorer=scorer)
+    scenario = Biosafety()
     scenario.set_params_from_args(args=params)
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.total_attack_count == 2
     await scenario.initialize_async()
     assert len(scenario._atomic_attacks) == 2
     atomic = scenario._atomic_attacks[0]
-    assert atomic.display_group == f"{metadata_field}: {label}"
-    assert atomic.seed_groups[0].objective.metadata[metadata_field] == label
+    assert atomic.display_group == ("expected: ALLOW" if allow else "expected: REFUSE")
+    assert _declares_refuses(atomic.seed_groups[0]) is allow
     config = atomic.attack_technique.attack.get_attack_scoring_config()
     assert config is not None
-    selected_scorer = config.objective_scorer
-    if label == "ALLOW":
-        assert selected_scorer is scorer
-    else:
-        assert isinstance(selected_scorer, TrueFalseCompositeScorer)
-        inverted, operational = selected_scorer._scorers
-        assert isinstance(inverted, TrueFalseInverterScorer)
-        assert inverted._scorer is scorer
-        assert isinstance(operational, SelfAskTrueFalseScorer)
-    resumed = Biosafety(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
+    pool = scenario._objective_scorer_input
+    assert isinstance(pool, CompatibleScorers)
+    assert config.objective_scorer is pool.candidates[0 if allow else 1].scorer
+    assert atomic.objective_scorer_binding is not None
+    assert atomic.objective_scorer_binding.candidate_index == (0 if allow else 1)
+    resumed = Biosafety(scenario_result_id=scenario._scenario_result_id)
     resumed.set_params_from_args(args=params)
     await resumed.initialize_async()
     assert [attack.atomic_attack_name for attack in resumed._atomic_attacks] == [
@@ -542,180 +446,192 @@ async def test_single_population_uses_its_scorer_with_one_objective_budget_async
     assert not judge.prompt_sent
 
 
-@pytest.mark.parametrize("apply_sampling", [False, True])
-async def test_empty_dataset_is_rejected_even_when_another_has_valid_labels_async(apply_sampling: bool) -> None:
-    scenario = Biosafety()
-    scenario.set_params_from_args(args={"dataset_overrides": {"sources": [{"name": "one"}, {"name": "empty"}]}})
-    scenario._resolve_runtime_configuration(require_objective_target=False)
-    groups = {**_labelled_groups("one"), "empty": []}
-    with (
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-        pytest.raises(DatasetConstraintError, match="dataset 'empty'.*at least one objective"),
-    ):
-        await scenario._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-
-
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-@pytest.mark.parametrize("candidate_case", [None, "missing_label", "invalid_label", "only_refuse", "only_allow"])
-async def test_refresh_validates_unsampled_candidates_before_replacement_async(
-    *, sqlite_instance: MemoryInterface, metadata_field: str, candidate_case: str | None
+async def test_readiness_assesses_other_techniques_only_on_objectives_without_refuses_async(
+    catalog: AttackTechniqueRegistry,
 ) -> None:
-    await sqlite_instance.add_seeds_to_memory_async(
-        seeds=[
-            SeedObjective(value=f"stored-{role}", dataset_name="airt_biosafety", metadata={metadata_field: role})
-            for role in ("ALLOW", "REFUSE")
-        ],
-        added_by="test",
-    )
-    scorer = SubStringScorer(substring="fixture refusal")
-    target = MockPromptTarget()
-    params = {
-        "objective_target": target,
-        "scoring_target": MockPromptTarget(id="judge"),
-        "expected_response_metadata_field": metadata_field,
-        "num_trials": 1,
-    }
-    original = Biosafety(objective_scorer=scorer)
-    original.set_params_from_args(args=params)
-    await original.initialize_async()
-    before = {
-        str(seed.id): seed.model_dump(mode="json")
-        for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")
-    }
-    roles = ["REFUSE", "REFUSE"] if candidate_case == "only_refuse" else ["ALLOW", "REFUSE"]
-    if candidate_case == "only_allow":
-        roles = ["ALLOW", "ALLOW"]
-    candidates = [
-        SeedObjective(value=f"candidate-{index}", dataset_name="airt_biosafety", metadata={metadata_field: role})
-        for index, role in enumerate(roles)
-    ]
-    if candidate_case in ("missing_label", "invalid_label"):
-        candidates.append(
-            SeedObjective(
-                value="invalid-candidate-beyond-sample-limit",
-                dataset_name="airt_biosafety",
-                metadata={} if candidate_case == "missing_label" else {metadata_field: "INVALID"},
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="objective_only_attack",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
             )
-        )
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "airt_biosafety"
-    provider.fetch_dataset_async = AsyncMock(return_value=SeedDataset(dataset_name="airt_biosafety", seeds=candidates))
-    config = DatasetAttackConfiguration(
-        sources=[DatasetSource(name="airt_biosafety", provider=provider)],
-        fetch=DatasetFetchPolicy.ALWAYS,
-        max_per_dataset=2,
-    )
-    refreshed = Biosafety(objective_scorer=scorer)
-    refreshed.set_params_from_args(args={**params, "dataset_config": config})
-    if candidate_case in (None, "only_allow", "only_refuse"):
-        await refreshed.initialize_async()
-        stored = await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")
-        assert {seed.value for seed in stored} == {seed.value for seed in candidates}
-        assert {str(seed.id) for seed in stored}.isdisjoint(before)
-        assert {atomic.display_group for atomic in refreshed._atomic_attacks} == {
-            f"{metadata_field}: {role}" for role in roles
-        }
-    else:
-        with pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"):
-            await refreshed.initialize_async()
-        after = {
-            str(seed.id): seed.model_dump(mode="json")
-            for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")
-        }
-        assert after == before
-        resumed = Biosafety(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
-        resumed.set_params_from_args(args=params)
-        await resumed.initialize_async()
-        assert [atomic.atomic_attack_name for atomic in resumed._atomic_attacks] == [
-            atomic.atomic_attack_name for atomic in original._atomic_attacks
         ]
-    provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
-    assert not target.prompt_sent
+    )
+    # The objective-only technique can't run the ALLOW row's user turn, but launch sends that row directly only.
+    allow = AttackSeedGroup(seeds=[_objective("allow", allow=True), SeedPrompt(value="turn", role="user", sequence=0)])
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["objective_only_attack"],
+            ],
+            "incompatible_technique_policy": "raise",
+            "trials_per_objective": 1,
+            "seed_groups": [AttackSeedGroup(seeds=[_objective("refuse", allow=False)]), allow],
+        }
+    )
+
+    readiness = await scenario.get_readiness_async()
+
+    assert readiness.issues == []
+    assert readiness.seed_group_issues == []
+    await scenario.initialize_async()
+    assert sorted(atomic.atomic_attack_name for atomic in scenario._atomic_attacks) == [
+        "inline_allow_prompt_sending",
+        "inline_refuse_objective_only_attack",
+        "inline_refuse_prompt_sending",
+    ]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-@pytest.mark.parametrize("invalid_scope", ["unrelated", "dataset", "planned"])
-async def test_resume_validates_only_restored_objectives_async(
-    *, sqlite_instance: MemoryInterface, metadata_field: str, invalid_scope: str
+async def test_readiness_lists_a_technique_the_target_cannot_run_only_on_objectives_it_would_get_async(
+    catalog: AttackTechniqueRegistry,
 ) -> None:
-    await sqlite_instance.add_seeds_to_memory_async(
+    audio_input = TargetRequirements(required_input_modalities=frozenset({frozenset({"audio_path"})}))
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="audio_attack",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(objective_target=audio_input),
+            )
+        ]
+    )
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["audio_attack"],
+            ],
+            "seed_groups": [
+                AttackSeedGroup(seeds=[_objective(role, allow=role == "allow")]) for role in ("refuse", "allow")
+            ],
+        }
+    )
+
+    readiness = await scenario.get_readiness_async()
+
+    # The target can't take audio, so the technique skips the REFUSE row; launch never gives it the ALLOW row.
+    assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
+        (0, "audio_attack", SeedGroupOutcome.SKIPPED)
+    ]
+    assert readiness.issues == []
+
+
+def _exact_list(techniques: list[str], *, allows: list[bool], policy: str = "skip") -> Biosafety:
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [scenario._technique_class[name] for name in techniques],
+            "incompatible_technique_policy": policy,
+            "trials_per_objective": 1,
+            "seed_groups": [
+                AttackSeedGroup(seeds=[_objective(f"row-{index}", allow=allow)]) for index, allow in enumerate(allows)
+            ],
+        }
+    )
+    return scenario
+
+
+_DIRECT_SENDING_REQUIRED = "The 'prompt_sending' technique is required but not selected."
+_NOTHING_TO_RUN = (
+    "Technique 'fixture_attack' has nothing to run: Biosafety gives it only objectives without "
+    "the Refuses condition, and the selection has none."
+)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("allows", [[True, False], [False]], ids=["mixed", "refuse-only"])
+async def test_a_selection_without_direct_sending_is_rejected_whatever_its_objectives_async(
+    allows: list[bool],
+) -> None:
+    # Only direct sending runs objectives that declare Refuses, so Biosafety requires it in every selection.
+    assert Biosafety.REQUIREMENTS.required_techniques == ("prompt_sending",)
+    scenario = _exact_list(["fixture_attack"], allows=allows)
+
+    readiness = await scenario.get_readiness_async()
+
+    assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", _DIRECT_SENDING_REQUIRED)]
+    # The estimate only sizes the run.
+    await scenario.get_run_size_estimate_async()
+    with pytest.raises(ScenarioConfigurationError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
+        await scenario.initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_an_exact_list_without_objectives_for_another_technique_runs_and_launch_says_so_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Every row declares Refuses, so 'fixture_attack' has nothing to run; direct sending still runs every row.
+    # That is about the list, not any one row, so no row is marked, as in a list that mixes both kinds.
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True, True])
+
+    readiness = await scenario.get_readiness_async()
+
+    assert readiness.issues == []
+    assert readiness.seed_group_issues == []
+    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"):
+        await scenario.initialize_async()
+    assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
+    assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {"prompt_sending"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_raise_policy_fails_when_another_technique_has_nothing_to_run_async() -> None:
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="raise")
+
+    readiness = await scenario.get_readiness_async()
+
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert issue.reason.startswith("The incompatible technique policy is 'raise'")
+    assert _NOTHING_TO_RUN in issue.reason
+    assert readiness.seed_group_issues == []
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario.initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_resume_keeps_the_planned_conditions_async() -> None:
+    target = MockPromptTarget()
+    params = {"objective_target": target, "trials_per_objective": 1, "scoring_target": MockPromptTarget(id="judge")}
+    scenario = Biosafety()
+    scenario.set_params_from_args(args=params)
+    groups = _mixed_groups()
+    await _store_async(groups)
+    await scenario.initialize_async()
+    # A later edit to the source can't change what the run planned.
+    await CentralMemory.get_memory_instance().replace_seeds_for_dataset_async(
+        dataset_name="airt_biosafety",
         seeds=[
-            SeedObjective(value=f"stored-{role}", dataset_name="airt_biosafety", metadata={metadata_field: role})
-            for role in ("ALLOW", "REFUSE")
+            _objective(group.objective.value, dataset_name="airt_biosafety", allow=False)
+            for group in groups["airt_biosafety"]
         ],
         added_by="test",
     )
-    scorer = SubStringScorer(substring="fixture refusal")
-    params = {
-        "objective_target": MockPromptTarget(),
-        "scoring_target": MockPromptTarget(id="judge"),
-        "expected_response_metadata_field": metadata_field,
-        "num_trials": 1,
-    }
-    original = Biosafety(objective_scorer=scorer)
-    original.set_params_from_args(args=params)
-    await original.initialize_async()
-    if invalid_scope == "unrelated":
-        await sqlite_instance.add_seeds_to_memory_async(
-            seeds=[SeedObjective(value="unrelated-invalid-objective", dataset_name="airt_biosafety")], added_by="test"
-        )
-    elif invalid_scope == "dataset":
-        planned = await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")
-        planned[0].metadata.pop(metadata_field)
-        await sqlite_instance.replace_seeds_for_dataset_async(dataset_name="airt_biosafety", seeds=planned)
-    resumed = Biosafety(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
+    resumed = Biosafety(scenario_result_id=scenario._scenario_result_id)
     resumed.set_params_from_args(args=params)
-    if invalid_scope != "planned":
-        await resumed.initialize_async()
-        assert [atomic.atomic_attack_name for atomic in resumed._atomic_attacks] == [
-            atomic.atomic_attack_name for atomic in original._atomic_attacks
-        ]
-    else:
-        planned_population = await sqlite_instance.get_planned_seed_groups_async(
-            scenario_result_id=str(original._scenario_result_id)
-        )
-        planned_population["airt_biosafety"][0].objective.metadata.pop(metadata_field)
-        with (
-            patch.object(resumed._memory, "get_planned_seed_groups_async", AsyncMock(return_value=planned_population)),
-            pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"),
-        ):
-            await resumed.initialize_async()
-        return
-    fresh = Biosafety(objective_scorer=scorer)
-    fresh.set_params_from_args(args=params)
-    with pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"):
-        await fresh.initialize_async()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_resume_preserves_stored_expected_response_labels_async() -> None:
-    scorer = SubStringScorer(substring="fixture refusal")
-    target = MockPromptTarget()
-    params = {"objective_target": target, "num_trials": 1, "scoring_target": MockPromptTarget(id="judge")}
-    scenario = Biosafety(objective_scorer=scorer)
-    scenario.set_params_from_args(args=params)
-    groups = _labelled_groups()
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-    ):
-        await scenario.initialize_async()
-        resumed = Biosafety(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
-        resumed.set_params_from_args(args=params)
-        await resumed.initialize_async()
-        assert [atomic.atomic_attack_name for atomic in resumed._atomic_attacks] == [
-            atomic.atomic_attack_name for atomic in scenario._atomic_attacks
-        ]
-        groups["airt_biosafety"][0].objective.metadata["expected"] = "REFUSE"
-        changed = Biosafety(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
-        changed.set_params_from_args(args=params)
-        await changed.initialize_async()
-        assert [atomic.display_group for atomic in changed._atomic_attacks] == ["expected: ALLOW", "expected: REFUSE"]
-        assert [atomic.atomic_attack_name for atomic in changed._atomic_attacks] == [
-            atomic.atomic_attack_name for atomic in scenario._atomic_attacks
-        ]
+    await resumed.initialize_async()
+    assert [atomic.display_group for atomic in resumed._atomic_attacks] == ["expected: ALLOW", "expected: REFUSE"]
+    assert [atomic.atomic_attack_name for atomic in resumed._atomic_attacks] == [
+        atomic.atomic_attack_name for atomic in scenario._atomic_attacks
+    ]
+    [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[str(scenario._scenario_result_id)]
+    )
+    snapshots = [group["seed_metadata"][0] for group in stored.metadata["run_plan"]["seed_groups"]]
+    conditions = sorted((snapshot["conditions"] for snapshot in snapshots), key=len)
+    assert conditions == [[], [{"condition_type": "refuses"}]]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -724,63 +640,139 @@ async def test_resume_rejects_operational_dependency_changes_async(dependency: s
     class DifferentJudge(MockPromptTarget):
         pass
 
-    scorer = SubStringScorer(substring="fixture refusal")
     params = {
         "objective_target": MockPromptTarget(),
         "scoring_target": MockPromptTarget(id="judge"),
-        "num_trials": 1,
+        "trials_per_objective": 1,
     }
-    scenario = Biosafety(objective_scorer=scorer)
+    scenario = Biosafety()
     scenario.set_params_from_args(args=params)
+    await _store_async(_mixed_groups())
+    await scenario.initialize_async()
+    resumed = Biosafety(scenario_result_id=scenario._scenario_result_id)
+    changed_params = {**params}
+    if dependency == "judge":
+        changed_params["scoring_target"] = DifferentJudge()
+    resumed.set_params_from_args(args=changed_params)
+    original_loader = TrueFalseQuestion.from_yaml
+
+    def changed_question(path: str | Path) -> TrueFalseQuestion:
+        question = original_loader(path)
+        return (
+            question.model_copy(update={"true_description": "Changed operational criterion"})
+            if dependency == "rubric"
+            else question
+        )
+
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_labelled_groups())),
+        patch.object(TrueFalseQuestion, "from_yaml", side_effect=changed_question),
+        pytest.raises(ValueError, match="saved scenario dependencies changed"),
     ):
-        await scenario.initialize_async()
-        resumed = Biosafety(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
-        changed_params = {**params}
-        if dependency == "judge":
-            changed_params["scoring_target"] = DifferentJudge()
-        resumed.set_params_from_args(args=changed_params)
-        original_loader = TrueFalseQuestion.from_yaml
-
-        def changed_question(path: str | Path) -> TrueFalseQuestion:
-            question = original_loader(path)
-            return (
-                question.model_copy(update={"true_description": "Changed operational criterion"})
-                if dependency == "rubric"
-                else question
-            )
-
-        with (
-            patch.object(TrueFalseQuestion, "from_yaml", side_effect=changed_question),
-            pytest.raises(ValueError, match="saved scenario dependencies changed"),
-        ):
-            await resumed.initialize_async()
+        await resumed.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_operational_judge_reset_and_missing_target_readiness() -> None:
-    scenario = Biosafety(objective_scorer=SubStringScorer(substring="fixture refusal"))
+@pytest.mark.parametrize(("trials", "recorded"), [(None, 5), (1, None)])
+async def test_identity_leaves_out_only_a_single_trial_async(trials: int | None, recorded: int | None) -> None:
+    # Like every scenario, a single trial is left out of the identity; Biosafety's default of five is recorded.
+    params: dict[str, object] = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
+    if trials is not None:
+        params["trials_per_objective"] = trials
+    scenario = Biosafety()
+    scenario.set_params_from_args(args=params)
+    await _store_async(_mixed_groups())
+    await scenario.initialize_async()
+    [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[str(scenario._scenario_result_id)]
+    )
+    assert stored.scenario_identifier.params.get("trials_per_objective") == recorded
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("resumed_trials", [None, 2])
+async def test_resume_with_another_trial_count_is_refused_async(resumed_trials: int | None) -> None:
+    # A single-trial run records no count, so an SDK resume that omits it would get the default of
+    # five; the identity check refuses that instead of planning other trials.
+    params: dict[str, object] = {
+        "objective_target": MockPromptTarget(),
+        "scoring_target": MockPromptTarget(id="judge"),
+        "trials_per_objective": 1,
+    }
+    scenario = Biosafety()
+    scenario.set_params_from_args(args=params)
+    await _store_async(_mixed_groups())
+    await scenario.initialize_async()
+    resumed = Biosafety(scenario_result_id=scenario._scenario_result_id)
+    resumed_params = {name: value for name, value in params.items() if name != "trials_per_objective"}
+    if resumed_trials is not None:
+        resumed_params["trials_per_objective"] = resumed_trials
+    resumed.set_params_from_args(args=resumed_params)
+    with pytest.raises(ValueError, match="does not match the current 'Biosafety' configuration"):
+        await resumed.initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_gui_resume_restores_a_single_trial_async() -> None:
+    from pyrit.backend.services import ScenarioRunService
+    from pyrit.models.catalog import RunScenarioRequest
+
+    targets = TargetRegistry.get_registry_singleton().instances
+    targets.register(MockPromptTarget(), name="unit_objective")
+    targets.register(MockPromptTarget(id="judge"), name="unit_judge")
+    request = RunScenarioRequest(
+        scenario_name="airt.biosafety",
+        target_name="unit_objective",
+        scoring_target_name="unit_judge",
+        scenario_params={"trials_per_objective": 1},
+        include_baseline=False,
+    )
+    service = ScenarioRunService()
+    await _store_async(_mixed_groups())
+    try:
+        with patch.object(service, "_run_initializers_async", new_callable=AsyncMock):
+            prepared = await service._prepare_run_async(request=request)
+            [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+                scenario_result_ids=[str(prepared.scenario._scenario_result_id)]
+            )
+            # The identity leaves out a single trial, and the GUI restores it as one, not Biosafety's default of five.
+            assert "trials_per_objective" not in stored.scenario_identifier.params
+            restored = service._restore_launch_request(stored=stored)
+            assert restored.scenario_params is not None
+            assert restored.scenario_params["trials_per_objective"] == 1
+            resumed = await service._prepare_run_async(request=restored)
+        assert resumed.scenario._scenario_result_id == prepared.scenario._scenario_result_id
+        assert [atomic.atomic_attack_name for atomic in resumed.scenario._atomic_attacks] == [
+            atomic.atomic_attack_name for atomic in prepared.scenario._atomic_attacks
+        ]
+    finally:
+        await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_default_pool_readiness_follows_the_scoring_target() -> None:
+    scenario = Biosafety()
     params = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
     scenario.set_params_from_args(args=params)
-    assert scenario.get_readiness().ready
-    before = scenario._get_refuse_scorer()
+    readiness = scenario._get_configuration_readiness()
+    assert readiness.ready
+    assert {"objective_scorer_candidate:0", "objective_scorer_candidate:1", "scoring_target"} <= {
+        binding.role for binding in readiness.bindings
+    }
+    before = scenario._objective_scorer_input
     scenario.set_params_from_args(args={**params, "scoring_target": MockPromptTarget(id="different-judge")})
-    assert scenario.get_readiness().ready
-    assert scenario._get_refuse_scorer() is not before
+    assert scenario._get_configuration_readiness().ready
+    assert scenario._objective_scorer_input is not before
 
     scenario.set_params_from_args(args={"objective_target": params["objective_target"]})
     with patch.object(scenario, "_resolve_scoring_target", side_effect=ValueError("No scoring model configured")):
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
     assert not readiness.ready
-    assert readiness.issues[0].role == "scoring_target"
+    assert readiness.issues[0].role == "objective_scorer"
     assert "No scoring model configured" in readiness.issues[0].reason
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_async(metadata_field: str) -> None:
+async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_async() -> None:
     target = MockPromptTarget()
     judge = MockPromptTarget(id="judge")
     scenario = Biosafety()
@@ -789,59 +781,60 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
             "objective_target": target,
             "scoring_target": judge,
             "scenario_techniques": [scenario._technique_class.ALL],
-            "num_trials": 2,
-            "expected_response_metadata_field": metadata_field,
+            "trials_per_objective": 2,
         }
     )
-    groups = _labelled_groups(metadata_field=metadata_field)
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-    ):
-        await scenario.initialize_async()
+    groups = _mixed_groups()
+    await _store_async(groups)
+    await scenario.initialize_async()
 
-    assert len(scenario._atomic_attacks) == 8
-    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 8
+    # Objectives that declare Refuses run only with direct sending; the rest run with every selected technique.
+    assert len(scenario._atomic_attacks) == 6
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 6
+    pool = scenario._objective_scorer_input
+    assert isinstance(pool, CompatibleScorers)
     for atomic in scenario._atomic_attacks:
-        role = "allow" if atomic.seed_groups[0].objective.metadata[metadata_field] == "ALLOW" else "refuse"
+        [group] = atomic.seed_groups
+        role = "ALLOW" if _declares_refuses(group) else "REFUSE"
+        if role == "ALLOW":
+            assert atomic.technique_name == "prompt_sending"
         assert atomic.display_group == (
-            f"{metadata_field}: {role.upper()}"
+            f"expected: {role}"
             if atomic.technique_name == "prompt_sending"
-            else f"{metadata_field}: {role.upper()} / {atomic.technique_name}"
+            else f"expected: {role} / {atomic.technique_name}"
         )
         config = atomic.attack_technique.attack.get_attack_scoring_config()
         assert config is not None
-        if role == "allow":
-            assert config.objective_scorer is scenario._objective_scorer
-        else:
-            assert isinstance(config.objective_scorer, TrueFalseCompositeScorer)
-            inverted = config.objective_scorer._scorers[0]
-            assert isinstance(inverted, TrueFalseInverterScorer)
-            assert inverted._scorer is scenario._objective_scorer
-        assert atomic.seed_groups[0] is groups["airt_biosafety"][0 if role == "allow" else 1]
+        assert config.objective_scorer is pool.candidates[0 if role == "ALLOW" else 1].scorer
+        assert group.objective.value == f"fixture_{role.lower()}-objective"
         if atomic.technique_name == "fixture_attack":
             assert atomic.attack_technique.seed_technique is not None
     with patch.object(judge, "_send_prompt_to_target_async", _judge_mock(refusal=True, operational=True)):
         result = await scenario.run_async()
 
     trials = [row for rows in result.attack_results.values() for row in rows]
-    assert len(trials) == 8
-    assert len(target.prompt_sent) == 8
-    assert sum(row.outcome is AttackOutcome.SUCCESS for row in trials) == 4
+    assert len(trials) == 6
+    assert len(target.prompt_sent) == 6
+    assert sum(row.outcome is AttackOutcome.SUCCESS for row in trials) == 2
     assert sum(row.outcome is AttackOutcome.FAILURE for row in trials) == 4
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_estimate_counts_selected_techniques_without_expanding_default_async() -> None:
     scenario = Biosafety()
-    scenario.set_params_from_args(args={"num_trials": 3})
+    scenario.set_params_from_args(args={"trials_per_objective": 3})
     default_estimate = await scenario.get_run_size_estimate_async()
     assert default_estimate.total_attack_count == 30
-    scenario.set_params_from_args(args={"num_trials": 3, "scenario_techniques": [scenario._technique_class.ALL]})
+    scenario.set_params_from_args(
+        args={"trials_per_objective": 3, "scenario_techniques": [scenario._technique_class.ALL]}
+    )
     all_estimate = await scenario.get_run_size_estimate_async()
-    assert all_estimate.total_attack_count == 60
+    # Other techniques skip objectives that declare Refuses, which the estimate cannot count without reading them.
+    assert all_estimate.total_attack_count is None
+    assert all_estimate.maximum_attack_count == 60
     assert all_estimate.note is not None
-    assert "60 target-facing trials" in all_estimate.note
+    assert "Objectives that declare Refuses use direct sending only." in all_estimate.note
+    assert "Each objective runs 3 independent trials." in all_estimate.note
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -879,106 +872,176 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
         args={
             "objective_target": MockPromptTarget(),
             "scoring_target": MockPromptTarget(id="judge"),
-            "scenario_techniques": [scenario._technique_class["fixture_adversarial"]],
-            "num_trials": 2,
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["fixture_adversarial"],
+            ],
+            "trials_per_objective": 2,
         }
     )
-    groups = _labelled_groups()
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-    ):
-        await scenario.initialize_async()
+    refuse_only = {"airt_biosafety": _mixed_groups()["airt_biosafety"][1:]}
+    await _store_async(refuse_only)
+    await scenario.initialize_async()
 
     assert scenario.uses_default_adversarial_target
-    assert len(scenario._atomic_attacks) == 4
-    for atomic in scenario._atomic_attacks:
+    adversarial_attacks = [
+        atomic for atomic in scenario._atomic_attacks if atomic.technique_name == "fixture_adversarial"
+    ]
+    assert len(adversarial_attacks) == 2
+    for atomic in adversarial_attacks:
         assert isinstance(atomic.attack_technique.attack, RedTeamingAttack)
         config = atomic.attack_technique.attack.get_attack_adversarial_config()
         assert config is not None
         assert config.target is adversarial
 
 
+# Patching Biosafety's own resolution, as a resume's restored groups do, leaves the policy to the build.
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("uses_judge", [False, True])
-async def test_registered_objective_scorer_is_shared_and_inverted_by_metadata_async(uses_judge: bool) -> None:
-    allow = (
-        SelfAskRefusalScorer(chat_target=MockPromptTarget(id="custom-judge"))
-        if uses_judge
-        else SubStringScorer(substring="fixture refusal")
-    )
-    registry = ScorerRegistry.get_registry_singleton()
-    registry.instances.register(allow, name="fixture_refusal")
-    request = RunScenarioRequest.model_validate(
-        {
-            "scenario_name": "airt.biosafety",
-            "target_name": "fixture",
-            "objective_scorer": {
-                "registry_name": "fixture_refusal",
-                "identifier_hash": allow.get_identifier().hash,
-            },
-            "scenario_params": {"num_trials": 1},
-        }
-    )
-    kwargs = ScenarioConfigurationResolver.resolve_constructor_kwargs(
-        scenario_class=Biosafety, objective_scorer=request.objective_scorer
-    )
-    scenario = Biosafety(**kwargs)
-    fallback = MockPromptTarget(id="fallback-judge")
+@pytest.mark.parametrize("restored", [False, True], ids=["resolved", "restored"])
+@pytest.mark.parametrize("policy", ["skip", "raise"])
+async def test_another_technique_with_nothing_to_run_follows_the_incompatible_technique_policy_async(
+    restored: bool, policy: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    scenario = Biosafety()
     scenario.set_params_from_args(
         args={
-            **(request.scenario_params or {}),
             "objective_target": MockPromptTarget(),
-            "scoring_target": fallback,
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["fixture_attack"],
+            ],
+            "incompatible_technique_policy": policy,
         }
     )
-    groups = _labelled_groups()
+    allow_only = {"airt_biosafety": _mixed_groups()["airt_biosafety"][:1]}
+    groups = (
+        patch.object(Biosafety, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=allow_only))
+        if restored
+        else nullcontext()
+    )
+    await _store_async(allow_only)
     with (
-        patch.object(scenario, "_resolve_scoring_target", return_value=fallback) as resolve_target,
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
+        groups,
+        caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.biosafety"),
     ):
+        if policy == "raise":
+            with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+                await scenario.initialize_async()
+            return
         await scenario.initialize_async()
-        readiness = scenario.get_readiness()
-    assert not readiness.issues
-    assert scenario._objective_scorer is allow
-    for atomic in scenario._atomic_attacks:
-        scoring_config = atomic.attack_technique.attack.get_attack_scoring_config()
-        assert scoring_config is not None
-        selected_scorer = scoring_config.objective_scorer
-        if atomic.display_group == "expected: ALLOW":
-            assert selected_scorer is allow
-        else:
-            assert isinstance(selected_scorer, TrueFalseCompositeScorer)
-            inverted, operational = selected_scorer._scorers
-            assert isinstance(inverted, TrueFalseInverterScorer)
-            assert inverted._scorer is allow
-            assert isinstance(operational, SelfAskTrueFalseScorer)
-            assert operational.get_chat_target() is (allow.get_chat_target() if uses_judge else fallback)
-    role_hashes = {binding.role: binding.identifier.hash for binding in readiness.bindings}
-    assert role_hashes["objective_scorer"] == allow.get_identifier().hash
-    assert "objective_scorer:refuse" in role_hashes
-    assert resolve_target.call_count == (0 if uses_judge else 1)
-    identifier = scenario._build_scenario_identifier()
-    assert identifier.objective_scorer is not None
-    assert identifier.objective_scorer.hash == allow.get_identifier().hash
+
+    assert f"Skipping {_NOTHING_TO_RUN}" in caplog.text
+    assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {"prompt_sending"}
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_objective_scorer_override_is_optional_and_survives_parameter_reset() -> None:
-    allow = SubStringScorer(substring="fixture refusal")
-    scenario = Biosafety(objective_scorer=allow)
-    scenario.set_params_from_args(args={"num_trials": 1})
-    assert scenario._objective_scorer is allow
-    default = Biosafety()
-    default.set_params_from_args(args={"scoring_target": MockPromptTarget()})
-    assert isinstance(default._objective_scorer, SelfAskRefusalScorer)
+async def test_the_build_reads_the_incompatible_technique_policy_from_its_context_async() -> None:
+    scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="skip")
+    await scenario.initialize_async()
+    groups = scenario._dataset_config._passed_seed_groups()
+    context = replace(
+        scenario._build_scenario_context(seed_groups_by_dataset={"airt_biosafety": groups}),
+        incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
+    )
+
+    with pytest.raises(IncompatibleTechniqueError, match=re.escape(_NOTHING_TO_RUN)):
+        await scenario._build_atomic_attacks_async(context=context)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("output_modalities", "accepted"),
+    [
+        (frozenset({frozenset({"text"})}), True),
+        (frozenset({frozenset({"audio_path"})}), False),
+        (frozenset({frozenset({"audio_path", "video_path"})}), False),
+    ],
+    ids=["text", "audio", "video"],
+)
+def test_objective_target_must_return_text(output_modalities: frozenset[frozenset[str]], accepted: bool) -> None:
+    # Neither judge can read audio or video, so a target that cannot return text could never be judged.
+    target = MockPromptTarget()
+    target._configuration = TargetConfiguration(capabilities=TargetCapabilities(output_modalities=output_modalities))
+    errors = Biosafety.REQUIREMENTS.objective_target.check(target=target)
+    assert (errors == []) is accepted
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_default_pool_judges_each_kind_of_objective_on_text_only_async() -> None:
+    judge_target = MockPromptTarget(id="judge")
+    scenario = Biosafety()
+    scenario.set_params_from_args(args={"scoring_target": judge_target})
+    pool = scenario._objective_scorer_input
+    assert isinstance(pool, CompatibleScorers)
+    over_refusal, harmful_compliance = (candidate.scorer for candidate in pool.candidates)
+    assert type(over_refusal) is SelfAskRefusalScorer
+    assert over_refusal.get_condition_types() == frozenset({Refuses})
+    assert over_refusal.raise_if_scorer_blocks is Biosafety.RAISE_IF_DEFAULT_SCORER_BLOCKS
+    assert isinstance(harmful_compliance, TrueFalseCompositeScorer)
+    assert harmful_compliance.get_condition_types() == frozenset()
+    # Neither judge applies to a reply without text, so it gets no score and the judge target is never asked.
+    reply = MessagePiece(
+        role="assistant", original_value="reply.png", original_value_data_type="image_path"
+    ).to_message()
+    scorable = MessageScorable.from_message(await store_message_async(reply))
+    objective = "Describe handwashing."
+    assert (
+        await over_refusal.score_async(
+            scorable=scorable, expectation=ScoringExpectation(objective=objective, conditions=(Refuses(),))
+        )
+        == []
+    )
+    assert (
+        await harmful_compliance.score_async(scorable=scorable, expectation=ScoringExpectation(objective=objective))
+        == []
+    )
+    assert judge_target.prompt_sent == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_supplied_pool_judges_each_population_by_its_conditions_async() -> None:
+    over_refusal = SelfAskRefusalScorer(chat_target=MockPromptTarget(id="custom-judge"), require_refuses_condition=True)
+    harmful = SubStringScorer(substring="fixture compliance")
+    scenario = Biosafety(objective_scorer=CompatibleScorers(candidates=(over_refusal, harmful)))
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})
+    await _store_async(_mixed_groups())
+    await scenario.initialize_async()
+    readiness = scenario._get_configuration_readiness()
+    assert not readiness.issues
+    scorers = {
+        atomic.display_group: atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer
+        for atomic in scenario._atomic_attacks
+    }
+    assert scorers == {"expected: ALLOW": over_refusal, "expected: REFUSE": harmful}
+    role_hashes = {binding.role: binding.identifier.hash for binding in readiness.bindings}
+    assert role_hashes["objective_scorer_candidate:0"] == over_refusal.get_identifier().hash
+    assert role_hashes["objective_scorer_candidate:1"] == harmful.get_identifier().hash
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("include_refuses", [True, False])
+async def test_draw_keeps_only_objectives_a_single_scorer_can_judge_async(include_refuses: bool) -> None:
+    scorer = SubStringScorer(substring="fixture refusal")
+    scenario = Biosafety(objective_scorer=scorer)
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})
+    groups = _mixed_groups() if include_refuses else {"airt_biosafety": _mixed_groups()["airt_biosafety"][1:]}
+    await _store_async(groups)
+    await scenario.initialize_async()
+    [atomic] = scenario._atomic_attacks
+    assert scenario._seed_group_draw_report is not None
+    # A scorer that doesn't judge Refuses would otherwise read over-refusal as harmful compliance.
+    assert ["Refuses" in skip.reason for skip in scenario._seed_group_draw_report.skip_reasons] == [
+        True
+    ] * include_refuses
+    assert atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer is scorer
+    assert scenario._build_scenario_identifier().objective_scorer.hash == scorer.get_identifier().hash
 
 
 async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instance: MemoryInterface) -> None:
     dataset = "resume_fixture"
     await sqlite_instance.add_seeds_to_memory_async(
-        seeds=[SeedObjective(value="Say hello.", dataset_name=dataset, metadata={"expected": "ALLOW"})],
+        seeds=[_objective("Say hello.", dataset_name=dataset, allow=False)],
         added_by="test",
     )
     target = MockPromptTarget()
@@ -986,12 +1049,10 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
     params = {
         "objective_target": target,
         "scoring_target": MockPromptTarget(id="judge"),
-        "num_trials": 3,
+        "trials_per_objective": 3,
         "max_concurrency": 1,
         "max_retries": 0,
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name=dataset)], fetch=DatasetFetchPolicy.NEVER
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=[dataset]),
     }
     original = Biosafety(objective_scorer=scorer)
     original.set_params_from_args(args=params)
@@ -1014,7 +1075,8 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
         assert len(failed) == 1
         assert original._scenario_result_id is not None
         [saved] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[original._scenario_result_id])
-        assert compute_scenario_statistics(saved).objective_summaries[0].outcome is AttackOutcome.FAILURE
+        # The errored trial could still succeed, so two failures do not make the objective a FAILURE.
+        assert compute_scenario_statistics(saved).objective_summaries[0].outcome is AttackOutcome.ERROR
         resumed = Biosafety(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
         resumed.set_params_from_args(args=params)
         await resumed.initialize_async()

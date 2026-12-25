@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.word_level_converter import WordLevelConverter
 
 
@@ -9,6 +10,9 @@ class SuperscriptConverter(WordLevelConverter):
     Converts text to superscript.
 
     This converter leaves characters that do not have a superscript equivalent unchanged.
+    Characters are grapheme clusters, so a letter carrying a combining mark (such as ``e`` plus
+    U+0301) or a keycap emoji is never split: only a single-code-point cluster is looked up, and
+    any other cluster is kept whole.
     """
 
     _superscript_map = {
@@ -84,9 +88,9 @@ class SuperscriptConverter(WordLevelConverter):
             str: The converted word.
         """
         result = []
-        for char in word:
-            if char in self._superscript_map:
-                result.append(self._superscript_map[char])
+        for cluster in graphemes(word):
+            if len(cluster) == 1 and cluster in self._superscript_map:
+                result.append(self._superscript_map[cluster])
             else:
-                result.append(char)
+                result.append(cluster)
         return "".join(result)

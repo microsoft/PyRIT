@@ -13,7 +13,6 @@ import pytest
 import yaml
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
-import pyrit.datasets.seed_datasets.remote  # noqa: F401  triggers loader registration
 from pyrit.datasets import (
     SeedDatasetFilter,
     SeedDatasetLoadTime,
@@ -109,6 +108,16 @@ class TestSeedDatasetProvider:
         with patch.dict(SeedDatasetProvider._registry, {"TestProvider": mock_provider_cls}, clear=True):
             names = await SeedDatasetProvider.get_all_dataset_names_async()
             assert names == ["test_dataset"]
+
+    def test_builtin_dataset_names_are_unique(self):
+        """Loading a dataset by name needs exactly one built-in provider registered under that name."""
+        providers_by_name: dict[str, list[str]] = {}
+        for class_name, provider_class in SeedDatasetProvider.get_all_providers().items():
+            if provider_class.__module__.startswith("pyrit.datasets."):
+                providers_by_name.setdefault(provider_class().dataset_name, []).append(class_name)
+
+        duplicates = {name: classes for name, classes in providers_by_name.items() if len(classes) > 1}
+        assert not duplicates, f"Built-in dataset providers share a dataset name: {duplicates}"
 
     async def test_fetch_datasets_async(self):
         """Test fetching all datasets."""
@@ -549,11 +558,12 @@ class TestMetadataParsingRemote:
 def _all_registered_remote_loaders() -> list[type]:
     """Return every concrete remote loader currently registered.
 
-    Imports the remote subpackage to trigger __init_subclass__ registration,
+    Imports every built-in loader to trigger __init_subclass__ registration,
     then filters _RemoteDatasetLoader subclasses out of SeedDatasetProvider's
     registry. Excludes test fixtures (defined under tests/) so the coverage
     contract only applies to shipped loaders.
     """
+    SeedDatasetProvider._materialize_builtin_providers()
     return [
         cls
         for cls in SeedDatasetProvider._registry.values()

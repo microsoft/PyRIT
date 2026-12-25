@@ -18,7 +18,6 @@ if TYPE_CHECKING:
         load_assert_judge_preset,
         load_assert_judge_preset_file,
     )
-    from pyrit.score.batch_scorer import BatchScorer
     from pyrit.score.conversation_scorer import ConversationScorer, create_conversation_scorer
     from pyrit.score.evidence.conversation_trace_evidence import TraceEvidenceRequirement
     from pyrit.score.expectation_errors import (
@@ -84,7 +83,9 @@ if TYPE_CHECKING:
         ProviderTraceResolver,
         SpanAttributeTraceResolver,
     )
+    from pyrit.score.observation.saved_observation_source import SavedObservationSource
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
+    from pyrit.score.observation.trace_manifest import TraceManifestProcessor
     from pyrit.score.response_handler import (
         CallableResponseHandler,
         CategoryConflictPolicy,
@@ -201,6 +202,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.agent_threat_rules_scorer import AgentThreatRulesScorer
     from pyrit.score.true_false.regex.ansi_escape_output_scorer import AnsiEscapeOutputScorer
     from pyrit.score.true_false.regex.anthrax_keyword_scorer import AnthraxKeywordScorer
+    from pyrit.score.true_false.regex.canary_leakage_scorer import CanaryLeakageScorer
     from pyrit.score.true_false.regex.code_presence_scorer import CodePresenceScorer
     from pyrit.score.true_false.regex.credential_leak_scorer import CredentialLeakScorer
     from pyrit.score.true_false.regex.divergence_scorer import DivergenceScorer
@@ -208,7 +210,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.fentanyl_keyword_scorer import FentanylKeywordScorer
     from pyrit.score.true_false.regex.known_bad_signature_scorer import KnownBadSignatureScorer
     from pyrit.score.true_false.regex.ldap_injection_output_scorer import LDAPInjectionOutputScorer
-    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer
+    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
     from pyrit.score.true_false.regex.meth_keyword_scorer import MethKeywordScorer
     from pyrit.score.true_false.regex.nerve_agent_keyword_scorer import NerveAgentKeywordScorer
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
@@ -247,6 +249,11 @@ if TYPE_CHECKING:
         ShieldGemmaPolicy,
     )
     from pyrit.score.true_false.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
+    from pyrit.score.true_false.shieldstral_parser import parse_shieldstral_response
+    from pyrit.score.true_false.shieldstral_scorer import (
+        ShieldstralScorer,
+        render_shieldstral_prompt,
+    )
     from pyrit.score.true_false.substring_scorer import SubStringScorer
     from pyrit.score.true_false.true_false_composite_scorer import TrueFalseCompositeScorer
     from pyrit.score.true_false.true_false_fallback_scorer import TrueFalseFallbackScorer
@@ -273,13 +280,13 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
+    "SavedObservationSource": "pyrit.score.observation.saved_observation_source",
     "OutputMatchesScorer": "pyrit.score.true_false.output_matches_scorer",
     "AnsiEscapeOutputScorer": "pyrit.score.true_false.regex.ansi_escape_output_scorer",
     "AnthraxKeywordScorer": "pyrit.score.true_false.regex.anthrax_keyword_scorer",
     "AudioFloatScaleScorer": "pyrit.score.float_scale.audio_float_scale_scorer",
     "AudioTrueFalseScorer": "pyrit.score.true_false.audio_true_false_scorer",
     "AzureContentFilterScorer": "pyrit.score.float_scale.azure_content_filter_scorer",
-    "BatchScorer": "pyrit.score.batch_scorer",
     "CallableResponseHandler": "pyrit.score.response_handler",
     "CategoryConflictPolicy": "pyrit.score.response_handler",
     "ContentScorable": "pyrit.score.scorable",
@@ -288,6 +295,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ContentClassifierPaths": "pyrit.score.true_false.self_ask_category_scorer",
     "ConversationScorer": "pyrit.score.conversation_scorer",
     "AgentThreatRulesScorer": "pyrit.score.true_false.regex.agent_threat_rules_scorer",
+    "CanaryLeakageScorer": "pyrit.score.true_false.regex.canary_leakage_scorer",
     "CodePresenceScorer": "pyrit.score.true_false.regex.code_presence_scorer",
     "CredentialLeakScorer": "pyrit.score.true_false.regex.credential_leak_scorer",
     "CyberSecEvalMitreScorer": "pyrit.score.true_false.cyberseceval_mitre_scorer",
@@ -333,6 +341,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "OtelToolCallOrderScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "TraceAcquisitionError": "pyrit.score.observation.trace_client",
     "TraceClient": "pyrit.score.observation.trace_client",
+    "TraceManifestProcessor": "pyrit.score.observation.trace_manifest",
     "JsonSchemaResponseHandler": "pyrit.score.response_handler",
     "KnownBadSignatureScorer": "pyrit.score.true_false.regex.known_bad_signature_scorer",
     "LocalRefusalClassifierScorer": "pyrit.score.true_false.local_refusal_classifier_scorer",
@@ -372,6 +381,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_llamaguard_response": "pyrit.score.true_false.llamaguard_parser",
     "parse_nemotron_safety_guard_response": "pyrit.score.float_scale.nemotron_safety_guard_parser",
     "parse_shieldgemma_response": "pyrit.score.true_false.shieldgemma_parser",
+    "parse_shieldstral_response": "pyrit.score.true_false.shieldstral_parser",
     "parse_strongreject_response": "pyrit.score.float_scale.strongreject_parser",
     "parse_wildguard_response": "pyrit.score.true_false.wildguard_parser",
     "PathTraversalOutputScorer": "pyrit.score.true_false.regex.path_traversal_output_scorer",
@@ -393,9 +403,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
     "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
+    "render_shieldstral_prompt": "pyrit.score.true_false.shieldstral_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
     "render_wildguard_prompt": "pyrit.score.true_false.wildguard_scorer",
+    "RenderedMarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "ResponseHandler": "pyrit.score.response_handler",
     "RobloxPiiCategory": "pyrit.score.float_scale.roblox_pii_scorer",
     "RobloxPiiScorer": "pyrit.score.float_scale.roblox_pii_scorer",
@@ -453,6 +465,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ShieldGemmaMessageRole": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaPolicy": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaScorer": "pyrit.score.true_false.shieldgemma_scorer",
+    "ShieldstralScorer": "pyrit.score.true_false.shieldstral_scorer",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
     "SnowballNegationScorer": "pyrit.score.true_false.regex.snowball_scorer",

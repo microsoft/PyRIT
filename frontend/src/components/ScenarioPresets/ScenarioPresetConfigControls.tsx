@@ -1,13 +1,16 @@
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from 'react'
 
 import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 
 import ParameterField from '@/components/Parameters/ParameterField'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import DatasetActions from '@/components/Scenarios/DatasetActions'
+import ReadinessMessages from '@/components/Scenarios/ReadinessMessages'
 import ScenarioDatasetTable from '@/components/Scenarios/ScenarioDatasetTable'
 import ScenarioTechniqueSelector from '@/components/Scenarios/ScenarioTechniqueSelector'
-import { scenarioDatasetDefaults, scenarioDatasetOptions } from '@/components/Scenarios/datasetPresentation'
+import {
+  type DatasetSettingProblem, scenarioDatasetDefaults, scenarioDatasetOptions,
+} from '@/components/Scenarios/datasetPresentation'
 import {
   uniqueTechniqueOptions,
   type ScenarioConfigFields,
@@ -18,10 +21,14 @@ import {
   scenarioDynamicParameters,
   usesCompatibleDatasetPicker,
 } from '@/components/Scenarios/scenarioLaunchRequest'
+import { presetReadinessProblems } from '@/components/Scenarios/scenarioReadiness'
+import { readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type { RegisteredScenario, ScenarioRunSizeEstimateResponse } from '@/types'
+import type {
+  RegisteredComponentReference, RegisteredScenario, ScenarioRunSizeEstimateRequest, ScenarioRunSizeEstimateResponse,
+} from '@/types'
 
 import { useScenarioPresetConfigControlsStyles } from './ScenarioPresetConfigControls.styles'
 
@@ -41,15 +48,18 @@ interface ScenarioPresetConfigControlsProps {
   disabled: boolean
   onChange: (patch: Partial<ScenarioConfigFormState>) => void
   onScenarioParamChange: (parameterName: string, value: ParameterFormValue) => void
+  /** The first dataset setting that can't be used; the preset forms show one validation message at a time. */
   onDatasetValidationChange: (error: string | null) => void
   /** False inside a dialog: Generate datasets opens another page, which would drop the dialog's edits. */
   offerGenerateDatasets?: boolean
+  /** The registered objective scorer the configuration names, which readiness checks it with; null when none. */
+  objectiveScorer?: RegisteredComponentReference | null
   /** Controls listed first under Parameters, such as the objective scorer. */
   children?: ReactNode
 }
 
 /**
- * The techniques, parameters, and dataset limits of one scenario configuration, shared by the
+ * The techniques, parameters, datasets, and maximum of one scenario configuration, shared by the
  * scenario editor and the dialogs that configure a new scenario for a preset.
  */
 export default function ScenarioPresetConfigControls({
@@ -61,6 +71,7 @@ export default function ScenarioPresetConfigControls({
   onScenarioParamChange,
   onDatasetValidationChange,
   offerGenerateDatasets = true,
+  objectiveScorer = null,
   children,
 }: ScenarioPresetConfigControlsProps) {
   const styles = useScenarioPresetConfigControlsStyles()
@@ -77,13 +88,45 @@ export default function ScenarioPresetConfigControls({
     [datasetProjection, scenario],
   )
   const dynamicParameters = useMemo(() => scenarioDynamicParameters(scenario), [scenario])
+  const reportDatasetProblems = useCallback(
+    (problems: DatasetSettingProblem[]) => onDatasetValidationChange(problems[0]?.message ?? null),
+    [onDatasetValidationChange],
+  )
   const techniqueOptions = useMemo(() => uniqueTechniqueOptions(scenario).techniques, [scenario])
 
   const scenarioName = scenario.scenario_name
   const projectionIsCurrent = datasetProjectionResult?.request === estimateRequest
-    && datasetProjectionResult?.scenarioName === scenarioName
+    && datasetProjectionResult.scenarioName === scenarioName
   const datasetProjectionLoading = Boolean(estimateRequest && !projectionIsCurrent)
-  const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult?.error : null
+
+  // Readiness says whether this configuration, with the scorer it names, can launch; the estimate only sizes the
+  // dataset preview. While readiness checks an edit, what it last found stays shown.
+  const readinessRequest = useMemo<ScenarioRunSizeEstimateRequest | null>(
+    () => (estimateRequest === null ? null : {
+      ...estimateRequest,
+      ...(objectiveScorer ? { objective_scorer: objectiveScorer } : {}),
+    }),
+    [estimateRequest, objectiveScorer],
+  )
+  const checkReadiness = useCallback(
+    (request: ScenarioRunSizeEstimateRequest, signal: AbortSignal) =>
+      scenariosApi.getReadiness(scenarioName, request, signal),
+    [scenarioName],
+  )
+  const { readiness, shown: shownReadiness, retry: retryReadiness } = useReadinessCheck({
+    request: readinessRequest,
+    requestKey: readinessRequest === null ? null : JSON.stringify([scenarioName, readinessRequest]),
+    check: checkReadiness,
+    enabled: true,
+    delayMs: DATASET_PROJECTION_DEBOUNCE_MS,
+  })
+  const launchProblems = shownReadiness === null ? [] : presetReadinessProblems({
+    readiness: shownReadiness,
+    techniques: scenario.all_techniques,
+    namesObjectiveScorer: Boolean(objectiveScorer),
+  })
+  const readinessFailure = readiness.state === 'error' ? readiness : null
+  const datasetProjectionError = projectionIsCurrent ? datasetProjectionResult.error : null
 
   useEffect(() => {
     if (!estimateRequest) return
@@ -137,26 +180,39 @@ export default function ScenarioPresetConfigControls({
             />
           ))}
           {datasetProjectionLoading && <Spinner size="tiny" label="Updating dataset preview..." />}
-          {datasetProjectionError && (
+          <ReadinessMessages
+            subject="this preset"
+            checking={readiness.state === 'loading'}
+            issues={launchProblems}
+            failure={readinessFailure}
+            issuesLabel="Preset configuration issues"
+            errorLabel="Preset readiness error"
+            issuesTitle="This configuration can't launch:"
+            onRetry={retryReadiness}
+          />
+          {datasetProjectionError !== null && (
             <MessageBar intent="warning">
               <MessageBarBody>
-                Dataset preview could not be updated: {datasetProjectionError}
+                {/* A problem readiness reports is shown once, above; the preview then only says it couldn't update. */}
+                {launchProblems.length > 0 || (readinessFailure !== null && !readinessRetryable(readinessFailure))
+                  ? 'Dataset preview could not be updated.'
+                  : `Dataset preview could not be updated: ${datasetProjectionError}`}
               </MessageBarBody>
             </MessageBar>
           )}
           <ScenarioDatasetTable
-            request={config.datasets}
+            request={config.seed_groups}
             defaults={datasetBaseline.defaults}
-            effective={datasetProjection?.effective_datasets ?? datasetBaseline.defaults}
             options={datasetBaseline.options}
             datasets={datasetMetadata.items}
             disabled={disabled}
             loading={datasetMetadata.loading}
             metadataError={datasetMetadata.error}
             compatibleOnly={usesCompatibleDatasetPicker(scenario)}
+            incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
             onReload={datasetMetadata.reload}
-            onChange={(datasets) => onChange({ datasets })}
-            onValidationChange={onDatasetValidationChange}
+            onChange={(seedGroups) => onChange({ seed_groups: seedGroups })}
+            onValidationChange={reportDatasetProblems}
           />
           <DatasetActions
             scenarioName={scenarioName}

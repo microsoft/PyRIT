@@ -97,7 +97,7 @@ def _build_seed(record: SeedRecord) -> SeedPrompt | SeedObjective | SeedSimulate
     """
     Rebuild the executable seed a stored record describes.
 
-    ``SeedEntry.get_seed`` and exact dataset example selection both use this, so a stored row
+    ``SeedEntry.get_seed`` and exact seed-group selection both use this, so a stored row
     rebuilds into the same seed whichever reads it. A legacy simulated conversation may open
     its prompt files; other seed types are built in memory.
 

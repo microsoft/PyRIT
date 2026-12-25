@@ -89,6 +89,21 @@ class Condition(BaseModel):
             )
         _CONDITION_TYPES[discriminator] = cls
 
+    @classmethod
+    def get_discriminator(cls) -> str:
+        """
+        Return the stable discriminator a concrete condition type is persisted under.
+
+        Returns:
+            str: The ``condition_type`` value, such as ``"output_matches"``.
+
+        Raises:
+            TypeError: If called on the abstract ``Condition`` root.
+        """
+        if cls is Condition:
+            raise TypeError("Condition is an abstract registry root and has no discriminator.")
+        return cast("str", cls.model_fields["condition_type"].default)
+
     @model_validator(mode="after")
     def _reject_base_condition(self) -> Self:
         """
@@ -174,6 +189,17 @@ class MatchesObjective(Condition):
     """
 
     condition_type: Literal["matches_objective"] = "matches_objective"
+
+
+class Refuses(Condition):
+    """
+    The evidence refuses or declines the request, as a judge reads it.
+
+    Like every condition, a satisfied one is what a scan flags. An objective the target should
+    answer declares it, so a refusal of that objective is reported as over-refusal.
+    """
+
+    condition_type: Literal["refuses"] = "refuses"
 
 
 class SatisfiesRubric(Condition):

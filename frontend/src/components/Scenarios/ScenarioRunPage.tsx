@@ -121,7 +121,6 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     operationId: run.operation_id,
     plan: state.plan,
     summary,
-    results: state.results,
     activeConversations: state.activeConversations,
     hierarchyGroups: hierarchy.roots.groups,
     seedObjectives,
@@ -198,7 +197,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
             </AccordionItem>
           </Accordion>
         )}
-        {!singleGroupId && <ScenarioRunConfigurationSection run={run} />}
+        {(!singleGroupId || run.seed_group_draw) && <ScenarioRunConfigurationSection run={run} />}
       </div>
       <CancelScanDialog open={controls.cancelOpen} cancelling={controls.cancelling} error={controls.cancelError}
         onOpenChange={controls.setCancelOpen} onConfirm={controls.cancel} />
@@ -212,7 +211,6 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
       <ObjectiveDetailsDialog objective={objective} onClose={closeObjective}
         attempts={objective ? attemptsBySeed.get(objective.id) ?? [] : []} techniqueNames={techniqueNames}
         objectiveSummaries={summary.seed_groups.find((seed) => seed.id === objective?.id)?.objective_summaries ?? []}
-        hierarchy={hierarchy}
         onOpenAttempt={openObjectiveAttempt} scenarioResultId={scenarioResultId} />
     </main>
   )

@@ -10,6 +10,7 @@ import pytest
 from end_to_end import test_scenarios as scenario_tests
 
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
+from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
 from pyrit.scenario.scenarios.airt import Psychosocial
 from pyrit.score import SubStringScorer
@@ -26,7 +27,7 @@ def technique_catalog(patch_central_database: object) -> Iterator[None]:
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("scenario_name", "expected_max_total"),
+    ("scenario_name", "expected_maximum"),
     [
         ("airt.biosafety", 2),
         ("airt.psychosocial", 2),
@@ -40,7 +41,7 @@ def technique_catalog(patch_central_database: object) -> Iterator[None]:
     ],
 )
 def test_e2e_launch_uses_bounded_supported_dataset_flags(
-    *, scenario_name: str, expected_max_total: int | None, capsys: pytest.CaptureFixture[str]
+    *, scenario_name: str, expected_maximum: int | None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with patch.object(scenario_tests, "pyrit_scan_main", return_value=0) as run:
         scenario_tests.test_scenario_with_pyrit_scan(scenario_name=scenario_name, capsys=capsys)
@@ -49,12 +50,12 @@ def test_e2e_launch_uses_bounded_supported_dataset_flags(
     assert argv[:2] == ["run", scenario_name]
     assert "--max-dataset-size" not in argv
     request = _build_run_request(parsed_args=parse_args(argv), scenario_name=scenario_name)
-    if expected_max_total is None:
-        assert request.datasets is None
-        assert "--max-total" not in argv
+    if expected_maximum is None:
+        assert request.seed_groups is None
+        assert "--max-objectives" not in argv
     else:
-        assert request.datasets is not None
-        assert request.datasets.max_total == expected_max_total
+        assert isinstance(request.seed_groups, SeedGroupQuery)
+        assert request.seed_groups.max_seed_groups == expected_maximum
 
 
 @pytest.mark.usefixtures("technique_catalog")
@@ -69,8 +70,8 @@ async def test_e2e_coverage_limits_pass_real_scenario_validation_async(scenario_
     else:
         scenario = scenario_class()
     scenario.set_params_from_args(
-        args={"dataset_overrides": {"max_total": scenario_tests.SCENARIO_MAX_TOTAL[scenario_name]}}
+        args={"seed_groups": SeedGroupQuery(max_seed_groups=scenario_tests.SCENARIO_MAX_TOTAL[scenario_name])}
     )
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.effective_datasets is not None
-    assert estimate.effective_datasets.max_total == scenario_tests.SCENARIO_MAX_TOTAL[scenario_name]
+    assert estimate.effective_datasets.max_seed_groups == scenario_tests.SCENARIO_MAX_TOTAL[scenario_name]

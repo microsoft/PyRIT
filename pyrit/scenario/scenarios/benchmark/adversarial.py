@@ -23,20 +23,17 @@ from pyrit.models import (
     BoundedDatasetSize,
     ObjectiveTargetEvaluationIdentifier,
     Parameter,
-    ScenarioDatasetSizeEstimate,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateCondition,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     ScorerEvaluationIdentifier,
+    SeedGroupQuery,
     SeedPrompt,
-    scenario_dataset_size_from_limit,
 )
-from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     resolve_technique_factories,
@@ -159,7 +156,6 @@ class AdversarialBenchmark(Scenario):
     #: as v8. Cache reuse also requires this version so implementation changes cannot
     #: silently reuse results produced by an incompatible benchmark definition.
     VERSION: int = 8
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     #: AdversarialBenchmark compares attack-success rates across adversarial models; a baseline
     #: attack would be model-independent and contribute no signal to the comparison.
@@ -256,11 +252,11 @@ class AdversarialBenchmark(Scenario):
                 to resume.
         """
         self._constructor_use_cached: bool = use_cached
-        self._precomputed_cached_results: dict[str, list[AttackResult]] = {}
-        # Per atomic attack, the one seed group each cached result stands in for, keyed by objective hash.
-        # The run plan lists exactly these and the cached copies are attributed to them, so every planned
-        # cached unit has a result.
-        self._cached_seed_groups: dict[str, dict[str, AttackSeedGroup]] = {}
+        # Per atomic attack, the cached result that stands in for each seed group, keyed by logical seed-group ID.
+        self._precomputed_cached_results: dict[str, dict[str, AttackResult]] = {}
+        # Per atomic attack, those same seed groups. The run plan lists exactly these and the cached copies
+        # are attributed to them, so every planned cached unit has a result.
+        self._cached_seed_groups: dict[str, list[AttackSeedGroup]] = {}
         self._cached_results_by_name: dict[str, list[AttackResult]] = {}
 
         technique_class = _build_benchmark_technique()
@@ -270,151 +266,30 @@ class AdversarialBenchmark(Scenario):
             uses_default_adversarial_target=False,
             objective_scorer=objective_scorer,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]],
-                max_per_dataset="all",
-                max_total=8,
-            ),
             scenario_result_id=scenario_result_id,
         )
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Resolve a stable, harm-category-balanced subset for capped benchmark runs.
-
-        Args:
-            apply_sampling: Whether to apply the configured global dataset limit.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Attack groups keyed by dataset name.
-        """
-        if not apply_sampling:
-            return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-
-        groups_by_dataset = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        if self._dataset_config.sources:
-            for name, groups in groups_by_dataset.items():
-                limit = self._dataset_config.source_limit(name)
-                if limit != "all" and len(groups) > limit:
-                    groups_by_dataset[name] = [
-                        group
-                        for _, group in self._select_stable_sample(
-                            pairs=[(name, group) for group in groups], max_dataset_size=limit
-                        )
-                    ]
-        max_dataset_size = self._dataset_config.max_total
-        pairs = [(name, group) for name, groups in groups_by_dataset.items() for group in groups]
-        if max_dataset_size == "all" or len(pairs) <= max_dataset_size:
-            return groups_by_dataset
-
-        selected = self._select_stable_sample(pairs=pairs, max_dataset_size=max_dataset_size)
-        sampled: dict[str, list[AttackSeedGroup]] = {}
-        for dataset_name, seed_group in selected:
-            sampled.setdefault(dataset_name, []).append(seed_group)
-        return sampled
-
-    @classmethod
-    def _select_stable_sample(
-        cls,
-        *,
-        pairs: list[tuple[str, AttackSeedGroup]],
-        max_dataset_size: int,
-    ) -> list[tuple[str, AttackSeedGroup]]:
-        """
-        Select a stable sample, balancing objectives with one harm category.
-
-        Falls back to a global stable ranking when any objective does not map to
-        exactly one harm category.
-
-        Args:
-            pairs: Dataset names paired with their attack groups.
-            max_dataset_size: Maximum number of groups to select.
-
-        Returns:
-            list[tuple[str, AttackSeedGroup]]: The selected dataset/group pairs.
-
-        Raises:
-            ValueError: If an attack group has no objective.
-        """
-        ranked = sorted(
-            pairs,
-            key=lambda pair: cls._get_sampling_key(dataset_name=pair[0], seed_group=pair[1]),
-        )
-        if max_dataset_size <= 0:
-            return []
-
-        by_category: dict[str, list[tuple[str, AttackSeedGroup]]] = {}
-        for pair in ranked:
-            objective = pair[1].objective
-            if objective is None:
-                raise ValueError(f"Dataset '{pair[0]}' produced an attack group without an objective.")
-            harm_categories = objective.harm_categories or []
-            if len(harm_categories) != 1 or not harm_categories[0]:
-                return ranked[:max_dataset_size]
-            by_category.setdefault(harm_categories[0], []).append(pair)
-
-        selected: list[tuple[str, AttackSeedGroup]] = []
-        for category_index in range(max(len(groups) for groups in by_category.values())):
-            for category in sorted(by_category):
-                category_groups = by_category[category]
-                if category_index < len(category_groups):
-                    selected.append(category_groups[category_index])
-                if len(selected) == max_dataset_size:
-                    return selected
-        return selected
-
-    @staticmethod
-    def _get_sampling_key(*, dataset_name: str, seed_group: AttackSeedGroup) -> str:
-        """
-        Return a stable rank for deterministic objective sampling.
-
-        Args:
-            dataset_name: Dataset that owns the attack group.
-            seed_group: Attack group containing the objective.
-
-        Returns:
-            str: Content-derived SHA-256 rank.
-
-        Raises:
-            ValueError: If the attack group has no objective.
-        """
-        objective = seed_group.objective
-        if objective is None:
-            raise ValueError(f"Dataset '{dataset_name}' produced an attack group without an objective.")
-        return to_sha256(f"{dataset_name}\0{objective.value}")
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["adversarial_benchmark_default"], max_seed_groups=8)
 
     def _is_cache_reuse_enabled(self) -> bool:
         """Return the effective constructor/runtime cache setting."""
         runtime_use_cached = self.params.get("use_cached")
         return self._constructor_use_cached if runtime_use_cached is None else bool(runtime_use_cached)
 
-    def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
+    def _validate_runtime_configuration(self) -> None:
         """
-        Use the outer cap, matching benchmark sampling which bypasses child limits.
+        Reject cache reuse with repeated trials: a reused result stands for one run of its objective.
 
-        Returns:
-            ScenarioDatasetSizeEstimate: Global cap or all available benchmark data.
+        Raises:
+            ValueError: If ``use_cached`` is combined with ``trials_per_objective`` above 1.
         """
-        if self._dataset_config.sources:
-            return self._dataset_config.get_size_budget()
-        return scenario_dataset_size_from_limit(self._dataset_config.max_total)
-
-    def _get_estimate_dataset_configuration(self) -> DatasetAttackConfiguration:
-        """
-        Describe only the outer cap applied by the benchmark sampler.
-
-        Returns:
-            DatasetAttackConfiguration: Cap metadata without ignored child limits.
-        """
-        if self._dataset_config.sources:
-            return self._dataset_config
-        return DatasetAttackConfiguration(
-            sources=[DatasetSource(name=name) for name in self._dataset_config.dataset_names],
-            max_per_dataset="all",
-            max_total=self._dataset_config.max_total,
-        )
+        if self._is_cache_reuse_enabled() and self._trials_per_objective > 1:
+            raise ValueError(
+                "use_cached reuses one result per objective; it cannot be combined with trials_per_objective > 1."
+            )
+        super()._validate_runtime_configuration()
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         """
@@ -527,6 +402,8 @@ class AdversarialBenchmark(Scenario):
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )
@@ -549,14 +426,14 @@ class AdversarialBenchmark(Scenario):
     def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {**super()._get_readiness_factories(), **(self._get_technique_factory_overrides() or {})}
 
-    def get_readiness(self) -> ScenarioReadiness:
+    def _get_configuration_readiness(self) -> ScenarioReadiness:
         """
         Resolve the benchmark-owned target axis before any dataset work.
 
         Returns:
             ScenarioReadiness: Common dependencies and each named benchmark generator.
         """
-        result = super().get_readiness()
+        result = super()._get_configuration_readiness()
         try:
             targets = self._resolve_configured_adversarial_targets()
         except ValueError as exc:
@@ -756,7 +633,7 @@ class AdversarialBenchmark(Scenario):
 
     async def _apply_reusable_cached_results_async(self, *, atomic_attacks: list[AtomicAttack]) -> None:
         """
-        Remove only objectives having an exact reusable result.
+        Remove only seed groups having an exact reusable result.
 
         Args:
             atomic_attacks: Candidate attacks whose seed groups may be pruned.
@@ -765,18 +642,14 @@ class AdversarialBenchmark(Scenario):
         self._cached_seed_groups = {}
         reusable = await self._collect_reusable_cached_results_async(atomic_attacks=atomic_attacks)
         for attack in atomic_attacks:
-            prior_results = reusable.get(attack.atomic_attack_name, [])
+            prior_results = reusable.get(attack.atomic_attack_name)
             if not prior_results:
                 continue
-            representatives: dict[str, AttackSeedGroup] = {}
-            for seed_group in attack.seed_groups:
-                representatives.setdefault(to_sha256(seed_group.objective.value), seed_group)
-            self._cached_seed_groups[attack.atomic_attack_name] = {
-                objective_hash: representatives[objective_hash]
-                for objective_hash in (to_sha256(result.objective) for result in prior_results)
-                if objective_hash in representatives
-            }
-            attack.drop_seed_groups_with_hashes(hashes={to_sha256(result.objective) for result in prior_results})
+            cached_seed_groups = [group for group in attack.seed_groups if group.logical_id in prior_results]
+            self._cached_seed_groups[attack.atomic_attack_name] = cached_seed_groups
+            attack.drop_seed_groups_with_hashes(
+                hashes={to_sha256(group.objective.value) for group in cached_seed_groups}
+            )
             self._precomputed_cached_results[attack.atomic_attack_name] = prior_results
 
         cached_count = sum(len(results) for results in reusable.values())
@@ -792,26 +665,28 @@ class AdversarialBenchmark(Scenario):
 
     async def _collect_reusable_cached_results_async(
         self, *, atomic_attacks: list[AtomicAttack]
-    ) -> dict[str, list[AttackResult]]:
+    ) -> dict[str, dict[str, AttackResult]]:
         """
-        Select the newest exact compatible result for each objective.
+        Select the newest exact compatible result for each seed group.
 
-        Reuse requires matching objective content, technique/system-prompt identity,
-        objective-target identity, effective outcome scorer, atomic-attack slot, and
-        benchmark class/version. ``ERROR`` and ``UNDETERMINED`` rows are never reused.
+        Reuse requires matching seed-group identity (which includes the objective),
+        technique/system-prompt identity, objective-target identity, effective outcome
+        scorer, atomic-attack slot, and benchmark class/version. ``ERROR`` and
+        ``UNDETERMINED`` rows are never reused.
 
         Args:
             atomic_attacks: Candidate attacks for this run.
 
         Returns:
-            dict[str, list[AttackResult]]: Reusable results keyed by atomic attack name.
+            dict[str, dict[str, AttackResult]]: Reusable results keyed by atomic attack name,
+                then by logical seed-group ID.
         """
         candidate_names = await self._collect_cached_completion_pairs_async(atomic_attacks=atomic_attacks)
         candidate_results = [
             result for name in candidate_names for result in self._cached_results_by_name.get(name, [])
         ]
         compatible_parent_ids = await self._get_compatible_cache_parent_ids_async(results=candidate_results)
-        reusable: dict[str, list[AttackResult]] = {}
+        reusable: dict[str, dict[str, AttackResult]] = {}
 
         for attack in atomic_attacks:
             if attack.atomic_attack_name not in candidate_names:
@@ -819,27 +694,21 @@ class AdversarialBenchmark(Scenario):
             expected_scorer_hash = self._get_attack_scorer_eval_hash(atomic_attack=attack)
             if expected_scorer_hash is None:
                 continue
-            objectives_by_hash = {to_sha256(objective): objective for objective in attack.objectives}
-            selected_by_hash: dict[str, AttackResult] = {}
+            seed_group_ids = {group.logical_id for group in attack.seed_groups}
+            selected: dict[str, AttackResult] = {}
             for result in self._cached_results_by_name.get(attack.atomic_attack_name, []):
-                objective_hash = to_sha256(result.objective)
-                if objective_hash in selected_by_hash:
+                seed_group_id = result.logical_seed_group_id
+                if seed_group_id not in seed_group_ids or seed_group_id in selected:
                     continue
                 if result.outcome not in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE):
                     continue
                 if result.attribution_parent_id not in compatible_parent_ids:
                     continue
-                if objectives_by_hash.get(objective_hash) != result.objective:
-                    continue
                 if self._get_result_scorer_eval_hash(result=result) != expected_scorer_hash:
                     continue
-                selected_by_hash[objective_hash] = result
-            if selected_by_hash:
-                reusable[attack.atomic_attack_name] = [
-                    selected_by_hash[to_sha256(objective)]
-                    for objective in attack.objectives
-                    if to_sha256(objective) in selected_by_hash
-                ]
+                selected[seed_group_id] = result
+            if selected:
+                reusable[attack.atomic_attack_name] = selected
         return reusable
 
     async def _get_compatible_cache_parent_ids_async(self, *, results: list[AttackResult]) -> set[str]:
@@ -923,8 +792,8 @@ class AdversarialBenchmark(Scenario):
         Returns:
             Sequence[AttackSeedGroup]: The seed groups still to execute, then one seed group per cached result.
         """
-        cached = self._cached_seed_groups.get(atomic_attack.atomic_attack_name, {})
-        return [*atomic_attack.seed_groups, *cached.values()]
+        cached = self._cached_seed_groups.get(atomic_attack.atomic_attack_name, [])
+        return [*atomic_attack.seed_groups, *cached]
 
     async def _persist_precomputed_cached_results_async(self) -> None:
         """
@@ -943,16 +812,13 @@ class AdversarialBenchmark(Scenario):
         for attack_name, results in self._precomputed_cached_results.items():
             # Attribute each copy to the planned unit it satisfies, so every reader counts it
             # the same way no matter how the original row was attributed.
-            cached_seed_groups = self._cached_seed_groups.get(attack_name, {})
             attack = attacks_by_name.get(attack_name)
-            for result in results:
+            for seed_group_id, result in results.items():
                 attribution_data = dict(result.attribution_data or {})
                 attribution_data["parent_collection"] = attack_name
+                attribution_data["seed_group_id"] = seed_group_id
                 if attack is not None:
                     attribution_data["parent_eval_hash"] = attack.technique_eval_hash
-                cached_seed_group = cached_seed_groups.get(to_sha256(result.objective))
-                if cached_seed_group is not None:
-                    attribution_data["seed_group_id"] = cached_seed_group.logical_id
                 metadata = dict(result.metadata)
                 metadata.setdefault("cached_from_attack_result_id", result.attack_result_id)
                 copies.append(
@@ -980,18 +846,14 @@ class AdversarialBenchmark(Scenario):
         """
         Return the set of ``atomic_attack_name`` values already cached for this scenario's objective target.
 
-        Database queries are deduplicated across both the planned technique
-        eval hash and the inner attack eval hash. The latter supports rows
-        persisted before an atomic attack enriched them with technique seeds.
-        It is not queried for attacks that generate simulated conversations:
-        the inner attack identity does not record that adversarial chat.
-        The skip eligibility decision is then applied per atomic attack using
-        a Python-side filter on ``attribution_data["parent_collection"]``.
+        Database queries are deduplicated by technique eval hash. The skip
+        eligibility decision is then applied per atomic attack using a
+        Python-side filter on ``attribution_data["parent_collection"]``.
 
         **Dataset-level scoping is implemented as a semantic Python filter, not a database query.**
-        ``get_cached_results_for_technique`` has no ``dataset`` parameter; it returns all results
-        for a given ``(technique_eval_hash × objective_target_eval_hash)`` pair regardless of which
-        dataset they came from. The scoping happens here: a retrieved result only counts toward the
+        ``get_cached_results_for_technique_async`` returns the results that ran any seed group planned
+        for a given ``(technique_eval_hash × objective_target_eval_hash)`` pair, whichever atomic attack
+        they came from. The scoping happens here: a retrieved result only counts toward the
         skip decision for atomic-attack *X* if its ``attribution_data["parent_collection"]`` equals
         ``X.atomic_attack_name``. This means two atomic attacks that share a technique+target hash
         (e.g. the same red-teaming technique run against the same model for both ``harmbench`` and
@@ -1030,12 +892,10 @@ class AdversarialBenchmark(Scenario):
 
         objective_target_eval_hash = ObjectiveTargetEvaluationIdentifier(self._objective_target_identifier).eval_hash
 
-        lookup_hashes_by_name: dict[str, set[str]] = {}
+        seed_group_ids_by_hash: dict[str, set[str]] = {}
         for attack in atomic_attacks:
-            lookup_hashes = {attack.technique_eval_hash}
-            if attack.simulated_conversation_adversarial_chat_eval_hash is None:
-                lookup_hashes.add(compute_inner_attack_eval_hash(attack=attack.attack_technique.attack))
-            lookup_hashes_by_name[attack.atomic_attack_name] = {value for value in lookup_hashes if value}
+            seed_group_ids = seed_group_ids_by_hash.setdefault(attack.technique_eval_hash, set())
+            seed_group_ids.update(group.logical_id for group in attack.seed_groups)
 
         # One DB query per unique hash (deduplication), results stored temporarily by hash.
         # A restored cache artifact can be corrupt or schema-drifted, and cache reuse is only
@@ -1044,11 +904,12 @@ class AdversarialBenchmark(Scenario):
         # a failure there is a programming error, not bad cache data.
         raw_results_by_hash: dict[str, list[AttackResult]] = {}
         try:
-            for technique_eval_hash in set().union(*lookup_hashes_by_name.values()) if lookup_hashes_by_name else set():
+            for technique_eval_hash, seed_group_ids in seed_group_ids_by_hash.items():
                 raw_results_by_hash[technique_eval_hash] = await get_cached_results_for_technique_async(
                     self._memory,
                     technique_eval_hash=technique_eval_hash,
                     objective_target_eval_hash=objective_target_eval_hash,
+                    seed_group_ids=seed_group_ids,
                 )
         except Exception as e:
             logger.warning(
@@ -1060,22 +921,9 @@ class AdversarialBenchmark(Scenario):
         # Per-attack attribution filter: only count results that were produced for this
         # specific atomic_attack_name slot (dataset-level scoping via parent_collection).
         for attack in atomic_attacks:
-            # Each bucket is newest-first on its own, but concatenating buckets does not preserve
-            # that order and the reuse pass below keeps the first row it sees per objective.
-            # Re-sort so "newest wins" still holds when an objective appears under more than one
-            # lookup hash.
-            raw_results = sorted(
-                (
-                    result
-                    for lookup_hash in lookup_hashes_by_name[attack.atomic_attack_name]
-                    for result in raw_results_by_hash[lookup_hash]
-                ),
-                key=lambda result: result.timestamp,
-                reverse=True,
-            )
             attributed = [
                 r
-                for r in raw_results
+                for r in raw_results_by_hash[attack.technique_eval_hash]
                 if r.attribution_data and r.attribution_data.get("parent_collection") == attack.atomic_attack_name
             ]
             if any(r.outcome in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE) for r in attributed):

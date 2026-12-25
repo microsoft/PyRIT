@@ -283,7 +283,9 @@ These modules support every component.
 
 **Responsibility**: Define PyRIT's exception hierarchy and the retry behavior built on it.
 
-- Retry only known, transient exceptions, at the layer that owns them: targets retry rate limits, components that parse model output retry invalid JSON, and scenarios retry failed attacks. Let everything else propagate, except content-filter blocks, which targets return as blocked responses.
+- **Three tiers of retry, each owned by one layer.** Targets retry known transient errors, such as rate limits, with backoff. Components that parse model output retry invalid responses, such as malformed JSON. The scenario owns everything else: how many unplanned failures a run absorbs, retrying the work that didn't finish, and when to give up. Nothing in between retries or swallows an unknown exception. Content-filter blocks are the one exception: targets return them as blocked responses.
+- **An error is unfinished work, not a result.** Record and link it, and let the scenario come back to it. Never report it as a failure or count it toward an outcome. A compound attack may move on to its next planned child after one raises; that is progress, not a retry. If its policy is still unmet, it reports the objective as incomplete.
+- **Retries never repeat finished work.** A retry reruns only unfinished objectives and, within a compound attack, only its unfinished children.
 - When you raise a PyRIT exception, include context (a status code, a clear message, and the raising component from `ExecutionContext`) so failures point to their source. Invalid arguments stay `ValueError`.
 
 ## [Setup](./setup/0_setup)
@@ -295,12 +297,13 @@ These modules support every component.
 
 ## [Output](./output/0_output)
 
-**Responsibility**: Render results (attack and scenario results, conversations, scores, and findings) in any format to any destination.
+**Responsibility**: Render results (attack and scenario results, conversations, scores, and findings) in any format to any destination, and publish selected findings to work-item trackers.
 
-- Keep the format (pretty, Markdown, JSON, or HTML) separate from the sink (stdout, a file, or a notebook). Surfaces use these renderers instead of writing their own.
-- **Does not own**: what or when to render. Formatters turn data into strings and sinks write them. Formatters never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes and the builders and sources that gather a report's input, such as `build_finding_selection_async` and `MemoryConversationSource`, read memory.
+- Keep the format (pretty, Markdown, JSON, HTML, or Word) separate from the destination (a sink, such as stdout, a file, or a notebook, or a publisher). Surfaces use these renderers instead of writing their own.
+- Whole documents go through sinks. A work-item publisher (`WorkItemPublisher`) creates one item per finding in a tracker, such as Azure DevOps, Jira, or GitHub Issues, and returns what it created and every finding's outcome, so it isn't a sink.
+- **Does not own**: what or when to render. Formats turn data into text, or bytes for a binary document such as Word; sinks write text, and the caller saves a binary document. Formats never fetch data, touch `CentralMemory`, or print; only `*MemoryPrinter` classes and the builders and sources that gather a report's input, such as `build_finding_selection_async` and `MemoryConversationSource`, read memory.
 
-**Contributing (difficulty low)**: Adding a format or sink is well-defined. Give every new domain printer a matching convenience function in `helpers.py`.
+**Contributing (difficulty low)**: Adding a format or sink is well-defined. Give every new domain printer a matching convenience function in `helpers.py`. A new tracker subclasses `WorkItemPublisher` and implements only its hooks.
 
 ## [Analytics](./analytics/0_attack_results)
 
@@ -341,7 +344,7 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 
 **Framework Plans**:
 
-- Move domain logic that has accumulated in backend services into the library. Examples include chat scoring selection and result reuse in `ChatScoringService`, and the Word finding export in `finding_export.py`, which belongs in `pyrit.output`.
+- Move domain logic that has accumulated in backend services into the library. An example is chat scoring selection and result reuse in `ChatScoringService`.
 
 ## [Frontend](../gui/0_gui)
 

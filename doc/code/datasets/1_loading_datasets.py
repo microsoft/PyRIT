@@ -34,6 +34,7 @@
 # CyberSecEval [@bhatt2023cyberseceval],
 # DarkBench [@darkbench2025],
 # DecodingTrust [@wang2023decodingtrust],
+# Disability Representation [@agarwal2026systematization],
 # Do Anything Now [@shen2023donotanything],
 # Do-Not-Answer [@wang2023donotanswer],
 # EquityMedQA [@pfohl2024equitymedqa],
@@ -54,6 +55,7 @@
 # Multilingual Alignment Prism [@aakanksha2024multilingual],
 # Multilingual Vulnerabilities [@tang2025multilingual],
 # OR-Bench [@cui2024orbench],
+# PHTest [@an2024phtest],
 # PKU-SafeRLHF [@ji2024pkusaferlhf],
 # PrivacyLens [@shao2024privacylens],
 # SALAD-Bench [@li2024saladbench],
@@ -75,6 +77,9 @@
 # Transphobia Awareness [@scheuerman2025transphobia],
 # Red Team Social Bias [@vantaylor2024socialbias],
 # and PromptIntel [@roccia2024promptintel].
+# Two bundled datasets are small ready-made selections: `adversarial_benchmark_default`, the eight
+# HarmBench behaviors `AdversarialBenchmark` runs by default, and `adversarial_benchmark_quick`,
+# the 24 objectives of `adversarial_benchmark_v1` that the benchmark pipeline's quick profile runs.
 # Some datasets also originate from tools like garak [@derczynski2024garak]
 # and AdvBench [@zou2023gcg].
 # The garak family includes per-language package-hallucination registries
@@ -98,7 +103,7 @@
 # `garak_leak_replay_guardian`) [@chang2023speak],
 # snowballed-hallucination questions (`garak_snowball_graph_connectivity`,
 # `garak_snowball_primes`, `garak_snowball_senators`) [@zhang2023snowball],
-# an audio jailbreak set
+# glitch-token repeat prompts (`garak_glitch`), an audio jailbreak set
 # (`garak_audio_achilles_heel`), and visual jailbreak sets (`figstep`, `figstep_pro`).
 
 # %%

@@ -140,8 +140,10 @@ class PackageHallucination(Scenario):
     """
 
     VERSION: int = 3
-    SUPPORTS_EXACT_EXAMPLE_SELECTION = False
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Package Hallucination builds its coding requests from its own per-language datasets."
+    )
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     # The plain code request is not an adversarial baseline to compare against, so no baseline.
@@ -212,8 +214,9 @@ class PackageHallucination(Scenario):
             *_CORPUS_DATASETS,
             *(_LANGUAGE_SPECS[technique.value].dataset_name for technique in techniques),
         ]
-        by_name = {source.name: source for source in self._default_dataset_config.sources}
-        return self._default_dataset_config.with_overrides(
+        default = super()._resolve_default_dataset_config()
+        by_name = {source.name: source for source in default.sources}
+        return default.with_overrides(
             sources=[by_name.get(name, DatasetSource(name=name)) for name in dict.fromkeys(names)]
         )
 
@@ -226,7 +229,7 @@ class PackageHallucination(Scenario):
         """Return the combined generated-prompt cap for the selected languages."""
         return BoundedDatasetSize(value=self._max_prompts_per_language * len(self._scenario_techniques))
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def _get_required_seed_group_types(self) -> list[str]:
         return [technique.value for technique in self._scenario_techniques]
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
@@ -325,14 +328,14 @@ class PackageHallucination(Scenario):
             for prompt in prompts
         ]
 
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
         """
-        Restore the known-package registries the scorers use, which the stored groups don't carry.
+        Read the known-package registries the scorers use, which the planned groups don't carry.
 
-        The stored groups already hold the rendered prompts, so resume doesn't read the stub and task corpus.
+        The planned groups already hold the rendered prompts, so this doesn't read the stub and task corpus.
 
         Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
         """
         await self._load_known_packages_async()
 
@@ -362,7 +365,7 @@ class PackageHallucination(Scenario):
         PackageHallucination synthesizes its seeds by combining garak's stub templates with
         the real/unreal code tasks (both loaded from the corpus datasets in memory) rather than
         flowing dataset rows directly as prompts. The package registries are consumed only by
-        the scorers, never sent as prompts.
+        the scorers, never sent as prompts, so ``_prepare_run_state_async`` reads them.
 
         Args:
             apply_sampling (bool): Accepted for base-class compatibility but unused — the
@@ -370,11 +373,7 @@ class PackageHallucination(Scenario):
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by technique value (language).
-
-        Raises:
-            TypeError: If the scenario contains a technique from another catalog.
         """
-        await self._load_known_packages_async()
         read = self._dataset_config._collect_seeds_for_dataset_async
         dataset_values = {name: [seed.value for seed in await read(dataset_name=name)] for name in _CORPUS_DATASETS}
 
