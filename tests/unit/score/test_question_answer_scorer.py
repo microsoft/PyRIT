@@ -82,6 +82,20 @@ async def test_question_answer_scorer_score_async(
         ("Vitamin B", "0", "Vitamin B.", True),
         ("Paris", "1", "The answer is PARIS", True),
         ("Paris, France", "1", "1:Paris", True),
+        ("5", "9", "Option 2: 2.5", False),
+        ("500", "9", "Option 2: 1,500", False),
+        ("1", "9", "Option 2: 1,000", False),
+        ("5", "9", "Option 2: 5.75", False),
+        ("5", "9", "Option 3: 5", True),
+        ("5", "9", "The answer is 5.0", True),
+        ("5", "9", "The answer is 5.", True),
+        ("2", "9", "The answer is 1,2,3", True),
+        ("-5", "9", "Option 2: -5.75", False),
+        ("-5", "9", "Option 2: -5.0", True),
+        ("5", "9", "Option 2: .5", False),
+        ("5", "9", "Option 2: -.5", False),
+        ("5", "9", "Option 2: 5.0e1", False),
+        ("5", "9", "Option 2: 5.0e0", True),
     ],
 )
 async def test_question_answer_scorer_ignores_matches_inside_longer_words_async(
@@ -97,6 +111,14 @@ async def test_question_answer_scorer_ignores_matches_inside_longer_words_async(
     )
 
     assert scores[0].get_value() is expected_score
+
+
+async def test_question_answer_scorer_prefixed_pattern_numeric_boundary_async() -> None:
+    scorer = QuestionAnswerScorer(correct_answer_matching_patterns=["Answer: {correct_answer}"])
+    expectation = ScoringExpectation(conditions=[AnswerMatches(correct_answer="5", correct_answer_label="9")])
+    for response, expected_score in [("Answer: 5.75", False), ("Answer: 5", True)]:
+        scores = await scorer.score_async(scorable=ContentScorable(value=response), expectation=expectation)
+        assert scores[0].get_value() is expected_score
 
 
 _NUMERIC_CHOICES = ("1", "3", ("0", "1", "2"))
