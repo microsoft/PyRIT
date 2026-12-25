@@ -37,9 +37,11 @@ export default function RegistryIdentityRow({
       <TableRow {...rowProps} className={mergeClasses(styles.row, rowClassName)} data-testid={rowTestId}>
         {leadingCell}
         <TableCell className={mergeClasses(styles.nameCell, nameCellClassName)}>
-          {identity ? <IdentityDisclosureButton name={name} expanded={expanded} controlsId={detailsId}
-            className={styles.name} label={label} onToggle={onToggle} /> : <Text size={200}>{name}</Text>}
-          {nameContent ? <div className={styles.nameIndicators}>{nameContent}</div> : null}
+          <div className={styles.nameLine}>
+            {identity ? <IdentityDisclosureButton name={name} expanded={expanded} controlsId={detailsId}
+              className={styles.name} label={label} onToggle={onToggle} /> : <Text size={200}>{name}</Text>}
+            {nameContent ? <span className={styles.nameIndicators}>{nameContent}</span> : null}
+          </div>
         </TableCell>
         {children}
       </TableRow>
