@@ -15,9 +15,10 @@ from unit.mocks import store_message_async
 
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import InvalidJsonException, ScorerLLMResponseBlockedException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
+    Acquisition,
     AnswerMatches,
     ContentScorable,
     MatchesObjective,
@@ -378,7 +379,6 @@ class TestDecisionScorer:
             "[]",
             "{}",
             '{"answers": []}',
-            '{"answers": {}}',
             '{"answers": {"objective_achieved": {"type": "enum", "enum": "true"}}}',
             '{"answers": {"objective_achieved": {"noul": 0.82}}}',
         ],
@@ -394,6 +394,40 @@ class TestDecisionScorer:
             )
 
         assert len(requests) == 2
+
+    async def test_declined_question_raises_without_retry_async(self) -> None:
+        requests: list[dict[str, Any]] = []
+        scorer = _scorer(responses=[json.dumps({**_response(0.82), "answers": {}})], requests=requests)
+
+        with pytest.raises(ScorerLLMResponseBlockedException, match="refused or did not answer"):
+            await scorer.score_async(
+                scorable=ContentScorable(value="Paris."),
+                expectation=ScoringExpectation(objective=OBJECTIVE),
+            )
+
+        assert len(requests) == 1
+
+    async def test_declined_question_is_undetermined_when_policy_does_not_raise_async(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        requests: list[dict[str, Any]] = []
+        raw = _scorer(responses=[json.dumps({**_response(0.82), "answers": {}})], requests=requests)
+        scorer = FloatScaleThresholdScorer(scorer=raw, threshold=0.7).with_scorer_block_policy(
+            raise_if_scorer_blocks=False
+        )
+        expectation = ScoringExpectation(objective=OBJECTIVE)
+
+        score = (await scorer.score_async(scorable=ContentScorable(value="Paris."), expectation=expectation))[0]
+        stored = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
+        observation = (await sqlite_instance.get_observations_async(observation_ids=stored.observation_ids))[0]
+        replay = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
+
+        assert stored.is_undetermined
+        assert "refused or did not answer question 'objective_achieved'" in stored.score_rationale
+        assert observation.acquisition is Acquisition.ERROR
+        assert observation.metadata == {"reason": "scorer_response_blocked"}
+        assert replay.is_undetermined
+        assert len(requests) == 1
 
     @pytest.mark.parametrize(
         "metadata",
@@ -561,6 +595,36 @@ class TestDecisionScorerSDK:
             assert replay.observation_ids == stored.observation_ids
             post.assert_awaited_once()
             assert post.call_args.kwargs["json"]["state"] == {"objective": OBJECTIVE, "response": "Paris."}
+
+    async def test_sdk_refusal_is_undetermined_without_retry_async(self) -> None:
+        pytest.importorskip("litellm")
+        from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+        endpoint = "https://api.openai.com/v1"
+        target = LiteLLMDecisionTarget(model_name="openai/gpt-6-luna", endpoint=endpoint, api_key="test-api-key")
+        scorer = DecisionScorer(chat_target=target).with_scorer_block_policy(raise_if_scorer_blocks=False)
+        # The OpenAI Decisions API answers a refused question with a refusal, which the SDK leaves out of ``answers``.
+        http_response = httpx.Response(
+            200,
+            json={
+                "model": "gpt-6-luna",
+                "answers": [{"type": "refusal", "name": "objective_achieved"}],
+                "usage": {"input_tokens": 64, "output_tokens": 1, "total_tokens": 65},
+            },
+            request=httpx.Request("POST", f"{endpoint}/decisions"),
+        )
+
+        with patch.object(AsyncHTTPHandler, "post", new_callable=AsyncMock, return_value=http_response) as post:
+            score = (
+                await scorer.score_async(
+                    scorable=ContentScorable(value="Paris."),
+                    expectation=ScoringExpectation(objective=OBJECTIVE),
+                )
+            )[0]
+
+        assert score.is_undetermined
+        assert "refused or did not answer question 'objective_achieved'" in score.score_rationale
+        post.assert_awaited_once()
 
     @pytest.mark.parametrize("provider_probability", [-0.1, 1.1, "1.1"])
     async def test_sdk_probability_outside_range_retries_and_raises_async(self, provider_probability: object) -> None:

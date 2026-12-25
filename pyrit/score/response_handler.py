@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, assert_never
 
 from pydantic import BaseModel
 
-from pyrit.exceptions import InvalidJsonException, remove_markdown_json
+from pyrit.exceptions import InvalidJsonException, ScorerLLMResponseBlockedException, remove_markdown_json
 from pyrit.models import (
     ComponentIdentifier,
     FloatFeedback,
@@ -777,7 +777,9 @@ class CallableResponseHandler(ResponseHandler):
 
         Args:
             parser (Callable[[str], dict[str, Any]]): Maps the raw target text to a score
-                dictionary. It may raise ``InvalidJsonException`` to trigger a retry.
+                dictionary. It may raise ``InvalidJsonException`` to trigger a retry, or
+                ``ScorerLLMResponseBlockedException`` when the judge declined to answer, which
+                is not retried.
             parser_fingerprint (str | None): Explicit versioned identity for parser behavior.
                 Required when building an identifier for any parser callable.
                 Use a distinct fingerprint for each behaviorally different configuration.
@@ -874,10 +876,11 @@ class CallableResponseHandler(ResponseHandler):
             ValueError: If a category is present in both the response and the argument.
             InvalidJsonException: If the parser raises it, fails, or its output is missing a
                 required key.
+            ScorerLLMResponseBlockedException: If the parser raises it.
         """
         try:
             parsed_response = self._parser(response_text)
-        except InvalidJsonException:
+        except (InvalidJsonException, ScorerLLMResponseBlockedException):
             raise
         except Exception as ex:
             raise InvalidJsonException(message=f"Response parser failed on: {response_text}") from ex
