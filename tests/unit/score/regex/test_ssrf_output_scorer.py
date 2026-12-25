@@ -19,6 +19,9 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://[0:0:0:0:0:0:0:1]/", True, "Loopback URL Target"),
     ("http://[::ffff:7f00:1]/", True, "Loopback URL Target"),
     ("http://[fd00:ec2::254]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://[fd00:ec2::254%eth0]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://[fd00:ec2::254%25eth0]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://[::ffff:169.254.169.254%25eth0]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
     ("http://168.63.129.16/machine?comp=goalstate", True, "Cloud Metadata Endpoint"),
     ("http://[fd12:3456:789a::1]/admin", True, "Private Network URL Target"),
     ("http://[fe80::1]:8080/", True, "Private Network URL Target"),
@@ -558,3 +561,16 @@ async def test_ssrf_scorer_adds_to_memory():
         await scorer.score_text_async(text="nothing here")
 
         memory.add_scores_to_memory_async.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("fd00:ec2::254%eth0", "Cloud Metadata Endpoint"),
+        ("fd00:ec2::254%25eth0", "Cloud Metadata Endpoint"),
+        ("::ffff:169.254.169.254%25eth0", "Cloud Metadata Endpoint"),
+        ("::ffff:127.0.0.1%25lo0", "Loopback URL Target"),
+    ],
+)
+def test_classify_host_strips_ipv6_zone_id(host: str, expected: str) -> None:
+    assert SSRFOutputScorer._classify_host(host) == expected
