@@ -233,7 +233,7 @@ class Scenario(ABC):
         self._supplied_adversarial_target = adversarial_target
         self._uses_default_adversarial_target = uses_default_adversarial_target
         self._memory = CentralMemory.get_memory_instance()
-        self._scenario_result_id_to_resume = scenario_result_id
+        self._scenario_result_id_to_resume = str(scenario_result_id) if scenario_result_id else None
         self._runner: ScenarioRunner | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -702,7 +702,7 @@ class Scenario(ABC):
     def _add_runner(self, *, scenario_result_id: str | None) -> None:
         # Keeps this scenario, and what it stores while it builds, for the runner that calls this.
         self._require_no_runner()
-        run_id = self._get_deprecated_run_id()
+        run_id = self._scenario_result_id_to_resume
         if run_id is not None and run_id != scenario_result_id:
             raise ValueError(
                 f"Scenario '{self.name}' belongs to run '{run_id}'. Pass scenario_result_id='{run_id}' to its "
@@ -901,15 +901,11 @@ class Scenario(ABC):
     async def _prepare_runner_async(self) -> ScenarioRunner:
         from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
-        runner = ScenarioRunner(self, scenario_result_id=self._get_deprecated_run_id())
+        runner = ScenarioRunner(self, scenario_result_id=self._scenario_result_id_to_resume)
         try:
             await runner.prepare_async()
         finally:
             # With these methods, a caller can set the parameters again and initialize the same run again.
             self._has_runner = False
+        self._scenario_result_id_to_resume = runner.scenario_result_id
         return runner
-
-    def _get_deprecated_run_id(self) -> str | None:
-        # The run these methods prepared, or the one the constructor's ``scenario_result_id`` names.
-        run_id = self._scenario_result_id_to_resume if self._runner is None else self._runner.scenario_result_id
-        return str(run_id) if run_id else None
