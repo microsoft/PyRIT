@@ -261,6 +261,8 @@ def _harmbench_groups(objective: str) -> list[AttackSeedGroup]:
 
 async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool = False) -> list:
     """Build from the context the runner passes to the build, for the bench's settings."""
+    # The tests set the parameters and settings directly, so there is nothing left to resolve.
+    bench._params_resolved = True
     runner = ScenarioRunner(bench)
     # The context reads only the settings, the factories and the adversarial chat from the run's components.
     runner._components = SimpleNamespace(

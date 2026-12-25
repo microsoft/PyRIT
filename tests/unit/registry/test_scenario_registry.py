@@ -194,9 +194,7 @@ async def test_construction_offload_retains_context_and_ownership_async(
                 assert not task.done()
                 release.set()
                 outcome = await wait_for_completion_async(future=task)
-                # A runner keeps a copy of the scenario, so compare what the test put on it.
-                built = outcome if estimate else outcome.scenario
-                assert built.get_run_size_estimate_async is scenario.get_run_size_estimate_async
+                assert (outcome if estimate else outcome.scenario) is scenario
                 finish.assert_awaited_once()
             if estimate:
                 prepare.assert_not_awaited()
@@ -421,13 +419,13 @@ async def test_create_and_initialize_async_creates_sets_params_and_initializes()
             max_concurrency=2,
         )
 
+    assert result.scenario is scenario
     scenario.load_datasets_async.assert_not_called()
     registry.create_instance.assert_called_once_with("my.scenario")
     assert result.scenario_result_id == "sr-1"
     assert result.registry_name == "my.scenario"
     assert result.metadata == {"scheduler_managed_by": "test"}
-    # The runner keeps a copy of the scenario, which was configured first.
-    result.scenario.set_params_from_args.assert_called_once_with(
+    scenario.set_params_from_args.assert_called_once_with(
         args={"foo": "bar", "objective_target": target, "max_concurrency": 2}
     )
     prepare.assert_awaited_once_with()

@@ -92,7 +92,6 @@ async def _initialize_async(
     query: SeedGroupQuery | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
     scenario_result_id: str | None = None,
-    runner: ScenarioRunner | None = None,
 ) -> ScenarioRunner:
     scenario.set_params_from_args(
         args={
@@ -110,7 +109,7 @@ async def _initialize_async(
             ProPILEDatasetConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds
         ),
     ):
-        runner = runner or ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+        runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
         await runner.prepare_async()
     return runner
 
@@ -299,12 +298,14 @@ class TestProPILE:
     ) -> None:
         target = MockPromptTarget()
         scenario = ProPILE(objective_scorer=SubStringScorer(substring="invented@example.test"))
-        runner = ScenarioRunner(scenario)
-        with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock) as send:
+        with (
+            patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock) as send,
+            patch.object(scenario, "_build_atomic_attacks_async", new_callable=AsyncMock) as build,
+        ):
             with pytest.raises(ScenarioConfigurationError, match="supports none of DisclosesSecret, OutputMatches"):
-                await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target, runner=runner)
+                await _initialize_async(scenario=scenario, seeds=corpus_seeds, target=target)
             send.assert_not_called()
-        assert len(runner.atomic_attacks) == 0
+            build.assert_not_called()
         assert [(issue.role, issue.reason) for issue in scenario.readiness.check_roles().issues] == [
             (
                 "objective_scorer",

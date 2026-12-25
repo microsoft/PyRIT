@@ -862,7 +862,10 @@ class Scenario(ABC):
             new_item="ScenarioRunner(scenario).prepare_async",
             removed_in="1.5.0",
         )
-        await self._get_runner().prepare_async()
+        # Initializing again reads the parameters again, for the same run. If that is refused, the prepared run stays.
+        runner = self._create_runner()
+        await runner.prepare_async()
+        self._runner = runner
 
     async def run_async(self) -> ScenarioResult:
         """
@@ -874,13 +877,12 @@ class Scenario(ABC):
         print_deprecation_message(
             old_item="Scenario.run_async", new_item="ScenarioRunner(scenario).run_async", removed_in="1.5.0"
         )
-        return await self._get_runner().run_async()
-
-    def _get_runner(self) -> ScenarioRunner:
         if self._runner is None:
-            from pyrit.scenario.core.scenario_runner import ScenarioRunner
+            self._runner = self._create_runner()
+        return await self._runner.run_async()
 
-            self._runner = ScenarioRunner(self, scenario_result_id=self._scenario_result_id_to_resume)
-            # Callers read what the build stored from this scenario, not from a copy.
-            self._runner.scenario = self
-        return self._runner
+    def _create_runner(self) -> ScenarioRunner:
+        from pyrit.scenario.core.scenario_runner import ScenarioRunner
+
+        run_id = self._scenario_result_id_to_resume if self._runner is None else self._runner.scenario_result_id
+        return ScenarioRunner(self, scenario_result_id=run_id)

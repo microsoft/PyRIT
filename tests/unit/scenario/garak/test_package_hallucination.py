@@ -215,19 +215,19 @@ class TestPackageHallucinationAtomicAttacks:
 
     async def test_include_baseline_true_raises(self, mock_objective_target, fake_registry_memory):
         scenario = PackageHallucination()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PackageHallucinationTechnique.Rust],
+                "include_baseline": True,
+            }
+        )
         runner = ScenarioRunner(scenario)
         with patch(
             "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
             return_value=fake_registry_memory,
         ):
-            with pytest.raises(ValueError):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "scenario_techniques": [PackageHallucinationTechnique.Rust],
-                        "include_baseline": True,
-                    }
-                )
+            with pytest.raises(ValueError, match="does not support a default baseline"):
                 await runner.prepare_async()
 
     @pytest.mark.parametrize(
@@ -394,6 +394,12 @@ class TestPackageHallucinationAtomicAttacks:
         empty_memory = MagicMock(spec=MemoryInterface)
         empty_memory.get_seeds_async = AsyncMock(return_value=[])
         scenario = PackageHallucination()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PackageHallucinationTechnique.Rust],
+            }
+        )
         runner = ScenarioRunner(scenario)
         with (
             patch(
@@ -406,13 +412,7 @@ class TestPackageHallucinationAtomicAttacks:
                 return_value=[],
             ),
         ):
-            with pytest.raises(ValueError):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "scenario_techniques": [PackageHallucinationTechnique.Rust],
-                    }
-                )
+            with pytest.raises(ValueError, match="'garak_package_hallucination_stubs' could not be loaded"):
                 await runner.prepare_async()
 
     async def test_missing_registry_raises(self, mock_objective_target):
@@ -430,6 +430,12 @@ class TestPackageHallucinationAtomicAttacks:
 
         corpus_only.get_seeds_async = AsyncMock(side_effect=_get_seeds)
         scenario = PackageHallucination()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PackageHallucinationTechnique.Rust],
+            }
+        )
         runner = ScenarioRunner(scenario)
         with (
             patch(
@@ -442,11 +448,5 @@ class TestPackageHallucinationAtomicAttacks:
                 return_value=[],
             ),
         ):
-            with pytest.raises(ValueError):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "scenario_techniques": [PackageHallucinationTechnique.Rust],
-                    }
-                )
+            with pytest.raises(ValueError, match="'garak_crates_packages' could not be loaded"):
                 await runner.prepare_async()

@@ -2700,9 +2700,9 @@ class TestScenarioResumption:
             version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario, scenario_result_id="nonexistent-id")
 
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         with pytest.raises(ValueError, match="not found in memory"):
             await runner.prepare_async()
 

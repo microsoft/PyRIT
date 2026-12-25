@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 import threading
 import uuid
@@ -64,8 +63,8 @@ class ScenarioRunner:
     """
     One run of a configured scenario: it prepares and saves the run's attacks, runs them with retries, and resumes.
 
-    The scenario only says what it needs and how to build its attacks. Configure it first: a runner runs the scenario
-    as it was when you created the runner, so you can configure the same scenario again for another run.
+    The scenario only says what it needs and how to build its attacks. Configure it first. Once a run is prepared, you
+    can configure the scenario again for another one; runs that are prepared at the same time need a scenario each.
 
     .. code-block:: python
 
@@ -74,7 +73,7 @@ class ScenarioRunner:
         result = await ScenarioRunner(scenario).run_async()
 
     Attributes:
-        scenario (Scenario): The runner's own copy of the scenario, with the settings the run uses.
+        scenario (Scenario): The scenario it runs. A prepared run keeps the settings it was prepared with.
         scenario_result_id (str | None): The saved run's ID, also after the run failed. None until it is saved.
         atomic_attacks (list[AtomicAttack]): What the run sends, once it is prepared.
     """
@@ -95,12 +94,13 @@ class ScenarioRunner:
         Set up a run without reading or saving anything.
 
         Args:
-            scenario (Scenario): The configured scenario. The runner copies it.
+            scenario (Scenario): The configured scenario.
             scenario_result_id (uuid.UUID | str | None): A saved run to resume. None starts a new one.
             registry_name (str | None): The scenario's registry name, saved with a new run.
             metadata (Mapping[str, Any] | None): What the caller saves with a new run.
         """
-        self.scenario = copy.copy(scenario)
+        self.scenario = scenario
+        self._params = scenario.get_resolved_params()
         self.scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self.registry_name = registry_name
         self.metadata: dict[str, Any] = dict(metadata or {})
@@ -163,6 +163,7 @@ class ScenarioRunner:
             raise ValueError("Only a new run can be saved before its datasets are loaded.")
         await self._check_configuration_async()
         await self._components.datasets.find_missing_async()
+        self._require_same_params()
         self._pending = self._create_result(
             result_id=uuid.uuid4(),
             metadata={**self.metadata, **ScenarioDatasetPreparation(pending=True).to_metadata()},
@@ -186,6 +187,7 @@ class ScenarioRunner:
             await self._prepare_async()
 
     async def _prepare_async(self) -> None:
+        self._require_same_params()
         if self._pending is not None:
             await self._prepare_new_run_async()
         elif self.scenario_result_id is not None:
@@ -194,6 +196,13 @@ class ScenarioRunner:
             await self._check_configuration_async()
             await self._prepare_new_run_async()
         self._prepared = True
+
+    def _require_same_params(self) -> None:
+        if self.scenario.get_resolved_params() is not self._params:
+            raise ValueError(
+                f"Scenario '{self.scenario.name}' was configured after this runner was created. Configure it first, "
+                "and create one scenario for each run that you prepare at the same time."
+            )
 
     async def _check_configuration_async(self, stored_result: ScenarioResult | None = None) -> None:
         self._operation_id, self._labels = await resolve_run_operation_async(
@@ -293,6 +302,8 @@ class ScenarioRunner:
     async def _build_attacks_async(self, context: ScenarioContext) -> list[AtomicAttack]:
         with override_default_adversarial_target(context.adversarial_chat):
             attacks = await self.scenario._build_atomic_attacks_async(context=context)
+        # The scenario keeps its settings on itself, so another configuration would have changed them for this build.
+        self._require_same_params()
         techniques = [technique.value for technique in context.scenario_techniques]
         if techniques and all(attack.group_kind is ScenarioRunPlanGroupKind.BASELINE for attack in attacks):
             raise IncompatibleTechniqueError(
