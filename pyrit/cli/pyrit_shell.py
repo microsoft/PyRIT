@@ -57,6 +57,33 @@ def _split_initializer_paths(arg: str) -> list[str]:
     return shlex.split(arg)
 
 
+def _split_shell_args(arg: str) -> list[str]:
+    """
+    Split a shell command argument string without stripping Windows backslashes.
+
+    On Windows, backslashes are literal path separators rather than escape characters,
+    so unquoted paths (``reports\\run1.html``, ``C:\\Users\\me\\report.html``),
+    ``--output="C:\\my dir\\r.html"``, UNC paths, and ``#`` characters are preserved.
+    On POSIX systems, standard ``shlex.split`` behavior is used.
+
+    Args:
+        arg: The raw argument string passed to a shell command.
+
+    Returns:
+        The list of parsed argument tokens.
+
+    Raises:
+        ValueError: If the argument contains unbalanced quotes.
+    """
+    if os.name == "nt":
+        lexer = shlex.shlex(arg, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        lexer.escape = ""
+        return list(lexer)
+    return shlex.split(arg)
+
+
 def _strip_surrounding_quotes(token: str) -> str:
     if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
         return token[1:-1]
@@ -703,8 +730,6 @@ class PyRITShell(cmd.Cmd):
         if not self._ensure_client():
             return
 
-        import shlex
-
         from pyrit.cli._cli_args import ScenarioResultView, build_scenario_results_parser
         from pyrit.cli._output import print_conversations_async, print_full_async, print_scenario_result_async
         from pyrit.cli._results import (
@@ -716,7 +741,7 @@ class PyRITShell(cmd.Cmd):
         from pyrit.output import output_scenario_attacks_async
 
         try:
-            tokens = shlex.split(arg)
+            tokens = _split_shell_args(arg)
         except ValueError as exc:
             print(f"Error parsing arguments: {exc}")
             return
