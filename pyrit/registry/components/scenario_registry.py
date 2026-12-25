@@ -279,6 +279,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
                 f"optional (defaulting to None) and defer required-input validation to "
                 f"ScenarioRunner.prepare_async() or _build_atomic_attacks_async(). Original error: {exc}"
             ) from exc
+        # Overrides read ``self.params``, so the catalog asks with the default ones.
+        instance = instance._with_default_params()
 
         technique_class = instance.technique_class
         default_techniques = tuple(

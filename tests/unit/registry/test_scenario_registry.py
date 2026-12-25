@@ -14,22 +14,26 @@ import pytest
 import pyrit.scenario.scenarios as scenarios_package
 import pyrit.scenario.scenarios.garak as garak_package
 from pyrit.datasets import DatasetFetchError
+from pyrit.executor.attack import RedTeamingAttack
 from pyrit.models import (
     ComponentIdentifier,
     DatasetSelectionMode,
+    Parameter,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
     ScenarioRequirementsSummary,
+    SeedGroupQuery,
     SeedGroupRequirements,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import Scenario, ScenarioRequirements
+from pyrit.scenario import AtomicAttack, AttackTechniqueFactory, Scenario, ScenarioRequirements
 from pyrit.scenario.core import (
     BaselineAttackPolicy,
     ScenarioTechnique,
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
+from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.score import Scorer
 from unit.async_utils import (
@@ -95,6 +99,9 @@ class _MetadataScenario:
         self._supplied_objective_scorer.get_identifier.return_value = ComponentIdentifier(
             class_name="MetadataScorer", class_module=__name__
         )
+
+    def _with_default_params(self) -> "_MetadataScenario":
+        return self
 
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """Return fixed dataset options."""
@@ -241,6 +248,34 @@ def test_build_metadata_reports_scenario_owned_adversarial_usage() -> None:
 
     metadata = ScenarioRegistry()._build_metadata("adversarial", AdversarialScenario)
     assert metadata.uses_default_adversarial_target is True
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_build_metadata_gives_overrides_the_default_parameters() -> None:
+    class PersonaScenario(Scenario):
+        def __init__(self) -> None:
+            super().__init__(version=1, technique_class=_MetadataTechnique, objective_scorer=None)
+
+        @classmethod
+        def additional_parameters(cls) -> list[Parameter]:
+            return [Parameter(name="persona", description="Who asks.", param_type=str, default="pirate")]
+
+        def get_default_seed_groups(self) -> SeedGroupQuery:
+            return SeedGroupQuery(dataset_names=[f"{self.params['persona']}_questions"])
+
+        def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+            factory = AttackTechniqueFactory(
+                name="one", attack_class=RedTeamingAttack, attack_kwargs={"max_turns": len(self.params["persona"])}
+            )
+            return {factory.name: factory}
+
+        async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+            raise NotImplementedError
+
+    metadata = ScenarioRegistry()._build_metadata("persona", PersonaScenario)
+
+    assert metadata.uses_default_adversarial_target is True
+    assert metadata.default_datasets == ("pirate_questions",)
 
 
 def test_build_metadata_reports_why_a_scenario_refuses_exact_selection() -> None:
