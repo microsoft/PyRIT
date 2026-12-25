@@ -640,6 +640,28 @@ async def test_exact_lists_search_loaded_permitted_datasets_other_than_required_
     assert names == ["stored"]
 
 
+class _ChooseDatasetScenario(_MatrixScenario):
+    REQUIRED_DATASETS = ("ingredients",)
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_draw_without_a_dataset_is_refused_when_the_scenario_has_required_data(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    seeds = [SeedObjective(value=f"{name} goal", dataset_name=name) for name in ("ingredients", "other")]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="test")
+    scenario = _ChooseDatasetScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+
+    [issue] = (await scenario.readiness.check_async()).issues
+    assert (issue.role, issue.reason) == ("datasets", "Select a dataset.")
+    with pytest.raises(DatasetConstraintError, match=r"^Select a dataset\.$"):
+        await ScenarioRunner(scenario).prepare_async()
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_rejects(
     sqlite_instance: MemoryInterface,
@@ -718,6 +740,31 @@ async def test_resume_runs_the_stored_groups_with_an_empty_list() -> None:
 
     assert _run_plan(resumed) == _run_plan(original)
     assert _planned(resumed) == [[("conversation goal", 1), ("goal", 0)]]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("seed_groups", [[_objective("goal")], SeedGroupQuery(dataset_names=["stored"])])
+async def test_a_scenario_that_keeps_no_seed_group_is_refused_before_launch(
+    sqlite_instance: MemoryInterface, seed_groups: RequestedSeedGroups
+) -> None:
+    class KeepsNothingScenario(_MatrixScenario):
+        async def _prepare_seed_groups_async(
+            self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, for_launch: bool
+        ) -> dict[str, list[AttackSeedGroup]]:
+            return {name: [] for name in seed_groups_by_dataset}
+
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="goal", dataset_name="stored")], added_by="test"
+    )
+    scenario = _configure(KeepsNothingScenario(), seed_groups=seed_groups)
+    with _technique(_DIRECT):
+        readiness = await scenario.readiness.check_async()
+        with pytest.raises(DatasetConstraintError, match="_prepare_seed_groups_async returned no seed groups"):
+            await ScenarioRunner(scenario).prepare_async()
+
+    assert [issue.reason for issue in readiness.issues] == [
+        "The scenario's _prepare_seed_groups_async returned no seed groups to attack."
+    ]
 
 
 class _SplitScenario(_LocalTechniqueScenario):

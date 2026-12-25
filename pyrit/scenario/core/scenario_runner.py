@@ -293,8 +293,8 @@ class ScenarioRunner:
                 f"Selected techniques: {techniques}."
             )
         if not attacks:
-            raise ValueError("This run has nothing to send. Select a technique or turn on the baseline.")
-        trials = self.scenario.settings.trials_per_objective
+            raise ValueError(f"{type(self.scenario).__name__}: _build_atomic_attacks_async returned no attacks.")
+        trials = self._components.settings.trials_per_objective
         if trials == 1:
             return attacks
         return [attack.for_trial(trial_index=index) for attack in attacks for index in range(1, trials + 1)]

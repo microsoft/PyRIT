@@ -92,13 +92,20 @@ class AttackSeedGroupSelector:
         """
         seed_groups = self._settings.seed_groups
         if isinstance(seed_groups, SeedGroupQuery):
-            drawn = await self._draw_async(seed_groups)
-            return await self._prepare_seed_groups_async(drawn, for_launch=for_launch)
-        prepared = await self._prepare_seed_groups_async(_group_by_dataset(seed_groups), for_launch=for_launch)
-        await asyncio.to_thread(self._require_usable, prepared)
+            chosen = await self._draw_async(seed_groups)
+        else:
+            chosen = _group_by_dataset(seed_groups)
+        prepared = await self._prepare_seed_groups_async(chosen, for_launch=for_launch)
+        if not prepared or not any(prepared.values()):
+            raise DatasetConstraintError("The scenario's _prepare_seed_groups_async returned no seed groups to attack.")
+        if not isinstance(seed_groups, SeedGroupQuery):
+            await asyncio.to_thread(self._require_usable, prepared)
         return prepared
 
     async def _draw_async(self, query: SeedGroupQuery) -> dict[str, list[AttackSeedGroup]]:
+        if not query.dataset_names:
+            # Without names, the draw would look in every stored dataset.
+            raise DatasetConstraintError("Select a dataset.")
         drawer = AttackSeedGroupDrawer(
             query=query,
             techniques=await asyncio.to_thread(self._get_technique_names),

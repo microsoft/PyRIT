@@ -1750,24 +1750,39 @@ class TestScenarioBaselineOnlyExecution:
 
     async def test_empty_techniques_without_baseline_is_refused_at_preparation(self, mock_objective_target):
         """Test that no techniques + no baseline is refused before anything is saved."""
-        mock_dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        mock_dataset_config.get_attack_groups_by_dataset_async.return_value = {}
         scenario = ConcreteScenario(
             name="No Baseline Test",
             technique_class=_build_technique_class(selects_nothing=True),
-            seed_config=mock_dataset_config,
             atomic_attacks_to_return=[],
             version=1,
         )
 
-        # None techniques with no baseline: _build_atomic_attacks_async returns []
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_techniques": None,
             }
         )
-        with pytest.raises(ValueError, match="nothing to send. Select a technique or turn on the baseline"):
+        with pytest.raises(ValueError, match="No technique is selected and the baseline is off"):
+            await ScenarioRunner(scenario).prepare_async()
+
+        assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
+
+    async def test_a_scenario_that_builds_no_attacks_is_refused_at_preparation(self, mock_objective_target):
+        """Test that a build without even the baseline is refused before anything is saved."""
+        scenario = ConcreteScenario(
+            name="No Attacks Test",
+            technique_class=_build_technique_class(selects_nothing=True),
+            atomic_attacks_to_return=[],
+            version=1,
+        )
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "include_baseline": True})
+
+        with (
+            patch.object(ConcreteScenario, "BASELINE_ATTACK_POLICY", BaselineAttackPolicy.Enabled),
+            patch.object(scenario, "_build_atomic_attacks_async", AsyncMock(return_value=[])),
+            pytest.raises(ValueError, match="_build_atomic_attacks_async returned no attacks"),
+        ):
             await ScenarioRunner(scenario).prepare_async()
 
         assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
