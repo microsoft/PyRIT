@@ -222,53 +222,57 @@ class AttackSeedGroupDrawer:
         kept_by_dataset: dict[str, list[AttackSeedGroup]] = {name: [] for name in self._names}
         for group in kept:
             kept_by_dataset[group.dataset_name].append(group.seed_group)
+        unused = self._get_unused_techniques(kept)
+        # These can use a seed group that the run can use too, which only the maximum left out.
+        left_out = [name for name in unused if any(name in group.compatible_techniques for group in self._eligible)]
+        datasets = [
+            SeedGroupDrawDatasetReport(
+                name=name,
+                checked_count=self._checked_count_by_dataset[name],
+                kept_count=len(kept_by_dataset[name]),
+                nothing_checked_reason=self._get_nothing_checked_reason(
+                    name, may_have_objectives=has_unchecked or _normalize_dataset_name(name) in datasets_with_objectives
+                ),
+            )
+            for name in self._names
+        ]
+        return AttackSeedGroupDrawResult(
+            seed_groups_by_dataset=kept_by_dataset,
+            report=SeedGroupDrawReport(
+                checked_count=self._checked_count_by_dataset.total(),
+                kept_count=len(kept),
+                max_seed_groups=self._maximum if self._maximum is not None else "all",
+                reached_check_limit=has_unchecked and not self._has_enough_seed_groups(),
+                datasets=datasets,
+                skip_reasons=self._get_most_common_skip_reasons(),
+                techniques_without_compatible_seed_groups=[name for name in unused if name not in left_out],
+                techniques_left_out_by_maximum=left_out,
+            ),
+        )
+
+    def _get_unused_techniques(self, kept: Sequence[_EligibleSeedGroup]) -> list[str]:
         unused = set(self._techniques).difference(*(group.compatible_techniques for group in kept))
         if unused and len(kept) < len(self._eligible):
             # Once a technique had a seed group, later ones may not have been checked for it.
             for group in kept:
                 check = self._checker.check(group.seed_group, dataset_name=group.dataset_name, must_check=unused)
                 unused = unused - check.techniques
-        # These can use a seed group that the run can use too, which only the maximum left out.
-        left_out = {name for name in unused if any(name in group.compatible_techniques for group in self._eligible)}
-        checked_count = self._checked_count_by_dataset.total()
+        return [name for name in self._techniques if name in unused]
 
-        def get_nothing_checked_reason(name: str) -> str | None:
-            if self._checked_count_by_dataset[name]:
-                return None
-            if has_unchecked or _normalize_dataset_name(name) in datasets_with_objectives:
-                return f"has no seed groups among the {checked_count:,} checked"
-            filtered = self._query.harm_categories or self._query.data_types
-            return "has no objectives that match the filters" if filtered else "has no objectives"
+    def _get_nothing_checked_reason(self, dataset_name: str, *, may_have_objectives: bool) -> str | None:
+        if self._checked_count_by_dataset[dataset_name]:
+            return None
+        if may_have_objectives:
+            return f"has no seed groups among the {self._checked_count_by_dataset.total():,} checked"
+        filtered = self._query.harm_categories or self._query.data_types
+        return "has no objectives that match the filters" if filtered else "has no objectives"
 
-        reasons = self._count_by_skip_reason.most_common()
-        shown = reasons if len(reasons) <= _MAX_REPORTED_SKIP_REASONS else reasons[: _MAX_REPORTED_SKIP_REASONS - 1]
-        others = sum(count for _, count in reasons[len(shown) :])
-        return AttackSeedGroupDrawResult(
-            seed_groups_by_dataset=kept_by_dataset,
-            report=SeedGroupDrawReport(
-                checked_count=checked_count,
-                kept_count=len(kept),
-                max_seed_groups=self._maximum if self._maximum is not None else "all",
-                reached_check_limit=has_unchecked and self._maximum is not None and len(kept) < self._maximum,
-                datasets=[
-                    SeedGroupDrawDatasetReport(
-                        name=name,
-                        checked_count=self._checked_count_by_dataset[name],
-                        kept_count=len(kept_by_dataset[name]),
-                        nothing_checked_reason=get_nothing_checked_reason(name),
-                    )
-                    for name in self._names
-                ],
-                skip_reasons=[
-                    *(SeedGroupDrawSkipReason(reason=reason, count=count) for reason, count in shown),
-                    *([SeedGroupDrawSkipReason(reason="Other reasons.", count=others)] if others else []),
-                ],
-                techniques_without_compatible_seed_groups=[
-                    name for name in self._techniques if name in unused - left_out
-                ],
-                techniques_left_out_by_maximum=[name for name in self._techniques if name in left_out],
-            ),
-        )
+    def _get_most_common_skip_reasons(self) -> list[SeedGroupDrawSkipReason]:
+        counts = self._count_by_skip_reason.most_common()
+        if len(counts) > _MAX_REPORTED_SKIP_REASONS:
+            others = sum(count for _, count in counts[_MAX_REPORTED_SKIP_REASONS - 1 :])
+            counts = [*counts[: _MAX_REPORTED_SKIP_REASONS - 1], ("Other reasons.", others)]
+        return [SeedGroupDrawSkipReason(reason=reason, count=count) for reason, count in counts]
 
 
 def _normalize_dataset_name(name: str | None) -> str:
