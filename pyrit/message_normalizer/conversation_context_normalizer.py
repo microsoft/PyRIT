@@ -3,7 +3,7 @@
 
 from pyrit.message_normalizer._helpers import format_message_piece_for_context
 from pyrit.message_normalizer.message_normalizer import MessageStringNormalizer
-from pyrit.models import Message, MessagePiece
+from pyrit.models import ComponentIdentifier, Message, MessagePiece
 
 
 class ConversationContextNormalizer(MessageStringNormalizer):
@@ -23,6 +23,49 @@ class ConversationContextNormalizer(MessageStringNormalizer):
         ...
     """
 
+    def __init__(
+        self,
+        *,
+        max_turns: int | None = None,
+        include_system_messages: bool = False,
+    ) -> None:
+        """
+        Initialize the conversation context normalizer.
+
+        Args:
+            max_turns (int | None): Maximum number of most recent turns to include.
+                When None, all turns are included. Defaults to None.
+            include_system_messages (bool): Whether to include ``system`` role messages in
+                the formatted output. Defaults to False.
+
+        Raises:
+            ValueError: If ``max_turns`` is not a positive integer.
+        """
+        if max_turns is not None and (isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1):
+            raise ValueError("max_turns must be a positive integer.")
+        self._max_turns = max_turns
+        self._include_system_messages = include_system_messages
+
+    @property
+    def include_system_messages(self) -> bool:
+        """Whether ``system`` role messages are preserved in formatted output."""
+        return self._include_system_messages
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the behavioral identity for this normalizer.
+
+        Returns:
+            ComponentIdentifier: The frozen identity including ``max_turns`` and ``include_system_messages``.
+        """
+        return ComponentIdentifier.of(
+            self,
+            params={
+                "max_turns": self._max_turns,
+                "include_system_messages": self._include_system_messages,
+            },
+        )
+
     async def normalize_string_async(self, messages: list[Message]) -> str:
         """
         Normalize a list of messages into a turn-based context string.
@@ -39,26 +82,35 @@ class ConversationContextNormalizer(MessageStringNormalizer):
         if not messages:
             raise ValueError("Messages list cannot be empty")
 
-        context_parts: list[str] = []
+        system_prefix: list[str] = []
+        turns: list[list[str]] = []
         turn_number = 0
 
         for message in messages:
             role = message.api_role
 
-            # Skip system messages in context formatting
             if role == "system":
+                if self._include_system_messages:
+                    target = turns[-1] if turns else system_prefix
+                    for piece in message.message_pieces:
+                        target.append(f"{piece.api_role}: {self._format_piece_content(piece)}")
                 continue
 
             # Start a new turn when we see a user message; its pieces belong to that one turn
             if role == "user":
                 turn_number += 1
-                context_parts.append(f"Turn {turn_number}:")
+                turns.append([f"Turn {turn_number}:"])
+            elif not turns:
+                turns.append([])
 
             for piece in message.message_pieces:
-                # Format the piece content
                 content = self._format_piece_content(piece)
-                context_parts.append(f"{piece.api_role}: {content}")
+                turns[-1].append(f"{piece.api_role}: {content}")
 
+        if self._max_turns is not None:
+            turns = turns[-self._max_turns :]
+
+        context_parts = [*system_prefix, *(line for turn in turns for line in turn)]
         return "\n".join(context_parts)
 
     def _format_piece_content(self, piece: MessagePiece) -> str:

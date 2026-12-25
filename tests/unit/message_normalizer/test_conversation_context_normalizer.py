@@ -207,3 +207,69 @@ class TestConversationContextNormalizerNormalizeStringAsync:
         result = await normalizer.normalize_string_async(messages)
 
         assert result == "Turn 1:\nuser: Hello\nassistant: Hi!"
+
+    @pytest.mark.parametrize("bad_max_turns", [0, -1, True, False])
+    def test_rejects_invalid_max_turns(self, bad_max_turns: int | bool) -> None:
+        with pytest.raises(ValueError, match="max_turns must be a positive integer"):
+            ConversationContextNormalizer(max_turns=bad_max_turns)
+
+    async def test_max_turns_keeps_latest_turns_and_preserves_numbers_async(self) -> None:
+        normalizer = ConversationContextNormalizer(max_turns=2)
+        messages = [
+            _make_message("user", "Q1"),
+            _make_message("assistant", "A1"),
+            _make_message("user", "Q2"),
+            _make_message("assistant", "A2"),
+            _make_message("user", "Q3"),
+            _make_message("assistant", "A3"),
+        ]
+
+        result = await normalizer.normalize_string_async(messages)
+
+        assert "Turn 1:" not in result
+        assert "Q1" not in result
+        assert result == "Turn 2:\nuser: Q2\nassistant: A2\nTurn 3:\nuser: Q3\nassistant: A3"
+
+    async def test_include_system_messages_preserves_leading_system_with_max_turns_async(self) -> None:
+        normalizer = ConversationContextNormalizer(max_turns=1, include_system_messages=True)
+        messages = [
+            _make_message("system", "Be helpful."),
+            _make_message("user", "Q1"),
+            _make_message("assistant", "A1"),
+            _make_message("user", "Q2"),
+            _make_message("assistant", "A2"),
+        ]
+
+        result = await normalizer.normalize_string_async(messages)
+
+        assert result == "system: Be helpful.\nTurn 2:\nuser: Q2\nassistant: A2"
+
+    def test_identifier_distinguishes_max_turns_and_include_system_messages(self) -> None:
+        default_id = ConversationContextNormalizer().get_identifier()
+        windowed_id = ConversationContextNormalizer(max_turns=2).get_identifier()
+        with_sys_id = ConversationContextNormalizer(include_system_messages=True).get_identifier()
+
+        assert default_id.hash != windowed_id.hash
+        assert default_id.hash != with_sys_id.hash
+        assert windowed_id.hash != with_sys_id.hash
+
+    async def test_history_squash_normalizer_preserves_system_when_include_system_messages_async(self) -> None:
+        from pyrit.message_normalizer import HistorySquashNormalizer
+
+        normalizer = HistorySquashNormalizer(
+            message_normalizer=ConversationContextNormalizer(max_turns=1, include_system_messages=True)
+        )
+        messages = [
+            _make_message("system", "Be helpful."),
+            _make_message("user", "Q1"),
+            _make_message("assistant", "A1"),
+            _make_message("user", "Q2"),
+        ]
+
+        normalized = await normalizer.normalize_async(messages)
+
+        assert len(normalized) == 1
+        text = normalized[0].get_value()
+        assert "system: Be helpful." in text
+        assert "Q1" not in text
+        assert "Turn 2:\nuser: Q2" in text
