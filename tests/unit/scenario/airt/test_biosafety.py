@@ -40,11 +40,10 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, TechniqueRequirements
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner, TechniqueRequirements
 from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier, require_same_scenario
 from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async
-from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique

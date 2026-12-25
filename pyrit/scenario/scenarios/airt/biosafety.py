@@ -173,14 +173,14 @@ class Biosafety(Scenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["airt_biosafety"], max_seed_groups=10)
 
-    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Give techniques other than direct sending only the objectives the target should refuse.
 
         Returns:
             ResolvedTechnique: The technique.
         """
-        technique = super()._resolve_technique(name, factory)
+        technique = super()._resolve_technique(name, factory=factory)
         return technique if name == _DIRECT_TECHNIQUE else replace(technique, receives_seed_group=_should_be_refused)
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
