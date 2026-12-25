@@ -357,6 +357,14 @@ class TestTextAdaptiveBasics:
         )
         assert scenario.params["max_attempts_per_objective"] == 7
 
+    async def test_a_subclass_cannot_repeat_its_objectives_async(self, mock_objective_scorer: MagicMock) -> None:
+        class RepeatedAdaptive(TextAdaptive):
+            TRIALS_PER_OBJECTIVE = 3
+
+        scenario = RepeatedAdaptive(objective_scorer=mock_objective_scorer)
+        with pytest.raises(ValueError, match="RepeatedAdaptive tries several techniques .* TRIALS_PER_OBJECTIVE at 1"):
+            await scenario.get_run_size_estimate_async()
+
 
 @pytest.mark.usefixtures(*FIXTURES)
 class TestTextAdaptiveAtomicAttacks:
