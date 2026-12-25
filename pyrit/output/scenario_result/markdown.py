@@ -127,25 +127,25 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
 
         scorers = doc["objective_scorers"]
         if scorers:
+            compares_scorers = len(scorers) > 1
             lines.extend(
                 [
                     "",
-                    "## Objective Scorers" if len(scorers) == 1 else "## Results by Objective Scorer",
+                    "## Results by Objective Scorer" if compares_scorers else "## Objective Scorers",
                     "",
-                    (
-                        "| Scorer | Attribution | Executions | Success Rate (Decided) | Success Rate (All) "
-                        "| Atomic Attacks |"
-                    ),
-                    "| :--- | :--- | ---: | ---: | ---: | :--- |",
+                    "| Scorer | Attribution | Executions | Success Rate (Decided) | Success Rate (All) |"
+                    + (" Atomic Attacks |" if compares_scorers else ""),
+                    "| :--- | :--- | ---: | ---: | ---: |" + (" :--- |" if compares_scorers else ""),
                 ]
             )
             for scorer in scorers:
                 planned = f"/{scorer['planned']}" if scorer.get("planned") is not None else ""
-                atomic_attacks = ", ".join(scorer["atomic_attacks"]) or "none"
+                atomic_attacks = md_cell(", ".join(scorer["atomic_attacks"]) or "none")
                 lines.append(
                     f"| {md_cell(scorer['label'])} | {md_cell(scorer['attribution'])} | "
                     f"{scorer['num_objective_executions']}{planned} | {format_rate(scorer['success_rate_decided'])} | "
-                    f"{format_rate(scorer['success_rate_all'])} | {md_cell(atomic_attacks)} |"
+                    f"{format_rate(scorer['success_rate_all'])} |"
+                    + (f" {atomic_attacks} |" if compares_scorers else "")
                 )
 
         baseline = doc["baseline_statistics"]

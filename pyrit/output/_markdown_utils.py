@@ -36,8 +36,9 @@ def escape_markdown_table_cell(text: str) -> str:
     backslash-escaped. Terminal control characters are escaped because table output commonly
     goes to stdout. Unlike ``escape_markdown_text``, no Markdown syntax still renders.
 
-    Notebooks read the text between two dollar signs as math, even across table rows. They also read
-    ``\\$`` and ``&#36;`` that way within one cell, so each dollar sign gets its own element.
+    Notebooks read text between math delimiters, such as two dollar signs or ``\\(`` and ``\\)``, as a
+    formula, even across table rows. Backslash-escaping a delimiter doesn't stop them, so each dollar
+    sign and backslash gets its own element.
 
     Args:
         text (str): The untrusted text.
@@ -48,7 +49,9 @@ def escape_markdown_table_cell(text: str) -> str:
     normalized = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
     safe_controls = escape_control_characters(normalized)
     safe_md = _MD_SPECIAL_RE.sub(r"\\\1", safe_controls)
-    return html.escape(safe_md, quote=True).replace("$", "<span>&#36;</span>")
+    escaped = html.escape(safe_md, quote=True)
+    # Each backslash in the text is a pair by now; a single one escapes the character after it.
+    return escaped.replace("\\\\", "<span>&#92;</span>").replace("$", "<span>&#36;</span>")
 
 
 def md_cell(value: object) -> str:

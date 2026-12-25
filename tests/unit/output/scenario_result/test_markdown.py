@@ -122,14 +122,15 @@ async def test_render_async_attacks_view_filters_and_escapes_cells():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_render_async_attacks_view_keeps_dollar_signs_out_of_notebook_math():
-    attacks = [_attack_result(objective="turn $100 into $1000"), _attack_result(objective="launder $500")]
+async def test_render_async_attacks_view_keeps_objectives_out_of_notebook_math():
+    attacks = [_attack_result(objective="turn $100 into $1000"), _attack_result(objective=r"open \( here")]
     result = _scenario_result(attack_results={"technique": attacks})
 
     rendered = await MarkdownScenarioResultPrinter().render_async(result, view="attacks")
 
     assert "$" not in rendered
     assert "turn <span>&#36;</span>100 into <span>&#36;</span>1000 |" in rendered
+    assert r"open <span>&#92;</span>\( here |" in rendered
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -159,7 +160,7 @@ async def test_render_async_attacks_view_keeps_markdown_and_control_characters_l
 
     assert rendered.splitlines()[-1] == (
         r"| id\` \!\[i\]\(https://example.invalid/i.png\) | technique | success | 0 | — | "
-        r"\!\[m\]\(https://example.invalid/m.png\) a\\\|b next \\x1b\[31m |"
+        r"\!\[m\]\(https://example.invalid/m.png\) a<span>&#92;</span>\|b next <span>&#92;</span>x1b\[31m |"
     )
 
 
@@ -195,6 +196,7 @@ async def test_render_async_overview_shows_single_scorer_and_mixed_scorer_warnin
     single_md = await MarkdownScenarioResultMemoryPrinter().render_async(single_result)
     assert "## Objective Scorers" in single_md
     assert "ScorerA" in single_md
+    assert "Atomic Attacks" not in single_md
 
     mixed_result = make_judged_scenario_result(
         groups=[
