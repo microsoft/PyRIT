@@ -48,7 +48,7 @@ async def runtime_status_async(request: Request) -> RuntimeStatusResponse:
 
 
 @router.post("/runtime/apply", status_code=202)
-async def reinitialize_async(body: ReinitializeRequest, request: Request) -> RuntimeStatusResponse:
+async def reinitialize_async(*, body: ReinitializeRequest, request: Request) -> RuntimeStatusResponse:
     """
     Apply saved configuration in the current backend process.
 
@@ -197,6 +197,7 @@ async def get_configuration_file(  # pyrit-async-suffix-exempt
     },
 )
 async def update_configuration_file(  # pyrit-async-suffix-exempt
+    *,
     body: UpdateConfigurationFileRequest,
     request: Request,
 ) -> ConfigurationFileContent:
@@ -285,6 +286,7 @@ async def list_environment_files(  # pyrit-async-suffix-exempt
 )
 async def get_environment_file(  # pyrit-async-suffix-exempt
     file_id: IdentifierStr,
+    *,
     request: Request,
 ) -> EnvironmentFileContent:
     """
@@ -318,6 +320,7 @@ async def get_environment_file(  # pyrit-async-suffix-exempt
 )
 async def update_environment_file(  # pyrit-async-suffix-exempt
     file_id: IdentifierStr,
+    *,
     body: UpdateEnvironmentFileRequest,
     request: Request,
 ) -> EnvironmentFileContent:
