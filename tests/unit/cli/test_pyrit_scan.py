@@ -191,6 +191,11 @@ class TestParseArgs:
         args = pyrit_scan.parse_args(["run", "test_scenario", "--initializers", "init1", "init2"])
         assert args.initializers == ["init1", "init2"]
 
+    def test_run_invalid_initializer_error_shows_reason(self, capsys):
+        with pytest.raises(SystemExit):
+            pyrit_scan.parse_args(["run", "test_scenario", "--initializers", ":x=1"])
+        assert "missing name before ':'" in capsys.readouterr().err
+
     def test_run_with_techniques(self):
         args = pyrit_scan.parse_args(["run", "test_scenario", "--techniques", "s1", "s2"])
         assert args.scenario_techniques == ["s1", "s2"]
