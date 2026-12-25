@@ -101,12 +101,13 @@ export function generationDisplay(metadata?: Record<string, unknown> | null): Pi
   const details: string[] = []
   for (const field of GENERATION_FIELDS) {
     const { requested, resolved, source } = info[field.name]
-    const sourceLabel = { request: 'request override', target_default: 'target default', provider_default: 'provider default' }[source]
-    if (source === 'provider_default' && resolved === null) descriptions.push(`${field.label}: provider default (unknown)`)
-    else if (resolved !== null && source !== 'provider_default') descriptions.push(`${field.label}: ${resolved} (${sourceLabel})`)
-    else return { generationDescription: `${field.label}: invalid record` }
-    details.push(`${field.label}. Requested override: ${requested ?? 'none'}. Sent parameter: ${resolved ?? 'not specified (provider default unknown)'}. Source: ${sourceLabel}.`)
+    if (source === 'provider_default' && resolved === null) continue
+    if (resolved === null || source === 'provider_default') return { generationDescription: `${field.label}: invalid record` }
+    const sourceLabel = source === 'request' ? 'request override' : 'target default'
+    descriptions.push(`${field.label}: ${resolved} (${sourceLabel})`)
+    details.push(`${field.label}. Requested override: ${requested ?? 'none'}. Sent parameter: ${resolved}. Source: ${sourceLabel}.`)
   }
+  if (descriptions.length === 0) return {}
   return { generationDescription: descriptions.join('; '), generationDetails: details.join(' ') }
 }
 

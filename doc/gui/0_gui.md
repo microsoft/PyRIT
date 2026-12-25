@@ -139,8 +139,9 @@ corresponding Chat route while retaining query parameters and fragments.
 
 On supported targets, use the thermometer below **Send** to adjust temperature
 for subsequent messages. **Use target default** clears the override; shared
-defaults and saved messages are unchanged. Select a message's temperature footer
-to inspect its saved settings.
+defaults and saved messages are unchanged. When a temperature was sent, select
+the assistant reply's temperature footer to inspect the saved settings. Unknown
+provider defaults don't appear in the transcript.
 
 See [Runtime generation configuration](../code/targets/0_prompt_targets.md#runtime-generation-configuration)
 for SDK usage.

@@ -925,7 +925,7 @@ export default function MessageList({
                     </Tooltip>
                   )}
                   <Text className={styles.role}>{message.role}</Text>
-                  {showGenerationInfo && message.generationDescription && (message.generationDetails ? (
+                  {showGenerationInfo && message.role === 'assistant' && message.generationDescription && (message.generationDetails ? (
                     <Popover positioning="above-end">
                       <PopoverTrigger disableButtonEnhancement>
                         <Button appearance="transparent" size="small" className={styles.messageActionButton}

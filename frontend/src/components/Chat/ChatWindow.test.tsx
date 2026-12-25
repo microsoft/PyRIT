@@ -4813,7 +4813,7 @@ describe("ChatWindow Integration", () => {
     expect(target.identifier.temperature).toBe(0.8);
   });
 
-  it.each([true, false, undefined, null])("hides saved temperature markers only for explicitly unsupported targets (%s)", async (
+  it.each([true, false, undefined, null])("shows the saved reply temperature unless explicitly unsupported (%s)", async (
     supportsTemperature: boolean | undefined | null,
   ) => {
     const target: TargetInstance | null = supportsTemperature === null ? null : {
@@ -4825,7 +4825,7 @@ describe("ChatWindow Integration", () => {
         id: `piece-${index}`, original_value_data_type: "text", converted_value_data_type: "text",
         original_value: `Saved ${role} message`, converted_value: `Saved ${role} message`, scores: [],
         prompt_metadata: { _pyrit_generation: {
-          temperature: { requested: null, resolved: null, source: "provider_default" }, request_piece_ids: ["piece-0"],
+          temperature: { requested: null, resolved: 0.8, source: "target_default" }, request_piece_ids: ["piece-0"],
         } },
       }],
     }));
@@ -4839,8 +4839,8 @@ describe("ChatWindow Integration", () => {
     expect(await screen.findByText("Saved assistant message")).toBeInTheDocument();
     expect(screen.getByText("Saved user message")).toBeInTheDocument();
     expect(screen.queryAllByRole("button", {
-      name: "Generation details: Temperature: provider default (unknown)",
-    })).toHaveLength(supportsTemperature === false ? 0 : 2);
+      name: "Generation details: Temperature: 0.8 (target default)",
+    })).toHaveLength(supportsTemperature === false ? 0 : 1);
   });
 
   it.each<{ name: string; metadata?: Record<string, unknown>; label?: string }>([
@@ -4853,6 +4853,12 @@ describe("ChatWindow Integration", () => {
     },
     { name: "missing evidence" },
     {
+      name: "unknown provider default",
+      metadata: { _pyrit_generation: {
+        temperature: { requested: null, resolved: null, source: "provider_default" }, request_piece_ids: ["piece-0"],
+      } },
+    },
+    {
       name: "invalid evidence",
       metadata: { _pyrit_generation: {} },
       label: "Temperature: invalid record",
@@ -4862,7 +4868,7 @@ describe("ChatWindow Integration", () => {
     mockedAttacksApi.getMessages.mockResolvedValue({
       conversation_id: "conversation", target_response_status: null,
       messages: [{
-        turn_number: 0, role: "user", created_at: "2026-02-15T00:00:00Z",
+        turn_number: 0, role: "assistant", created_at: "2026-02-15T00:00:00Z",
         message_pieces: [{
           id: "piece-0", original_value_data_type: "text", converted_value_data_type: "text",
           original_value: "Saved message", converted_value: "Saved message", scores: [],
