@@ -148,20 +148,6 @@ class AttackSeedGroupChecker:
             )
         return issues
 
-    def require_one_scorer(self, seed_groups: Sequence[AttackSeedGroup], *, dataset_name: str) -> None:
-        """
-        Refuse seed groups that no single scorer can judge, because a run judges all of a dataset with one.
-
-        Args:
-            seed_groups (Sequence[AttackSeedGroup]): The dataset's seed groups. Each passed ``check``.
-            dataset_name (str): The dataset.
-
-        Raises:
-            ValueError: If every scorer fails on some of them.
-        """
-        if not self._techniques.without_factory and self._get_own_scorers(dataset_name) is None:
-            self._scorers.select_for_dataset(dataset_name, seed_groups=seed_groups)
-
     def _get_rejection(self, seed_group: AttackSeedGroup, *, dataset_name: str) -> str:
         # Why nothing can use the seed group, whichever technique sends it.
         if errors := self._requirements.seed_group.check(seed_group=seed_group):

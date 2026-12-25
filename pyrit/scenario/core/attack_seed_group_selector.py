@@ -139,8 +139,6 @@ class AttackSeedGroupSelector:
                 f"The run can't use {len(problems)} of its seed groups. Leave them out, or select other techniques or "
                 f"scorers. {named}{f' And {others} more.' if others > 0 else ''}"
             )
-        for dataset_name, seed_groups in seed_groups_by_dataset.items():
-            self._checker.require_one_scorer(seed_groups, dataset_name=dataset_name)
         unused = [name for name in self._get_technique_names() if name not in used]
         self._require_techniques_to_run(unused=unused)
         if unused:
