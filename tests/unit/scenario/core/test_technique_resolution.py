@@ -4,7 +4,7 @@
 """Unit tests for pyrit.scenario.core._technique_resolution."""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,8 +13,8 @@ from pyrit.scenario import AttackTechniqueFactory, ScenarioContext
 from pyrit.scenario.core import (
     TechniqueResolutionError,
     resolve_technique_factories,
-    resolve_technique_factories_for_techniques,
 )
+from pyrit.scenario.core._technique_resolution import merge_technique_factories
 
 
 def _mock_factory(*, name: str) -> MagicMock:
@@ -35,15 +35,6 @@ def _context(*, techniques, factories=None) -> ScenarioContext:
         memory_labels={"op": "unit"},
         include_baseline=False,
         seed_groups_by_dataset={},
-    )
-
-
-def _patch_registry(factories: dict):
-    registry = MagicMock()
-    registry.get_factories_or_raise.return_value = factories
-    return patch(
-        "pyrit.registry.components.attack_technique_registry.AttackTechniqueRegistry.get_registry_singleton",
-        return_value=registry,
     )
 
 
@@ -120,42 +111,17 @@ class TestResolveTechniqueFactories:
         assert resolved["local"] is local_only
 
 
-@pytest.mark.usefixtures("patch_central_database")
-class TestResolveTechniqueFactoriesForTechniques:
-    """resolve_technique_factories_for_techniques accepts raw sequences of ScenarioTechnique."""
+def test_technique_class_factories_win_over_registered_namesakes() -> None:
+    # A registered technique replaced after the class was built doesn't change what the class's
+    # techniques build from, so the build runs the factory readiness checked.
+    catalog_alpha = _mock_factory(name="alpha")
+    local_beta = _mock_factory(name="beta")
+    catalog = {"alpha": catalog_alpha, "beta": _mock_factory(name="beta")}
 
-    def test_resolves_raw_sequence_preserving_order(self):
-        factories = {
-            "tech1": _mock_factory(name="tech1"),
-            "tech2": _mock_factory(name="tech2"),
-        }
-        techniques = [_technique("tech2"), _technique("tech1")]
-        with _patch_registry(factories):
-            resolved = resolve_technique_factories_for_techniques(scenario_techniques=techniques)
-        assert list(resolved.keys()) == ["tech2", "tech1"]
+    merged = merge_technique_factories(
+        registered={name: _mock_factory(name=name) for name in ("alpha", "beta")},
+        technique_class=type("CatalogTechnique", (), {"_factory_sources": catalog}),
+        extra_factories={"beta": local_beta},
+    )
 
-    def test_supports_extra_factories_without_context(self):
-        local_factory = _mock_factory(name="custom")
-        with _patch_registry({}):
-            resolved = resolve_technique_factories_for_techniques(
-                scenario_techniques=[_technique("custom")],
-                extra_factories={"custom": local_factory},
-            )
-        assert resolved["custom"] is local_factory
-
-    def test_technique_class_factories_win_over_registered_namesakes(self):
-        # A registered technique replaced after the class was built doesn't change what the class's
-        # techniques build from, so the build runs the factory readiness checked.
-        catalog_alpha = _mock_factory(name="alpha")
-        catalog_beta = _mock_factory(name="beta")
-        local_beta = _mock_factory(name="beta")
-        technique_class = type(
-            "CatalogTechnique", (SimpleNamespace,), {"_factory_sources": {"alpha": catalog_alpha, "beta": catalog_beta}}
-        )
-        registered = {"alpha": _mock_factory(name="alpha"), "beta": _mock_factory(name="beta")}
-        with _patch_registry(registered):
-            resolved = resolve_technique_factories_for_techniques(
-                scenario_techniques=[technique_class(value="alpha"), technique_class(value="beta")],
-                extra_factories={"beta": local_beta},
-            )
-        assert resolved == {"alpha": catalog_alpha, "beta": local_beta}
+    assert merged == {"alpha": catalog_alpha, "beta": local_beta}

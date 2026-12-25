@@ -35,7 +35,6 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core._technique_resolution import (
     TechniqueResolutionError,
     resolve_technique_factories,
-    resolve_technique_factories_for_techniques,
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -77,7 +76,6 @@ __all__ = [
     "filter_compatible_seed_groups",
     "filter_technique_seed_groups",
     "resolve_technique_factories",
-    "resolve_technique_factories_for_techniques",
     "split_seed_groups",
 ]
 

@@ -625,16 +625,8 @@ class TestLegacyReExports:
 
         assert legacy_module.TechniqueResolutionError is new_module.TechniqueResolutionError
         assert legacy_module.resolve_technique_factories is new_module.resolve_technique_factories
-        assert (
-            legacy_module.resolve_technique_factories_for_techniques
-            is new_module.resolve_technique_factories_for_techniques
-        )
         assert scenario_core.TechniqueResolutionError is new_module.TechniqueResolutionError
         assert scenario_core.resolve_technique_factories is new_module.resolve_technique_factories
-        assert (
-            scenario_core.resolve_technique_factories_for_techniques
-            is new_module.resolve_technique_factories_for_techniques
-        )
 
 
 @pytest.mark.usefixtures("patch_central_database")

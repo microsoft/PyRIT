@@ -15,7 +15,8 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.airt import Leakage  # type: ignore[ty:import-not-found]
-from pyrit.scenario.core import BaselineAttackPolicy, resolve_technique_factories_for_techniques
+from pyrit.scenario.core import BaselineAttackPolicy
+from pyrit.scenario.core._technique_resolution import merge_technique_factories
 from pyrit.scenario.scenarios.airt.leakage import _build_leakage_technique, _leakage_factories
 from pyrit.score import TrueFalseCompositeScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
@@ -120,7 +121,9 @@ class TestLeakageInitialization:
         assert selected.description == local[name].description
         assert selected.tags == before(name).tags
         assert "runtime_only" not in current.get_aggregate_tags()
-        resolved = resolve_technique_factories_for_techniques(scenario_techniques=[selected], extra_factories=local)
+        resolved = merge_technique_factories(
+            registered=registry.get_factories_or_raise(), technique_class=current, extra_factories=local
+        )
         assert resolved[name] is local[name]
         assert registry.instances.get(name) is registered
 

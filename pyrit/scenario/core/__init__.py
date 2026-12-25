@@ -15,7 +15,6 @@ if TYPE_CHECKING:
         TechniqueResolutionError,
         merge_technique_factories,
         resolve_technique_factories,
-        resolve_technique_factories_for_techniques,
     )
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -98,7 +97,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_technique_token": "pyrit.scenario.core.technique_tokens",
     "merge_technique_factories": "pyrit.scenario.core._technique_resolution",
     "resolve_technique_factories": "pyrit.scenario.core._technique_resolution",
-    "resolve_technique_factories_for_techniques": "pyrit.scenario.core._technique_resolution",
     "resolve_preset_techniques": "pyrit.scenario.core.technique_tokens",
     "resolve_technique_tokens": "pyrit.scenario.core.technique_tokens",
 }
