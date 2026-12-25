@@ -8,6 +8,7 @@ import random
 import re
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -35,9 +36,12 @@ from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AtomicAttack,
+    AttackTechnique,
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
+    IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ResolvedTechnique,
     Scenario,
     ScenarioRequirements,
     ScenarioRunner,
@@ -703,6 +707,57 @@ async def test_resume_runs_the_stored_groups_with_an_empty_list() -> None:
 
     assert _run_plan(resumed) == _run_plan(original)
     assert _planned(resumed) == [[("conversation goal", 1), ("goal", 0)]]
+
+
+class _SplitScenario(_LocalTechniqueScenario):
+    """Sends conversations with ``direct`` and everything else with ``local``."""
+
+    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+        return replace(
+            super()._resolve_technique(name, factory),
+            receives_seed_group=lambda group: bool(group.prompts) is (name == "direct"),
+        )
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        by_name = {
+            "direct": [group for group in context.seed_groups if group.prompts],
+            "local": [group for group in context.seed_groups if not group.prompts],
+        }
+        attack = PromptSendingAttack(objective_target=context.objective_target)
+        return [
+            AtomicAttack(
+                atomic_attack_name=name, attack_technique=AttackTechnique(attack=attack), seed_groups=seed_groups
+            )
+            for name, seed_groups in by_name.items()
+            if seed_groups
+        ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_resume_under_raise_runs_the_plan_that_left_a_technique_out_under_skip() -> None:
+    def create_runner(policy: str, *, resume_id: str | None = None) -> ScenarioRunner:
+        scenario = _SplitScenario()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [_LocalTechnique.DIRECT, _LocalTechnique.LOCAL],
+                "seed_groups": [_conversation("conversation goal")],
+                "include_baseline": False,
+                "incompatible_technique_policy": policy,
+            }
+        )
+        return ScenarioRunner(scenario, scenario_result_id=resume_id)
+
+    with _registered(_DIRECT):
+        with pytest.raises(IncompatibleTechniqueError, match="can't use any of the chosen seed groups: local"):
+            await create_runner("raise").prepare_async()
+        original = create_runner("skip")
+        await original.prepare_async()
+        resumed = create_runner("raise", resume_id=original.scenario_result_id)
+        await resumed.prepare_async()
+
+    assert [attack.atomic_attack_name for attack in resumed.atomic_attacks] == ["direct"]
+    assert _run_plan(resumed) == _run_plan(original)
 
 
 @pytest.mark.usefixtures("patch_central_database")
