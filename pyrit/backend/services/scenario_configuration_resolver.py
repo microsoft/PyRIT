@@ -467,7 +467,7 @@ class ScenarioConfigurationResolver:
         if scenario_result_id is not None:
             memory = memory or CentralMemory.get_memory_instance()
             stored = await memory.get_planned_seed_groups_async(scenario_result_id=scenario_result_id)
-            return [seed_group for dataset in stored.values() for seed_group in dataset]
+            return [seed_group for groups in stored.values() for seed_group in groups]
         entries = await resolve_seed_group_list_async(entries=seed_groups, memory=memory)
         return await asyncio.to_thread(build_listed_seed_groups, entries, inspect_only=inspect_only)
 
