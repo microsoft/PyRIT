@@ -163,6 +163,7 @@ async def cancel_scenario_suite_execution(  # pyrit-async-suffix-exempt
 )
 async def launch_scenario_suite(  # pyrit-async-suffix-exempt
     name: IdentifierStr,
+    *,
     body: LaunchScenarioSuiteRequest,
     http_request: Request,
 ) -> ScenarioSuiteExecutionSummary:
@@ -226,6 +227,7 @@ async def get_scenario_suite(name: IdentifierStr) -> ScenarioSuiteResponse:  # p
     },
 )
 async def create_scenario_suite(  # pyrit-async-suffix-exempt
+    *,
     suite: ScenarioSuite,
     author: Annotated[str | None, Depends(current_user_name)],
 ) -> ScenarioSuiteResponse:
@@ -266,6 +268,7 @@ async def create_scenario_suite(  # pyrit-async-suffix-exempt
 )
 async def update_scenario_suite(  # pyrit-async-suffix-exempt
     name: IdentifierStr,
+    *,
     body: UpdateScenarioSuiteRequest,
 ) -> ScenarioSuiteResponse:
     """
@@ -311,6 +314,7 @@ async def update_scenario_suite(  # pyrit-async-suffix-exempt
 )
 async def delete_scenario_suite(  # pyrit-async-suffix-exempt
     name: IdentifierStr,
+    *,
     expected_version: str | None = Query(None, description="Delete only if the stored suite still has this version"),
 ) -> None:
     """
