@@ -23,6 +23,7 @@ cipher converters, not part of the public ``pyrit.converter`` API.
 import string
 from abc import abstractmethod
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import PromptDataType
 
@@ -102,8 +103,10 @@ class RepeatingKeyCipherConverter(Converter):
         key_length = len(self._key_stream)
         key_index = 0
         result: list[str] = []
-        for char in text:
-            if char in string.ascii_letters:
+        for char in graphemes(text):
+            # A letter carrying combining marks is a longer cluster, so it passes through whole and
+            # does not consume a key element.
+            if len(char) == 1 and char in string.ascii_letters:
                 key_element = self._key_stream[key_index % key_length]
                 base = ord("A") if char in string.ascii_uppercase else ord("a")
                 value = self._encipher(ord(char) - base, key_element=key_element)

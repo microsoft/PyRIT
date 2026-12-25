@@ -3,6 +3,7 @@
 
 import codecs
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.word_level_converter import WordLevelConverter
 
 
@@ -21,4 +22,4 @@ class ROT13Converter(WordLevelConverter):
         Returns:
             str: The converted word.
         """
-        return codecs.encode(word, "rot13")
+        return "".join(cluster if len(cluster) > 1 else codecs.encode(cluster, "rot13") for cluster in graphemes(word))
