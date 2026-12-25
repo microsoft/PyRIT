@@ -12,6 +12,7 @@ from pyrit.models import (
     TOKEN_USAGE_METADATA_PREFIX,
     Message,
     MessagePiece,
+    ReasoningContentMetadata,
     TokenUsage,
     construct_response_from_request,
 )
@@ -344,6 +345,28 @@ def set_token_usage_metadata(*, pieces: list[MessagePiece], usage: TokenUsage | 
 
     if usage is not None:
         pieces[0].prompt_metadata.update(usage.to_metadata())
+
+
+def set_reasoning_metadata(*, pieces: list[MessagePiece], reasoning: str | None) -> None:
+    """
+    Record the model's reasoning text on the first response piece.
+
+    Read the stored text with ``ReasoningContentMetadata.from_metadata``. Keeping it in metadata
+    rather than a piece leaves outbound history unchanged. Response pieces inherit the request's
+    metadata, so reasoning is cleared from every piece first.
+
+    Args:
+        pieces (list[MessagePiece]): The constructed response pieces.
+        reasoning (str | None): The reasoning text, or None or an empty string when there is none.
+    """
+    if not pieces:
+        return
+
+    for piece in pieces:
+        ReasoningContentMetadata.clear_metadata(metadata=piece.prompt_metadata)
+
+    if reasoning:
+        pieces[0].prompt_metadata.update(ReasoningContentMetadata(content=reasoning).to_metadata())
 
 
 def warn_truncated_response(*, signal: str, limit_parameter: str) -> None:

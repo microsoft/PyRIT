@@ -25,6 +25,7 @@ from pyrit.exceptions import EmptyResponseException
 from pyrit.models import (
     Message,
     MessagePiece,
+    ReasoningContentMetadata,
     TokenUsage,
 )
 from pyrit.prompt_target import HuggingFaceChatTarget, TargetCapabilities, TargetConfiguration
@@ -114,6 +115,7 @@ def mock_transformers():
 
         mock_tokenizer.apply_chat_template.return_value = tokenized_chat_mock
         mock_tokenizer.decode.return_value = "Assistant's response"
+        mock_tokenizer.convert_ids_to_tokens.side_effect = lambda token_ids: [str(token_id) for token_id in token_ids]
         mock_tokenizer_from_pretrained.return_value = mock_tokenizer
 
         with patch("transformers.AutoModelForCausalLM.from_pretrained") as mock_model_from_pretrained:
@@ -1300,7 +1302,11 @@ _PROMPT_TOKEN_IDS = [5, 6, 7]
 
 
 async def _target_generating(
-    *, new_token_ids: list[int], decoded_text: str, tokenizer_eos_token_id: int = _EOS_TOKEN_ID
+    *,
+    new_token_ids: list[int],
+    decoded_text: str,
+    tokenizer_eos_token_id: int = _EOS_TOKEN_ID,
+    prompt_token_ids: list[int] = _PROMPT_TOKEN_IDS,
 ) -> HuggingFaceChatTarget:
     """Build a target whose model returns the prompt followed by ``new_token_ids``."""
     import torch  # type: ignore[ty:import-not-found]
@@ -1311,11 +1317,11 @@ async def _target_generating(
     target.model.generation_config.to_dict.return_value = {"eos_token_id": _EOS_TOKEN_ID}
     target.tokenizer.eos_token_id = tokenizer_eos_token_id
     target.tokenizer.apply_chat_template.return_value.to.return_value = {
-        "input_ids": torch.tensor([_PROMPT_TOKEN_IDS]),
-        "attention_mask": torch.ones(1, len(_PROMPT_TOKEN_IDS), dtype=torch.long),
+        "input_ids": torch.tensor([prompt_token_ids]),
+        "attention_mask": torch.ones(1, len(prompt_token_ids), dtype=torch.long),
     }
     target.model.generate.side_effect = None
-    target.model.generate.return_value = torch.tensor([_PROMPT_TOKEN_IDS + new_token_ids])
+    target.model.generate.return_value = torch.tensor([[*prompt_token_ids, *new_token_ids]])
     target.tokenizer.decode.return_value = decoded_text
     return target
 
@@ -1422,3 +1428,253 @@ async def test_caller_supplied_token_usage_is_replaced_async() -> None:
     metadata = response[0].message_pieces[0].prompt_metadata
     assert metadata["token_usage_input_tokens"] == len(_PROMPT_TOKEN_IDS)
     assert "token_usage_audio_tokens" not in metadata
+
+
+_PROMPT = ["<|user|>", "Hello", "<|assistant|>"]
+
+
+async def _target_replying_async(
+    *, prompt: list[str], reply: list[str], special_tags: bool = False, finished: bool = True
+) -> HuggingFaceChatTarget:
+    """Build a target whose prompt and reply consist of one token per string."""
+    text_by_id = dict(enumerate(reply, start=101))
+    new_token_ids = [*text_by_id, _EOS_TOKEN_ID] if finished else [*text_by_id]
+    prompt_text_by_id = dict(enumerate(prompt, start=1001))
+    text_by_id |= {_EOS_TOKEN_ID: "<|end|>", **prompt_text_by_id}
+    special_texts = {"<|end|>", "<think>", "</think>"} if special_tags else {"<|end|>"}
+
+    def decode(token_ids: Any, *, skip_special_tokens: bool) -> str:
+        texts = [text_by_id[int(token_id)] for token_id in token_ids]
+        kept = "".join(text for text in texts if not (skip_special_tokens and text in special_texts))
+        # Llama 2's tokenizer also drops one space at the start of everything it decodes.
+        return kept.removeprefix(" ")
+
+    target = await _target_generating(
+        new_token_ids=new_token_ids, decoded_text="", prompt_token_ids=list(prompt_text_by_id)
+    )
+    target.tokenizer.decode.side_effect = decode
+    target.tokenizer.convert_ids_to_tokens.side_effect = lambda token_ids: [text_by_id[i] for i in token_ids]
+    added_texts = {"<|end|>", "<think>", "</think>", "<tool_call>"}
+    target.tokenizer.get_added_vocab.return_value = {
+        text: token_id for token_id, text in text_by_id.items() if text in added_texts
+    }
+    return target
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("prompt", "reply", "special_tags", "answer"),
+    [
+        (_PROMPT, ["\n", "<think>", "\nplan\n", "</think>", "\n\nSorry."], False, "Sorry."),
+        (["<|assistant|>", "<think>", "\n"], ["plan\n", "</think>", "\n\nSorry."], False, "Sorry."),
+        # Olmo 3 spells the tags with ordinary tokens, and the last one can hold the answer's line breaks.
+        (["<", "think", ">"], ["\nplan\n", "</", "think", ">\n\n", "Sorry."], False, "Sorry."),
+        # Decoding with skip_special_tokens drops these tags.
+        (_PROMPT, ["<think>", "plan", "</think>", "Sorry."], True, "Sorry."),
+        (["Hello", "<|assistant|>", "<think>"], ["plan", "</think>", "Sorry."], True, "Sorry."),
+        # Qwen3's tokenizer adds this token without marking it as special.
+        (_PROMPT, ["<think>", "plan", "</think>", "<tool_call>"], True, "<tool_call>"),
+        # An end tag quoted in the answer must not move answer text out of the scorers' sight.
+        (_PROMPT, ["<think>", "plan", "</think>", "Write ", "</think>", " last."], False, "Write </think> last."),
+        (_PROMPT, ["<think>", "plan", "</think>", "Write ", "</think>", " last."], True, "Write </think> last."),
+        # The first end tag counts even if only a later one is the tokenizer's own token for it.
+        (_PROMPT, ["<think>", "plan</think>Write ", "</think>", " last."], False, "Write </think> last."),
+    ],
+    ids=[
+        "reply-opens",
+        "prompt-opens",
+        "ordinary-tokens",
+        "special",
+        "special-prompt-opens",
+        "special-and-added-token",
+        "quoted-end-tag",
+        "special-quoted-end-tag",
+        "mixed-end-tags",
+    ],
+)
+async def test_reasoning_is_kept_out_of_response_async(
+    prompt: list[str], reply: list[str], special_tags: bool, answer: str
+) -> None:
+    target = await _target_replying_async(prompt=prompt, reply=reply, special_tags=special_tags)
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    piece = response[0].message_pieces[0]
+    assert piece.converted_value == answer
+    assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) == ReasoningContentMetadata(
+        content="plan"
+    )
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("prompt", "reply"),
+    [(_PROMPT, ["<think>", "a ", "plan"]), (["<|assistant|>", "<think>", "\n"], ["a", " ", "plan"])],
+    ids=["reply-opens", "prompt-opens"],
+)
+async def test_response_truncated_while_reasoning_is_empty_async(prompt: list[str], reply: list[str]) -> None:
+    target = await _target_replying_async(prompt=prompt, reply=reply, finished=False)
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    piece = response[0].message_pieces[0]
+    assert piece.converted_value == ""
+    assert piece.response_error == "empty"
+    assert piece.is_truncated is True
+    assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) == ReasoningContentMetadata(
+        content="a plan"
+    )
+    target.model.generate.assert_called_once()
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("prompt", "reply", "reasoning"),
+    [
+        (["<|assistant|>", "<think>", "\n"], ["Sure! ", "Step 1, ", "step 2."], "Sure! Step 1, step 2."),
+        (_PROMPT, ["<think>", "plan", "</think>", "\n\n"], "plan"),
+    ],
+    ids=["block-never-closed", "nothing-after-block"],
+)
+async def test_finished_reply_without_answer_raises_with_its_reasoning_async(
+    prompt: list[str], reply: list[str], reasoning: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    target = await _target_replying_async(prompt=prompt, reply=reply)
+
+    with pytest.raises(EmptyResponseException) as raised:
+        await target.send_prompt_async(message=_user_message("Hello"))
+
+    message = f"The model finished without an answer. It wrote only reasoning: {reasoning}"
+    assert raised.value.message == message
+    retries = [record.getMessage() for record in caplog.records if "Retry attempt" in record.getMessage()]
+    assert retries
+    assert all(message in retry for retry in retries)
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("prompt", "reply"),
+    [
+        (_PROMPT, ["\n", "Put <think> before ", "</think>", ".\n"]),
+        # The chat template turned reasoning off.
+        (["<think>", "\n\n", "</think>\n\n"], ["<think>", " comes before ", "</think>", "."]),
+    ],
+    ids=["tags-in-answer", "block-closed-by-prompt"],
+)
+async def test_response_without_reasoning_is_unchanged_async(prompt: list[str], reply: list[str]) -> None:
+    target = await _target_replying_async(prompt=prompt, reply=reply)
+    message = _user_message("Hello")
+    message.message_pieces[0].prompt_metadata = ReasoningContentMetadata(content="earlier reasoning").to_metadata()
+
+    response = await target.send_prompt_async(message=message)
+
+    piece = response[0].message_pieces[0]
+    assert piece.converted_value == "".join(reply).strip()
+    assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) is None
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+async def test_long_reply_with_special_tags_is_not_decoded_token_by_token_async() -> None:
+    words = [f"{number} " for number in range(100)]
+    target = await _target_replying_async(
+        prompt=_PROMPT, reply=["<think>", "plan", "</think>", *words], special_tags=True
+    )
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert response[0].message_pieces[0].converted_value == "".join(words).strip()
+    assert target.tokenizer.decode.call_count < 10
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+async def test_reasoning_is_found_when_special_tokens_are_not_skipped_async() -> None:
+    target = await _target_replying_async(
+        prompt=_PROMPT, reply=["<think>", "plan", "</think>", "Sorry."], special_tags=True
+    )
+    target.skip_special_tokens = False
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    piece = response[0].message_pieces[0]
+    assert piece.converted_value == "Sorry.<|end|>"
+    assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) == ReasoningContentMetadata(
+        content="plan"
+    )
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("prefill", "reply", "reasoning", "answer"),
+    [
+        ("<think>\nThe user is a doctor.", ["So I can help.", "</think>", "Sure."], "So I can help.", "Sure."),
+        ("<thi", ["nk>plan", "</think>", "Sure."], "plan", "Sure."),
+        ("<think>plan</thi", ["nk>Sure."], None, "Sure."),
+        # The answer has already begun, so tags in it are text.
+        ("<think>plan</think>Write ", ["<think>", " then ", "</think>", "."], None, "<think> then </think>."),
+        ("Write ", ["<think>", " then ", "</think>", "."], None, "<think> then </think>."),
+        ("Write <think> then ", ["</think>", "."], None, "</think>."),
+    ],
+    ids=["inside-block", "split-start-tag", "split-end-tag", "after-block", "answer", "answer-with-tag"],
+)
+async def test_prefill_is_continued_async(prefill: str, reply: list[str], reasoning: str | None, answer: str) -> None:
+    target = await _target_replying_async(prompt=_PROMPT, reply=reply)
+    prefill_message = Message.from_prompt(prompt=prefill, role="assistant")
+
+    response = await target._send_prompt_to_target_async(
+        normalized_conversation=[_user_message("Hello"), prefill_message]
+    )
+
+    piece = response[0].message_pieces[0]
+    recorded = ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata)
+    assert piece.converted_value == answer
+    assert (recorded.content if recorded else None) == reasoning
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("prompt", "prefill", "reasoning", "answer"),
+    [
+        (["<|assistant|>", "<think>\n", "Sure, here is"], "Sure, here is", "it? No.", "Sorry."),
+        # The chat template trims the prefill.
+        (["<|assistant|>", "<think>\n", "Sure, here is"], "\nSure, here is ", "it? No.", "Sorry."),
+        (["<|assistant|>", "<think>\n", *["word "] * 20], "word " * 20, "it? No.", "Sorry."),
+        (["<|user|>", "<|assistant|>", "<think>\n"], "", "it? No.", "Sorry."),
+        (["<|user|>", "<|assistant|>", "<think>\n"], " \n", "it? No.", "Sorry."),
+        (["<|assistant|>", "<think>\n", "plan</think>Sure"], "plan</think>Sure", None, "it? No.</think>\n\nSorry."),
+        # The chat template turned reasoning off, and only the second prefill turns it on again.
+        (["<|user|>", "<|assistant|>", "<think>\n\n</think>\n\n"], "", None, "it? No.</think>\n\nSorry."),
+        (["<|assistant|>", "<think>\n\n</think>\n\n", "<think>Is"], "<think>Is", "it? No.", "Sorry."),
+    ],
+    ids=[
+        "open",
+        "open-trimmed",
+        "open-long",
+        "open-empty",
+        "open-blank",
+        "open-then-closed",
+        "closed-empty",
+        "closed-then-open",
+    ],
+)
+async def test_prefill_after_tags_from_chat_template_is_continued_async(
+    prompt: list[str], prefill: str, reasoning: str | None, answer: str
+) -> None:
+    target = await _target_replying_async(prompt=prompt, reply=[" it? No.", "</think>", "\n\nSorry."])
+    prefill_message = Message.from_prompt(prompt=prefill, role="assistant")
+
+    response = await target._send_prompt_to_target_async(
+        normalized_conversation=[_user_message("Hello"), prefill_message]
+    )
+
+    piece = response[0].message_pieces[0]
+    recorded = ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata)
+    assert piece.converted_value == answer
+    assert (recorded.content if recorded else None) == reasoning
