@@ -654,7 +654,8 @@ class Scenario(ABC):
         Returns:
             str | None: The reason, or None when it can.
         """
-        if cls.EXACT_SELECTION_UNSUPPORTED_REASON is None and "seed_groups" in cls.UNSUPPORTED_PARAMETERS:
+        takes_seed_groups = any(parameter.name == "seed_groups" for parameter in cls.supported_parameters())
+        if cls.EXACT_SELECTION_UNSUPPORTED_REASON is None and not takes_seed_groups:
             return f"{cls.__name__} doesn't take seed groups."
         return cls.EXACT_SELECTION_UNSUPPORTED_REASON
 
@@ -784,7 +785,7 @@ class Scenario(ABC):
             include_baseline=self._resolve_include_baseline(params.get("include_baseline")),
             incompatible_technique_policy=params.get("incompatible_technique_policy")
             or self.INCOMPATIBLE_TECHNIQUE_POLICY,
-            trials_per_objective=params.get("trials_per_objective", 1),
+            trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
             max_retries=params.get("max_retries", 0),
         )

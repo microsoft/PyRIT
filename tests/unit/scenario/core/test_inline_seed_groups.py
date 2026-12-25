@@ -22,6 +22,7 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     DatasetSelectionMode,
+    Parameter,
     ScenarioDatasetOptions,
     ScenarioRunPlan,
     SeedDataset,
@@ -665,6 +666,16 @@ async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_
     # A named run can't use the dataset; an exact list can still pick its other rows, and the rejected row is marked.
     assert compatible == []
     assert names == ["instructed"]
+
+
+def test_a_scenario_that_lists_no_seed_groups_parameter_says_so() -> None:
+    class _FewerParametersScenario(_MatrixScenario):
+        @classmethod
+        def supported_parameters(cls) -> list[Parameter]:
+            return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
+
+    reason = _FewerParametersScenario.get_exact_selection_unsupported_reason()
+    assert reason == "_FewerParametersScenario doesn't take seed groups."
 
 
 @pytest.mark.usefixtures("patch_central_database")

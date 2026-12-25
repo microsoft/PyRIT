@@ -199,6 +199,28 @@ def test_run_params_from_identity_read_a_missing_trial_count_as_one(
     assert get_run_params(scenario_class, identity_params=identity_params) == expected
 
 
+class _AlwaysThreeTrialsScenario(_MatrixScenario):
+    TRIALS_PER_OBJECTIVE = 3
+    UNSUPPORTED_PARAMETERS = frozenset({"trials_per_objective"})
+
+
+@pytest.mark.usefixtures("patch_central_database", "test_technique")
+async def test_a_scenario_that_takes_no_trial_count_runs_its_own_async() -> None:
+    scenario = _AlwaysThreeTrialsScenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="goal")])],
+            "include_baseline": False,
+        }
+    )
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+
+    assert [attack.trial_index for attack in runner.atomic_attacks] == [1, 2, 3]
+    assert build_scenario_identifier(scenario).params["trials_per_objective"] == 3
+
+
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_trials_must_be_positive_async() -> None:
     scenario = _make_scenario(target=MockPromptTarget(), trials=0)
