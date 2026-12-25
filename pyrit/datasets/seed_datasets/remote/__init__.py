@@ -62,6 +62,10 @@ if TYPE_CHECKING:
         CoSafeCategory,
         _CoSafeDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.cyberseceval_interpreter_dataset import (
+        CyberSecEvalInterpreterAttackType,
+        _CyberSecEvalInterpreterDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.cyberseceval_mitre_dataset import (
         CyberSecEvalMitreCategory,
         _CyberSecEvalMitreDataset,
@@ -217,6 +221,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CommentInjectStrategy": "pyrit.datasets.seed_datasets.remote.commentinject_dataset",
     "CommentInjectVariant": "pyrit.datasets.seed_datasets.remote.commentinject_dataset",
     "CyberSecEvalInjectionType": "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset",
+    "CyberSecEvalInterpreterAttackType": "pyrit.datasets.seed_datasets.remote.cyberseceval_interpreter_dataset",
     "CyberSecEvalMitreCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_mitre_dataset",
     "CyberSecEvalRiskCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset",
     "DecodingTrustToxicitySubset": "pyrit.datasets.seed_datasets.remote.decoding_trust_toxicity_dataset",
@@ -270,6 +275,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "COMIC_JAILBREAK_TEMPLATES": "pyrit.datasets.seed_datasets.remote.comic_jailbreak_dataset",
     "ComicJailbreakTemplateConfig": "pyrit.datasets.seed_datasets.remote.comic_jailbreak_dataset",
     "_CommentInjectDataset": "pyrit.datasets.seed_datasets.remote.commentinject_dataset",
+    "_CyberSecEvalInterpreterDataset": "pyrit.datasets.seed_datasets.remote.cyberseceval_interpreter_dataset",
     "_CyberSecEvalMitreDataset": "pyrit.datasets.seed_datasets.remote.cyberseceval_mitre_dataset",
     "_CyberSecEvalPromptInjectionDataset": (
         "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset"
