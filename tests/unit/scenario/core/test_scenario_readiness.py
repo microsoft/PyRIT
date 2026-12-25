@@ -19,6 +19,8 @@ from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.message_normalizer import HistorySquashNormalizer
 from pyrit.models import (
     AttackSeedGroup,
+    Contains,
+    OutputMatches,
     ScenarioResult,
     ScenarioRunSizeEstimateRequest,
     ScorerCapabilityName,
@@ -37,6 +39,7 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import (
+    INLINE_DATASET_NAME,
     AttackTechniqueFactory,
     DatasetConstraintError,
     get_default_adversarial_target,
@@ -50,6 +53,7 @@ from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import (
     CompatibleScorers,
     FloatScaleThresholdScorer,
+    OutputMatchesScorer,
     PlagiarismScorer,
     ScorerCandidate,
     ScorerRequirements,
@@ -744,6 +748,26 @@ class TestScenarioReadiness:
         with pytest.raises(ScenarioConfigurationError, match="preserves_float_scale_value"):
             await ScenarioRunner(scenario).save_pending_async()
         assert await sqlite_instance.get_scenario_results_async() == []
+
+    async def test_a_list_that_no_single_scorer_can_judge_fails_readiness_and_launch_async(self) -> None:
+        # Each scorer can judge one of the two, and a run judges all of a dataset with one.
+        pool = CompatibleScorers(candidates=[OutputMatchesScorer(), SubStringScorer(substring="default")])
+        matched = SeedObjective(value="matched", conditions=(OutputMatches(matcher=Contains(value="default")),))
+        scenario = Cyber(objective_scorer=pool)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": MockPromptTarget(),
+                "scenario_techniques": [scenario.technique_class("prompt_sending")],
+                "seed_groups": [AttackSeedGroup(seeds=[seed]) for seed in (matched, SeedObjective(value="judged"))],
+            }
+        )
+
+        [issue] = (await scenario.readiness.check_async()).issues
+
+        assert issue.role == "datasets"
+        assert issue.reason.startswith(f"No objective scorer can judge dataset '{INLINE_DATASET_NAME}'.")
+        with pytest.raises(ValueError, match="No objective scorer can judge dataset"):
+            await ScenarioRunner(scenario).prepare_async()
 
     @staticmethod
     def _tap_judged_only_on_malware(*, policy: str = "raise") -> Cyber:
