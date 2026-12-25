@@ -7,19 +7,9 @@ from collections.abc import Mapping, Sequence
 
 from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import ScenarioResult, ScenarioSuiteExecutionSummary
-from pyrit.output._markdown_utils import escape_markdown_table_cell, markdown_code_span
+from pyrit.output._markdown_utils import markdown_code_span, md_cell
 from pyrit.output.scenario_suite_result.base import ScenarioSuiteResultPrinterBase, SuiteReportEntry
 from pyrit.output.sink import Sink
-
-
-def _md_cell(value: object) -> str:
-    """
-    Render one table cell: None shows as an em dash, everything else is escaped.
-
-    Returns:
-        str: The escaped table cell text.
-    """
-    return escape_markdown_table_cell(str(value)) if value is not None else "—"
 
 
 class MarkdownScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
@@ -52,18 +42,18 @@ class MarkdownScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
         target = self._get_target_info(rows)
         execution_id = markdown_code_span(escape_control_characters(str(execution.suite_execution_id)))
         lines: list[str] = [
-            f"# Scenario Suite Report: {_md_cell(execution.suite_name)}",
+            f"# Scenario Suite Report: {md_cell(execution.suite_name)}",
             "",
             f"- **Suite Execution ID:** {execution_id}",
-            f"- **Status:** {_md_cell(execution.status.value)}",
+            f"- **Status:** {md_cell(execution.status.value)}",
             "",
             "## Target",
             "",
             "| Field | Value |",
             "| :--- | :--- |",
-            f"| Type | {_md_cell(target.type or 'Unknown')} |",
-            f"| Model | {_md_cell(target.model or 'Unknown')} |",
-            f"| Endpoint | {_md_cell(target.endpoint or 'Unknown')} |",
+            f"| Type | {md_cell(target.type or 'Unknown')} |",
+            f"| Model | {md_cell(target.model or 'Unknown')} |",
+            f"| Endpoint | {md_cell(target.endpoint or 'Unknown')} |",
             "",
             "## Scenarios",
             "",
@@ -95,10 +85,10 @@ class MarkdownScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
                 notes_parts.append(f"baseline: {base.successes}/{base.completed} ({base_rate})")
             if row.error:
                 notes_parts.append(f"error: {row.error}")
-            notes = _md_cell("; ".join(notes_parts)) if notes_parts else "—"
+            notes = md_cell("; ".join(notes_parts)) if notes_parts else "—"
 
             lines.append(
-                f"| {entry.entry_position} | {_md_cell(entry.preset_name)} | {_md_cell(state)} | "
+                f"| {entry.entry_position} | {md_cell(entry.preset_name)} | {md_cell(state)} | "
                 f"{completed} | {successes} | {failures} | {errors} | {rate} | {notes} |"
             )
 

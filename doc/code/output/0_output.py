@@ -647,7 +647,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # %% [markdown]
 # ## Baseline and Attack Statistics
 #
-# Scenario and scenario-suite pretty/JSON summaries exclude groups explicitly recorded
+# Scenario and scenario-suite summaries exclude groups explicitly recorded
 # as baseline in the saved run plan from attack totals and success-rate denominators.
 # Baseline counts and rates are reported separately; per-group breakdowns still include
 # every group. With one successful attack and one failed baseline, attack success is

@@ -6,23 +6,14 @@ from typing import TYPE_CHECKING
 from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import AttackOutcome, ScenarioResult
 from pyrit.models._json_report_types import ScenarioAttacks, ScenarioOverview
-from pyrit.output._markdown_utils import escape_markdown_table_cell, escape_markdown_text
+from pyrit.output._derivation import format_rate
+from pyrit.output._markdown_utils import escape_markdown_text, md_cell
 from pyrit.output.scenario_result.base import ScenarioResultPrinterBase, ScenarioView
 from pyrit.output.scenario_result.json import JsonScenarioResultPrinter
 from pyrit.output.sink import Sink
 
 if TYPE_CHECKING:
     from pyrit.output.scorer.json import JsonScorerPrinter
-
-
-def _md_cell(value: object) -> str:
-    """
-    Render one table cell: None shows as an em dash, everything else is escaped.
-
-    Returns:
-        str: The escaped table cell text.
-    """
-    return escape_markdown_table_cell(str(value)) if value is not None else "—"
 
 
 class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
@@ -96,7 +87,7 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
         stats = doc["stats"]
         target = doc["target"]
         lines: list[str] = [
-            f"# Scenario Report: {_md_cell(scenario['name'])}",
+            f"# Scenario Report: {md_cell(scenario['name'])}",
             "",
             f"- **Result ID:** `{scenario['id']}`",
             f"- **Version:** v{scenario['version']} (PyRIT {scenario['pyrit_version']})",
@@ -115,9 +106,9 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
                 "",
                 "| Field | Value |",
                 "| :--- | :--- |",
-                f"| Type | {_md_cell(target.get('type') or 'Unknown')} |",
-                f"| Model | {_md_cell(target.get('model') or 'Unknown')} |",
-                f"| Endpoint | {_md_cell(target.get('endpoint') or 'Unknown')} |",
+                f"| Type | {md_cell(target.get('type') or 'Unknown')} |",
+                f"| Model | {md_cell(target.get('model') or 'Unknown')} |",
+                f"| Endpoint | {md_cell(target.get('endpoint') or 'Unknown')} |",
                 "",
                 "## Summary",
                 "",
@@ -141,19 +132,20 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
                     "",
                     "## Objective Scorers" if len(scorers) == 1 else "## Results by Objective Scorer",
                     "",
-                    "| Scorer | Attribution | Executions | Success Rate (Decided) | Success Rate (All) |",
-                    "| :--- | :--- | ---: | ---: | ---: |",
+                    (
+                        "| Scorer | Attribution | Executions | Success Rate (Decided) | Success Rate (All) "
+                        "| Atomic Attacks |"
+                    ),
+                    "| :--- | :--- | ---: | ---: | ---: | :--- |",
                 ]
             )
             for scorer in scorers:
                 planned = f"/{scorer['planned']}" if scorer.get("planned") is not None else ""
-                decided_val = scorer.get("success_rate_decided")
-                decided = f"{decided_val * 100:.1f}%" if decided_val is not None else "N/A"
-                all_val = scorer.get("success_rate_all")
-                all_rate = f"{all_val * 100:.1f}%" if all_val is not None else "N/A"
+                atomic_attacks = ", ".join(scorer["atomic_attacks"]) or "none"
                 lines.append(
-                    f"| {_md_cell(scorer['label'])} | {_md_cell(scorer['attribution'])} | "
-                    f"{scorer['num_objective_executions']}{planned} | {decided} | {all_rate} |"
+                    f"| {md_cell(scorer['label'])} | {md_cell(scorer['attribution'])} | "
+                    f"{scorer['num_objective_executions']}{planned} | {format_rate(scorer['success_rate_decided'])} | "
+                    f"{format_rate(scorer['success_rate_all'])} | {md_cell(atomic_attacks)} |"
                 )
 
         baseline = doc["baseline_statistics"]
@@ -172,23 +164,24 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
             )
 
         groups = list(doc.get("groups", []))
-        if self._sort_groups_by_success_rate and stats.get("objective_scorer_scope") != "mixed_scorers":
-            groups.sort(key=lambda g: g["success_rate"], reverse=True)
+        lines.extend(["", "## Per-Group Breakdown", ""])
+        if self._sort_groups_by_success_rate and is_mixed:
+            notice = "Groups are not ranked by success rate because different objective scorers scored them."
+            lines.extend([notice, ""])
+        elif self._sort_groups_by_success_rate:
+            # A group without executions has no rate, so it ranks after every measured group.
+            groups.sort(key=lambda g: (g["num_objective_executions"] > 0, g["success_rate"]), reverse=True)
 
         lines.extend(
             [
-                "",
-                "## Per-Group Breakdown",
-                "",
                 "| Group | Objective Executions | Attempts | Success Rate |",
                 "| :--- | ---: | ---: | ---: |",
             ]
         )
-        lines.extend(
-            f"| {_md_cell(group['name'])} | {group['num_objective_executions']} | "
-            f"{group['num_attempts']} | {group['success_rate']}% |"
-            for group in groups
-        )
+        for group in groups:
+            executions = group["num_objective_executions"]
+            rate = f"{group['success_rate']}%" if executions else "N/A"
+            lines.append(f"| {md_cell(group['name'])} | {executions} | {group['num_attempts']} | {rate} |")
         lines.append("")
         return "\n".join(lines)
 
@@ -197,13 +190,13 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
         lines: list[str] = [
             f"# Scenario Attacks ({doc['shown']} of {doc['total']})",
             "",
-            "| Attack ID | Technique | Outcome | Score | Objective |",
-            "| :--- | :--- | :--- | :--- | :--- |",
+            "| Attack ID | Technique | Outcome | Turns | Score | Objective |",
+            "| :--- | :--- | :--- | ---: | :--- | :--- |",
         ]
         lines.extend(
-            f"| {_md_cell(attack['id'])} | {_md_cell(attack['technique'])} | "
-            f"{_md_cell(attack['outcome'])} | {_md_cell(attack.get('score'))} | "
-            f"{_md_cell(attack['objective'])} |"
+            f"| {md_cell(attack['id'])} | {md_cell(attack['technique'])} | "
+            f"{md_cell(attack['outcome'])} | {attack['executed_turns']} | {md_cell(attack.get('score'))} | "
+            f"{md_cell(attack['objective'])} |"
             for attack in doc["attacks"]
         )
         lines.append("")

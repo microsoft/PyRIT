@@ -79,6 +79,32 @@ async def test_render_async_overview_sorts_groups_when_requested():
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_ranks_group_without_executions_last_and_without_rate():
+    judged = ComponentIdentifier(class_name="ScorerA", class_module="tests")
+    result = make_judged_scenario_result(
+        groups=[("pending", None, None, []), ("failed", None, judged, [AttackOutcome.FAILURE])],
+    )
+
+    rendered = await MarkdownScenarioResultPrinter(sort_groups_by_success_rate=True).render_async(result)
+
+    assert rendered.splitlines()[-2:] == ["| failed | 1 | 1 | 0% |", "| pending | 0 | 0 | N/A |"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_overview_explains_unranked_groups_when_scorers_are_mixed():
+    s1 = ComponentIdentifier(class_name="ScorerA", class_module="tests")
+    s2 = ComponentIdentifier(class_name="ScorerB", class_module="tests")
+    result = make_judged_scenario_result(
+        groups=[("low", s1, s1, [AttackOutcome.FAILURE]), ("high", s2, s2, [AttackOutcome.SUCCESS])],
+    )
+
+    rendered = await MarkdownScenarioResultPrinter(sort_groups_by_success_rate=True).render_async(result)
+
+    assert "Groups are not ranked by success rate because different objective scorers scored them." in rendered
+    assert rendered.index("| low |") < rendered.index("| high |")
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_render_async_attacks_view_filters_and_escapes_cells():
     a1 = _attack_result(outcome=AttackOutcome.SUCCESS, objective='pipe | and\nnewline <img src="x">')
     a2 = _attack_result(outcome=AttackOutcome.FAILURE, objective="failed obj")
@@ -96,6 +122,30 @@ async def test_render_async_attacks_view_filters_and_escapes_cells():
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_attacks_view_keeps_dollar_signs_out_of_notebook_math():
+    attacks = [_attack_result(objective="turn $100 into $1000"), _attack_result(objective="launder $500")]
+    result = _scenario_result(attack_results={"technique": attacks})
+
+    rendered = await MarkdownScenarioResultPrinter().render_async(result, view="attacks")
+
+    assert "$" not in rendered
+    assert "turn <span>&#36;</span>100 into <span>&#36;</span>1000 |" in rendered
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_render_async_attacks_view_shows_turns():
+    attack = AttackResult(
+        conversation_id=str(uuid.uuid4()), objective="obj", outcome=AttackOutcome.FAILURE, executed_turns=3
+    )
+    result = _scenario_result(attack_results={"technique": [attack]})
+
+    rendered = await MarkdownScenarioResultPrinter().render_async(result, view="attacks")
+
+    assert "| Attack ID | Technique | Outcome | Turns | Score | Objective |" in rendered
+    assert "| technique | failure | 3 | — | obj |" in rendered
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_render_async_attacks_view_keeps_markdown_and_control_characters_literal():
     attack = AttackResult(
         attack_result_id="id` ![i](https://example.invalid/i.png)",
@@ -108,7 +158,7 @@ async def test_render_async_attacks_view_keeps_markdown_and_control_characters_l
     rendered = await MarkdownScenarioResultPrinter().render_async(result, view="attacks")
 
     assert rendered.splitlines()[-1] == (
-        r"| id\` \!\[i\]\(https://example.invalid/i.png\) | technique | success | — | "
+        r"| id\` \!\[i\]\(https://example.invalid/i.png\) | technique | success | 0 | — | "
         r"\!\[m\]\(https://example.invalid/m.png\) a\\\|b next \\x1b\[31m |"
     )
 
@@ -157,6 +207,11 @@ async def test_render_async_overview_shows_single_scorer_and_mixed_scorer_warnin
     assert "Aggregate success rate (descriptive, mixed objective scorers)" in mixed_md
     assert "compare rates only within the same objective scorer" in mixed_md
     assert "## Results by Objective Scorer" in mixed_md
+    scorer_rows = [line for line in mixed_md.splitlines() if "| recorded | 1/1 |" in line]
+    assert s1.hash[:12] in scorer_rows[0]
+    assert s2.hash[:12] in scorer_rows[1]
+    assert scorer_rows[0].endswith("| 100.0% | 100.0% | tech\\_a |")
+    assert scorer_rows[1].endswith("| 0.0% | 0.0% | tech\\_b |")
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -173,7 +228,7 @@ async def test_render_async_overview_lists_planned_scorer_without_executions():
 
     rendered = await MarkdownScenarioResultMemoryPrinter().render_async(result)
 
-    assert f"| Scorer {pending.hash[:12]} | planned | 0/2 | N/A | N/A |" in rendered
+    assert f"| Scorer {pending.hash[:12]} | planned | 0/2 | N/A | N/A | pending |" in rendered
 
 
 @pytest.mark.usefixtures("patch_central_database")
