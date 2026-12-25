@@ -202,8 +202,6 @@ print(f"Total results: {len(result.attack_results)}")
 # In addition to automatic retries, you can manually resume a scenario by calling the runner's `run_async()` again. PyRIT will automatically pick up where it left off, skipping completed objectives:
 #
 # ```python
-# runner = ScenarioRunner(scenario)
-#
 # # First attempt - may fail partway through
 # try:
 #     result = await runner.run_async()  # type: ignore
