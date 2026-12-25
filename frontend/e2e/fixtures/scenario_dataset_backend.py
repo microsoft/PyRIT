@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from pyrit.backend.models import DatasetListResponse
     from pyrit.memory import SQLiteMemory
     from pyrit.models import (
+        ScenarioDatasetSettings,
         ScenarioPreset,
         ScenarioRunSizeEstimate,
         ScenarioRunSizeEstimateRequest,
@@ -65,7 +66,6 @@ def _register_components(sent: list[str]) -> None:
         DatasetSelectionMode,
         Message,
         MessagePiece,
-        Parameter,
         ScenarioDatasetOptions,
         SeedGroupQuery,
     )
@@ -117,14 +117,11 @@ def _register_components(sent: list[str]) -> None:
         BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Disabled
 
         @apply_defaults
-        def __init__(
-            self, *, objective_scorer: pyrit.score.TrueFalseScorer | None = None, scenario_result_id: str | None = None
-        ) -> None:
+        def __init__(self, *, objective_scorer: pyrit.score.TrueFalseScorer | None = None) -> None:
             super().__init__(
                 version=self.VERSION,
                 technique_class=DatasetTechnique,
                 objective_scorer=objective_scorer or pyrit.score.SubStringScorer(substring="Offline acceptance"),
-                scenario_result_id=scenario_result_id,
             )
 
         def get_default_seed_groups(self) -> SeedGroupQuery:
@@ -139,18 +136,15 @@ def _register_components(sent: list[str]) -> None:
         """The production benchmark's prior-results range, with a local scorer."""
 
         @apply_defaults
-        def __init__(self, *, scenario_result_id: str | None = None) -> None:
-            super().__init__(
-                objective_scorer=pyrit.score.SubStringScorer(substring="Offline acceptance"),
-                scenario_result_id=scenario_result_id,
-            )
+        def __init__(self) -> None:
+            super().__init__(objective_scorer=pyrit.score.SubStringScorer(substring="Offline acceptance"))
 
     class BackgroundDatasetScenario(DatasetAcceptanceScenario):
         """A missing synthetic source that can be held until Launch has opened its run."""
 
         @apply_defaults
-        def __init__(self, *, scenario_result_id: str | None = None) -> None:
-            super().__init__(scenario_result_id=scenario_result_id)
+        def __init__(self) -> None:
+            super().__init__()
 
         def get_default_seed_groups(self) -> SeedGroupQuery:
             return SeedGroupQuery(dataset_names=["acceptance_background"], max_seed_groups=1)
@@ -159,20 +153,14 @@ def _register_components(sent: list[str]) -> None:
         """Named sources remain applicable without user-editable dataset inputs."""
 
         DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, supports_overrides=False)
-
-        @classmethod
-        def supported_parameters(cls) -> list[Parameter]:
-            return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
+        UNSUPPORTED_PARAMETERS = frozenset({"seed_groups"})
 
     class InlineCaptureScenario(Execute):
         """Real Execute lifecycle with only a local scorer and inline objective."""
 
         @apply_defaults
-        def __init__(self, *, scenario_result_id: str | None = None) -> None:
-            super().__init__(
-                objective_scorer=pyrit.score.SubStringScorer(substring="Offline acceptance"),
-                scenario_result_id=scenario_result_id,
-            )
+        def __init__(self) -> None:
+            super().__init__(objective_scorer=pyrit.score.SubStringScorer(substring="Offline acceptance"))
 
     techniques = AttackTechniqueRegistry.get_registry_singleton()
     techniques.register_from_factories(
@@ -248,7 +236,7 @@ def _install_controls(
     estimating = ContextVar("dataset_acceptance_estimating", default=False)
     original_estimate = ScenarioService.estimate_scenario_run_size_async
     original_metadata = DatasetService.list_datasets_async
-    original_prepare = Scenario._prepare_datasets_async
+    original_load = Scenario.load_datasets_async
     estimate_gate = asyncio.Event()
     metadata_gate = asyncio.Event()
     estimate_gate.set()
@@ -406,7 +394,7 @@ def _install_controls(
         )
         return listing.model_copy(update={"items": [*listing.items, background]})
 
-    async def prepare_async(self: Scenario) -> None:
+    async def load_async(self: Scenario) -> ScenarioDatasetSettings:
         nonlocal preparations, preparations_active
         if estimating.get():
             raise AssertionError("A Scenario estimate attempted to prepare datasets.")
@@ -414,7 +402,7 @@ def _install_controls(
         preparations_active += 1
         preparation_idle.clear()
         try:
-            await original_prepare(self)
+            return await original_load(self)
         finally:
             preparations_active -= 1
             if not preparations_active:
@@ -429,7 +417,7 @@ def _install_controls(
 
     patches.enter_context(patch.object(ScenarioService, "estimate_scenario_run_size_async", estimate_async))
     patches.enter_context(patch.object(DatasetService, "list_datasets_async", metadata_async))
-    patches.enter_context(patch.object(Scenario, "_prepare_datasets_async", prepare_async))
+    patches.enter_context(patch.object(Scenario, "load_datasets_async", load_async))
     patches.enter_context(patch.object(SeedDatasetProvider, "get_providers_by_name_async", providers_async))
     app.add_api_route("/api/e2e/scenario-datasets", control_async, methods=["POST"])
 

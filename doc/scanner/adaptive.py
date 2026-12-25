@@ -38,7 +38,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import SeedGroupQuery
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.setup import initialize_from_config_async
 
@@ -57,9 +57,8 @@ scenario.set_params_from_args(  # type: ignore
     }
 )
 await scenario.load_datasets_async()  # type: ignore
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -93,9 +92,8 @@ image_scenario.set_params_from_args(  # type: ignore
     }
 )
 await image_scenario.load_datasets_async()  # type: ignore
-await image_scenario.initialize_async()  # type: ignore
-
-image_scenario_result = await image_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(image_scenario)
+image_scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(image_scenario_result)

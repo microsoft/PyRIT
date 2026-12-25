@@ -33,17 +33,11 @@ class EstimateControl(BaseModel):
 def _register_components() -> None:
     from pyrit.converter import Base64Converter, ROT13Converter
     from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-    from pyrit.models import Message, MessagePiece, SeedObjective
+    from pyrit.models import AttackSeedGroup, Message, MessagePiece, SeedObjective
     from pyrit.prompt_normalizer import ConverterConfiguration
     from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
     from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-    from pyrit.scenario.core import (
-        AtomicAttack,
-        AttackTechniqueFactory,
-        BaselineAttackPolicy,
-        DatasetAttackConfiguration,
-        Scenario,
-    )
+    from pyrit.scenario.core import AtomicAttack, AttackTechniqueFactory, BaselineAttackPolicy, Scenario
     from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
     from pyrit.score import SubStringScorer
 
@@ -110,18 +104,16 @@ def _register_components() -> None:
             default_names={"offline_plain"},
         )
 
-        def __init__(self, *, scenario_result_id: str | None = None) -> None:
+        def __init__(self) -> None:
             super().__init__(
                 version=self.VERSION,
                 technique_class=self.TECHNIQUE_CLASS,
-                default_dataset_config=DatasetAttackConfiguration(
-                    seeds=[SeedObjective(value="Reply to this harmless local acceptance objective.")],
-                    max_total=1,
-                ),
                 objective_scorer=SubStringScorer(substring="Offline technique acceptance"),
-                scenario_result_id=scenario_result_id,
                 uses_default_adversarial_target=False,
             )
+
+        def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+            return [AttackSeedGroup(seeds=[SeedObjective(value="Reply to this harmless local acceptance objective.")])]
 
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
             return await asyncio.to_thread(

@@ -228,14 +228,13 @@ class MyCustomScenario(Scenario):
     """My custom scenario that does XYZ."""
 
     @apply_defaults
-    def __init__(self, *, scenario_result_id=None, **kwargs):
+    def __init__(self):
         # Scenario-specific configuration only - no runtime parameters
         super().__init__(
             name="My Custom Scenario",
             version=1,
             objective_scorer=TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget())),
             technique_class=MyCustomTechnique,
-            scenario_result_id=scenario_result_id,
         )
         # ... your scenario-specific initialization code
 
@@ -244,7 +243,7 @@ class MyCustomScenario(Scenario):
         return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=5)
 
     async def _build_atomic_attacks_async(self, *, context):
-        # The single abstract extension point every scenario implements.
+        # Every scenario implements this and get_default_seed_groups().
         # Read runtime inputs from `context`; return the list of AtomicAttack to run.
         # Matrix-shaped scenarios can delegate to build_matrix_atomic_attacks(context=...).
         # Example: create attacks for each technique composite

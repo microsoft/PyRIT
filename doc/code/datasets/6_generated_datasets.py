@@ -79,7 +79,7 @@ for index, seed in enumerate(dataset.seeds, start=1):
 # %%
 from pyrit.datasets import load_datasets_async
 from pyrit.output import output_scenario_async, output_scenario_attacks_async
-from pyrit.scenario import SeedGroupQuery
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskTrueFalseScorer
 
@@ -94,8 +94,8 @@ scenario.set_params_from_args(
         "max_concurrency": 2,
     }
 )
-await scenario.initialize_async()  # type: ignore
-result = await scenario.run_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+result = await runner.run_async()  # type: ignore
 await output_scenario_async(result)  # type: ignore
 await output_scenario_attacks_async(result)  # type: ignore
 
@@ -138,8 +138,8 @@ automatic_params = {
 }
 automatic_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 automatic_scenario.set_params_from_args(args=automatic_params)
-await automatic_scenario.initialize_async()  # type: ignore
-automatic_result = await automatic_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(automatic_scenario)
+automatic_result = await runner.run_async()  # type: ignore
 automatic_seeds = await memory.get_seeds_async(dataset_name=automatic_dataset_name)  # type: ignore
 print(f"Stored {len(automatic_seeds)} generated objectives.")
 
@@ -150,7 +150,7 @@ print(f"Stored {len(automatic_seeds)} generated objectives.")
 # Existing rows and manual edits win, even if you change the provider's instructions.
 # Use a new dataset name to generate and keep another batch.
 #
-# The next scenario initializes from the same configuration. It does not run the attacks
+# The next scenario prepares a run from the same configuration. It does not run the attacks
 # again. Seed IDs stay unchanged because loading did not replace or append data.
 
 # %%
@@ -159,7 +159,8 @@ await load_datasets_async(  # type: ignore
 )
 reused_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 reused_scenario.set_params_from_args(args=automatic_params)
-await reused_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(reused_scenario)
+await runner.prepare_async()  # type: ignore
 reused_seeds = await memory.get_seeds_async(dataset_name=automatic_dataset_name)  # type: ignore
 assert {seed.id for seed in reused_seeds} == {seed.id for seed in automatic_seeds}
 print(f"Reused {len(reused_seeds)} stored objectives without generation.")

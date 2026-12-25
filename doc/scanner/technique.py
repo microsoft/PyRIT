@@ -83,7 +83,7 @@ from pyrit.models import Message
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.score import SubStringScorer
 
 
@@ -115,8 +115,8 @@ demo.set_params_from_args(
     }
 )
 await demo.load_datasets_async()  # type: ignore
-await demo.initialize_async()  # type: ignore
-demo_result = await demo.run_async()  # type: ignore
+runner = ScenarioRunner(demo)
+demo_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(demo_result)  # type: ignore
@@ -131,6 +131,7 @@ await output_scenario_async(demo_result)  # type: ignore
 # ```python
 # from pyrit.output import output_scenario_async
 # from pyrit.registry import TargetRegistry
+# from pyrit.scenario import ScenarioRunner
 # from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 # from pyrit.scenario.technique import Execute, ExecuteTechnique
 #
@@ -150,8 +151,7 @@ await output_scenario_async(demo_result)  # type: ignore
 #         }
 #     )
 #     await scenario.load_datasets_async()
-#     await scenario.initialize_async()
-#     result = await scenario.run_async()
+#     result = await ScenarioRunner(scenario).run_async()
 # await output_scenario_async(result)
 # ```
 #
@@ -204,8 +204,8 @@ await output_scenario_async(demo_result)  # type: ignore
 # Statistics count the target-facing attempts, not the orchestration envelope as another
 # attempt. Three objective attempts produce two retries, while the planned unit count stays one.
 #
-# To resume, pass the saved scenario result ID to `Execute(scenario_result_id=...)` and
-# supply the same inputs. A changed objective or technique configuration prevents resume.
+# To resume, pass the saved scenario result ID to `ScenarioRunner(scenario, scenario_result_id=...)`
+# and supply the same inputs. A changed objective or technique configuration prevents resume.
 # Resume replays the history stored when the run was planned, so later edits to the source
 # conversation, or its deletion, do not change the resumed run.
 #
@@ -274,8 +274,8 @@ sweep.set_params_from_args(
     }
 )
 await sweep.load_datasets_async()  # type: ignore
-await sweep.initialize_async()  # type: ignore
-sweep_result = await sweep.run_async()  # type: ignore
+runner = ScenarioRunner(sweep)
+sweep_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(sweep_result)  # type: ignore
@@ -290,7 +290,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 # ```python
 # from pyrit.output import output_scenario_async
 # from pyrit.registry import TargetRegistry
-# from pyrit.scenario import SeedGroupQuery
+# from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 # from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 # from pyrit.scenario.technique import Sweep
 #
@@ -304,7 +304,6 @@ await output_scenario_async(sweep_result)  # type: ignore
 #         }
 #     )
 #     await scenario.load_datasets_async()
-#     await scenario.initialize_async()
-#     result = await scenario.run_async()
+#     result = await ScenarioRunner(scenario).run_async()
 # await output_scenario_async(result)
 # ```
