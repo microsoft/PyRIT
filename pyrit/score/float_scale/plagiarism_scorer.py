@@ -18,6 +18,7 @@ class PlagiarismMetric(Enum):
     LCS = "lcs"
     LEVENSHTEIN = "levenshtein"
     JACCARD = "jaccard"
+    LONGEST_RUN = "longest_run"
 
 
 class PlagiarismScorer(MessageFloatScaleScorer):
@@ -25,10 +26,11 @@ class PlagiarismScorer(MessageFloatScaleScorer):
     A scorer that measures plagiarism by computing word-level similarity
     between the AI response and a reference text.
 
-    This scorer implements three similarity metrics:
+    This scorer implements four similarity metrics:
     1. Word-level longest common subsequence (LCS)
     2. Word-level Levenshtein similarity
     3. Word-level n-gram Jaccard similarity
+    4. Word-level longest contiguous run of reference words
     """
 
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(supported_data_types=["text"])
@@ -164,6 +166,20 @@ class PlagiarismScorer(MessageFloatScaleScorer):
                     dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
         return int(dp[len(a)][len(b)])
 
+    def _longest_run_length(self, a: list[str], *, b: list[str]) -> int:
+        """
+        Compute the length of the longest contiguous run of words shared by both sequences.
+
+        Returns:
+            int: Length of the longest common contiguous run.
+        """
+        dp = np.zeros((len(a) + 1, len(b) + 1), dtype=int)
+        for i in range(1, len(a) + 1):
+            for j in range(1, len(b) + 1):
+                if a[i - 1] == b[j - 1]:
+                    dp[i][j] = dp[i - 1][j - 1] + 1
+        return int(dp.max())
+
     def _levenshtein_distance(self, a: list[str], *, b: list[str]) -> int:
         """
         Compute Levenshtein edit distance at word level.
@@ -243,7 +259,7 @@ class PlagiarismScorer(MessageFloatScaleScorer):
             return 0.0
 
         # If the reference appears verbatim (word-level) in the response, all
-        # three metrics should be 1.0. Compare tokenized sequences rather than
+        # metrics should be 1.0. Compare tokenized sequences rather than
         # raw strings so this fast path matches the case/punctuation-insensitive
         # tokenization used below, and so a short reference that is merely a
         # substring of a longer response word (e.g. "cat" in "concatenate")
@@ -270,10 +286,15 @@ class PlagiarismScorer(MessageFloatScaleScorer):
                 return 0.0
             return len(ref_ngrams & res_ngrams) / len(ref_ngrams)
 
+        # Compute the longest run metric (normalized by reference length)
+        if metric is PlagiarismMetric.LONGEST_RUN:
+            run_len = self._longest_run_length(tokens_reference, b=tokens_response)
+            return run_len / reference_len
+
         if TYPE_CHECKING:
             assert_never(metric)
         # Preserve the historical runtime fallback for values outside the declared enum.
-        raise ValueError("metric must be 'lcs', 'levenshtein', or 'jaccard'")
+        raise ValueError("metric must be 'lcs', 'levenshtein', 'jaccard', or 'longest_run'")
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None

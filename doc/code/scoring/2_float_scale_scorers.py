@@ -74,7 +74,7 @@ for score in scores:
 # ### PlagiarismScorer
 #
 # Measures textual overlap between a response and a reference text (longest common
-# subsequence, Levenshtein, or Jaccard). Runs locally, no LLM.
+# subsequence, Levenshtein, Jaccard, or longest verbatim run). Runs locally, no LLM.
 # %%
 from pyrit.score import PlagiarismMetric, PlagiarismScorer
 
