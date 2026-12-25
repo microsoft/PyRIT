@@ -48,6 +48,8 @@ from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteRes
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
 from pyrit.output.score.pretty import PrettyScorePrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
+from pyrit.output.scorer_selection.json import JsonScorerSelectionReportPrinter
+from pyrit.output.scorer_selection.markdown import MarkdownScorerSelectionReportPrinter
 from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
 from pyrit.output.sink import OutputFormat, Sink, StdoutSink, get_default_sink
 
@@ -571,14 +573,24 @@ async def output_scorer_selection_report_async(
 
     Args:
         report (ScorerSelectionReport): The report, from ``Scenario.get_scorer_selection_report()``.
-        format (OutputFormat): Output format. Only "pretty" is supported, so it is the default.
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        format (OutputFormat): Output format — "pretty", "markdown", or "json". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
+            (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
 
     Raises:
-        ValueError: If ``format`` is not "pretty".
+        ValueError: If ``format`` is not a supported value.
     """
+    if format == "markdown":
+        await MarkdownScorerSelectionReportPrinter(sink=sink or get_default_sink()).write_async(report)
+        return
+    if format == "json":
+        await JsonScorerSelectionReportPrinter(sink=sink or StdoutSink()).write_async(report)
+        return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for scorer selection reports: {format!r}. Only 'pretty' is available.")
+        raise ValueError(
+            f"Unsupported format for scorer selection reports: {format!r}. "
+            "Only 'pretty', 'markdown', and 'json' are available."
+        )
 
     printer = PrettyScorerSelectionReportPrinter(sink=sink or get_default_sink(StdoutSink))
     await printer.write_async(report)
