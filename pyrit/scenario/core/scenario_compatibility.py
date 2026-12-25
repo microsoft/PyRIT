@@ -150,12 +150,15 @@ class DeprecatedTargetRequirements:
         return owner.REQUIREMENTS.objective_target
 
 
-def move_target_requirements(scenario_class: type[Scenario]) -> None:
+def move_target_requirements(scenario_class: type[Scenario]) -> bool:
     """
-    Move a PyRIT 1.2 ``TARGET_REQUIREMENTS`` declaration into ``REQUIREMENTS.objective_target``, with a warning.
+    Move a PyRIT 1.2 ``TARGET_REQUIREMENTS`` declaration into ``REQUIREMENTS.objective_target``.
 
     Args:
         scenario_class (type[Scenario]): The new class.
+
+    Returns:
+        bool: Whether it had one. The caller then warns, so that the warning points at the class.
 
     Raises:
         TypeError: If it declares both.
@@ -163,12 +166,7 @@ def move_target_requirements(scenario_class: type[Scenario]) -> None:
     # Looked up through the MRO, so a mixin listed before the scenario base is found as PyRIT 1.2 found it.
     target_requirements: Any = inspect.getattr_static(scenario_class, "TARGET_REQUIREMENTS")
     if isinstance(target_requirements, DeprecatedTargetRequirements):
-        return
-    print_deprecation_message(
-        old_item=f"{scenario_class.__name__}.TARGET_REQUIREMENTS",
-        new_item="REQUIREMENTS = ScenarioRequirements(objective_target=...)",
-        removed_in="1.4.0",
-    )
+        return False
     declared = scenario_class.__dict__.get("REQUIREMENTS")
     if declared is not None and declared.objective_target != TargetRequirements():
         raise TypeError(
@@ -178,3 +176,4 @@ def move_target_requirements(scenario_class: type[Scenario]) -> None:
     scenario_class.REQUIREMENTS = replace(scenario_class.REQUIREMENTS, objective_target=target_requirements)
     # Replace the moved value, and shadow any mixin's, so reads and subclasses see the enforced requirement.
     scenario_class.TARGET_REQUIREMENTS = DeprecatedTargetRequirements()
+    return True

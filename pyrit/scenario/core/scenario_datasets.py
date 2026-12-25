@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
     from pyrit.models import SeedDatasetGroupProfile
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
+
+logger = logging.getLogger(__name__)
 
 
 class ScenarioDatasets:
@@ -208,18 +211,28 @@ def may_meet(requirements: SeedGroupRequirements, profile: SeedDatasetGroupProfi
         profile (SeedDatasetGroupProfile): The facts about the stored seed groups that share a structure.
 
     Returns:
-        bool: False when the facts rule them out. True never shows that their contents are valid.
+        bool: False when the facts rule them out, with the reason in the debug log. True never shows that their
+            contents are valid.
     """
+    conflict = _find_conflict(requirements, profile)
+    if conflict is not None:
+        logger.debug(f"{profile.group_count} seed groups of '{profile.dataset_name}' can't be used: {conflict}")
+    return conflict is None
+
+
+def _find_conflict(requirements: SeedGroupRequirements, profile: SeedDatasetGroupProfile) -> str | None:
     if not profile.single_objective:
-        return False
+        return "Each needs exactly one objective."
     for check in requirements.checks:
-        if check.objective_metadata_key is not None and check.objective_metadata_key not in profile.metadata_keys:
-            return False
-        condition = check.objective_condition_type
+        key, condition = check.objective_metadata_key, check.objective_condition_type
+        if key is not None and key not in profile.metadata_keys:
+            return f"Their objectives have no '{key}' metadata."
         if condition is not None and condition.get_discriminator() not in profile.condition_types:
-            return False
+            return f"Their objectives have no {condition.__name__} condition."
     if requirements.required_user_prompt and not profile.has_user_prompt:
-        return False
+        return "They have no user prompt."
     if requirements.objective_only and not requirements.try_adapt and not profile.single_seed:
-        return False
-    return not (requirements.user_prompts_only and (profile.has_non_user_prompt or profile.has_simulated_conversation))
+        return "They have more than an objective."
+    if requirements.user_prompts_only and (profile.has_non_user_prompt or profile.has_simulated_conversation):
+        return "They have more than static user prompts."
+    return None

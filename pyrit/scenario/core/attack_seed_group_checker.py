@@ -147,13 +147,15 @@ class AttackSeedGroupChecker:
     def _get_rejection(self, seed_group: AttackSeedGroup, *, dataset_name: str) -> str:
         # Why nothing can use the seed group, whichever technique sends it.
         if errors := self._requirements.seed_group.check(seed_group=seed_group):
-            return " ".join(errors)
+            return f"The scenario can't use it. {' '.join(errors)}"
         if self._techniques.without_factory:
             # The scenario builds those techniques itself, so it may also change what an objective expects.
             return ""
+        # The run's scorers come first, because a scenario may make its own ones together with the default.
+        scorers: Sequence[TrueFalseScorer] = self._scorers.get_scorers(dataset_name)
         own_scorers = self._get_own_scorers(dataset_name)
         reasons: list[str] = []
-        for scorer in self._scorers.get_scorers(dataset_name) if own_scorers is None else own_scorers:
+        for scorer in scorers if own_scorers is None else own_scorers:
             try:
                 scorer.prepare_expectation(expectation=seed_group.scoring_expectation)
             except (AmbiguousConditionError, ExpectationMismatchError) as error:
@@ -183,9 +185,12 @@ class AttackSeedGroupChecker:
         baseline_skip = skips.pop(_BASELINE, None)
         if not self._techniques.techniques:
             return baseline_skip if self._include_baseline else "No technique is selected and the baseline is off."
-        if usable_by:
-            return _describe_skips(skips) if skips and self._raises else None
-        return f"No selected technique can use it. {_describe_skips(skips)}".strip()
+        if not usable_by:
+            return f"No selected technique can use it. {_describe_skips(skips)}".strip()
+        if skips and self._raises:
+            names = ", ".join(skips)
+            return f"The incompatible technique policy is 'raise', and {names} can't use it. {_describe_skips(skips)}"
+        return None
 
 
 def _is_skip(change: SeedGroupClassification | None) -> bool:

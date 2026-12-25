@@ -215,11 +215,14 @@ class ScenarioRunPass:
 
 
 async def _finish_async(work: Coroutine[Any, Any, None]) -> None:
-    """Wait for ``work`` to finish, even when the waiting task is cancelled again."""
+    """Wait for ``work`` to finish, even when the waiting task is cancelled. That cancellation is raised afterwards."""
     task = asyncio.create_task(work)
+    cancellation: asyncio.CancelledError | None = None
     while not task.done():
         try:
             await asyncio.wait([task])
-        except asyncio.CancelledError:
-            continue
+        except asyncio.CancelledError as error:
+            cancellation = error
     task.result()
+    if cancellation is not None:
+        raise cancellation

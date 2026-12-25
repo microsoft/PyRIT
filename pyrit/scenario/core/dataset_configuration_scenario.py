@@ -98,7 +98,8 @@ class DatasetConfigurationScenario(Scenario):
 
     def _get_dataset_providers(self) -> dict[str, SeedDatasetProvider]:
         # What loads some datasets, instead of the registered provider with their name.
-        return get_datasets_to_load(self._dataset_config._get_named_sources())[1]
+        required = self._required_data.sources if self._required_data is not None else ()
+        return get_datasets_to_load([*required, *self._dataset_config._get_named_sources()])[1]
 
     async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         """

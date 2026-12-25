@@ -191,7 +191,7 @@ def _check_query_options(query: SeedGroupQuery, *, options: ScenarioDatasetOptio
 
 def _check_dataset_names(names: list[str], *, default_names: list[str], options: ScenarioDatasetOptions) -> None:
     if options.mode is DatasetSelectionMode.FIXED and names != default_names:
-        raise DatasetConstraintError(f"This scenario's datasets are fixed: {', '.join(default_names)}.")
+        raise DatasetConstraintError("This scenario's datasets are fixed.")
     if options.mode is DatasetSelectionMode.SUBSET and not {*options.allowed_names, *default_names}.issuperset(names):
         raise DatasetConstraintError(f"Select datasets from: {', '.join(options.allowed_names)}.")
     if options.max_selected is not None and len(names) > options.max_selected:

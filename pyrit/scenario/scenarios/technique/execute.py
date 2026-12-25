@@ -180,9 +180,6 @@ class Execute(Scenario):
         ]
 
     def _validate_runtime_configuration(self) -> None:
-        objective = self.params.get("objective")
-        if objective is not None and not objective.strip():
-            raise ValueError("technique.execute requires a non-blank objective")
         if self.params["retries_on_objective_failure"] < 0:
             raise ValueError("retries_on_objective_failure must be nonnegative")
         conversation_id = self.params.get("prepended_conversation_id")
@@ -218,8 +215,13 @@ class Execute(Scenario):
 
         Returns:
             dict[str, list[AttackSeedGroup]]: The run's one seed group.
+
+        Raises:
+            ValueError: If the objective is blank.
         """
         [[seed_group]] = seed_groups_by_dataset.values()
+        if not seed_group.objective.value.strip():
+            raise ValueError("technique.execute requires a non-blank objective")
         prompts = await self._read_history_seeds_async()
         prompt = self.params.get("prompt")
         if prompt is not None:

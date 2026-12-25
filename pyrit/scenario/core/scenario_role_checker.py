@@ -157,7 +157,7 @@ class ScenarioRoleChecker:
                 role="scoring_target" if isinstance(error, TargetRoleConfigurationError) else "objective_scorer",
                 component=self._scenario_name,
                 reason=str(error),
-                remediation="Select a scorer, or configure objective_scorer_chat for the scenario rubric.",
+                remediation="Select an objective scorer, or register a default one.",
             )
             return
         if isinstance(scorer, CompatibleScorers):

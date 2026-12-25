@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
+from pyrit.common import print_deprecation_message
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
@@ -33,6 +34,7 @@ from pyrit.registry.resolution import resolve_declared_params
 from pyrit.scenario.core._technique_resolution import merge_technique_factories
 from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
 from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.default_objective_scorer import (
     build_not_refused_scorer,
     build_question_scorer,
@@ -207,6 +209,12 @@ class Scenario(ABC):
             raise TypeError(
                 f"{type(self).__name__} does not accept a CompatibleScorers pool. Pass one TrueFalseScorer."
             )
+        if scenario_result_id is not None:
+            print_deprecation_message(
+                old_item=f"{type(self).__name__}(scenario_result_id=...)",
+                new_item="ScenarioRunner(scenario, scenario_result_id=...)",
+                removed_in="1.5.0",
+            )
         self.name = name or type(self).__name__
         self.version = version
         self.technique_class = technique_class
@@ -237,7 +245,12 @@ class Scenario(ABC):
 
         enforce_keyword_only_init(cls, base_name="Scenario")
         check_replaced_members(cls)
-        move_target_requirements(cls)
+        if move_target_requirements(cls):
+            print_deprecation_message(
+                old_item=f"{cls.__name__}.TARGET_REQUIREMENTS",
+                new_item="REQUIREMENTS = ScenarioRequirements(objective_target=...)",
+                removed_in="1.4.0",
+            )
 
     # ===== For authors: override. Most scenarios need the first two =====
 
@@ -483,10 +496,14 @@ class Scenario(ABC):
 
         Raises:
             ValueError: If the scenario doesn't require that dataset.
+            MissingDatasetError: If it isn't stored any more.
         """
         if dataset_name not in self.REQUIRED_DATASETS:
             raise ValueError(f"'{dataset_name}' is not in {type(self).__name__}.REQUIRED_DATASETS.")
-        return await self._memory.get_seeds_async(dataset_name=dataset_name)
+        seeds = await self._memory.get_seeds_async(dataset_name=dataset_name)
+        if not seeds:
+            raise MissingDatasetError(f"Dataset '{dataset_name}' isn't stored.", dataset_name=dataset_name)
+        return seeds
 
     def _resolve_scoring_target(self, *, chat_target: PromptTarget | None = None) -> PromptTarget:
         """
@@ -634,6 +651,8 @@ class Scenario(ABC):
         """Whether any technique a run can select uses the registered adversarial chat."""
         if self._uses_default_adversarial_target is not None:
             return self._uses_default_adversarial_target
+        if self._supplied_adversarial_target is not None:
+            return False
         factories = self._get_technique_factories()
         return any(
             technique.value in factories and factories[technique.value].uses_default_adversarial_target
@@ -753,8 +772,8 @@ class Scenario(ABC):
             incompatible_technique_policy=params.get("incompatible_technique_policy")
             or self.INCOMPATIBLE_TECHNIQUE_POLICY,
             trials_per_objective=params.get("trials_per_objective", 1),
-            max_concurrency=params["max_concurrency"],
-            max_retries=params["max_retries"],
+            max_concurrency=params.get("max_concurrency", 4),
+            max_retries=params.get("max_retries", 0),
         )
         # The scenario's default and its options may depend on the settings above.
         self.settings = replace(self.settings, seed_groups=self._resolve_seed_groups(params.get("seed_groups")))
@@ -823,6 +842,11 @@ class Scenario(ABC):
 
     async def initialize_async(self) -> None:
         """Prepare this scenario's run. Use ``ScenarioRunner(scenario).prepare_async()``."""
+        print_deprecation_message(
+            old_item="Scenario.initialize_async",
+            new_item="ScenarioRunner(scenario).prepare_async",
+            removed_in="1.5.0",
+        )
         await self._get_runner().prepare_async()
 
     async def run_async(self) -> ScenarioResult:
@@ -832,6 +856,9 @@ class Scenario(ABC):
         Returns:
             ScenarioResult: The saved run with every attack result.
         """
+        print_deprecation_message(
+            old_item="Scenario.run_async", new_item="ScenarioRunner(scenario).run_async", removed_in="1.5.0"
+        )
         return await self._get_runner().run_async()
 
     def _get_runner(self) -> ScenarioRunner:

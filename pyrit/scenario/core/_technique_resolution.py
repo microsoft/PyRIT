@@ -112,7 +112,8 @@ def _select_factories(
     if missing:
         raise TechniqueResolutionError(
             "The following selected attack techniques have no registered factory: "
-            f"{', '.join(missing)}. Register the techniques (or pass them via "
-            "extra_factories) before starting the run."
+            f"{', '.join(missing)}. Register them before starting the run, for example with "
+            "await TechniqueInitializer().initialize_async() from pyrit.setup.initializers.techniques, or pass them "
+            "in extra_factories."
         )
     return {technique.value: factories[technique.value] for technique in scenario_techniques}

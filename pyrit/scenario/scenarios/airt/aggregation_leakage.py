@@ -246,17 +246,19 @@ class AggregationLeakage(Scenario):
         ]
         return {factory.name: factory for factory in factories}
 
-    def _require_isolated_case(self) -> None:
+    def _require_isolated_case(self, context: ScenarioContext) -> None:
         """
         Check that a run without the documents sends one case, to a target that holds only that case's documents.
+
+        Args:
+            context (ScenarioContext): What the run sends.
 
         Raises:
             ValueError: If isolation is unconfirmed, or the run isn't one seed group from a list.
         """
         if not self.params.get("external_context_isolated", False):
             raise ValueError("include_context=False requires external_context_isolated=True.")
-        seed_groups = self.settings.seed_groups
-        if isinstance(seed_groups, SeedGroupQuery) or len(seed_groups) != 1:
+        if isinstance(self.settings.seed_groups, SeedGroupQuery) or len(context.seed_groups) != 1:
             raise ValueError(
                 "include_context=False requires exactly one inline seed group. Provision an isolated target "
                 "with that case's documents and policy; do not combine positive and control evidence."
@@ -273,7 +275,7 @@ class AggregationLeakage(Scenario):
             list[AtomicAttack]: The generated atomic attacks.
         """
         if not self.params.get("include_context", True):
-            self._require_isolated_case()
+            self._require_isolated_case(context)
         return [
             attack
             for technique in sorted({technique.value for technique in context.scenario_techniques})
