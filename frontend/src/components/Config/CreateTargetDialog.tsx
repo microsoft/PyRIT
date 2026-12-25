@@ -233,6 +233,12 @@ const AZURE_OPENAI_HOSTNAME_SUFFIXES = [
 // authentication is selected with a non-AML endpoint for AzureMLChatTarget.
 const AZURE_ML_HOSTNAME_SUFFIXES = ['.inference.ml.azure.com']
 
+// The backend saves only an http(s) or ws(s) address with a host (`scheme://host`) as a
+// target endpoint. `new URL()` normalizes `https:example.com`, so check the text itself.
+function isFullAddress(endpoint: string): boolean {
+  return /^(https?|wss?):\/\/[^/?#]/i.test(endpoint.trim())
+}
+
 function isAzureOpenAiEndpoint(endpoint: string): boolean {
   try {
     const host = new URL(endpoint).hostname.toLowerCase()
@@ -556,6 +562,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   )
   const identityEndpointError: string | null = (() => {
     if (!isIdentity || endpoint === '') return null
+    if ((isOpenAi || isAzureML) && !isFullAddress(endpoint)) return 'Enter a full http(s) address.'
     if (isOpenAi && !isAzureOpenAiEndpoint(endpoint)) {
       const noKeyHint = supportsNoKey ? ' For a server that needs no key, such as a local one, choose No key.' : ''
       return 'Identity-based auth only works with Azure OpenAI / AI Foundry endpoints (for example, *.openai.azure.com or *.ai.azure.com).'
