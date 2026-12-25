@@ -157,7 +157,7 @@ async def test_awkward_spacing(input_text, expected_output):
         ("  father  and\n\n  mother ", "papa and\n\nmama"),
     ],
 )
-async def test_line_breaks_are_kept(input_text, expected_output):
+async def test_line_breaks_are_kept_async(*, input_text: str, expected_output: str) -> None:
     converter = ColloquialWordswapConverter(deterministic=True)
     result = await converter.convert_async(prompt=input_text)
     assert result.output_text == expected_output
