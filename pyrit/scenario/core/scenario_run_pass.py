@@ -118,12 +118,13 @@ class ScenarioRunPass:
         with _observe_interrupted_executions(self._record_interrupted):
             worker_count = min(self._max_concurrency, len(self._waiting))
             workers = [asyncio.create_task(self._work_async()) for _ in range(worker_count)]
+        group = asyncio.gather(*workers)
         try:
             # Shielded, so only the handler below cancels the workers when the caller is cancelled.
-            await asyncio.shield(asyncio.gather(*workers))
+            await asyncio.shield(group)
         except BaseException:
             self._stopped = True
-            await _finish_async(self._cancel_workers_async(workers))
+            await _finish_async(self._cancel_workers_async(workers, group=group))
             raise
 
     async def _work_async(self) -> None:
@@ -176,12 +177,15 @@ class ScenarioRunPass:
         if self._incomplete_count > self._allowed_failures:
             self._stopped = True
 
-    async def _cancel_workers_async(self, workers: Sequence[asyncio.Task[None]]) -> None:
+    async def _cancel_workers_async(
+        self, workers: Sequence[asyncio.Task[None]], *, group: asyncio.Future[list[None]]
+    ) -> None:
         """Stop every worker, then save the conversations that were cut off."""
         for worker in workers:
             if not worker.cancelling():
                 worker.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
+        # With the group, whose error asyncio would log as never read.
+        await asyncio.gather(group, *workers, return_exceptions=True)
         if not self._interrupted:
             return
         try:

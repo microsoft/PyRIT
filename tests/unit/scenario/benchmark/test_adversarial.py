@@ -266,7 +266,8 @@ async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool 
     runner = ScenarioRunner(bench)
     # The context reads only the settings, the factories and the adversarial chat from the run's components.
     runner._components = SimpleNamespace(
-        techniques=SimpleNamespace(factories=bench._get_technique_factories(), adversarial_chat=None)
+        settings=bench.settings,
+        techniques=SimpleNamespace(factories=bench._get_technique_factories(), adversarial_chat=None),
     )
     context = runner._create_context(
         {"harmbench": list(bench.settings.seed_groups)}, scenario_result_id=str(uuid.uuid4())
@@ -284,7 +285,7 @@ def _prepared_runner(
     runner._prepared = True
     runner.scenario_result_id = scenario_result_id or str(uuid.uuid4())
     runner.atomic_attacks = list(atomic_attacks)
-    runner._components = SimpleNamespace(techniques=SimpleNamespace(adversarial_chat=None))
+    runner._components = SimpleNamespace(settings=bench.settings, techniques=SimpleNamespace(adversarial_chat=None))
     return runner
 
 

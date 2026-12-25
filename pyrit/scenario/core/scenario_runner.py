@@ -70,6 +70,11 @@ class ScenarioRunner:
         scenario.set_params_from_args(args={"objective_target": target})
         await scenario.load_datasets_async()
         result = await ScenarioRunner(scenario).run_async()
+
+    Attributes:
+        scenario (Scenario): The scenario it runs. A prepared run keeps the settings it was prepared with.
+        scenario_result_id (str | None): The saved run's ID, also after the run failed. None until it is saved.
+        atomic_attacks (list[AtomicAttack]): What the run sends, once it is prepared.
     """
 
     #: The runs executing in this process.
@@ -253,7 +258,7 @@ class ScenarioRunner:
     def _create_context(
         self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, scenario_result_id: str
     ) -> ScenarioContext:
-        settings = self.scenario.settings
+        settings = self._components.settings
         assert settings.objective_target is not None  # The configuration check requires one.
         return ScenarioContext(
             objective_target=settings.objective_target,
@@ -349,7 +354,7 @@ class ScenarioRunner:
         )
         metadata = {
             SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True),
-            "incompatible_technique_policy": self.scenario.settings.incompatible_technique_policy.value,
+            "incompatible_technique_policy": self._components.settings.incompatible_technique_policy.value,
         }
         if (draw_report := self._components.seed_group_selector.draw_report) is not None:
             metadata[SEED_GROUP_DRAW_METADATA_KEY] = draw_report.model_dump(mode="json")
@@ -421,7 +426,7 @@ class ScenarioRunner:
                 self._active_runs.discard(run_id)
 
     async def _run_passes_async(self) -> ScenarioResult:
-        max_retries = self.scenario.settings.max_retries
+        max_retries = self._components.settings.max_retries
         await save_cached_results_async(
             memory=self._memory,
             scenario_result_id=str(self.scenario_result_id),
@@ -468,7 +473,7 @@ class ScenarioRunner:
             planned_count=len(self.atomic_attacks),
             scenario_result_id=run_id,
             operation_id=self._operation_id,
-            max_concurrency=self.scenario.settings.max_concurrency,
+            max_concurrency=self._components.settings.max_concurrency,
             allowed_failures=allowed_failures,
         )
         await self._pass.run_async()

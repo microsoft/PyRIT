@@ -4,6 +4,7 @@
 """Tests for the scenarios.Scenario class."""
 
 import asyncio
+import gc
 import random
 import uuid
 from typing import Any, ClassVar
@@ -19,6 +20,7 @@ from pyrit.common.utils import to_sha256
 from pyrit.datasets import SeedDatasetProvider, load_datasets_async
 from pyrit.exceptions import ScenarioRunInProgressException
 from pyrit.executor.attack import (
+    AttackExecutor,
     AttackExecutorResult,
     AttackStrategy,
     PromptSendingAttack,
@@ -1219,6 +1221,8 @@ class TestScenarioExecution:
 
         atomic_attack = mock_atomic_attacks[0]
         atomic_attack.run_async = AsyncMock(side_effect=run_until_cancelled)
+        logged_by_asyncio: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _, context: logged_by_asyncio.append(context))
         scenario = ConcreteScenario(
             name="Cancellation cleanup",
             version=1,
@@ -1237,6 +1241,34 @@ class TestScenarioExecution:
             await task
 
         assert runner.active_atomic_group_ids == frozenset()
+        # asyncio logs the error of a future when it is freed and nobody read it.
+        gc.collect()
+        assert logged_by_asyncio == []
+
+    async def test_a_prepared_run_keeps_its_settings_when_the_scenario_gets_other_parameters(
+        self, mock_atomic_attacks, sample_attack_results, mock_objective_target
+    ):
+        executors: list[AttackExecutor] = []
+        succeed = create_mock_run_async([sample_attack_results[0]], atomic_attack=mock_atomic_attacks[0])
+
+        async def fail_once(*, executor: AttackExecutor, **kwargs: Any):
+            executors.append(executor)
+            if len(executors) == 1:
+                raise RuntimeError("the first try fails")
+            return await succeed(executor=executor, **kwargs)
+
+        mock_atomic_attacks[0].run_async = AsyncMock(side_effect=fail_once)
+        scenario = ConcreteScenario(name="Test", version=1, atomic_attacks_to_return=mock_atomic_attacks[:1])
+        parameters = {"objective_target": mock_objective_target, "max_concurrency": 5, "max_retries": 1}
+        scenario.set_params_from_args(args=parameters)
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+
+        scenario.set_params_from_args(args={**parameters, "max_concurrency": 2, "max_retries": 0})
+        result = await runner.run_async()
+
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
+        assert [executor._max_concurrency for executor in executors] == [5, 5]
 
     async def test_run_async_with_custom_concurrency(
         self, mock_atomic_attacks, sample_attack_results, mock_objective_target

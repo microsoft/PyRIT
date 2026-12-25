@@ -95,8 +95,9 @@ class BaselineAttackPolicy(Enum):
 
 @dataclass(frozen=True)
 class _ScenarioComponents:
-    """The classes that answer questions about one configured scenario. They share its settings."""
+    """The settings of one configured scenario, and the classes that answer questions about it."""
 
+    settings: ScenarioSettings
     techniques: TechniqueSelector
     datasets: ScenarioDatasets
     seed_group_checker: AttackSeedGroupChecker
@@ -756,6 +757,7 @@ class Scenario(ABC):
             seed_group_checker=seed_group_checker,
         )
         return _ScenarioComponents(
+            settings=settings,
             techniques=techniques,
             datasets=datasets,
             seed_group_checker=seed_group_checker,
