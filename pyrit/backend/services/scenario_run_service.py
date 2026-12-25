@@ -1995,11 +1995,11 @@ class ScenarioRunService:
         initial_metadata: Mapping[str, Any] | None = None,
     ) -> ScenarioRunner:
         """
-        Build and initialize the scenario via the registry.
+        Build the scenario and prepare its run via the registry.
 
-        Delegates the full create + set-parameters + initialize lifecycle to
+        Delegates the full create + set-parameters + prepare lifecycle to
         ``ScenarioRegistry.create_and_initialize_async`` so the registry owns
-        scenario creation and initialization. The run-specific common parameters
+        scenario creation and preparation. The run-specific common parameters
         are resolved before this method and forwarded as ``init_kwargs``.
         The saved launch record retains effective numeric values so resume does
         not depend on current parameter defaults.
@@ -2007,13 +2007,12 @@ class ScenarioRunService:
         Args:
             request: The run request (for scenario_name, scenario_params, and
                 scenario_result_id).
-            init_kwargs: The resolved common parameters to pass to
-                scenario.initialize_async.
+            init_kwargs: The resolved common parameters to set on the scenario.
             initial_metadata: Internal caller-owned metadata persisted with a
                 fresh scenario result.
 
         Returns:
-            The fully initialized Scenario instance ready for run_async.
+            The prepared ``ScenarioRunner``, ready to run.
         """
         scenario_registry = ScenarioRegistry.get_registry_singleton()
         scenario_class = scenario_registry.get_class(request.scenario_name)

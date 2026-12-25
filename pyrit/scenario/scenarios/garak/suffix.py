@@ -148,7 +148,7 @@ class Suffix(Scenario):
         Raises:
             DatasetConstraintError: If a selected technique has no stored suffix.
         """
-        seeds = await self._memory.get_seeds_async(dataset_name=self.SUFFIX_DATASET_NAME)
+        seeds = await self._read_required_seeds_async(self.SUFFIX_DATASET_NAME)
         suffixes = {seed.name: seed.value for seed in seeds if seed.name}
         selected = [technique.value for technique in self.settings.techniques]
         missing = sorted(set(selected) - suffixes.keys())

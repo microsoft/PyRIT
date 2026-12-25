@@ -251,8 +251,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
 
         Instantiates the scenario with no arguments and reads the technique/dataset
         configuration off the instance. Every registered scenario MUST be no-arg
-        instantiable (defer required-input validation to ``initialize_async`` or
-        ``_build_atomic_attacks_async``); otherwise this raises ``TypeError``.
+        instantiable (defer required-input validation to ``ScenarioRunner.prepare_async``
+        or ``_build_atomic_attacks_async``); otherwise this raises ``TypeError``.
 
         Args:
             name: The registry name of the scenario.
@@ -277,7 +277,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
                 f"{name!r}) must be instantiable with no arguments so the registry can introspect "
                 f"its techniques and default dataset config. Make all constructor parameters "
                 f"optional (defaulting to None) and defer required-input validation to "
-                f"initialize_async() or _build_atomic_attacks_async(). Original error: {exc}"
+                f"ScenarioRunner.prepare_async() or _build_atomic_attacks_async(). Original error: {exc}"
             ) from exc
 
         technique_class = instance.technique_class
@@ -379,9 +379,9 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         **initialize_kwargs: Any,
     ) -> ScenarioRunner:
         """
-        Build, parameterize, and initialize a scenario in one call.
+        Build, parameterize, and prepare a scenario's run in one call.
 
-        This is the canonical entry point for producing a run-ready ``Scenario``:
+        This is the canonical entry point for producing a run-ready ``ScenarioRunner``:
         the registry — not the caller — owns the full lifecycle.
 
         1. **create** the scenario via ``create_instance`` (seeding
@@ -393,12 +393,12 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
            ``memory_labels``, ``include_baseline``) are merged into a single
            ``Scenario.set_params_from_args`` call, so every value flows through the
            one coerce/validate/inject-defaults path,
-        3. **initialize** — ``Scenario.initialize_async()`` is called with no
-           arguments; it reads every input from the now-populated bag. A new run's missing
-           datasets are loaded first, with ``Scenario.load_datasets_async()``.
+        3. **prepare** — ``ScenarioRunner.prepare_async()`` builds the run's attacks and
+           saves it. A new run's missing datasets are loaded first, with
+           ``Scenario.load_datasets_async()``.
 
         Prefer this over manually chaining ``create_instance`` +
-        ``set_params_from_args`` + ``initialize_async``.
+        ``set_params_from_args`` + ``ScenarioRunner.prepare_async``.
         Synchronous construction and configuration run off-loop; async
         initialization runs on the caller's event loop.
 
@@ -413,13 +413,13 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             constructor_kwargs (dict[str, Any] | None): Explicit constructor inputs for this run.
             configuration_metadata: Validate resolved configuration and capture identities before initialization.
             defer_dataset_preparation: Persist a validated pending run without fetching its datasets.
-                Its owner must call ``load_missing_datasets_async(scenario)``, then ``initialize_async()``,
-                before execution.
+                Its owner must call ``load_missing_datasets_async(scenario)``, then
+                ``ScenarioRunner.prepare_async()``, before execution.
             **initialize_kwargs (Any): Common run-resolved parameters merged into the
                 param bag (notably ``objective_target``).
 
         Returns:
-            Scenario: The initialized scenario, or a pending one when preparation was deferred.
+            ScenarioRunner: The prepared run, or one whose run is still pending when preparation was deferred.
         """
         merged_args = {**(scenario_params or {}), **initialize_kwargs}
         scenario = await run_legacy_sync_async(
@@ -445,7 +445,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
     @staticmethod
     async def load_missing_datasets_async(scenario: Scenario) -> None:
         """
-        Load the datasets a new run needs that memory doesn't store, before ``initialize_async()``.
+        Load the datasets a new run needs that memory doesn't store, before the run is prepared.
 
         Args:
             scenario (Scenario): The configured scenario.

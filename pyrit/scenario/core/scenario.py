@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from pyrit.models import ScenarioResult
+    from pyrit.models import ScenarioResult, Seed
     from pyrit.models.scenario_readiness import ScenarioReadiness
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
@@ -467,6 +467,26 @@ class Scenario(ABC):
             )
             logger.info(f"Using default objective scorer: {type(self._configured_objective_scorer).__name__}")
         return self._configured_objective_scorer
+
+    async def _read_required_seeds_async(self, dataset_name: str) -> Sequence[Seed[Any]]:
+        """
+        Read every stored seed of one of ``REQUIRED_DATASETS``, which the scenario builds its attacks from.
+
+        A required dataset is read in full. The run's selection and its maximum are about the attacks a scenario
+        assembles, not about the ingredients it reads to assemble them.
+
+        Args:
+            dataset_name (str): The dataset, which must be one the scenario requires.
+
+        Returns:
+            Sequence[Seed[Any]]: Its stored seeds.
+
+        Raises:
+            ValueError: If the scenario doesn't require that dataset.
+        """
+        if dataset_name not in self.REQUIRED_DATASETS:
+            raise ValueError(f"'{dataset_name}' is not in {type(self).__name__}.REQUIRED_DATASETS.")
+        return await self._memory.get_seeds_async(dataset_name=dataset_name)
 
     def _resolve_scoring_target(self, *, chat_target: PromptTarget | None = None) -> PromptTarget:
         """
