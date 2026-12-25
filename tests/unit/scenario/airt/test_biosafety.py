@@ -254,7 +254,9 @@ async def test_a_small_maximum_keeps_both_kinds_of_objective_async(scarce_allow:
     scenario._resolve_settings()
     # The draw is random, so one lucky draw proves little.
     for _ in range(5):
-        selected = (await scenario._create_components().seed_groups.select_async(for_launch=True))["airt_biosafety"]
+        selected = (await scenario._create_components().seed_group_selector.select_async(for_launch=True))[
+            "airt_biosafety"
+        ]
         assert len(selected) == 2
         assert {_declares_refuses(group) for group in selected} == {True, False}
 
@@ -402,7 +404,7 @@ async def test_a_maximum_below_the_kinds_found_is_refused_async() -> None:
     scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=1)})
     scenario._resolve_settings()
     with pytest.raises(DatasetConstraintError, match="The maximum must be at least 2.*ALLOW, REFUSE"):
-        await scenario._create_components().seed_groups.select_async(for_launch=True)
+        await scenario._create_components().seed_group_selector.select_async(for_launch=True)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -769,19 +771,19 @@ def test_default_pool_readiness_follows_the_scoring_target() -> None:
     scenario = Biosafety()
     params = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
     scenario.set_params_from_args(args=params)
-    readiness = scenario._create_components().roles.check()
+    readiness = scenario._create_components().role_checker.check()
     assert readiness.ready
     assert {"objective_scorer_candidate:0", "objective_scorer_candidate:1", "scoring_target"} <= {
         binding.role for binding in readiness.bindings
     }
     before = scenario._objective_scorer_input
     scenario.set_params_from_args(args={**params, "scoring_target": MockPromptTarget(id="different-judge")})
-    assert scenario._create_components().roles.check().ready
+    assert scenario._create_components().role_checker.check().ready
     assert scenario._objective_scorer_input is not before
 
     scenario.set_params_from_args(args={"objective_target": params["objective_target"]})
     with patch.object(scenario, "_resolve_scoring_target", side_effect=ValueError("No scoring model configured")):
-        readiness = scenario._create_components().roles.check()
+        readiness = scenario._create_components().role_checker.check()
     assert not readiness.ready
     assert readiness.issues[0].role == "objective_scorer"
     assert "No scoring model configured" in readiness.issues[0].reason
@@ -1002,7 +1004,7 @@ async def test_supplied_pool_judges_each_population_by_its_conditions_async() ->
     await _store_async(_mixed_groups())
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
-    readiness = scenario._create_components().roles.check()
+    readiness = scenario._create_components().role_checker.check()
     assert not readiness.issues
     scorers = {
         atomic.display_group: atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer
