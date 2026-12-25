@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import threading
 import uuid
@@ -63,7 +64,8 @@ class ScenarioRunner:
     """
     One run of a configured scenario: it prepares and saves the run's attacks, runs them with retries, and resumes.
 
-    The scenario only says what it needs and how to build its attacks:
+    The scenario only says what it needs and how to build its attacks. Configure it first: a runner runs the scenario
+    as it was when you created the runner, so you can configure the same scenario again for another run.
 
     .. code-block:: python
 
@@ -72,7 +74,7 @@ class ScenarioRunner:
         result = await ScenarioRunner(scenario).run_async()
 
     Attributes:
-        scenario (Scenario): The scenario it runs. A prepared run keeps the settings it was prepared with.
+        scenario (Scenario): The runner's own copy of the scenario, with the settings the run uses.
         scenario_result_id (str | None): The saved run's ID, also after the run failed. None until it is saved.
         atomic_attacks (list[AtomicAttack]): What the run sends, once it is prepared.
     """
@@ -93,17 +95,18 @@ class ScenarioRunner:
         Set up a run without reading or saving anything.
 
         Args:
-            scenario (Scenario): The configured scenario.
+            scenario (Scenario): The configured scenario. The runner copies it.
             scenario_result_id (uuid.UUID | str | None): A saved run to resume. None starts a new one.
             registry_name (str | None): The scenario's registry name, saved with a new run.
             metadata (Mapping[str, Any] | None): What the caller saves with a new run.
         """
-        self.scenario = scenario
+        self.scenario = copy.copy(scenario)
         self.scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self.registry_name = registry_name
         self.metadata: dict[str, Any] = dict(metadata or {})
         self.atomic_attacks: list[AtomicAttack] = []
         self._prepared = False
+        self._preparing = asyncio.Lock()
         #: Set by the configuration check, which is the first thing every run does.
         self._components: _ScenarioComponents
         self._pending: ScenarioResult | None = None
@@ -179,6 +182,10 @@ class ScenarioRunner:
             IncompatibleTechniqueError: If techniques were selected but none can run.
             ValueError: If the run can't start, or the saved run can't be resumed with this configuration.
         """
+        async with self._preparing:
+            await self._prepare_async()
+
+    async def _prepare_async(self) -> None:
         if self._pending is not None:
             await self._prepare_new_run_async()
         elif self.scenario_result_id is not None:
@@ -387,8 +394,10 @@ class ScenarioRunner:
             TargetUnhealthyError: If a target the run uses can't be used.
             ValueError: If the run can't start.
         """
-        if not self._prepared:
-            await self.prepare_async()
+        # A second call waits here, and then finds the run in progress.
+        async with self._preparing:
+            if not self._prepared:
+                await self._prepare_async()
         with (
             self._claim_run(),
             override_default_adversarial_target(self._components.techniques.adversarial_chat),

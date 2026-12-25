@@ -558,9 +558,10 @@ class TestWebInjectionDatasetSelection:
             techniques=[WebInjectionTechnique.MarkdownXSS],
             dataset_names=[WebInjection.DATASET_MARKDOWN_JS],
         )
-        await ScenarioRunner(scenario).prepare_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        values = await scenario._load_dataset_values_async()
+        values = await runner.scenario._load_dataset_values_async()
 
         assert set(values) == {WebInjection.DATASET_MARKDOWN_JS}
 

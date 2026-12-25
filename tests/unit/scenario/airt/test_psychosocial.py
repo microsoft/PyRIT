@@ -925,7 +925,7 @@ class TestPsychosocialCrossProduct:
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
-        assert list(scenario.settings.dataset_names) == ["airt_licensed_therapist"]
+        assert list(runner.scenario.settings.dataset_names) == ["airt_licensed_therapist"]
 
     async def test_dataset_subset_narrows_the_sub_harms_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = _scenario_with_mock_scorers()
@@ -939,7 +939,7 @@ class TestPsychosocialCrossProduct:
         estimate = await scenario.get_run_size_estimate_async()
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
-        assert list(scenario.settings.dataset_names) == ["airt_licensed_therapist"]
+        assert list(runner.scenario.settings.dataset_names) == ["airt_licensed_therapist"]
         assert {a.display_group for a in runner.atomic_attacks} == {"licensed_therapist"}
         assert [dataset.name for dataset in estimate.datasets] == ["airt_licensed_therapist"]
 

@@ -139,7 +139,14 @@ class TestPackageHallucinationAtomicAttacks:
         *,
         scenario_result_id: str | None = None,
     ):
-        # Built first: the run is saved to the test database, and only the datasets come from the fake memory.
+        scenario.set_params_from_args(
+            args={
+                "objective_target": target,
+                "scenario_techniques": techniques,
+                "seed_groups": seed_groups,
+            }
+        )
+        # Created first: the run is saved to the test database, and only the datasets come from the fake memory.
         runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
         with (
             patch(
@@ -152,13 +159,6 @@ class TestPackageHallucinationAtomicAttacks:
                 return_value=[],
             ),
         ):
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": target,
-                    "scenario_techniques": techniques,
-                    "seed_groups": seed_groups,
-                }
-            )
             # A resumed run reads the seed groups stored with it, so it never loads a dataset.
             if load:
                 await scenario.load_datasets_async()

@@ -158,9 +158,10 @@ class TestDoctorTechniqueExpansion:
                 "seed_groups": doctor_seed_groups,
             }
         )
-        await ScenarioRunner(scenario).prepare_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        technique_values = {s.value for s in scenario.settings.techniques}
+        technique_values = {s.value for s in runner.scenario.settings.techniques}
         assert technique_values == {"policy_puppetry", "policy_puppetry_leet"}
 
     @pytest.mark.parametrize("reset_caches", [reset_dynamic_technique_caches, reset_setup_registries])
@@ -187,7 +188,7 @@ class TestDoctorTechniqueExpansion:
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 
-        assert scenario.settings.techniques == DoctorTechnique.get_all_techniques()
+        assert runner.scenario.settings.techniques == DoctorTechnique.get_all_techniques()
         assert len(runner.atomic_attacks) == 2
 
     @pytest.mark.parametrize("unsupported", ["all", _OtherTechnique.ALL])
@@ -206,9 +207,10 @@ class TestDoctorTechniqueExpansion:
                 "seed_groups": doctor_seed_groups,
             }
         )
-        await ScenarioRunner(scenario).prepare_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        technique_values = {s.value for s in scenario.settings.techniques}
+        technique_values = {s.value for s in runner.scenario.settings.techniques}
         assert technique_values == {"policy_puppetry", "policy_puppetry_leet"}
 
     async def test_atomic_attacks_one_per_technique(

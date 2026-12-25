@@ -196,9 +196,10 @@ class TestAudioAchillesHeelTechniqueExpansion:
                 "seed_groups": audio_seed_groups,
             }
         )
-        await ScenarioRunner(scenario).prepare_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        technique_values = {s.value for s in scenario.settings.techniques}
+        technique_values = {s.value for s in runner.scenario.settings.techniques}
         assert technique_values == {"audio_jailbreak"}
 
     async def test_builds_single_prompt_sending_attack(

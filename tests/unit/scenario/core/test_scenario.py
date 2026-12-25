@@ -367,8 +367,8 @@ async def test_resume_retains_stored_id_or_legacy_null_async(
     stored = (await sqlite_instance.get_scenario_results_async())[0]
     assert stored.operation_id == operation_id
     resumed = ConcreteScenario(version=1)
-    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     resumed.set_params_from_args(args={"objective_target": mock_objective_target})
+    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     with patch.object(
         sqlite_instance, "get_scenario_results_async", wraps=sqlite_instance.get_scenario_results_async
     ) as load:
@@ -408,10 +408,10 @@ async def test_fresh_run_resolves_deprecated_operation_name_async(
     stored = (await sqlite_instance.get_scenario_results_async())[0]
     assert (stored.operation_id, stored.labels) == (operation.id, {"other": "x", "operation": " ENGAGEMENT"})
     resumed = ConcreteScenario(version=1)
-    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Engagement"}}
     )
+    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     await resumed_runner.prepare_async()
     assert resumed_runner._operation_id == operation.id
     context = resumed_runner._create_context({}, scenario_result_id=resumed_runner.scenario_result_id)
@@ -459,10 +459,10 @@ async def test_resume_rejects_a_different_operation_name_async(
     await runner.prepare_async()
     stored = (await sqlite_instance.get_scenario_results_async())[0]
     resumed = ConcreteScenario(version=1)
-    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Other"}}
     )
+    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     with pytest.raises(ValueError, match="immutable"):
         await resumed_runner.prepare_async()
 
@@ -482,10 +482,10 @@ async def test_legacy_resume_dispatches_null_without_rewriting_name_async(
             {"labels": '{"operation": "Legacy", "other": "retained"}', "id": str(stored.id)},
         )
     resumed = ConcreteScenario(version=1)
-    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Legacy", "other": "retained"}}
     )
+    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     await resumed_runner.prepare_async()
     context = resumed_runner._create_context({}, scenario_result_id=resumed_runner.scenario_result_id)
     assert context.memory_labels == {
@@ -683,7 +683,7 @@ class TestScenarioCompatibilityPolicy:
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 
-        assert scenario.settings.incompatible_technique_policy is expected
+        assert runner.scenario.settings.incompatible_technique_policy is expected
         context = runner._create_context({}, scenario_result_id=runner.scenario_result_id)
         assert context.incompatible_technique_policy is expected
         stored = (await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id]))[0]
@@ -865,8 +865,8 @@ class TestScenarioInitialization2:
         payload = stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
         assert payload["atomic_groups"][0]["is_compound"] is compound
         resumed = ConcreteScenario(name="Topology", version=1, atomic_attacks_to_return=[atomic])
-        resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
         await resumed_runner.prepare_async()
         assert _run_plan(resumed_runner).model_dump(mode="json", exclude_none=True) == payload
 
@@ -1012,8 +1012,8 @@ class TestScenarioInitialization2:
         objective.source = "changed source"
         prompt.metadata = {"prompt_field": "changed"}
         resumed = ConcreteScenario(version=1, atomic_attacks_to_return=[atomic])
-        resumed_runner = ScenarioRunner(resumed, scenario_result_id=run_id)
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=run_id)
         await resumed_runner.prepare_async()
         [after_resume] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[run_id])
         assert after_resume.metadata[SCENARIO_RUN_PLAN_METADATA_KEY] == original_plan
@@ -1029,7 +1029,7 @@ class TestScenarioInitialization2:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        assert scenario.settings.objective_target == mock_objective_target
+        assert runner.scenario.settings.objective_target == mock_objective_target
         # Verify the run saved a ComponentIdentifier with the expected class_name
         [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
         assert stored.objective_target_identifier.class_name == "MockTarget"
@@ -1038,7 +1038,6 @@ class TestScenarioInitialization2:
     async def test_initial_metadata_survives_subclass_metadata_override(self, mock_objective_target):
         scenario = ConcreteScenario(name="Test Scenario", version=1)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        runner = ScenarioRunner(scenario, metadata={"scheduler_managed_by": "test"})
         build = scenario._build_atomic_attacks_async
 
         async def build_and_record_async(*, context: ScenarioContext) -> Any:
@@ -1046,6 +1045,7 @@ class TestScenarioInitialization2:
             return await build(context=context)
 
         with patch.object(scenario, "_build_atomic_attacks_async", side_effect=build_and_record_async):
+            runner = ScenarioRunner(scenario, metadata={"scheduler_managed_by": "test"})
             await runner.prepare_async()
 
         [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
@@ -1083,7 +1083,7 @@ class TestScenarioInitialization2:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        assert scenario.settings.max_retries == 3
+        assert runner.scenario.settings.max_retries == 3
 
     async def test_initialize_async_sets_max_concurrency(self, mock_objective_target):
         """Test that initialize_async sets max_concurrency."""
@@ -1101,7 +1101,7 @@ class TestScenarioInitialization2:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        assert scenario.settings.max_concurrency == 5
+        assert runner.scenario.settings.max_concurrency == 5
 
     async def test_initialize_async_sets_memory_labels(self, mock_objective_target):
         """Test that initialize_async sets memory_labels."""
@@ -1133,8 +1133,8 @@ class TestScenarioInitialization2:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        assert scenario.settings.max_retries == 0
-        assert scenario.settings.max_concurrency == 4
+        assert runner.scenario.settings.max_retries == 0
+        assert runner.scenario.settings.max_concurrency == 4
         assert runner._labels == {}
 
     async def test_initialize_async_validates_target_requirements(self, mock_objective_target):
@@ -1435,10 +1435,10 @@ class TestScenarioProperties:
             atomic_attacks_to_return=mock_atomic_attacks,
         )
 
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         assert len(runner.atomic_attacks) == 0
 
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         await runner.prepare_async()
 
         assert len(runner.atomic_attacks) == 3
@@ -2158,8 +2158,8 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             default_dataset_config=config,
             version=2 if resume_state == "incompatible" else 1,
         )
-        resumed_runner = ScenarioRunner(resumed, scenario_result_id=result_id)
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=result_id)
         with (
             patch(
                 "pyrit.scenario.core.scenario_datasets.load_datasets_async",
@@ -2330,13 +2330,13 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
                 seed_config=self._make_config(),
                 version=1,
             )
-            resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
             resumed.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_strategies": None,
                 }
             )
+            resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
             # Must not raise "persisted objective hash(es) are no longer present in the dataset".
             await resumed_runner.prepare_async()
 
@@ -2391,13 +2391,13 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             seed_config=DatasetAttackConfiguration(seed_groups=[changed_seed_group]),
             version=1,
         )
-        resumed_runner = ScenarioRunner(resumed, scenario_result_id=scenario_result_id)
         resumed.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
                 "include_baseline": False,
             }
         )
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=scenario_result_id)
 
         await resumed_runner.prepare_async()
         assert [attack.seed_groups for attack in resumed_runner.atomic_attacks] == [[original_seed_group]]
@@ -2439,13 +2439,13 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             seed_config=self._make_config(),
             version=1,
         )
-        resumed_runner = ScenarioRunner(resumed, scenario_result_id=scenario_result_id)
         resumed.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_strategies": None,
             }
         )
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=scenario_result_id)
         with pytest.raises(ValueError, match="created by an older PyRIT version"):
             await resumed_runner.prepare_async()
 
@@ -2519,13 +2519,13 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             seed_config=self._make_config(),
             version=1,
         )
-        resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
         resumed.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
                 "scenario_strategies": None,
             }
         )
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
         await resumed_runner.prepare_async()
 
         assert len(resumed_runner.atomic_attacks) == 4
@@ -2648,8 +2648,8 @@ class TestScenarioResumption:
             seed_config=dataset_config,
             objective_scorer=replacement,
         )
-        resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
         resumed.set_params_from_args(args=args)
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
         if replacement_substrings != ["b", "a"]:
             with pytest.raises(ValueError, match="does not match the current"):
                 await resumed_runner.prepare_async()
@@ -2684,9 +2684,9 @@ class TestScenarioResumption:
             version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
-        runner2 = ScenarioRunner(scenario2, scenario_result_id=original_id)
 
         scenario2.set_params_from_args(args={"objective_target": mock_objective_target})
+        runner2 = ScenarioRunner(scenario2, scenario_result_id=original_id)
         await runner2.prepare_async()
 
         # Should reuse the same ID (no new creation)
@@ -3184,8 +3184,8 @@ class TestScenarioParallelExecution:
             version=1,
             atomic_attacks_to_return=attacks,
         )
-        runner2 = ScenarioRunner(scenario2, scenario_result_id=run_id)
         scenario2.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
+        runner2 = ScenarioRunner(scenario2, scenario_result_id=run_id)
         await runner2.prepare_async()
 
         results = await asyncio.gather(runner1.run_async(), runner2.run_async(), return_exceptions=True)

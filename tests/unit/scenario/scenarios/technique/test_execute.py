@@ -725,7 +725,7 @@ class TestExecute:
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
-        assert len(scenario.settings.techniques) == 1
+        assert len(runner.scenario.settings.techniques) == 1
         assert len(runner.atomic_attacks) == 2
 
     async def test_catalog_exposes_technique_count_constraint_async(self, scorer: MagicMock) -> None:

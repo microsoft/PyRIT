@@ -670,8 +670,9 @@ class TestObjectiveTargetResolution:
         target = _mock_objective_target()
         scenario = _make_scenario(declared_params=[], include_common_params=True)
         scenario.set_params_from_args(args={"objective_target": target})
-        await ScenarioRunner(scenario).prepare_async()
-        assert scenario.settings.objective_target is target
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.objective_target is target
 
     async def test_missing_target_raises(self) -> None:
         scenario = _make_scenario(declared_params=[], include_common_params=True)
@@ -690,8 +691,9 @@ class TestObjectiveTargetResolution:
         try:
             scenario = _make_scenario(declared_params=[], include_common_params=True)
             scenario.set_params_from_args(args={"objective_target": "my_target"})
-            await ScenarioRunner(scenario).prepare_async()
-            assert scenario.settings.objective_target is target
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert runner.scenario.settings.objective_target is target
         finally:
             TargetRegistry.reset_registry_singleton()
 
@@ -736,8 +738,9 @@ class TestObjectiveTargetResolution:
         set_default_value(class_type=type(scenario), parameter_name="objective_target", value=default_target)
         try:
             scenario.set_params_from_args(args={})
-            await ScenarioRunner(scenario).prepare_async()
-            assert scenario.settings.objective_target is default_target
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert runner.scenario.settings.objective_target is default_target
         finally:
             reset_default_values()
 
@@ -752,5 +755,6 @@ class TestOpaquePassthrough:
         scenario.set_params_from_args(
             args={"objective_target": _mock_objective_target(), "technique_converters": converters}
         )
-        await ScenarioRunner(scenario).prepare_async()
-        assert scenario.settings.technique_converters is converters
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.technique_converters is converters

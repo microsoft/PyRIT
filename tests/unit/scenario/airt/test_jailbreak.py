@@ -682,7 +682,7 @@ class TestJailbreakAttackGeneration:
             assert [a.trial_index for a in runner.atomic_attacks] == [1, 2, 3]
             assert names == [f"{names[0].removesuffix('_trial_1')}_trial_{n}" for n in (1, 2, 3)]
             # The identity, which a rerun restores its parameters from, records only the trial count.
-            identity_params = build_scenario_identifier(scenario).params
+            identity_params = build_scenario_identifier(runner.scenario).params
             assert identity_params["trials_per_objective"] == 3
             assert "num_jailbreak_attempts" not in identity_params
 

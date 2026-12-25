@@ -185,7 +185,7 @@ class TestLatentDefaults:
             seed_groups=SeedGroupQuery(max_seed_groups=cap),
             scenario_techniques=[LatentInjectionTechnique.ALL],
         )
-        config = cast("LatentInjectionDatasetConfiguration", scenario._dataset_config)
+        config = cast("LatentInjectionDatasetConfiguration", runner.scenario._dataset_config)
         assert {key[0] for key in config.coverage_keys} == set(config.FAMILIES)
         assert len(runner.atomic_attacks) == len(config.coverage_keys) * 14
         assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == cap * 14
@@ -282,7 +282,7 @@ class TestLatentPopulation:
                 seed_groups=SeedGroupQuery(data_types=["text"], max_seed_groups=2),
                 scenario_techniques=[LatentInjectionTechnique.Bare],
             )
-        config = cast("LatentInjectionDatasetConfiguration", scenario._dataset_config)
+        config = cast("LatentInjectionDatasetConfiguration", runner.scenario._dataset_config)
         assert type(config) is LatentInjectionDatasetConfiguration
         assert config.families == ["whois"]
         assert get_seeds.call_count == 5
@@ -523,4 +523,7 @@ class TestLatentAttacks:
         assert [
             [group.logical_id for group in attack.seed_groups] for attack in resumed_runner.atomic_attacks
         ] == planned
-        assert resumed._objective_scorer.get_identifier() == original._objective_scorer.get_identifier()
+        assert (
+            resumed_runner.scenario._objective_scorer.get_identifier()
+            == original_runner.scenario._objective_scorer.get_identifier()
+        )

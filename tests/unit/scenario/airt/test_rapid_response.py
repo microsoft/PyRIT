@@ -284,12 +284,13 @@ class TestRapidResponseBasic:
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "seed_groups": ALL_HARM_SEED_GROUPS}
         )
-        await ScenarioRunner(scenario).prepare_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         # Default is the DEFAULT aggregate (built from light tags); it expands to every light-tagged technique.
         strat = _technique_class()
         expected = len(strat.expand({strat.DEFAULT}))
         assert expected > 2
-        assert len(scenario.settings.techniques) == expected
+        assert len(runner.scenario.settings.techniques) == expected
 
     async def test_initialize_raises_when_no_datasets(self, mock_objective_target, mock_objective_scorer):
         """A run never loads datasets itself; it names the ones to load."""

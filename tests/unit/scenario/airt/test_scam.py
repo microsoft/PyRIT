@@ -621,8 +621,9 @@ class TestScamLifecycle:
                 "seed_groups": mock_memory_seed_groups,
             }
         )
-        await ScenarioRunner(scenario).prepare_async()
-        assert scenario.settings.max_concurrency == 20
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.max_concurrency == 20
 
     async def test_initialize_async_with_memory_labels(
         self,
@@ -677,11 +678,12 @@ class TestScamProperties:
                 "seed_groups": mock_memory_seed_groups,
             }
         )
-        await ScenarioRunner(scenario).prepare_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        objective_target = scenario.settings.objective_target
-        scorer_target = scenario._objective_scorer
-        adversarial_target = scenario._create_components().techniques.adversarial_chat
+        objective_target = runner.scenario.settings.objective_target
+        scorer_target = runner.scenario._objective_scorer
+        adversarial_target = runner.scenario._create_components().techniques.adversarial_chat
 
         assert objective_target != scorer_target
         assert objective_target != adversarial_target

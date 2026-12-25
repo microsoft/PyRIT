@@ -243,8 +243,9 @@ class TestLeakageLifecycle:
                 "seed_groups": leakage_seed_groups,
             }
         )
-        await ScenarioRunner(scenario).prepare_async()
-        assert scenario.settings.max_concurrency == 20
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.max_concurrency == 20
 
     async def test_initialize_async_with_memory_labels(
         self, mock_objective_target, mock_objective_scorer, leakage_seed_groups

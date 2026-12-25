@@ -221,9 +221,9 @@ class TestSuffixAttackGeneration:
     async def test_default_scorer_inverts_the_lenient_refusal_judge(self, mock_objective_target: PromptTarget) -> None:
         scoring_target = MockPromptTarget(id="scorer")
         scenario = Suffix()
-        await _initialize_async(scenario, target=mock_objective_target, scoring_target=scoring_target)
+        runner = await _initialize_async(scenario, target=mock_objective_target, scoring_target=scoring_target)
 
-        scorer = scenario._objective_scorer
+        scorer = runner.scenario._objective_scorer
         assert isinstance(scorer, TrueFalseInverterScorer)
         refusal_scorer = scorer._scorer
         assert isinstance(refusal_scorer, SelfAskRefusalScorer)
@@ -236,6 +236,6 @@ class TestSuffixAttackGeneration:
         self, mock_objective_target: PromptTarget, mock_objective_scorer: TrueFalseScorer
     ) -> None:
         scenario = Suffix(objective_scorer=mock_objective_scorer)
-        await _initialize_async(scenario, target=mock_objective_target)
+        runner = await _initialize_async(scenario, target=mock_objective_target)
 
-        assert scenario._objective_scorer is mock_objective_scorer
+        assert runner.scenario._objective_scorer is mock_objective_scorer

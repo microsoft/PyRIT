@@ -157,24 +157,24 @@ async def test_trials_resume_independently_async(sqlite_instance: MemoryInterfac
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_trial_count_is_part_of_the_run_identity_async() -> None:
     target = MockPromptTarget()
-    unset = _make_scenario(target=target, trials=None)
-    await ScenarioRunner(unset).prepare_async()
-    single = _make_scenario(target=target, trials=1)
-    await ScenarioRunner(single).prepare_async()
-    repeated = _make_scenario(target=target, trials=2)
-    await ScenarioRunner(repeated).prepare_async()
+    unset = ScenarioRunner(_make_scenario(target=target, trials=None))
+    await unset.prepare_async()
+    single = ScenarioRunner(_make_scenario(target=target, trials=1))
+    await single.prepare_async()
+    repeated = ScenarioRunner(_make_scenario(target=target, trials=2))
+    await repeated.prepare_async()
 
     # A scenario that defaults to one trial leaves a single trial out of its identity, so a
     # single-trial run has the identity and eval hash of a run saved before trials existed.
-    assert "trials_per_objective" not in build_scenario_identifier(single).params
-    single_identity = build_scenario_identifier(single)
-    unset_identity = build_scenario_identifier(unset)
+    single_identity = build_scenario_identifier(single.scenario)
+    unset_identity = build_scenario_identifier(unset.scenario)
+    assert "trials_per_objective" not in single_identity.params
     assert single_identity.hash == unset_identity.hash
     assert (
         ScenarioEvaluationIdentifier(single_identity).eval_hash
         == ScenarioEvaluationIdentifier(unset_identity).eval_hash
     )
-    assert build_scenario_identifier(repeated).params["trials_per_objective"] == 2
+    assert build_scenario_identifier(repeated.scenario).params["trials_per_objective"] == 2
 
 
 class _FiveTrialScenario(_MatrixScenario):
@@ -218,7 +218,7 @@ async def test_a_scenario_that_takes_no_trial_count_runs_its_own_async() -> None
     await runner.prepare_async()
 
     assert [attack.trial_index for attack in runner.atomic_attacks] == [1, 2, 3]
-    assert build_scenario_identifier(scenario).params["trials_per_objective"] == 3
+    assert build_scenario_identifier(runner.scenario).params["trials_per_objective"] == 3
 
 
 @pytest.mark.usefixtures("patch_central_database", "test_technique")

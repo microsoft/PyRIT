@@ -678,9 +678,12 @@ class TestAdversarialBenchmarkInit:
             patch.object(bench, "_build_atomic_attacks_async", new_callable=AsyncMock, return_value=[]),
         ):
             with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
-                await ScenarioRunner(bench).prepare_async()
+                runner = ScenarioRunner(bench)
+                await runner.prepare_async()
 
-        assert {technique.value for technique in bench.settings.techniques} == _DEFAULT_BENCHMARK_TECHNIQUE_NAMES
+        assert {
+            technique.value for technique in runner.scenario.settings.techniques
+        } == _DEFAULT_BENCHMARK_TECHNIQUE_NAMES
 
     def test_tap_constructs_with_the_benchmark_scoring_config(self, caplog):
         """TAP takes the benchmark's AttackScoringConfig as is instead of dropping it for its own judge."""

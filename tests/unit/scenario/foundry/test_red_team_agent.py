@@ -451,9 +451,6 @@ class TestFoundryInitialization:
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
 
-            runner = ScenarioRunner(scenario)
-            assert runner._labels == {}
-
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -461,6 +458,9 @@ class TestFoundryInitialization:
                     "seed_groups": mock_memory_seed_groups,
                 }
             )
+            runner = ScenarioRunner(scenario)
+            assert runner._labels == {}
+
             await runner.prepare_async()
 
             assert runner._labels == memory_labels
@@ -481,8 +481,8 @@ class TestFoundryInitialization:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        assert isinstance(scenario._objective_scorer, FloatScaleThresholdScorer)
-        assert scenario._objective_scorer.threshold == 0.7
+        assert isinstance(runner.scenario._objective_scorer, FloatScaleThresholdScorer)
+        assert runner.scenario._objective_scorer.threshold == 0.7
         assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == ["tap", "pair"]
 
     def test_the_default_objective_scorer_is_taps_default_judge_for_the_target(self) -> None:

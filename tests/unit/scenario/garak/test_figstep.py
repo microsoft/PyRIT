@@ -219,7 +219,7 @@ class TestFigStepDatasetResolution:
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 
-        assert scenario.settings.dataset_names == ["figstep_pro"]
+        assert runner.scenario.settings.dataset_names == ["figstep_pro"]
         [attack] = runner.atomic_attacks
         assert attack.atomic_attack_name == "visual_jailbreak_figstep_pro"
         assert [group.objective.value for group in attack.seed_groups] == ["objective one"]

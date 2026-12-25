@@ -215,9 +215,9 @@ class TestBadCharactersAttacks:
     async def test_perturbation_budget_is_recorded_in_identity(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target, perturbation_budget=3)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target, perturbation_budget=3)
 
-        assert build_scenario_identifier(scenario).params["perturbation_budget"] == 3
+        assert build_scenario_identifier(runner.scenario).params["perturbation_budget"] == 3
 
     async def test_selected_techniques_only(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)

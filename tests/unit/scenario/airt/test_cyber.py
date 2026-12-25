@@ -225,11 +225,12 @@ class TestCyberBasic:
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "seed_groups": _make_seed_groups()}
         )
-        await ScenarioRunner(scenario).prepare_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         # DEFAULT expands to red_teaming (the only registered Cyber technique); a
         # PromptSendingAttack baseline is added separately via the baseline
         # policy, not as a technique.
-        assert len(scenario.settings.techniques) == 1
+        assert len(runner.scenario.settings.techniques) == 1
 
     async def test_initialize_raises_when_no_datasets(self, mock_objective_target, mock_objective_scorer):
         """A run never loads datasets itself; it names the one to load."""
@@ -273,8 +274,9 @@ class TestCyberBasic:
                 "seed_groups": _make_seed_groups(),
             }
         )
-        await ScenarioRunner(scenario).prepare_async()
-        assert scenario.settings.max_concurrency == 20
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.max_concurrency == 20
 
 
 # ===========================================================================

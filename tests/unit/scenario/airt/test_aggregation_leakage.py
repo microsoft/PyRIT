@@ -205,9 +205,9 @@ class TestAggregationLeakageInitialization:
         assert scenario._configured_objective_scorer is None
 
         with patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=MockPromptTarget()):
-            await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
+            runner = await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
-        assert isinstance(scenario._objective_scorer, TrueFalseCompositeScorer)
+        assert isinstance(runner.scenario._objective_scorer, TrueFalseCompositeScorer)
 
     def test_default_adversarial_target_requirement_tracks_selected_technique(self) -> None:
         scenario = AggregationLeakage(objective_scorer=SubStringScorer(substring="default"))

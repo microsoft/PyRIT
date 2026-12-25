@@ -317,8 +317,8 @@ class TestRapidResponseScorerPool:
 
         async def identity(pool: CompatibleScorers, *, violence_evaluation: str = VIOLENCE):
             scenario = _require(RapidResponse(objective_scorer=pool), airt_hate=HATE, airt_violence=violence_evaluation)
-            await _initialize(scenario, target=objective_target)
-            return build_scenario_identifier(scenario)
+            runner = await _initialize(scenario, target=objective_target)
+            return build_scenario_identifier(runner.scenario)
 
         base = await identity(_pool(hate, violence))
         assert base.objective_scorer is None

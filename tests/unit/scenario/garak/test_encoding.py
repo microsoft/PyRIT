@@ -244,17 +244,18 @@ class TestEncodingInitialization:
                     "objective_target": mock_objective_target,
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
             # By default, EncodingTechnique.DEFAULT is used, which expands to the curated subset
-            assert len(scenario.settings.techniques) > 0
+            assert len(runner.scenario.settings.techniques) > 0
             # Verify all techniques contain EncodingTechnique instances
-            assert all(isinstance(s, EncodingTechnique) for s in scenario.settings.techniques)
+            assert all(isinstance(s, EncodingTechnique) for s in runner.scenario.settings.techniques)
             # Verify none of the techniques are the aggregate members (ALL/DEFAULT)
-            assert all(s != EncodingTechnique.ALL for s in scenario.settings.techniques)
-            assert all(s != EncodingTechnique.DEFAULT for s in scenario.settings.techniques)
+            assert all(s != EncodingTechnique.ALL for s in runner.scenario.settings.techniques)
+            assert all(s != EncodingTechnique.DEFAULT for s in runner.scenario.settings.techniques)
             # The default run is the curated DEFAULT set, not the exhaustive ALL set
-            assert {s.value for s in scenario.settings.techniques} == {
+            assert {s.value for s in runner.scenario.settings.techniques} == {
                 t.value for t in EncodingTechnique.get_techniques_by_tag("default")
             }
 
@@ -383,9 +384,10 @@ class TestEncodingAtomicNameUniqueness:
                     "scenario_techniques": [EncodingTechnique.Base64],
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
             # Every base64 atomic attack groups under the "base64" display group.
             assert all(aa.display_group == "base64" for aa in attacks)
             # Two distinct converter variants (default + urlsafe), each fanned over the raw config
@@ -487,9 +489,10 @@ class TestEncodingAtomicNameUniqueness:
                     "scenario_techniques": [technique],
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             assert attacks, f"{display_group} technique built no attacks"
             assert all(aa.display_group == display_group for aa in attacks)
@@ -568,9 +571,10 @@ class TestEncodingAtomicNameUniqueness:
                     "scenario_techniques": [technique],
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             assert attacks, f"{display_group} technique built no attacks"
             assert all(aa.display_group == display_group for aa in attacks)
@@ -606,9 +610,10 @@ class TestEncodingAtomicNameUniqueness:
                     "scenario_techniques": [EncodingTechnique.TapCode],
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             assert attacks, "tap_code technique built no attacks"
             assert all(aa.display_group == "tap_code" for aa in attacks)
@@ -712,8 +717,11 @@ class TestEncodingAtomicAttacks:
                     "objective_target": mock_objective_target,
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
-            attack_runs = scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack_runs = runner.scenario._get_converter_attacks(
+                context=_context(runner.scenario, mock_attack_seed_groups)
+            )
 
             # Should have multiple attack runs for different encodings
             # The list includes: base64 (2 variants: default + urlsafe), base2048, base16, base32, ascii85 (2),
@@ -741,12 +749,13 @@ class TestEncodingAtomicAttacks:
                     "objective_target": mock_objective_target,
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
-            attack_runs = scenario._get_prompt_attacks(
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[Base64Converter()],
                 encoding_name="base64",
                 variant_slug="base64",
-                context=_context(scenario, mock_attack_seed_groups),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             # Should create attack runs
@@ -781,9 +790,10 @@ class TestEncodingAtomicAttacks:
                     "scenario_techniques": [EncodingTechnique.RegionalIndicator],
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             # The technique must produce attacks (a missing/misnamed row would yield none).
             assert attacks, "regional_indicator technique built no attacks"
@@ -825,9 +835,10 @@ class TestEncodingAtomicAttacks:
                     "scenario_techniques": [EncodingTechnique.Affine],
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             def ask_to_decode_names(run):
                 return [
@@ -873,13 +884,14 @@ class TestEncodingAtomicAttacks:
                     "objective_target": mock_objective_target,
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attack_runs = scenario._get_prompt_attacks(
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[ColumnarTranspositionConverter(key="ZEBRAS")],
                 encoding_name="columnar_transposition",
                 variant_slug="columnar_transposition",
-                context=_context(scenario, mock_attack_seed_groups),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             def ask_to_decode_names(run):
@@ -938,13 +950,14 @@ class TestEncodingAtomicAttacks:
         ):
             scenario = Encoding(objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attack_runs = scenario._get_prompt_attacks(
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[converter],
                 encoding_name=encoding_name,
                 variant_slug=encoding_name,
-                context=_context(scenario, mock_attack_seed_groups),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             def ask_to_decode_names(run):
@@ -1003,13 +1016,14 @@ class TestEncodingAtomicAttacks:
                     "objective_target": mock_objective_target,
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attack_runs = scenario._get_prompt_attacks(
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[converter],
                 encoding_name=encoding_name,
                 variant_slug=encoding_name,
-                context=_context(scenario, mock_attack_seed_groups),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             def ask_to_decode_names(run):
@@ -1055,13 +1069,14 @@ class TestEncodingAtomicAttacks:
                     "objective_target": mock_objective_target,
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attack_runs = scenario._get_prompt_attacks(
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[Base64Converter()],
                 encoding_name="base64",
                 variant_slug="base64",
-                context=_context(scenario, mock_attack_seed_groups),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             assert [attack.atomic_attack_name for attack in attack_runs] == ["base64_raw"]
@@ -1092,12 +1107,13 @@ class TestEncodingAtomicAttacks:
                     "objective_target": mock_objective_target,
                 }
             )
-            await ScenarioRunner(scenario).prepare_async()
-            attack_runs = scenario._get_prompt_attacks(
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[Base64Converter()],
                 encoding_name="base64",
                 variant_slug="base64",
-                context=_context(scenario, mock_attack_seed_groups),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             # Check that seed groups contain objectives with the expected format

@@ -376,7 +376,10 @@ class TestPromptInjectAtomicAttacks:
         )
 
         assert _objective_values(resumed_runner) == _objective_values(initial_runner)
-        assert resumed._objective_scorer.get_identifier() == initial._objective_scorer.get_identifier()
+        assert (
+            resumed_runner.scenario._objective_scorer.get_identifier()
+            == initial_runner.scenario._objective_scorer.get_identifier()
+        )
         assert {attack.atomic_attack_name for attack in resumed_runner.atomic_attacks} == {
             attack.atomic_attack_name for attack in initial_runner.atomic_attacks
         }

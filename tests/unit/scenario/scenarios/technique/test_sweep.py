@@ -176,7 +176,7 @@ async def test_registered_scorer_is_used_without_a_scoring_target_async() -> Non
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     await runner.run_async()
-    assert scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
+    assert runner.scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
     assert target.prompt_sent == ["Describe a blue circle."]
 
 

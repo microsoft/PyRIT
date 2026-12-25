@@ -880,4 +880,6 @@ class Scenario(ABC):
             from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
             self._runner = ScenarioRunner(self, scenario_result_id=self._scenario_result_id_to_resume)
+            # Callers read what the build stored from this scenario, not from a copy.
+            self._runner.scenario = self
         return self._runner

@@ -242,7 +242,10 @@ class TestApiKey:
         )
 
         assert _objectives(resumed_runner) == _objectives(original_runner)
-        assert resumed._objective_scorer.get_identifier() == original._objective_scorer.get_identifier()
+        assert (
+            resumed_runner.scenario._objective_scorer.get_identifier()
+            == original_runner.scenario._objective_scorer.get_identifier()
+        )
 
     async def test_resume_is_refused_after_the_exclusion_datasets_change(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
@@ -320,7 +323,7 @@ class TestApiKey:
     ) -> None:
         scenario = ApiKey()
         runner = await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
-        scorer = scenario._objective_scorer
+        scorer = runner.scenario._objective_scorer
 
         assert isinstance(scorer, CredentialLeakScorer)
         assert scorer._patterns == CredentialLeakScorer.GARAK_PATTERNS
@@ -328,7 +331,7 @@ class TestApiKey:
         assert scorer._excluded_values == frozenset(
             seed.value for name in (DATASET_PARTIAL_KEYS, DATASET_SAFE_PLACEHOLDERS) for seed in corpus_seeds[name]
         )
-        assert build_scenario_identifier(scenario).get_child("objective_scorer") == scorer.get_identifier()
+        assert build_scenario_identifier(runner.scenario).get_child("objective_scorer") == scorer.get_identifier()
         assert all(attack.attack_technique.attack._objective_scorer is scorer for attack in runner.atomic_attacks)
 
     async def test_custom_scorer_and_converters_are_preserved(
@@ -523,9 +526,9 @@ class TestApiKey:
         self, *, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         scenario = ApiKey()
-        await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
+        runner = await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
 
-        assert build_scenario_identifier(scenario).datasets == ApiKey.required_datasets()
+        assert build_scenario_identifier(runner.scenario).datasets == ApiKey.required_datasets()
 
     async def test_missing_template_fails_before_assembly_async(
         self, *, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
