@@ -3412,7 +3412,7 @@ export interface FindingExportRequest {
   dashboard_origin: string
 }
 
-/** A flagged share of applicable conversations with a 90% Wilson interval; `rate` is null when none apply. */
+/** A flagged share of applicable conversations with a 90% interval; `rate` is null when none apply. */
 export interface AssertBinaryRate {
   rate: number | null
   flagged_count: number

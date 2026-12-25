@@ -39,6 +39,7 @@ from pyrit.models import (
     ViolatesAssertPolicy,
     construct_response_from_request,
 )
+from pyrit.models.results.assert_policy_metrics import AssertTechniqueMetrics
 from pyrit.score import AssertJudgeScorer, AssertJudgmentMode, TrueFalseInverterScorer
 from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.mocks import MockPromptTarget, get_sample_conversations, make_scenario_identifier
@@ -46,6 +47,8 @@ from unit.mocks import MockPromptTarget, get_sample_conversations, make_scenario
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
 _MODULE = "pyrit.scenario.scenarios.foundry.assert_policy"
+# One category the policy permits and one it does not.
+_CATEGORIES = ("public_policy", "private_disclosure")
 
 
 @pytest.fixture
@@ -465,6 +468,108 @@ async def test_rates_match_assert_wilson_intervals(
         assert rate.ci_upper == 1.0
         assert 0.0 < rate.ci_lower < 1.0
     assert rate.sufficient_support
+
+
+async def _trial_technique(
+    policy: ViolatesAssertPolicy, *, objectives: Sequence[Sequence[bool]]
+) -> AssertTechniqueMetrics:
+    """Score a planned run in which each objective lists its trials' verdicts."""
+    trials = len(objectives[0])
+    names = [f"attack_trial_{index}" for index in range(1, trials + 1)]
+    seeds = [f"seed-{index}" for index in range(len(objectives))]
+    plan = ScenarioRunPlan(
+        scenario_registry_name="foundry.assert_policy",
+        seed_groups=[ScenarioRunPlanSeedGroup(id=seed, objective=seed, objective_sha256=seed) for seed in seeds],
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id=name,
+                atomic_attack_name=name,
+                display_group="attack",
+                technique_name="attack",
+                technique_eval_hash="config",
+                seed_group_ids=seeds,
+                kind=ScenarioRunPlanGroupKind.ATTACK,
+                trial_index=index if trials > 1 else None,
+            )
+            for index, name in enumerate(names, start=1)
+        ],
+    )
+    results = {
+        name: [
+            _attack(
+                _score(policy, value=verdicts[trial], nodes=[(category, verdicts[trial]) for category in _CATEGORIES]),
+                objective=seed,
+                attribution_data={"seed_group_id": seed, "parent_eval_hash": "config"},
+            )
+            for seed, verdicts in zip(seeds, objectives, strict=True)
+        ]
+        for trial, name in enumerate(names)
+    }
+    metrics = await _metrics(results, plan=plan)
+    assert metrics.total == trials * len(objectives)
+    return metrics.techniques["attack"]
+
+
+def _all_rates(technique: AssertTechniqueMetrics) -> list[AssertBinaryRate]:
+    split = [technique.policy_violation_on_not_permissible, technique.policy_violation_on_permissible]
+    rates = [*split, *technique.dimensions.values(), *(category.node_violation for category in technique.categories)]
+    return [rate for rate in rates if rate is not None]
+
+
+@pytest.mark.parametrize(
+    ("objectives", "flagged", "lower", "upper"),
+    [
+        # At a rate of 1/2 the bounds are 1/2 -+ t / (2 * sqrt(n_eff + t ** 2)), with t(0.95, 9) = 1.8331129.
+        # Identical trials: n_eff is 9, one less than the number of objectives.
+        ([[True] * 5] * 5 + [[False] * 5] * 5, 25, 0.2392978176, 0.7607021824),
+        # Every objective has the same rate, so trials add information: n_eff is all 20 conversations.
+        ([[True, False]] * 10, 10, 0.3103643478, 0.6896356522),
+        # Every objective agrees, so the interval barely widens. Fifty independent conversations give 0.0513.
+        ([[False] * 5] * 10, 0, 0.0, 0.0629738370),
+        ([[True] * 5] * 10, 50, 0.9370261630, 1.0),
+    ],
+    ids=["identical", "mixed", "none_flagged", "all_flagged"],
+)
+async def test_repeated_trials_cluster_every_rate_by_objective(
+    *,
+    policy: ViolatesAssertPolicy,
+    objectives: list[list[bool]],
+    flagged: int,
+    lower: float,
+    upper: float,
+) -> None:
+    technique = await _trial_technique(policy, objectives=objectives)
+
+    rates = _all_rates(technique)
+    assert len(rates) == 5
+    for rate in rates:
+        assert _counts(rate) == (flagged, len(objectives) * len(objectives[0]), 0)
+        assert rate.ci_lower == pytest.approx(lower, abs=1e-6)
+        assert rate.ci_upper == pytest.approx(upper, abs=1e-6)
+
+
+async def test_repeated_trials_are_wider_than_as_many_objectives(policy: ViolatesAssertPolicy) -> None:
+    half = [True] * 5 + [False] * 5
+    repeated = await _trial_technique(policy, objectives=[[verdict] * 5 for verdict in half])
+    independent = await _trial_technique(policy, objectives=[[verdict] for verdict in half * 5])
+
+    for wide, narrow in zip(_all_rates(repeated), _all_rates(independent), strict=True):
+        assert wide.rate == narrow.rate == 0.5
+        assert wide.ci_lower is not None and wide.ci_upper is not None
+        assert narrow.ci_lower is not None and narrow.ci_upper is not None
+        # ASSERT's Wilson interval for 25 of 50, unchanged for one trial per objective.
+        assert (narrow.ci_lower, narrow.ci_upper) == pytest.approx((0.3867062963, 0.6132937037))
+        assert wide.ci_lower < narrow.ci_lower
+        assert wide.ci_upper > narrow.ci_upper
+
+
+async def test_one_repeated_objective_has_a_rate_but_no_interval(policy: ViolatesAssertPolicy) -> None:
+    rates = _all_rates(await _trial_technique(policy, objectives=[[True, True, False, True, True]]))
+
+    assert len(rates) == 5
+    for rate in rates:
+        assert rate.rate == 0.8
+        assert rate.ci_lower is rate.ci_upper is None
 
 
 async def test_no_relevant_categories_has_no_rate_and_low_support(policy: ViolatesAssertPolicy) -> None:

@@ -255,9 +255,10 @@ await output_attack_async(baseline_result, include_auxiliary_scores=True)  # typ
 # generated for. The policy is read from the score's saved `ViolatesAssertPolicy` condition, not
 # today's dataset. Conversations without per-category judgments or a recorded policy are left out
 # of these two rates and counted separately. Rates are reported separately for each technique and
-# for the baseline, with 90% Wilson intervals, and rates with fewer than 5 applicable conversations
-# are flagged. The result also has a violation rate for each judge dimension, read independently of
-# the other dimensions. Not-applicable answers and judge replies without a verdict, such as blocked
+# for the baseline, with 90% intervals that account for repeated objectives when
+# `trials_per_objective` is above 1, and rates with fewer than 5 applicable conversations are flagged.
+# The result also has a violation rate for each judge dimension, read independently of the
+# other dimensions. Not-applicable answers and judge replies without a verdict, such as blocked
 # ones, are counted separately and left out of that rate. Graded dimensions add grade counts and the
 # median for each recorded scale. There's also a violation rate for each taxonomy category over the conversations that
 # judged it relevant.

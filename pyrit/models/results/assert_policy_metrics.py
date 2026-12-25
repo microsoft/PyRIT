@@ -19,8 +19,11 @@ class _AssertMetricsModel(BaseModel):
 
 class AssertBinaryRate(_AssertMetricsModel):
     """
-    A flagged share of applicable conversations, with a 90% Wilson score interval.
+    A flagged share of applicable conversations, with a 90% interval.
 
+    The interval is the Wilson score interval while each objective has one applicable conversation.
+    When a run repeats its objectives, it accounts for the correlation within each objective, and it
+    is None when a single objective holds several applicable conversations and no other has any.
     ``rate`` and the interval are None when no conversation is applicable. Not-applicable
     conversations are counted but never enter the denominator. ``sufficient_support`` is False
     below 5 applicable conversations, ASSERT's minimum support.
