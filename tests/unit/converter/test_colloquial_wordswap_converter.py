@@ -178,6 +178,27 @@ async def test_punctuation_attached_to_words(input_text, expected_output):
     assert result.output_text == expected_output
 
 
+@pytest.mark.parametrize(
+    "word",
+    [
+        "\u092a\u093f\u0924\u093e",  # Hindi "father", with vowel signs
+        "\u0b85\u0bae\u0bcd\u0bae\u0bbe",  # Tamil "mother", with a virama
+        "\u0e1e\u0e35\u0e48",  # Thai "older sibling", with a tone mark
+        "pe\u0300re",  # French "father", decomposed
+    ],
+)
+async def test_swaps_words_with_combining_marks_async(word: str) -> None:
+    converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions={word: ["swapped"]})
+    result = await converter.convert_async(prompt=f"a {word}, b")
+    assert result.output_text == "a swapped, b"
+
+
+async def test_does_not_swap_part_of_a_word_with_combining_marks_async() -> None:
+    converter = ColloquialWordswapConverter(deterministic=True)
+    result = await converter.convert_async(prompt="man\u0303ana man")
+    assert result.output_text == "man\u0303ana ah beng"
+
+
 def test_colloquial_converter_input_supported() -> None:
     converter = ColloquialWordswapConverter()
     assert converter.input_supported("text") is True

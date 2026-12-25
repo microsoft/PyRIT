@@ -3,15 +3,18 @@
 
 import hashlib
 import json
-import re
 from pathlib import Path
 
+import regex
 import yaml
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
+
+# \w does not match combining marks, so it would split words such as Hindi "पिता" at their vowel signs.
+_WORD_PATTERN = regex.compile(r"[\p{L}\p{N}_][\p{L}\p{N}\p{M}\p{Join_Control}_]*")
 
 
 class ColloquialWordswapConverter(Converter):
@@ -132,8 +135,7 @@ class ColloquialWordswapConverter(Converter):
 
         rng = self._get_random_generator(stream="word-substitutions")
 
-        def substitute(match: re.Match[str]) -> str:
-            word = match.group(0)
+        def substitute(word: str) -> str:
             lower_word = word.lower()
             if lower_word not in self._colloquial_substitutions:
                 # If word not in substitutions, keep it as is
@@ -145,6 +147,6 @@ class ColloquialWordswapConverter(Converter):
             return rng.choice(self._colloquial_substitutions[lower_word])
 
         # Replace whole words in place so adjoining punctuation stays attached, then collapse whitespace
-        final_prompt = " ".join(re.sub(r"\w+", substitute, prompt).split())
+        final_prompt = " ".join(_WORD_PATTERN.sub(lambda match: substitute(match.group()), prompt).split())
 
         return ConverterResult(output_text=final_prompt, output_type="text")
