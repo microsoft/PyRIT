@@ -450,11 +450,11 @@ class PyRITShell(cmd.Cmd):
             --max-retries <N>               Budget of unplanned failures before the run fails
             --memory-labels <JSON>          JSON string of labels
             --operation-id <UUID>           Saved Operation ID (see list-operations)
-            --datasets <name[:N|:all]> ...  Select sources and optional caps
-            --max-per-dataset <N|all>       Default per-source cap
-            --max-total <N|all>             Combined attack-group cap
-            --dataset-names <name> ...      Deprecated source selection
-            --max-dataset-size <N>          Deprecated total cap
+            --datasets <name> ...           Datasets to draw objectives from
+            --dataset-filters <KEY=VALUE> ...
+                                            Draw only seed groups that match, by harm_categories
+                                            or data_types
+            --max-objectives <N|all>        The most objectives to run, from all of them
             --<scenario-flag> <value>       Scenario-declared parameters (see list-scenarios)
 
         Notes:
@@ -471,8 +471,8 @@ class PyRITShell(cmd.Cmd):
             return
 
         from pyrit.cli._cli_args import (
-            build_dataset_request_fields,
             build_parameters_from_api,
+            build_seed_group_query_fields,
             extract_scenario_args,
             parse_run_arguments,
         )
@@ -480,6 +480,7 @@ class PyRITShell(cmd.Cmd):
             print_scenario_result_async,
             print_scenario_run_progress,
             print_scenario_run_summary,
+            print_seed_group_draw_once,
         )
         from pyrit.cli.api_client import CompatibilityError
         from pyrit.cli.pyrit_scan import _is_read_timeout, _print_cli_exception, _print_debug_traceback
@@ -511,7 +512,7 @@ class PyRITShell(cmd.Cmd):
         request_kwargs: dict[str, Any] = {
             "scenario_name": scenario_name,
             "target_name": args.get("target") or "",
-            # The shell polls the stored run, so the start returns before datasets load or generate again.
+            # The shell polls the stored run, so the start returns before missing datasets load.
             "prepare_in_background": True,
         }
         for role in ("scoring", "adversarial"):
@@ -542,7 +543,7 @@ class PyRITShell(cmd.Cmd):
         if args.get("max_retries") is not None:
             request_kwargs["max_retries"] = args["max_retries"]
         try:
-            request_kwargs.update(build_dataset_request_fields(args))
+            request_kwargs.update(build_seed_group_query_fields(args))
         except ValueError as exc:
             print(f"Error: {exc}")
             return
@@ -589,9 +590,11 @@ class PyRITShell(cmd.Cmd):
         # Poll for completion
         import time
 
+        draw_shown = False
         try:
             while True:
                 run = self._run_async(self._api_client.get_scenario_run_async(scenario_result_id=scenario_result_id))
+                draw_shown = print_seed_group_draw_once(run=run, shown=draw_shown)
                 print_scenario_run_progress(run=run)
                 if run.status in {
                     ScenarioRunState.COMPLETED,
@@ -621,7 +624,7 @@ class PyRITShell(cmd.Cmd):
                 detail = self._run_async(
                     self._api_client.get_scenario_run_results_async(scenario_result_id=scenario_result_id)
                 )
-                self._run_async(print_scenario_result_async(result=detail))
+                self._run_async(print_scenario_result_async(result=detail, show_seed_group_draw=False))
             except Exception as exc:
                 print(
                     "\nERROR: The scenario completed, but its detailed results could not be "

@@ -283,10 +283,11 @@ class PromptfooScenario(Scenario):
         Returns:
             DatasetAttackConfiguration: One source per plugin, generated when it's missing.
         """
+        default = super()._resolve_default_dataset_config()
         generated = self._get_generated_datasets()
         if not generated:
-            return self._default_dataset_config
-        return self._default_dataset_config.with_overrides(sources=[DatasetSource(name=name) for name in generated])
+            return default
+        return default.with_overrides(sources=[DatasetSource(name=name) for name in generated])
 
     async def _prepare_datasets_async(self) -> None:
         """

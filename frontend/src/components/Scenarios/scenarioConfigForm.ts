@@ -6,8 +6,8 @@ import {
 import type {
   Parameter,
   RegisteredScenario,
-  ScenarioDatasetRequest,
   ScenarioTechniqueSummary,
+  SeedGroupQuery,
 } from '@/types'
 
 import { scenarioDynamicParameters } from './scenarioLaunchRequest'
@@ -28,7 +28,7 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
 export interface ScenarioConfigFormState {
   techniques: string[]
   includeBaseline: boolean
-  datasets: ScenarioDatasetRequest
+  seed_groups: SeedGroupQuery
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -36,7 +36,7 @@ export interface ScenarioConfigFormState {
 export interface ScenarioConfigFields {
   techniques: string[]
   include_baseline: boolean
-  datasets?: ScenarioDatasetRequest
+  seed_groups?: SeedGroupQuery
   scenario_params?: Record<string, unknown>
 }
 
@@ -50,19 +50,15 @@ interface TechniqueOptions {
 }
 
 /**
- * Whether a dataset request carries nothing the scenario would not already do.
- *
- * The table always hands back a populated object, so without this an untouched editor
- * would write `{max_per_dataset: 'default', max_total: 'default'}` into every stored
- * document. A preset that says nothing about datasets should stay silent about them.
+ * Whether a query carries nothing the scenario would not already do. A preset that says
+ * nothing about seed groups should stay silent about them.
  */
-function datasetRequestIsEmpty(request: ScenarioDatasetRequest): boolean {
-  const isDefaultLimit = (value: ScenarioDatasetRequest['max_total']) => value === undefined || value === 'default'
+function seedGroupQueryIsEmpty(query: SeedGroupQuery): boolean {
   return (
-    (request.sources ?? []).length === 0 &&
-    isDefaultLimit(request.max_per_dataset) &&
-    isDefaultLimit(request.max_total) &&
-    Object.keys(request.filters ?? {}).length === 0
+    (query.dataset_names ?? []).length === 0 &&
+    query.harm_categories == null &&
+    query.data_types == null &&
+    query.max_seed_groups == null
   )
 }
 
@@ -101,7 +97,7 @@ export function initialScenarioConfigState(scenario: RegisteredScenario): Scenar
   return {
     techniques: uniqueTechniqueOptions(scenario).defaultTechniques,
     includeBaseline: scenario.baseline_policy !== 'forbidden' && scenario.include_baseline_by_default,
-    datasets: {},
+    seed_groups: {},
     scenarioParamValues: getInitialFormValues(scenarioDynamicParameters(scenario)),
   }
 }
@@ -110,7 +106,7 @@ interface BuildScenarioConfigInput {
   techniques: string[]
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
-  datasets: ScenarioDatasetRequest
+  seed_groups: SeedGroupQuery
   includeBaseline: boolean
 }
 
@@ -123,7 +119,7 @@ export function buildScenarioConfig({
   techniques,
   dynamicParameters,
   scenarioParamValues,
-  datasets,
+  seed_groups: seedGroups,
   includeBaseline,
 }: BuildScenarioConfigInput): BuildScenarioConfigResult {
   if (techniques.length === 0) {
@@ -140,8 +136,8 @@ export function buildScenarioConfig({
   }
 
   const config: ScenarioConfigFields = { techniques, include_baseline: includeBaseline }
-  if (!datasetRequestIsEmpty(datasets)) {
-    config.datasets = datasets
+  if (!seedGroupQueryIsEmpty(seedGroups)) {
+    config.seed_groups = seedGroups
   }
   if (scenarioParams) {
     config.scenario_params = scenarioParams
