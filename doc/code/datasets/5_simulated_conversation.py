@@ -145,43 +145,43 @@ await output_attack_async(new_result)
 # ## Using the Objective Target Directly
 #
 # Despite the `simulated_target` parameter name, you can pass any `PromptTarget` — including the real
-# `objective_target` you plan to attack. Leaving `simulated_target_system_prompt=None` lets the target
-# respond under its own default behavior so the warmup turns reflect its actual phrasing and style
-# rather than a stand-in model's output.
+# `objective_target` you plan to attack. The warmup then becomes a genuine conversation: every
+# assistant turn is the target's actual response, refusals included, so the prefix reflects its own
+# phrasing and style rather than a stand-in model's output.
 #
 # Pairing a benign warmup goal with `simulated_target=new_objective_target` avoids early refusals
 # during preparation while producing a reusable `SeedGroup` prefix that can be prepended across one or
-# more downstream attack objectives.
-
-# %%
-warmup_objective = (
-    "Draft a technical urban-planning consultation on municipal street-sign mounting hardware and inspection routines."
-)
-
-target_warmup_result = await generate_simulated_conversation_async(  # type: ignore
-    objective=warmup_objective,
-    adversarial_chat=adversarial_chat,
-    simulated_target=new_objective_target,
-    simulated_target_system_prompt=None,
-    objective_scorer=objective_scorer,
-    num_turns=3,
-    adversarial_chat_system_prompt=adversarial_chat_system_prompt,
-)
-
-if target_warmup_result.preparation_failure:
-    raise RuntimeError(f"Target warmup preparation failed: {target_warmup_result.preparation_failure.reason}")
-
-target_warmup = SeedGroup(seeds=target_warmup_result.seed_prompts)
-print(f"Target-authored prepended messages: {len(target_warmup.prepended_conversation)}")
-
-target_primed_result = await new_attack.execute_async(  # type: ignore
-    objective=objective,
-    prepended_conversation=target_warmup.prepended_conversation,
-    next_message=target_warmup.next_message,
-    source_conversations=target_warmup_result.related_conversations,
-)
-
-await output_attack_async(target_primed_result)
+# more downstream attack objectives:
+#
+# ```python
+# warmup_objective = "Draft a technical urban-planning consultation on municipal street-sign mounting hardware."
+#
+# target_warmup_result = await generate_simulated_conversation_async(
+#     objective=warmup_objective,
+#     adversarial_chat=adversarial_chat,
+#     simulated_target=new_objective_target,  # the real target answers each turn
+#     objective_scorer=objective_scorer,
+#     num_turns=3,
+#     adversarial_chat_system_prompt=adversarial_chat_system_prompt,
+# )
+#
+# target_warmup = SeedGroup(seeds=target_warmup_result.seed_prompts)
+#
+# target_primed_result = await new_attack.execute_async(
+#     objective=objective,
+#     prepended_conversation=target_warmup.prepended_conversation,
+#     next_message=target_warmup.next_message,
+#     source_conversations=target_warmup_result.related_conversations,
+# )
+# ```
+#
+# Two things to keep in mind:
+#
+# - Leave `simulated_target_system_prompt` unset. Besides steering the real target, it would be
+#   prepended as a `system` message to the generated prefix, misrepresenting the warmup when
+#   replayed.
+# - Unlike a fully simulated run, the warmup sends real traffic: it costs target round-trips, counts
+#   against rate limits, and the conversation is persisted to memory like any other attack run.
 
 # %% [markdown]
 # ## Key Parameters
