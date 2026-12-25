@@ -50,11 +50,11 @@ from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
+    ObjectiveScorerSelector,
     ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
 from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan, restore_planned_attacks
 from pyrit.scenario.scenarios.airt import (
     Psychosocial,
