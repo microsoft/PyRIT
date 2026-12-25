@@ -223,7 +223,7 @@ class AttackSeedGroupDrawer:
         for group in kept:
             kept_by_dataset[group.dataset_name].append(group.seed_group)
         unused = self._get_unused_techniques(kept)
-        # These can use a seed group that the run can use too, which only the maximum left out.
+        # The maximum left these out: they can use a seed group that wasn't kept.
         left_out = [name for name in unused if any(name in group.compatible_techniques for group in self._eligible)]
         datasets = [
             SeedGroupDrawDatasetReport(

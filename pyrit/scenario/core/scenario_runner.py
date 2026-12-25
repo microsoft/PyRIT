@@ -104,7 +104,7 @@ class ScenarioRunner:
                 missing.
         """
         self.scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
-        scenario._add_runner(scenario_result_id=self.scenario_result_id)
+        scenario._reserve_for_runner(scenario_result_id=self.scenario_result_id)
         self.scenario = scenario
         self.registry_name = registry_name
         self.metadata: dict[str, Any] = dict(metadata or {})

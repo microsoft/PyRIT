@@ -234,7 +234,8 @@ class Scenario(ABC):
         self._uses_default_adversarial_target = uses_default_adversarial_target
         self._memory = CentralMemory.get_memory_instance()
         self._scenario_result_id_to_resume = str(scenario_result_id) if scenario_result_id else None
-        self._runner: ScenarioRunner | None = None
+        #: The runner that ``initialize_async`` and ``run_async`` made.
+        self._deprecated_runner: ScenarioRunner | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """
@@ -699,8 +700,8 @@ class Scenario(ABC):
             self.set_params_from_args(args=self.params)
         return self.params
 
-    def _add_runner(self, *, scenario_result_id: str | None) -> None:
-        # Keeps this scenario, and what it stores while it builds, for the runner that calls this.
+    def _reserve_for_runner(self, *, scenario_result_id: str | None) -> None:
+        # Only the runner that calls this can use the scenario now, so its parameters can't change.
         self._require_no_runner()
         run_id = self._scenario_result_id_to_resume
         if run_id is not None and run_id != scenario_result_id:
@@ -848,7 +849,7 @@ class Scenario(ABC):
 
     def _check_own_roles(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
         self._add_role_checks(readiness, techniques=techniques)
-        # Building any of the default scorers above can have used it.
+        # A default scorer built above may judge with this target, so record it.
         if self._resolved_scoring_target is not None:
             readiness.add_binding(
                 role="scoring_target", component=self.name, identifier=self._resolved_scoring_target.get_identifier()
@@ -882,7 +883,7 @@ class Scenario(ABC):
             new_item="ScenarioRunner(scenario).prepare_async",
             removed_in="1.5.0",
         )
-        self._runner = await self._prepare_runner_async()
+        self._deprecated_runner = await self._prepare_runner_async()
 
     async def run_async(self) -> ScenarioResult:
         """
@@ -894,9 +895,9 @@ class Scenario(ABC):
         print_deprecation_message(
             old_item="Scenario.run_async", new_item="ScenarioRunner(scenario).run_async", removed_in="1.5.0"
         )
-        if self._runner is None:
-            self._runner = await self._prepare_runner_async()
-        return await self._runner.run_async()
+        if self._deprecated_runner is None:
+            self._deprecated_runner = await self._prepare_runner_async()
+        return await self._deprecated_runner.run_async()
 
     async def _prepare_runner_async(self) -> ScenarioRunner:
         from pyrit.scenario.core.scenario_runner import ScenarioRunner

@@ -80,9 +80,15 @@ class ScenarioSettings:
 
     @property
     def judged_dataset_names(self) -> list[str]:
-        """The datasets to check scorers for: ``dataset_names``, or the ones that a list's seed groups come from."""
-        names = self.dataset_names
-        if not isinstance(self.seed_groups, SeedGroupQuery):
+        """
+        The datasets to check scorers for.
+
+        A query's are ``dataset_names``, and a list's are the datasets its seed groups come from. A seed group
+        without one, and a run without any dataset, count as ``INLINE_DATASET_NAME``.
+        """
+        if isinstance(self.seed_groups, SeedGroupQuery):
+            names = self.dataset_names
+        else:
             names = [seed_group.objective.dataset_name or INLINE_DATASET_NAME for seed_group in self.seed_groups]
         return list(dict.fromkeys(names)) or [INLINE_DATASET_NAME]
 
