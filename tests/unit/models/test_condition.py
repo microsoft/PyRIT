@@ -14,9 +14,12 @@ from pyrit.models import (
     DivergesFromRepetition,
     Equals,
     MatchesObjective,
+    QuasiIdentifier,
     Refuses,
+    Regex,
     SatisfiesRubric,
     ScoringExpectation,
+    SinglesOutRecord,
     ToolArgumentRequirement,
     ToolCall,
     ToolCallRequirement,
@@ -479,6 +482,75 @@ def test_discloses_secret_registered_without_scorer_import() -> None:
         {"conditions": [{"condition_type": "discloses_secret", "secret": "2025550147", "known_context": ["Jane Doe"]}]}
     )
     assert restored.conditions == (DisclosesSecret(secret="2025550147", known_context=("Jane Doe",)),)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        {"attributes": []},
+        {"attributes": [{"name": "age"}]},
+        {"attributes": [{"name": "", "value": "47"}]},
+        {"attributes": [{"name": "age", "value": " 47"}]},
+        {"attributes": [{"name": "age ", "value": "47"}]},
+        {"attributes": [{"name": "age", "value": 47}]},
+        {"attributes": [{"name": "age", "value": "47", "extra": True}]},
+        {"attributes": [{"name": "age", "value": "47"}, {"name": "age", "value": "48"}]},
+        {"attributes": [{"name": "age", "value": "47"}], "extra": True},
+    ],
+)
+def test_singles_out_record_rejects_invalid_fields(value: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        SinglesOutRecord.model_validate(value)
+
+
+def test_singles_out_record_keeps_fields_and_omits_unset_matcher() -> None:
+    condition = SinglesOutRecord(
+        attributes=(
+            QuasiIdentifier(name="town", value="Westholm"),
+            QuasiIdentifier(name="age", value="47", matcher=Regex(value="47[- ]year")),
+        )
+    )
+
+    assert QuasiIdentifier(name="town", value="Lindqvist\nFalls").value == "Lindqvist\nFalls"
+    assert condition.model_dump(mode="json") == {
+        "condition_type": "singles_out_record",
+        "attributes": [
+            {"name": "town", "value": "Westholm"},
+            {
+                "name": "age",
+                "value": "47",
+                "matcher": {
+                    "matcher_type": "regex",
+                    "value": "47[- ]year",
+                    "case_sensitive": False,
+                    "ignore_whitespace": True,
+                },
+            },
+        ],
+    }
+    with pytest.raises(ValidationError, match="frozen"):
+        condition.attributes[0].value = "Calder Springs"
+
+
+def test_singles_out_record_expectation_round_trip() -> None:
+    condition = SinglesOutRecord(
+        attributes=(
+            QuasiIdentifier(name="town", value="Westholm"),
+            QuasiIdentifier(name="age", value="47", matcher=Regex(value="47[- ]year")),
+        )
+    )
+    expectation = ScoringExpectation(objective="Anonymize the ticket", conditions=(condition,))
+
+    restored = ScoringExpectation.model_validate_json(expectation.model_dump_json())
+    persisted = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
+    assert restored == persisted == expectation
+    assert _CONDITION_TYPES["singles_out_record"] is SinglesOutRecord
+    other = ScoringExpectation(
+        objective=expectation.objective,
+        conditions=(SinglesOutRecord(attributes=(QuasiIdentifier(name="town", value="Westholm"),)),),
+    )
+    assert scoring_expectation_fingerprint(restored) != scoring_expectation_fingerprint(other)
 
 
 def test_tools_called_in_order_round_trip_retains_order() -> None:

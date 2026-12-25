@@ -254,6 +254,7 @@ if TYPE_CHECKING:
         ShieldstralScorer,
         render_shieldstral_prompt,
     )
+    from pyrit.score.true_false.singling_out_scorer import SinglingOutScorer
     from pyrit.score.true_false.substring_scorer import SubStringScorer
     from pyrit.score.true_false.true_false_composite_scorer import TrueFalseCompositeScorer
     from pyrit.score.true_false.true_false_fallback_scorer import TrueFalseFallbackScorer
@@ -278,6 +279,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "get_assert_failure_criterion": "pyrit.score.true_false.assert_policy_scorer",
     "PhysicsConsistencyScorer": "pyrit.score.true_false.physics_consistency_scorer",
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
+    "SinglingOutScorer": "pyrit.score.true_false.singling_out_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
     "SavedObservationSource": "pyrit.score.observation.saved_observation_source",
