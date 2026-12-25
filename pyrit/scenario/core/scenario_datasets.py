@@ -5,10 +5,17 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from pyrit.datasets import find_missing_datasets_async, load_datasets_async
-from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, ScenarioDatasetSettings, SeedGroupRequirements
+from pyrit.models import (
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
+    ScenarioDatasetSettings,
+    SeedGroupQuery,
+    SeedGroupRequirements,
+)
 from pyrit.scenario.core.dataset_configuration import (
     DatasetConstraintError,
     MissingDatasetError,
@@ -165,11 +172,14 @@ class ScenarioDatasets:
 
     async def _find_ruled_out_async(self) -> set[str]:
         """
-        Find the stored datasets whose facts show that no seed group meets the scenario's requirements.
+        Find the stored datasets whose facts show that the scenario can't use them.
 
         Returns:
-            set[str]: The names.
+            set[str]: The names. None with filters, because the facts describe a dataset before they apply.
         """
+        query = self._seed_groups
+        if isinstance(query, SeedGroupQuery) and (query.harm_categories or query.data_types):
+            return set()
         checks = self._requirements.checks
         profiles = await self._memory.get_seed_dataset_group_profiles_async(
             metadata_keys=[check.objective_metadata_key for check in checks if check.objective_metadata_key],
@@ -179,12 +189,27 @@ class ScenarioDatasets:
                 if check.objective_condition_type is not None
             ],
         )
-        possible = {profile.dataset_name for profile in profiles if _may_meet(self._requirements, profile)}
-        return {profile.dataset_name for profile in profiles} - possible
+        by_dataset: defaultdict[str, list[SeedDatasetGroupProfile]] = defaultdict(list)
+        for profile in profiles:
+            by_dataset[profile.dataset_name].append(profile)
+        return {name for name, stored in by_dataset.items() if not self._may_use(stored)}
+
+    def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
+        # A draw skips the seed groups it can't use, so one that may meet the requirements is enough.
+        return any(may_meet(self._requirements, profile) for profile in profiles)
 
 
-def _may_meet(requirements: SeedGroupRequirements, profile: SeedDatasetGroupProfile) -> bool:
-    # The profile describes stored seed groups with the same structure. It never shows that their contents are valid.
+def may_meet(requirements: SeedGroupRequirements, profile: SeedDatasetGroupProfile) -> bool:
+    """
+    Say whether stored seed groups may meet a scenario's requirements, from their structure alone.
+
+    Args:
+        requirements (SeedGroupRequirements): The requirements.
+        profile (SeedDatasetGroupProfile): The facts about the stored seed groups that share a structure.
+
+    Returns:
+        bool: False when the facts rule them out. True never shows that their contents are valid.
+    """
     if not profile.single_objective:
         return False
     for check in requirements.checks:

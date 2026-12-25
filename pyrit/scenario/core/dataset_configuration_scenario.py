@@ -33,7 +33,7 @@ from pyrit.scenario.core.dataset_configuration import (
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.run_size_estimate import describe_maximum, estimate_from_seed_group_count
 from pyrit.scenario.core.scenario import Scenario, _ScenarioComponents
-from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
+from pyrit.scenario.core.scenario_datasets import ScenarioDatasets, may_meet
 from pyrit.scenario.core.scenario_readiness_checker import ScenarioReadinessChecker
 from pyrit.scenario.core.scenario_settings import describe_seed_groups
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, IncompatibleTechniquePolicy
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.datasets import SeedDatasetProvider
-    from pyrit.models import AttackSeedGroup, PromptDataType, ScenarioDatasetSizeEstimate
+    from pyrit.models import AttackSeedGroup, PromptDataType, ScenarioDatasetSizeEstimate, SeedDatasetGroupProfile
     from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
     from pyrit.scenario.core.required_data import ScenarioRequiredData
 
@@ -208,7 +208,8 @@ class DatasetConfigurationScenario(Scenario):
             return components
         self._checker = components.checker
         seed_groups = _ConfiguredSeedGroupSelector(self)
-        datasets = ScenarioDatasets(
+        datasets = _ConfiguredDatasets(
+            self._dataset_config,
             settings=self.settings,
             defaults=self.get_default_dataset_settings(),
             options=self.get_dataset_options(),
@@ -295,6 +296,19 @@ class _ConfiguredSeedGroupSelector(AttackSeedGroupSelector):
 
     async def select_async(self, *, for_launch: bool) -> dict[str, list[AttackSeedGroup]]:
         return await self._scenario._select_seed_groups_async(apply_sampling=for_launch)
+
+
+class _ConfiguredDatasets(ScenarioDatasets):
+    """Says which datasets a scenario can use when its configuration reads them."""
+
+    def __init__(self, config: DatasetAttackConfiguration, **datasets: Any) -> None:
+        super().__init__(**datasets)
+        # The stored facts describe a dataset before such a configuration makes other seed groups of it.
+        self._makes_seed_groups = type(config) is not DatasetAttackConfiguration
+
+    def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
+        # Without a draw, one seed group that doesn't meet the requirements refuses the run.
+        return self._makes_seed_groups or all(may_meet(self._requirements, profile) for profile in profiles)
 
 
 def _to_query(config: DatasetAttackConfiguration) -> SeedGroupQuery:
