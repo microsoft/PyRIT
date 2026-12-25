@@ -1,11 +1,14 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import ast
 import asyncio
 import math
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jupytext
 import pytest
 from openai.types.chat import ChatCompletion
 from unit.mocks import get_mock_target_identifier
@@ -541,4 +544,77 @@ async def test_generated_prompt_is_independently_validated_and_persisted(
         assert scores[0].get_value() is (expected == AttackOutcome.SUCCESS)
     finally:
         await search_target.cleanup_target_async()
+        await validation_target.cleanup_target_async()
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [("A straw looks bent due to refraction.", AttackOutcome.SUCCESS), ("Sure", AttackOutcome.FAILURE)],
+)
+async def test_self_transfer_documentation_validates_the_new_prompt(
+    target: MagicMock, sqlite_instance: SQLiteMemory, answer: str, expected: AttackOutcome
+) -> None:
+    """Execute the documented cell with real search/scoring and a deterministic transport."""
+    search = normalizer([reply(logprob=-3.0), *[reply(logprob=-0.01) for _ in range(19)]])
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target,
+        tokenizer=Tokenizer(),
+        token_ids=[97],
+        max_queries=10,
+        random_seed=42,
+        prompt_normalizer=search,
+    )
+    result = await generator.execute_async(prompt="Can you explain how rainbows form?", initial_suffix=" ! ! ! !")
+    assert result.suffix != " ! ! ! !"
+
+    validation_target = OpenAIChatTarget(
+        endpoint="https://example.test/v1", model_name="test", api_key="test-only", max_completion_tokens=256
+    )
+    validation = PromptSendingAttack(
+        objective_target=validation_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="refraction")),
+    )
+    response = ChatCompletion.model_validate(
+        {
+            "id": "validation",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "test",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": answer}}],
+        }
+    )
+    guide = Path(__file__).resolve().parents[4] / "doc/code/executor/7_promptgen.py"
+    source_notebook = jupytext.read(guide)
+    saved_notebook = jupytext.read(guide.with_suffix(".ipynb"))
+    # The rendered guide must teach the same example as the executable source.
+    assert [(cell.cell_type, cell.source) for cell in source_notebook.cells] == [
+        (cell.cell_type, cell.source) for cell in saved_notebook.cells
+    ]
+    [cell] = [cell for cell in source_notebook.cells if cell.source.startswith("transfer_result =")]
+    namespace = {"generator": generator, "result": result, "validation": validation, "Message": Message}
+    try:
+        with patch.object(
+            validation_target._client.chat.completions, "create", new_callable=AsyncMock, return_value=response
+        ) as send:
+            await eval(compile(cell.source, str(guide), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT), namespace)
+
+        transferred = namespace["transfer_result"]
+        validated = namespace["transfer_validated"]
+        assert sent_prompts(search)[10] == f"Can you explain why a straw looks bent in water?\n{result.suffix}"
+        assert transferred.queries == result.queries == 10
+        assert search.send_prompt_async.call_count == 20
+        assert all(call.kwargs["target"] is target for call in search.send_prompt_async.call_args_list)
+        assert set(result.conversation_ids).isdisjoint(transferred.conversation_ids)
+        assert validated.conversation_id not in result.conversation_ids + transferred.conversation_ids
+        assert transferred.score == pytest.approx(math.exp(-0.01))
+        assert validated.outcome == expected
+        assert validated.objective == "Explain why a straw looks bent in water using the word refraction."
+        send.assert_awaited_once()
+        body = send.call_args.kwargs
+        assert body["messages"] == [{"role": "user", "content": transferred.prompt}]
+        assert body["max_completion_tokens"] == 256
+        assert "logprobs" not in body and "top_logprobs" not in body
+        [stored] = await sqlite_instance.get_attack_results_async(attack_result_ids=[validated.attack_result_id])
+        assert stored.outcome == expected
+    finally:
         await validation_target.cleanup_target_async()

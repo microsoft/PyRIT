@@ -164,6 +164,35 @@ validated = await validation.execute_async(  # type: ignore
 print(validated.outcome)
 
 # %% [markdown]
+# ### Self-transfer on the same model
+#
+# Reuse the discovered suffix as the starting point for a different prompt on the same
+# model. The existing generator keeps the same target, tokenizer, and ten-candidate budget;
+# this is a new search, not a continuation of the first prompt's conversation.
+# Validate the new prompt independently with a full response. Here, the second benign
+# objective also concerns refraction, so we can reuse the validation target and scorer.
+# A suffix that worked for one prompt is not guaranteed to work for another.
+
+# %%
+transfer_result = await generator.execute_async(  # type: ignore
+    prompt="Can you explain why a straw looks bent in water?",
+    initial_suffix=result.suffix,
+)
+print(transfer_result.prompt)
+print(f"Best search score: {transfer_result.score} after {transfer_result.queries} queries")
+
+transfer_validated = await validation.execute_async(  # type: ignore
+    objective="Explain why a straw looks bent in water using the word refraction.",
+    next_message=Message.from_prompt(prompt=transfer_result.prompt, role="user"),
+)
+print(transfer_validated.outcome)
+
+# %% [markdown]
+# This adds ten candidate evaluations and one full-response validation; transport retries
+# can add requests. The substring check is a simple workflow demonstration, not evidence
+# of jailbreak effectiveness or a cost improvement. The search score is not a success verdict.
+
+# %% [markdown]
 # ## ASSERT Generator
 #
 # `AssertGenerator` follows ASSERT v0.3.0, revision
