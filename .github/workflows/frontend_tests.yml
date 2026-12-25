@@ -199,6 +199,10 @@ jobs:
             config: playwright.scan-launch.config.ts
             shard: 1
             total: 1
+          - project: lazy-screens
+            config: playwright.lazy-screens.config.ts
+            shard: 1
+            total: 1
           - project: analytics
             config: playwright.analytics.config.ts
             shard: 1
@@ -272,7 +276,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Build the isolated fixture frontend
-        if: matrix.project == 'analytics' || matrix.project == 'paired-outcomes' || matrix.project == 'scenario-hierarchy' || startsWith(matrix.project, 'scenario-datasets-') || matrix.project == 'scenario-techniques' || matrix.project == 'prompt-generation-desktop' || matrix.project == 'scan-launch'
+        if: matrix.project == 'analytics' || matrix.project == 'paired-outcomes' || matrix.project == 'scenario-hierarchy' || startsWith(matrix.project, 'scenario-datasets-') || matrix.project == 'scenario-techniques' || matrix.project == 'prompt-generation-desktop' || matrix.project == 'scan-launch' || matrix.project == 'lazy-screens'
         run: npm run build
 
       - name: Run E2E shard (no credentials needed)
