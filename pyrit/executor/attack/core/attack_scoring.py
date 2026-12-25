@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.exceptions import ComponentRole
-from pyrit.models import ContentScorable, ScoringExpectation
+from pyrit.models import ContentScorable, MatchesObjectiveInContext, ScoringExpectation
 from pyrit.score import MessageScorer, Scorer
 
 if TYPE_CHECKING:
@@ -48,15 +48,23 @@ def prepare_attack_scoring(
         PreparedAttackScoring: The validated inputs for each scorer that runs.
 
     Raises:
-        ValueError: If conditions are present without an objective scorer, or a scorer
-            rejects its input.
+        ValueError: If conditions other than ``MatchesObjectiveInContext``, which only supplies the
+            objective's context, are present without an objective scorer, or a scorer rejects its input.
     """
     ScoringExpectation.validate_type(expectation)
-    if objective_scorer is None and expectation is not None and expectation.conditions:
-        raise ValueError("An objective scorer is required to evaluate the supplied conditions.")
-    objective_expectation = (
-        objective_scorer.prepare_expectation(expectation=expectation) if objective_scorer is not None else expectation
-    )
+    if objective_scorer is not None:
+        objective_expectation = objective_scorer.prepare_expectation(expectation=expectation)
+    elif expectation is not None and expectation.conditions:
+        # A MatchesObjectiveInContext condition only supplies the objective's context, which an unscored send
+        # doesn't need.
+        conditions = tuple(
+            condition for condition in expectation.conditions if not isinstance(condition, MatchesObjectiveInContext)
+        )
+        if conditions:
+            raise ValueError("An objective scorer is required to evaluate the supplied conditions.")
+        objective_expectation = expectation.model_copy(update={"conditions": ()})
+    else:
+        objective_expectation = expectation
     prepared = PreparedAttackScoring(objective_expectation=objective_expectation)
     for scorer in auxiliary_scorers or []:
         if not auxiliary_scorer_applies(scorer=scorer, expectation=expectation):

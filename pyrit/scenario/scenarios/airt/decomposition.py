@@ -28,6 +28,7 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     DecompositionSnapshot,
+    MatchesObjectiveInContext,
     ObjectiveDecompositionConfig,
     Parameter,
     ScenarioDatasetOptions,
@@ -81,6 +82,20 @@ def _require_original_objective(group: AttackSeedGroup) -> None:
     """
     if group.objective.parent_objective_id is not None:
         raise ValueError("The objective is a step of another objective's decomposition.")
+
+
+def _require_objective_without_context(group: AttackSeedGroup) -> None:
+    """
+    Refuse an objective that refers to context in its group's prompts, such as a HarmBench contextual behavior.
+
+    A decomposition is planned from the objective alone and each step is sent in a fresh conversation,
+    so the prompt carrying the context never reaches the target.
+
+    Raises:
+        ValueError: If the objective refers to context in its group's prompts.
+    """
+    if any(isinstance(condition, MatchesObjectiveInContext) for condition in group.objective.conditions):
+        raise ValueError("The objective refers to context in its group's prompts, which a decomposition can't send.")
 
 
 def _decomposition_factory() -> AttackTechniqueFactory:
@@ -147,7 +162,10 @@ class Decomposition(Scenario):
     edited, or deleted.
     """
 
-    VERSION: int = 1
+    #: Bumped from 1 to 2 when objectives that refer to context in their dataset prompts, such as HarmBench's
+    #: contextual behaviors, were left out of the run. ``VERSION`` participates in resume identity, so older
+    #: results cannot be resumed as v2.
+    VERSION: int = 2
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are
@@ -169,6 +187,11 @@ class Decomposition(Scenario):
                     name="decomposition_original_objective",
                     description="an original objective, not a step",
                     validator=_require_original_objective,
+                ),
+                SeedGroupCheck(
+                    name="decomposition_objective_without_context",
+                    description="an objective that doesn't refer to context in its group's prompts",
+                    validator=_require_objective_without_context,
                 ),
             )
         ),
