@@ -761,6 +761,8 @@ export default function MessageList({
                           >
                             {message.isLoading ? (
                               <Text className={styles.loadingEllipsis}>{piece.content}</Text>
+                            ) : isUser && piece.content && !piece.content.trim() ? (
+                              <Badge appearance="tint" color="informative">Whitespace only</Badge>
                             ) : globalMarkdown ? (
                               <MarkdownContent content={piece.content} testId={markdownTestId} />
                             ) : formatted !== null ? (

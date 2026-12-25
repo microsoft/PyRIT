@@ -12,7 +12,7 @@ import {
   withDraftIdentity,
 } from '@/components/Chat/converterTypes'
 import { attacksApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { apiErrorMessage, toApiError } from '@/services/errors'
 import type {
   AddMessageResponse,
   AttackSummary,
@@ -55,7 +55,7 @@ import type {
 } from '@/utils/chatSendState'
 import type { ConversationMessages } from '@/hooks/useConversationMessages'
 import { generateClientId } from '@/utils/clientId'
-import { backendMessagesToFrontend, buildMessagePieces } from '@/utils/messageMapper'
+import { backendMessagesToFrontend, buildMessagePieces, getPromptText } from '@/utils/messageMapper'
 import { conversationPieceSignature } from '@/utils/promptRestore'
 import { parseGenerationConfig, withRequestGenerationConfig } from '@/utils/requestGeneration'
 import { targetReference } from '@/utils/targetIdentity'
@@ -750,7 +750,8 @@ export function useChatSend({
     // When a text→text converter is active, show the converted text as the bubble's
     // primary content. When a text→file converter is active, keep the typed text
     // as content and synthesize a file attachment so the bubble shows both.
-    const displayContent = isTextTextConversion && convertedValue != null ? convertedValue : originalValue
+    const promptText = getPromptText(originalValue, attachments)
+    const displayContent = isTextTextConversion && convertedValue != null ? convertedValue : promptText
     const optimisticAttachments: MessageAttachment[] = [...attachments]
     if (isTextFileConversion && textConversion) {
       const url = textConversion.convertedValueUrl ?? buildMediaUrl(textConversion.convertedValue)
@@ -796,8 +797,8 @@ export function useChatSend({
       // Build message pieces from text + attachments — always use original text
       const pieceIds = buildDraftPieceIds(originalValue, attachments, conversions)
       const originalPieces = await buildMessagePieces(originalValue, attachments, operation.textMetadata)
-      if (textConversion && !originalValue.trim()) {
-        originalPieces.unshift({ data_type: 'text', original_value: originalValue })
+      if (textConversion && !promptText) {
+        originalPieces.unshift({ data_type: 'text', original_value: promptText })
       }
       const pieces = withRequestGenerationConfig(applyConvertedValues(
         originalPieces,
@@ -942,6 +943,15 @@ export function useChatSend({
           markConversationLoaded(viewedId)
         } else if (sendConvId !== PENDING_SEND_CONVERSATION_ID) {
           markConversationLoaded(sendConvId)
+        }
+
+        if (submissionAttempted) {
+          // A rejected request has no saved turn. Keep the draft and report the error outside the transcript.
+          setMessages((previous: Message[]) => hasMatchingTranscript
+            ? previous.filter((message: Message) => message !== userMessage)
+            : operation.initialMessages)
+          setSendIssue(sendConvId, { description: apiErrorMessage(apiError), blocking: false })
+          return { status: 'retryable_failure', clearDraft: false }
         }
 
         let description: string

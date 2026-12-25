@@ -1,8 +1,9 @@
 import type { PieceConversion } from '@/components/Chat/converterTypes'
 import {
-  applyConvertedValues, buildConverterInputs, buildDraftPieceIds, buildRequestConverterConfigurations, withDraftIdentity,
+  applyConvertedValues, buildConverterInputs, buildDraftPieceIds, buildRequestConverterConfigurations,
+  hasConverterValue, withDraftIdentity,
 } from '@/components/Chat/converterTypes'
-import type { MessageAttachment } from '@/types'
+import type { ConverterInputPiece, MessageAttachment } from '@/types'
 import { buildMessagePieces } from '@/utils/messageMapper'
 
 describe('withDraftIdentity', () => {
@@ -143,6 +144,25 @@ describe('converter draft mapping', () => {
     )
 
     expect(pieces[0].applied_converter_ids).toEqual([])
+  })
+
+  it('targets a standalone whitespace prompt for per-branch conversion', () => {
+    const text = '   \n  '
+    const ids = buildDraftPieceIds(text, [])
+    const pipelines = { text: [{ id: 'stage', converterId: 'base64' }] }
+    expect(buildRequestConverterConfigurations(buildConverterInputs(text, []), ids, pipelines, {}))
+      .toEqual([{ converter_ids: ['base64'], indexes_to_apply: [0] }])
+  })
+
+  it('treats whitespace as a value for any text input but not for attachments', () => {
+    const editorText: ConverterInputPiece = {
+      id: 'draft-generated-id', pieceType: 'text', name: 'Message 1: text', dataType: 'text', value: '   \n  ',
+    }
+    const attachment: ConverterInputPiece = {
+      id: 'draft-image-id', pieceType: 'image', name: 'Message 1: photo.png', dataType: 'image_path', value: '   ',
+    }
+    expect(hasConverterValue(editorText, editorText.value)).toBe(true)
+    expect(hasConverterValue(attachment, attachment.value)).toBe(false)
   })
 
   it.each(['hello', '   '])('maps duplicate filenames in exactly the message order with text %j', async (text: string) => {

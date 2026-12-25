@@ -17,6 +17,7 @@ from pyrit.backend.models import (
 from pyrit.backend.models.attacks import (
     SaveConversationRequest,
 )
+from pyrit.backend.models.message_sends import MessageSendRequest
 from pyrit.models import PromptDataType
 from pyrit.models.catalog import RunScenarioRequest
 
@@ -109,6 +110,18 @@ def test_new_activity_has_typed_optional_operation_id(kind: str, assigned: bool)
     operation_id = uuid4() if assigned else None
     attribution = {"operation_id": str(operation_id)} if assigned else {}
     assert _validate_new_activity(kind, attribution).operation_id == operation_id
+
+
+def test_message_send_preserves_whitespace_only_text() -> None:
+    text = "   \n  "
+    request = MessageSendRequest(
+        submission_id="submission",
+        target_registry_name="target",
+        target_conversation_id="conversation",
+        pieces=[MessagePieceRequest(data_type="text", original_value=text)],
+    )
+
+    assert request.pieces[0].original_value == text
 
 
 def test_add_message_rejects_save_only_source_reference() -> None:

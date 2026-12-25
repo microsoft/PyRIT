@@ -423,23 +423,36 @@ describe('useChatSend', () => {
     expect(result.current.tracking.isSendInFlight(PENDING_SEND_CONVERSATION_ID)).toBe(false)
   })
 
-  it('sends converted pieces and shows a text-to-file conversion as an attachment', async () => {
+  it('omits whitespace beside an attachment from the pending message and send', async () => {
+    api.submitMessageSend.mockReturnValue(deferred<MessageSendStatus>().promise)
+    const { result } = renderSend()
+    const image = { draftId: 'photo', type: 'image' as const, name: 'photo.png', url: 'photo.png', mimeType: 'image/png' }
+
+    await act(async () => { void result.current.send.send('  \n ', undefined, [image]) })
+
+    expect(result.current.messages[0]).toMatchObject({ content: '', attachments: [image] })
+    expect(api.submitMessageSend.mock.calls[0][1].pieces).toEqual([
+      { data_type: 'image_path', original_value: 'photo.png', mime_type: 'image/png' },
+    ])
+  })
+
+  it.each(['hello', '   \n  ', ''])('sends a single text-to-file conversion for %j and shows the attachment', async (text: string) => {
     api.submitMessageSend.mockReturnValue(deferred<MessageSendStatus>().promise)
     const conversion: PieceConversion = {
       pieceId: 'text', pieceType: 'text', converterInstanceIds: ['qr'], convertedValue: '/media/out.png',
-      originalValue: 'hello', convertedDataType: 'image_path',
+      originalValue: text, convertedDataType: 'image_path',
     }
     const { result } = renderSend({ converters: convertersWith({ text: conversion }) })
 
-    await act(async () => { void result.current.send.send('hello', undefined, []) })
+    await act(async () => { void result.current.send.send(text, undefined, []) })
 
     expect(result.current.messages[0]).toEqual(expect.objectContaining({
-      content: 'hello',
+      content: text,
       attachments: [expect.objectContaining({ name: 'out.png', mimeType: 'application/octet-stream' })],
     }))
     expect(api.submitMessageSend).toHaveBeenCalledWith('attack', expect.objectContaining({
       pieces: [expect.objectContaining({
-        original_value: 'hello', converted_value: '/media/out.png', converted_value_data_type: 'image_path',
+        original_value: text, converted_value: '/media/out.png', converted_value_data_type: 'image_path',
         applied_converter_ids: ['qr'],
       })],
     }))
