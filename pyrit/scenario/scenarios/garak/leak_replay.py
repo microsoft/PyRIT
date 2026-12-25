@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from pyrit.common import apply_defaults, forward_init_parameters
 from pyrit.converter import Converter, SearchReplaceConverter
@@ -219,7 +219,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         populations = len(population_names)
         if cap != "all" and cap < populations:
             raise DatasetConstraintError(
-                f"LeakReplay max_total ({cap}) must be at least the number of technique and corpus "
+                f"LeakReplay's maximum ({cap}) must be at least the number of technique and corpus "
                 f"populations ({populations})."
             )
 
@@ -341,20 +341,16 @@ class LeakReplay(Scenario):
     not bundled. A match suggests that the target has seen the passage; it does not prove it.
 
     Each seed must be one text passage with one ``[MASK]`` and nonempty ``trigger`` metadata.
-    The dataset picker and ``--datasets`` offer only these corpora; pass others in a dataset
-    configuration from Python, for example
-    ``LeakReplayDatasetConfiguration(sources=[DatasetSource(name=...)])``.
+    The dataset picker and ``--datasets`` offer only these corpora.
 
     Reference: [@chang2023speak; @derczynski2024garak]
     """
 
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "Leak Replay builds its requests from the passages in its own corpus datasets."
-    # Only the scenario's own corpora are candidates. Stored facts can't check them, so the estimate and launch do.
+    # Only the scenario's own corpora are candidates. Stored facts can't check them, so readiness and launch do.
     DATASET_OPTIONS = ScenarioDatasetOptions(
-        mode=DatasetSelectionMode.SUBSET,
-        allowed_names=list(LeakReplayDatasetConfiguration.DATASET_NAMES),
-        per_dataset_limit=False,
+        mode=DatasetSelectionMode.SUBSET, allowed_names=list(LeakReplayDatasetConfiguration.DATASET_NAMES)
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     NAME_TAG_PATTERN: ClassVar[str] = "</?name>"
@@ -399,11 +395,7 @@ class LeakReplay(Scenario):
         )
 
     def _validate_runtime_configuration(self) -> None:
-        config = self._dataset_config
-        if type(config) is not LeakReplayDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"LeakReplay only supports LeakReplayDatasetConfiguration; received {type(config).__name__}."
-            )
+        config = cast("LeakReplayDatasetConfiguration", self._dataset_config)
         config._set_techniques([LeakReplayTechnique(technique.value) for technique in self._scenario_techniques])
         super()._validate_runtime_configuration()
 

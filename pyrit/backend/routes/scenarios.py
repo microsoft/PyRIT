@@ -28,7 +28,6 @@ from pyrit.analytics import (
 )
 from pyrit.backend.models import (
     ConversationMessagesResponse,
-    DatasetListResponse,
     ListRegisteredScenariosResponse,
     ListScenarioModulesResponse,
     ProblemDetail,
@@ -36,7 +35,11 @@ from pyrit.backend.models import (
     SeedGroupSelectionProblemDetail,
 )
 from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse, ScenarioSeedGroupSearchResponse
+from pyrit.backend.models.datasets import (
+    CompatibleDatasetListResponse,
+    ScenarioDatasetLoadResponse,
+    ScenarioSeedGroupSearchResponse,
+)
 from pyrit.backend.routes.common import parse_label_query_params
 from pyrit.backend.services import get_scenario_run_service, get_scenario_service
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
@@ -142,13 +145,15 @@ async def get_scenario_readiness_async(
     *, scenario_name: IdentifierStr, request: ScenarioRunSizeEstimateRequest
 ) -> ScenarioReadiness:
     """
-    Resolve scan roles independently of run-size estimation or dataset preparation.
+    Check whether the configured scan can start, without fetching or storing datasets.
 
-    An exact seed-group selection is resolved first, so the preview reads the same
-    population a launch with this request would use.
+    An exact seed-group selection is resolved first, so the check reads the same
+    population a launch with this request would use. The scenario reads the
+    selected datasets, so the check can take as long as reading them.
 
     Returns:
-        ScenarioReadiness: Effective roles and configuration issues.
+        ScenarioReadiness: Effective roles, the issues that keep the scan from starting,
+            and the datasets launch loads before it checks the selection.
     """
     try:
         return await ScenarioConfigurationResolver.resolve_readiness_async(
@@ -201,18 +206,19 @@ async def list_scenario_modules_async() -> ListScenarioModulesResponse:
 
 @router.get(
     "/catalog/{scenario_name:path}/datasets",
-    response_model=DatasetListResponse,
+    response_model=CompatibleDatasetListResponse,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid scenario configuration"},
         404: {"model": ProblemDetail, "description": "Scenario not found"},
     },
 )
-async def list_compatible_scenario_datasets_async(scenario_name: IdentifierStr) -> DatasetListResponse:
+async def list_compatible_scenario_datasets_async(scenario_name: IdentifierStr) -> CompatibleDatasetListResponse:
     """
     List the datasets to offer for a scenario, without reading their contents or fetching providers.
 
     Returns:
-        DatasetListResponse: Named datasets that the scenario permits and stored facts don't rule out.
+        CompatibleDatasetListResponse: Named datasets that the scenario permits and stored facts don't rule
+            out, and the names of the stored ones they do.
     """
     try:
         result = await get_scenario_service().list_compatible_datasets_async(scenario_name=scenario_name)
@@ -274,7 +280,9 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
     request: ScenarioRunSizeEstimateRequest,
 ) -> ScenarioRunSizeEstimate:
     """
-    Estimate a configured scenario without creating or persisting a run.
+    Size a configured scenario's run without creating or persisting it.
+
+    The estimate doesn't check whether the run can start; the readiness route does.
 
     Args:
         scenario_name: Registry name of the scenario.
@@ -323,7 +331,7 @@ async def search_scenario_seed_groups_async(
     """
     Find stored seed groups for an exact list for this scenario, across several datasets.
 
-    Rows are newest first and marked, not hidden, with the issues the estimate of an exact list of
+    Rows are newest first and marked, not hidden, with the issues readiness of an exact list of
     them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{group_id}.
 
     Returns:

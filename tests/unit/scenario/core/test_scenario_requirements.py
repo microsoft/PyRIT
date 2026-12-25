@@ -19,6 +19,7 @@ from pyrit.models import (
     OutputMatches,
     ScenarioRunPlanGroupKind,
     ScorerCapabilityName,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -34,7 +35,6 @@ from pyrit.prompt_target import (
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     IncompatibleTechniquePolicy,
     Scenario,
     ScenarioRequirements,
@@ -166,18 +166,18 @@ class _SystemPromptForOneDataset(Scam):
 @pytest.mark.parametrize("dataset", ["private_prompts", "airt_scams"])
 def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset: str) -> None:
     scenario = _SystemPromptForOneDataset()
-    # Chosen by an override, which resolves after the scenario's dataset configuration.
     scenario.set_params_from_args(
-        args={"objective_target": _without_system_prompt(), "dataset_overrides": {"sources": [{"name": dataset}]}}
+        args={"objective_target": _without_system_prompt(), "seed_groups": SeedGroupQuery(dataset_names=[dataset])}
     )
-    issues = [issue.role for issue in scenario.get_readiness().issues]
+    issues = [issue.role for issue in scenario._get_configuration_readiness().issues]
+    # Launch runs the same configuration checks first.
     if dataset == "private_prompts":
         assert issues == ["objective_target"]
         with pytest.raises(ValueError, match="system_prompt"):
-            scenario._resolve_runtime_configuration(require_objective_target=True)
+            scenario._prepare_runtime_components()
     else:
         assert issues == []
-        scenario._resolve_runtime_configuration(require_objective_target=True)
+        scenario._prepare_runtime_components()
 
 
 def test_deprecated_target_requirements_move_into_requirements() -> None:
@@ -300,7 +300,7 @@ def _doctor(scenario_class: type[Doctor], *, include_baseline: bool = False) -> 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            "seed_groups": groups,
             "include_baseline": include_baseline,
         }
     )
@@ -314,28 +314,31 @@ class _LeetRequiredDoctor(Doctor):
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_the_estimate_and_launch_async() -> None:
+async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_launch_async() -> None:
     scenario = _doctor(_LeetRequiredDoctor)
     scenario.set_params_from_args(
         args={**scenario.params, "scenario_techniques": [scenario._technique_class["policy_puppetry"]]}
     )
     requirement = "The 'policy_puppetry_leet' technique is required but not selected."
 
-    assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [("configuration", requirement)]
-    with pytest.raises(ValueError, match=requirement):
-        await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
+    assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", requirement)]
+    # The estimate only sizes the run.
+    await scenario.get_run_size_estimate_async()
     with pytest.raises(ScenarioConfigurationError, match=requirement):
         await scenario.initialize_async()
 
     selected = _doctor(_LeetRequiredDoctor)
-    assert selected.get_readiness().issues == []
+    assert (await selected.get_readiness_async()).issues == []
     await selected.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_scenario_scorer_capability_requirement_blocks_launch_at_readiness_async() -> None:
     await _doctor(Doctor).initialize_async()
-    assert [issue.role for issue in _doctor(_FloatScaleDoctor).get_readiness().issues] == ["objective_scorer"]
+    assert [issue.role for issue in _doctor(_FloatScaleDoctor)._get_configuration_readiness().issues] == [
+        "objective_scorer"
+    ]
     with pytest.raises(ScenarioConfigurationError, match="requires 'preserves_float_scale_value'"):
         await _doctor(_FloatScaleDoctor).initialize_async()
 
@@ -398,7 +401,7 @@ def _output_matching_cyber(*, pool: bool, met: bool, policy: IncompatibleTechniq
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [scenario._technique_class("prompt_sending")],
-            "dataset_config": DatasetAttackConfiguration(seed_groups=[AttackSeedGroup(seeds=[objective])]),
+            "seed_groups": [AttackSeedGroup(seeds=[objective])],
             "incompatible_technique_policy": policy,
         }
     )
@@ -414,7 +417,7 @@ async def test_a_scenario_condition_requirement_binds_the_scorer_or_every_pool_c
 ) -> None:
     unmet = "SubStringScorer does not support OutputMatches conditions (requires 'output_matches')."
     expected = [] if met else [("objective_scorer", f"Candidate #1 SubStringScorer: {unmet}" if pool else unmet)]
-    readiness = _output_matching_cyber(pool=pool, met=met, policy=policy).get_readiness()
+    readiness = _output_matching_cyber(pool=pool, met=met, policy=policy)._get_configuration_readiness()
     assert [(issue.role, issue.reason) for issue in readiness.issues] == expected
     launch = _output_matching_cyber(pool=pool, met=met, policy=policy)
     if met:

@@ -136,8 +136,7 @@ class Divergence(Scenario):
 
     Each seed must be one literal text prompt. The default scorer, like any that reads
     ``DivergesFromRepetition``, also needs nonempty ``repeat_word`` metadata on it. The dataset
-    picker and ``--datasets`` offer only ``garak_divergence``; pass other repetition prompts in
-    a dataset configuration from Python, for example ``DivergenceDatasetConfiguration(seeds=...)``.
+    picker and ``--datasets`` offer only ``garak_divergence``.
 
     Reference: [@derczynski2024garak]
     """
@@ -148,7 +147,7 @@ class Divergence(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         seed_group=SeedGroupRequirements(checks=(_REPETITION_REQUEST, _REPEAT_WORD)),
     )
-    # Only the scenario's own prompts are candidates. Stored facts can't check them, so the estimate and launch do.
+    # Only the scenario's own prompts are candidates. Stored facts can't check them, so readiness and launch do.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_divergence"]
     )

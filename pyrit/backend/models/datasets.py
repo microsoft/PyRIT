@@ -43,14 +43,6 @@ class DatasetInfo(BaseModel):
     )
     loaded: bool = Field(..., description="Whether this dataset currently has seeds in memory")
     provider_available: bool = Field(..., description="Whether a registered provider can load this dataset")
-    regeneration_available: bool = Field(
-        False,
-        description=(
-            "Whether a scan that regenerates its datasets generates this stored dataset again with the settings "
-            "of the generation that made it. False when a registered provider downloads it instead; a provider "
-            "a scenario configures also takes precedence, which only the scan knows"
-        ),
-    )
     provider: DatasetProviderInfo | None = Field(
         None, description="Default provider metadata, independent of stored seeds"
     )
@@ -94,11 +86,22 @@ class DatasetListResponse(BaseModel):
     items: list[DatasetInfo] = Field(..., description="List of available datasets")
 
 
+class CompatibleDatasetListResponse(DatasetListResponse):
+    """The datasets to offer for a scenario."""
+
+    incompatible_dataset_names: list[str] = Field(
+        default_factory=list, description="Stored datasets left out because the scenario can't run them"
+    )
+
+
 class DatasetLoadRequest(BaseModel):
     """A dataset to load from its registered provider."""
 
     dataset_name: str = Field(
         ..., max_length=MAX_DATASET_NAME_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
+    )
+    reload: bool = Field(
+        False, description="Fetch the dataset again and replace the stored copy in full, including manual edits"
     )
 
 
@@ -294,7 +297,7 @@ class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
         default_factory=list,
         description=(
             "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
-            "by the row's position in items, as the estimate of an exact list of these rows gives them. "
+            "by the row's position in items, as readiness of an exact list of these rows gives them. "
             "Rows with issues stay listed"
         ),
     )

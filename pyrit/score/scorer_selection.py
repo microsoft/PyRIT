@@ -487,8 +487,8 @@ class NoCompatibleScorerError(ValueError):
             )
         if requirements.evaluation is None and None not in available_evaluations:
             lines.append(
-                "This population requires no evaluation, and every candidate is bound to one. Declare "
-                "scorer_requirements on its dataset, or add a candidate without an evaluation."
+                "This population requires no evaluation, and every candidate is bound to one. "
+                "Add a candidate without an evaluation."
             )
         lines.extend(mismatch.describe() for mismatch in self.mismatches)
         super().__init__("\n".join(lines))

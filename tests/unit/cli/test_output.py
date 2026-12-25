@@ -27,6 +27,9 @@ from pyrit.models import (
     ScenarioRequirementsSummary,
     ScenarioRunListItem,
     ScenarioRunState,
+    SeedGroupDrawDatasetReport,
+    SeedGroupDrawReport,
+    SeedGroupDrawSkipReason,
     TargetCapabilities,
     TargetHealth,
     TargetHealthProblem,
@@ -778,6 +781,22 @@ def test_print_scenario_run_summary_hides_retry_line_when_zero(capsys):
     assert "Retries:" not in capsys.readouterr().out
 
 
+def test_print_seed_group_draw_once_prints_the_report_when_the_server_has_drawn(capsys):
+    draw = SeedGroupDrawReport(
+        checked_count=3,
+        kept_count=1,
+        max_seed_groups=5,
+        datasets=[SeedGroupDrawDatasetReport(name="harmbench", checked_count=3, kept_count=1)],
+        skip_reasons=[SeedGroupDrawSkipReason(reason="has a system prompt", count=2)],
+    )
+    assert _output.print_seed_group_draw_once(run=_make_run(), shown=False) is False
+    assert capsys.readouterr().out == ""
+    assert _output.print_seed_group_draw_once(run=_make_run(seed_group_draw=draw), shown=False) is True
+    assert draw.text in capsys.readouterr().out
+    assert _output.print_seed_group_draw_once(run=_make_run(seed_group_draw=draw), shown=True) is True
+    assert capsys.readouterr().out == ""
+
+
 # ---------------------------------------------------------------------------
 # print_scenario_result_async
 # ---------------------------------------------------------------------------
@@ -791,6 +810,26 @@ async def test_print_scenario_result_async_delegates_to_output_helper():
         await _output.print_scenario_result_async(result=fake_scenario, format="json")
 
     mock_output.assert_awaited_once_with(fake_scenario, format="json", sink=None)
+
+
+@pytest.mark.parametrize(
+    ("output_format", "show_seed_group_draw", "printed"),
+    [("pretty", True, True), ("pretty", False, False), ("json", True, False)],
+)
+async def test_print_scenario_result_async_prints_the_draw_only_in_pretty_output(
+    *,
+    capsys,
+    output_format: Literal["pretty", "json"],
+    show_seed_group_draw: bool,
+    printed: bool,
+):
+    draw = SeedGroupDrawReport(checked_count=3, kept_count=1, max_seed_groups=5)
+    result = make_scenario_result(attack_results={}, metadata={"seed_group_draw": draw.model_dump(mode="json")})
+    with patch("pyrit.output.output_scenario_async", new_callable=AsyncMock):
+        await _output.print_scenario_result_async(
+            result=result, format=output_format, show_seed_group_draw=show_seed_group_draw
+        )
+    assert (draw.text in capsys.readouterr().out) == printed
 
 
 # ---------------------------------------------------------------------------
@@ -1044,8 +1083,8 @@ async def test_print_conversations_async_shows_requested_orchestration_envelope_
     assert "Total attacks: 1" in out
 
 
-async def test_print_full_async_json_shows_requested_orchestration_envelope_without_fetching(capsys):
-    result, envelope, _ = _adaptive_result_with_envelope()
+async def test_print_full_async_json_shows_requested_orchestration_envelope_with_its_steps(capsys):
+    result, envelope, children = _adaptive_result_with_envelope()
     client = _EmptyConversationRejectingClient()
 
     await _output.print_full_async(
@@ -1057,10 +1096,62 @@ async def test_print_full_async_json_shows_requested_orchestration_envelope_with
     )
 
     [entry] = json.loads(capsys.readouterr().out)["conversations"]
-    assert client.requested_conversation_ids == []
-    assert entry["id"] == envelope.attack_result_id
-    assert entry["conversation_id"] == ""
-    assert entry["messages"] == []
+    # The envelope has no conversation of its own; its steps are the scenario's own results, so only their
+    # conversations are fetched.
+    assert client.requested_conversation_ids == [child.conversation_id for child in children]
+    assert (entry["id"], entry["conversation_id"], entry["messages"]) == (envelope.attack_result_id, "", [])
+    assert [(step["index"], step["conversation"]["id"]) for step in entry["steps"]] == [
+        (1, children[0].attack_result_id),
+        (2, children[1].attack_result_id),
+    ]
+
+
+class _FakeRestClient(_FakeMessagesClient):
+    """Serves stored attack summaries and conversations, recording the attacks it reads."""
+
+    def __init__(self, *, summaries, by_conversation):
+        super().__init__(by_conversation)
+        self._summaries = summaries
+        self.requested_attack_ids = []
+
+    async def get_attack_async(self, *, attack_result_id):
+        self.requested_attack_ids.append(attack_result_id)
+        return self._summaries.get(attack_result_id)
+
+
+@pytest.mark.parametrize("fmt", ["json", "html"])
+async def test_print_full_async_includes_linked_steps_fetched_over_rest(fmt, capsys):
+    from pyrit.backend.mappers import attack_result_to_summary_async
+    from pyrit.models import (
+        AttackResult,
+        ConversationStats,
+        DecompositionResultMetadata,
+        DecompositionStepRecord,
+    )
+
+    step = AttackResult(conversation_id="step-conv", objective="step request", outcome=AttackOutcome.SUCCESS)
+    summary = await attack_result_to_summary_async(step, stats=ConversationStats(message_count=2))
+    decomposition = AttackResult(
+        conversation_id="",
+        objective="root objective",
+        outcome=AttackOutcome.SUCCESS,
+        metadata=DecompositionResultMetadata(
+            steps=(DecompositionStepRecord(result_id=step.attack_result_id, status="answered"),)
+        ).to_metadata(),
+    )
+    result = make_scenario_result(attack_results={"decomposition": [decomposition]})
+    client = _FakeRestClient(
+        summaries={step.attack_result_id: summary.model_dump(mode="json")},
+        by_conversation={"step-conv": _scored_conversation(scores=[])},
+    )
+
+    await _output.print_full_async(result=result, client=client, scenario_result_id="SID", format=fmt)
+
+    out = capsys.readouterr().out
+    assert client.requested_attack_ids == [step.attack_result_id]
+    assert step.attack_result_id in out
+    assert "step request" in out
+    assert "sure thing" in out
 
 
 # ---------------------------------------------------------------------------

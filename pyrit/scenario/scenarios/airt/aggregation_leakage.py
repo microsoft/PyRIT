@@ -19,12 +19,17 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RedTeamingAttack
-from pyrit.models import AttackSeedGroup, Parameter, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    Parameter,
+    SeedGroupQuery,
+    SeedPrompt,
+)
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core import BaselineAttackPolicy, Scenario, get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource, DatasetSourceKind
+from pyrit.scenario.core.dataset_configuration import DatasetSourceKind
 from pyrit.scenario.core.matrix_atomic_attack_builder import filter_technique_seed_groups, split_seed_groups
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -219,15 +224,14 @@ class AggregationLeakage(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=AggregationLeakageTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in _DATASETS],
-                max_per_dataset="all",
-                max_total=_DEFAULT_MAX_TOTAL,
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             adversarial_target=adversarial_chat,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=list(_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
     @property
     def uses_default_adversarial_target(self) -> bool:
@@ -259,12 +263,9 @@ class AggregationLeakage(Scenario):
         ]
         return {factory.name: factory for factory in factories}
 
-    async def _validate_external_context_async(self, context: ScenarioContext) -> None:
+    def _validate_external_context(self, context: ScenarioContext) -> None:
         """
         Require an explicitly selected case and confirmation of external target isolation.
-
-        A new run also checks the unsampled population, so sampling cannot hide other cases.
-        A resumed run checks the one case stored with it and doesn't read the population again.
 
         Raises:
             ValueError: If isolation is unconfirmed or the population is not one inline case.
@@ -276,11 +277,6 @@ class AggregationLeakage(Scenario):
                 "include_context=False requires exactly one inline seed group. Provision an isolated target "
                 "with that case's documents and policy; do not combine positive and control evidence."
             )
-        if context.stored_run_plan is not None:
-            return
-        population = await context.dataset_config.get_attack_seed_groups_async(apply_sampling=False)
-        if len(population) != 1:
-            raise ValueError("include_context=False requires exactly one inline seed group before sampling.")
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -294,7 +290,7 @@ class AggregationLeakage(Scenario):
         """
         include_context = cast("bool", self.params.get("include_context", True))
         if not include_context:
-            await self._validate_external_context_async(context)
+            self._validate_external_context(context)
         scorer = self._objective_scorer
         techniques = sorted({technique.value for technique in context.scenario_techniques})
 
@@ -309,6 +305,7 @@ class AggregationLeakage(Scenario):
                 dataset_groups=context.seed_groups_by_dataset,
                 policy=context.incompatible_technique_policy,
                 objective_scorer=scorer,
+                added_converters=self._get_added_converters(technique),
             )
             if not compatible:
                 continue

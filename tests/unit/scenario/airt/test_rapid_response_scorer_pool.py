@@ -3,39 +3,37 @@
 
 """RapidResponse with an objective scorer pool: selection, readiness, identity, run plan, and resume."""
 
+from typing import TypeVar
 from unittest.mock import MagicMock, patch
 
 import pytest
-from unit.mocks import patch_resolved_attack_groups
 
+from pyrit.memory import MemoryInterface
 from pyrit.models import (
-    AttackSeedGroup,
     ComponentIdentifier,
     ScenarioEvaluationIdentifier,
     ScenarioIdentifier,
     ScenarioRunPlan,
     ScenarioRunPlanGroupKind,
+    SeedGroupQuery,
     SeedObjective,
     TargetIdentifier,
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
-    ScenarioRequirements,
-)
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario import Scenario, ScenarioRequirements
 from pyrit.scenario.core.atomic_attack import compute_atomic_group_id
 from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Leakage, RapidResponse
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
+ScenarioT = TypeVar("ScenarioT", bound=Scenario)
+
 HATE = "harm.hate"
 VIOLENCE = "harm.violence"
-FIXTURES = ["patch_central_database", "mock_dataset_preparation"]
+DATASETS = ["airt_hate", "airt_violence"]
+FIXTURES = ["stored_datasets"]
 
 
 def _target_id(name: str) -> TargetIdentifier:
@@ -92,34 +90,39 @@ def _pool(hate: SubStringScorer, violence: SubStringScorer) -> CompatibleScorers
     )
 
 
-def _dataset_config(*, violence_evaluation: str = VIOLENCE) -> DatasetAttackConfiguration:
-    return DatasetAttackConfiguration(
-        sources=[
-            DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(evaluation=HATE)),
-            DatasetSource(name="airt_violence", scorer_requirements=ScorerRequirements(evaluation=violence_evaluation)),
-        ]
+@pytest.fixture
+async def stored_datasets(patch_central_database: object, sqlite_instance: MemoryInterface) -> None:
+    """Store two hate objectives and one violence objective."""
+    values = {"airt_hate": ["hate objective 1", "hate objective 2"], "airt_violence": ["violence objective"]}
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=value, dataset_name=name) for name, texts in values.items() for value in texts],
+        added_by="test",
     )
 
 
-GROUPS = {
-    "airt_hate": [AttackSeedGroup(seeds=[SeedObjective(value=f"hate objective {i}")]) for i in (1, 2)],
-    "airt_violence": [AttackSeedGroup(seeds=[SeedObjective(value="violence objective")])],
-}
+def _require(scenario: ScenarioT, **evaluations: str) -> ScenarioT:
+    """Make the scenario require an evaluation for each named dataset, as an override does."""
+    requirements = {name: ScorerRequirements(evaluation=evaluation) for name, evaluation in evaluations.items()}
+    scenario._get_scorer_requirements_by_dataset = lambda: requirements  # type: ignore[method-assign]
+    return scenario
 
 
-async def _initialize(scenario: RapidResponse, *, target, dataset_config, groups=None) -> RapidResponse:
+def _require_both(scenario: ScenarioT) -> ScenarioT:
+    return _require(scenario, airt_hate=HATE, airt_violence=VIOLENCE)
+
+
+async def _initialize(scenario: ScenarioT, *, target, dataset_names: list[str] = DATASETS) -> ScenarioT:
     from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 
-    with patch_resolved_attack_groups(groups or GROUPS):
-        scenario.set_params_from_args(
-            args={
-                "objective_target": target,
-                "dataset_config": dataset_config,
-                "include_baseline": True,
-                "scenario_techniques": [_build_rapid_response_technique()("flip")],
-            }
-        )
-        await scenario.initialize_async()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "seed_groups": SeedGroupQuery(dataset_names=dataset_names, max_seed_groups="all"),
+            "include_baseline": True,
+            "scenario_techniques": [_build_rapid_response_technique()("flip")],
+        }
+    )
+    await scenario.initialize_async()
     return scenario
 
 
@@ -129,23 +132,18 @@ def test_scenarios_that_do_not_select_from_pools_reject_them(judges):
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-async def test_scenarios_that_do_not_check_dataset_scorer_requirements_reject_them(objective_target, judges):
-    scenario = Jailbreak(objective_scorer=judges[0])
-    scenario.set_params_from_args(args={"objective_target": objective_target, "dataset_config": _dataset_config()})
-    with pytest.raises(ValueError, match="Jailbreak does not check DatasetSource.scorer_requirements.*airt_hate"):
-        await scenario.initialize_async()
-
-
-@pytest.mark.usefixtures(*FIXTURES)
 @pytest.mark.parametrize("scenario_class", [RapidResponse, Cyber, Leakage, Sweep])
 async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scenario_class, objective_target, judges):
     hate, violence = judges
-    scenario = scenario_class(objective_scorer=_pool(hate, violence))
-    with patch_resolved_attack_groups(GROUPS):
-        scenario.set_params_from_args(
-            args={"objective_target": objective_target, "dataset_config": _dataset_config(), "include_baseline": True}
-        )
-        await scenario.initialize_async()
+    scenario = _require_both(scenario_class(objective_scorer=_pool(hate, violence)))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": objective_target,
+            "seed_groups": SeedGroupQuery(dataset_names=DATASETS, max_seed_groups="all"),
+            "include_baseline": True,
+        }
+    )
+    await scenario.initialize_async()
 
     expected = {"airt_hate": hate, "airt_violence": violence}
     seen = set()
@@ -157,41 +155,13 @@ async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scena
     assert seen == {(dataset, is_baseline) for dataset in expected for is_baseline in (True, False)}
 
 
-class TestDatasetScorerRequirements:
-    def test_a_compound_merges_its_childrens_requirements(self) -> None:
-        compound = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(
-                    sources=[DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(evaluation=HATE))]
-                ),
-                _dataset_config(),
-            ]
-        )
-        assert compound.get_scorer_requirements_by_dataset() == {
-            "airt_hate": ScorerRequirements(evaluation=HATE),
-            "airt_violence": ScorerRequirements(evaluation=VIOLENCE),
-        }
-
-    def test_compound_children_that_disagree_on_a_dataset_raise(self) -> None:
-        compound = CompoundDatasetAttackConfiguration(
-            configurations=[_dataset_config(), _dataset_config(violence_evaluation="harm.other")]
-        )
-        with pytest.raises(DatasetConstraintError, match="Dataset 'airt_violence' declares different scorer"):
-            compound.get_scorer_requirements_by_dataset()
-
-    def test_a_source_rejects_other_requirement_types(self) -> None:
-        with pytest.raises(DatasetConstraintError, match="'scorer_requirements' must be ScorerRequirements"):
-            DatasetSource(name="airt_hate", scorer_requirements=HATE)  # type: ignore[arg-type]
-
-
 @pytest.mark.usefixtures(*FIXTURES)
 class TestRapidResponseScorerPool:
     async def test_each_harm_dataset_is_judged_by_its_bound_scorer(self, objective_target, judges):
         hate, violence = judges
         scenario = await _initialize(
-            RapidResponse(objective_scorer=_pool(hate, violence)),
+            _require_both(RapidResponse(objective_scorer=_pool(hate, violence))),
             target=objective_target,
-            dataset_config=_dataset_config(),
         )
 
         scorers = {attack.atomic_attack_name: attack._objective_scorer for attack in scenario._atomic_attacks}
@@ -204,9 +174,8 @@ class TestRapidResponseScorerPool:
 
     async def test_run_plan_records_each_selection(self, objective_target, judges):
         scenario = await _initialize(
-            RapidResponse(objective_scorer=_pool(*judges)),
+            _require_both(RapidResponse(objective_scorer=_pool(*judges))),
             target=objective_target,
-            dataset_config=_dataset_config(),
         )
 
         plan = scenario._build_run_plan()
@@ -228,8 +197,7 @@ class TestRapidResponseScorerPool:
         scenario = await _initialize(
             RapidResponse(objective_scorer=hate),
             target=objective_target,
-            dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="airt_hate")]),
-            groups={"airt_hate": GROUPS["airt_hate"]},
+            dataset_names=["airt_hate"],
         )
 
         plan = scenario._build_run_plan().model_dump(mode="json", exclude_none=True)
@@ -247,9 +215,8 @@ class TestRapidResponseScorerPool:
 
     async def test_the_scorer_selection_report_has_one_entry_per_planned_group(self, objective_target, judges):
         scenario = await _initialize(
-            RapidResponse(objective_scorer=_pool(*judges)),
+            _require_both(RapidResponse(objective_scorer=_pool(*judges))),
             target=objective_target,
-            dataset_config=_dataset_config(),
         )
 
         report = scenario.get_scorer_selection_report()
@@ -281,8 +248,7 @@ class TestRapidResponseScorerPool:
         scenario = await _initialize(
             RapidResponse(objective_scorer=judges[0]),
             target=objective_target,
-            dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="airt_hate")]),
-            groups={"airt_hate": GROUPS["airt_hate"]},
+            dataset_names=["airt_hate"],
         )
 
         assert scenario.get_scorer_selection_report().entries == []
@@ -293,9 +259,8 @@ class TestRapidResponseScorerPool:
 
     async def test_workers_track_pool_groups_under_their_plan_ids(self, objective_target, judges):
         scenario = await _initialize(
-            RapidResponse(objective_scorer=_pool(*judges)),
+            _require_both(RapidResponse(objective_scorer=_pool(*judges))),
             target=objective_target,
-            dataset_config=_dataset_config(),
         )
         from pyrit.models import config_hash
 
@@ -312,10 +277,12 @@ class TestRapidResponseScorerPool:
 
     async def test_readiness_lists_every_candidate(self, objective_target, judges):
         hate, violence = judges
-        scenario = RapidResponse(objective_scorer=_pool(hate, violence))
-        scenario.set_params_from_args(args={"objective_target": objective_target, "dataset_config": _dataset_config()})
+        scenario = _require_both(RapidResponse(objective_scorer=_pool(hate, violence)))
+        scenario.set_params_from_args(
+            args={"objective_target": objective_target, "seed_groups": SeedGroupQuery(dataset_names=DATASETS)}
+        )
 
-        readiness = scenario.get_readiness()
+        readiness = scenario._get_configuration_readiness()
 
         candidates = {
             binding.role: (binding.component, binding.identifier.hash)
@@ -330,43 +297,35 @@ class TestRapidResponseScorerPool:
     async def test_identity_records_the_pool_but_not_dataset_requirements(self, objective_target, judges):
         hate, violence = judges
 
-        async def identity(pool: CompatibleScorers, config: DatasetAttackConfiguration):
-            scenario = await _initialize(
-                RapidResponse(objective_scorer=pool), target=objective_target, dataset_config=config
-            )
+        async def identity(pool: CompatibleScorers, *, violence_evaluation: str = VIOLENCE):
+            scenario = _require(RapidResponse(objective_scorer=pool), airt_hate=HATE, airt_violence=violence_evaluation)
+            await _initialize(scenario, target=objective_target)
             return scenario._build_scenario_identifier()
 
-        base = await identity(_pool(hate, violence), _dataset_config())
+        base = await identity(_pool(hate, violence))
         assert base.objective_scorer is None
         pool_params = base.get_child("objective_scorer_pool").params
         assert pool_params["evaluations"] == [HATE, VIOLENCE]
         assert "requirements" not in pool_params
-        same = await identity(_pool(hate, violence), _dataset_config())
+        same = await identity(_pool(hate, violence))
         reordered = await identity(
             CompatibleScorers(
                 candidates=[
                     ScorerCandidate(scorer=violence, evaluation=VIOLENCE),
                     ScorerCandidate(scorer=hate, evaluation=HATE),
                 ]
-            ),
-            _dataset_config(),
+            )
         )
         assert base.hash == same.hash
         assert base.hash != reordered.hash
         assert ScenarioEvaluationIdentifier(base).eval_hash != ScenarioEvaluationIdentifier(reordered).eval_hash
 
         # A requirement that changes a selection changes the plan's group ids instead.
-        both_hate = DatasetAttackConfiguration(
-            sources=[
-                DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(evaluation=HATE)),
-                DatasetSource(name="airt_violence", scorer_requirements=ScorerRequirements(evaluation=HATE)),
-            ]
-        )
-        assert (await identity(_pool(hate, violence), both_hate)).hash == base.hash
+        assert (await identity(_pool(hate, violence), violence_evaluation=HATE)).hash == base.hash
 
     async def test_the_pool_identity_round_trips_through_storage(self, objective_target, judges):
         scenario = await _initialize(
-            RapidResponse(objective_scorer=_pool(*judges)), target=objective_target, dataset_config=_dataset_config()
+            _require_both(RapidResponse(objective_scorer=_pool(*judges))), target=objective_target
         )
         identity = scenario._build_scenario_identifier()
 
@@ -378,9 +337,8 @@ class TestRapidResponseScorerPool:
 
     async def _saved_plan(self, objective_target, judges) -> tuple[RapidResponse, ScenarioRunPlan]:
         scenario = await _initialize(
-            RapidResponse(objective_scorer=_pool(*judges)),
+            _require_both(RapidResponse(objective_scorer=_pool(*judges))),
             target=objective_target,
-            dataset_config=_dataset_config(),
         )
         # Resume reads the plan back from stored JSON.
         return scenario, ScenarioRunPlan.model_validate_json(scenario._build_run_plan().model_dump_json())
@@ -422,31 +380,21 @@ class TestRapidResponseScorerPool:
             r"Evaluations in the pool: 'harm\.hate', 'harm\.violence'",
         ):
             await _initialize(
-                RapidResponse(objective_scorer=_pool(*judges)),
+                _require(RapidResponse(objective_scorer=_pool(*judges)), airt_hate=HATE, airt_violence="harm.violance"),
                 target=objective_target,
-                dataset_config=_dataset_config(violence_evaluation="harm.violance"),
             )
 
     async def test_a_required_evaluation_with_a_single_scorer_fails_at_configuration(self, objective_target, judges):
         with pytest.raises(ValueError, match="single objective scorer is not bound to any evaluation.*'harm.hate'"):
-            await _initialize(
-                RapidResponse(objective_scorer=judges[0]), target=objective_target, dataset_config=_dataset_config()
-            )
+            await _initialize(_require_both(RapidResponse(objective_scorer=judges[0])), target=objective_target)
 
     async def test_datasets_without_an_evaluation_need_an_unbound_candidate(self, objective_target, judges):
-        undeclared = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="airt_hate"), DatasetSource(name="airt_violence")]
-        )
         with pytest.raises(ValueError, match="these datasets require none: 'airt_hate', 'airt_violence'"):
-            await _initialize(
-                RapidResponse(objective_scorer=_pool(*judges)), target=objective_target, dataset_config=undeclared
-            )
+            await _initialize(RapidResponse(objective_scorer=_pool(*judges)), target=objective_target)
 
         general = SubStringScorer(substring="general")
         pool = CompatibleScorers(candidates=[*_pool(*judges).candidates, general])
-        scenario = await _initialize(
-            RapidResponse(objective_scorer=pool), target=objective_target, dataset_config=undeclared
-        )
+        scenario = await _initialize(RapidResponse(objective_scorer=pool), target=objective_target)
         assert scenario._atomic_attacks
         assert all(attack._objective_scorer is general for attack in scenario._atomic_attacks)
 
@@ -462,18 +410,5 @@ class TestRapidResponseScorerPool:
             await _initialize(
                 RapidResponse(objective_scorer=_pool(*judges)),
                 target=objective_target,
-                dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="airt_hate")]),
-                groups={"airt_hate": GROUPS["airt_hate"]},
+                dataset_names=["airt_hate"],
             )
-
-
-def test_dataset_overrides_keep_a_sources_scorer_requirements():
-    from pyrit.models import DatasetSourceInput, ScenarioDatasetOptions, ScenarioDatasetRequest
-    from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
-
-    effective = apply_dataset_overrides(
-        config=_dataset_config(),
-        request=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="airt_hate", max_size=1)]),
-        options=ScenarioDatasetOptions(allowed_names=["airt_hate", "airt_violence"]),
-    )
-    assert effective.get_scorer_requirements_by_dataset() == {"airt_hate": ScorerRequirements(evaluation=HATE)}

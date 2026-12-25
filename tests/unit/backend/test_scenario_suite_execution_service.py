@@ -36,6 +36,7 @@ from pyrit.models import (
     ScenarioSuiteExecutionStatus,
     ScenarioSuiteLaunchEntrySnapshot,
     ScenarioSuiteSubmissionState,
+    SeedGroupQuery,
 )
 from pyrit.models.catalog import (
     RunScenarioRequest,
@@ -52,7 +53,6 @@ from pyrit.registry import (
     ScenarioSuiteStorage,
     ScorerRegistry,
 )
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.garak import ApiKey, PromptInject
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
@@ -62,7 +62,7 @@ from unit.mocks import MockPromptTarget
 ENTRY_ONE = UUID("11111111-1111-4111-8111-111111111111")
 ENTRY_TWO = UUID("22222222-2222-4222-8222-222222222222")
 OPERATION_ID = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-_REAL_RESOLVE_READINESS = _configuration_mod.ScenarioConfigurationResolver.resolve_readiness
+_REAL_RESOLVE_READINESS = _configuration_mod.ScenarioConfigurationResolver.resolve_readiness_async
 
 
 class _BuiltInScorerScenario(ApiKey):
@@ -174,8 +174,8 @@ async def execution_context(
     """Create isolated registries and a controllable run service."""
     monkeypatch.setattr(
         _execution_mod.ScenarioConfigurationResolver,
-        "resolve_readiness",
-        MagicMock(return_value=ScenarioReadiness()),
+        "resolve_readiness_async",
+        AsyncMock(return_value=ScenarioReadiness()),
     )
     suite_registry = ScenarioSuiteRegistry(storage=ScenarioSuiteStorage(source=str(tmp_path)))
     preset_registry = MagicMock(spec=ScenarioPresetRegistry)
@@ -266,7 +266,7 @@ async def test_launch_queues_entries_in_order_and_stamps_versioned_metadata(
         ]
         for index in (1, 2)
     ]
-    _execution_mod.ScenarioConfigurationResolver.resolve_readiness.side_effect = [
+    _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.side_effect = [
         ScenarioReadiness(bindings=child_bindings) for child_bindings in bindings
     ]
 
@@ -328,7 +328,7 @@ async def test_launch_prepares_each_entry_s_datasets_in_background_async(executi
 async def test_invalid_later_child_rejects_all_admission_async(execution_context) -> None:
     service, suite_registry, _, run_service, calls, _ = execution_context
     stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
-    _execution_mod.ScenarioConfigurationResolver.resolve_readiness.side_effect = [
+    _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.side_effect = [
         ScenarioReadiness(),
         ScenarioReadiness(
             issues=[
@@ -346,6 +346,35 @@ async def test_invalid_later_child_rejects_all_admission_async(execution_context
     run_service.start_run_async.assert_not_awaited()
     assert calls == []
     assert service._executions == {}
+
+
+async def test_preflight_blocks_on_a_data_issue_and_readiness_names_each_entry_s_loads_async(
+    execution_context,
+) -> None:
+    service, suite_registry, _, run_service, calls, _ = execution_context
+    stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
+    data_issue = ScenarioConfigurationIssue(
+        role="datasets",
+        component="stored_cases",
+        reason="No usable selected techniques.",
+        remediation="Select datasets, techniques and an objective target that can run together.",
+    )
+    resolve = _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async
+    resolve.side_effect = [
+        ScenarioReadiness(missing_datasets=["airt_hate"]),
+        ScenarioReadiness(issues=[data_issue]),
+    ]
+
+    readiness = await service.get_readiness_async(name="weekly", request=_launch_request(suite_version=stored.version))
+
+    assert readiness.missing_datasets == ["Entry 1 (first): airt_hate"]
+    [issue] = readiness.issues
+    assert (issue.entry_id, issue.role, issue.component) == (ENTRY_TWO, "datasets", "Entry 2 (second): stored_cases")
+    resolve.side_effect = [ScenarioReadiness(), ScenarioReadiness(issues=[data_issue])]
+    with pytest.raises(ScenarioSuiteNotRunnableError, match="second.*datasets"):
+        await service.launch_async(name="weekly", request=_launch_request(suite_version=stored.version))
+    run_service.start_run_async.assert_not_awaited()
+    assert calls == []
 
 
 async def test_registered_suite_and_presets_launch_with_nullable_versions(
@@ -781,7 +810,8 @@ async def test_children_launch_with_their_own_preset_scorer_async(execution_cont
 
     assert [request.objective_scorer for request, _ in calls] == [REFUSE_SCORER, None]
     readiness_requests = [
-        call.kwargs["request"] for call in _execution_mod.ScenarioConfigurationResolver.resolve_readiness.call_args_list
+        call.kwargs["request"]
+        for call in _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.call_args_list
     ]
     assert [request.objective_scorer for request in readiness_requests] == [REFUSE_SCORER, None]
 
@@ -791,7 +821,7 @@ async def test_unresolved_preset_scorer_is_attributed_to_its_entry_and_preset_as
     service, suite_registry, preset_registry, run_service, _, _ = execution_context
     _pin_first_preset_scorer(preset_registry)
     stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
-    _execution_mod.ScenarioConfigurationResolver.resolve_readiness.side_effect = [
+    _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.side_effect = [
         ScenarioReadiness(issues=[_scorer_issue(component="scenario.first")]),
         ScenarioReadiness(),
     ]
@@ -811,7 +841,7 @@ async def test_unresolved_preset_scorer_blocks_the_whole_launch_async(execution_
     service, suite_registry, preset_registry, run_service, _, _ = execution_context
     _pin_first_preset_scorer(preset_registry)
     stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
-    _execution_mod.ScenarioConfigurationResolver.resolve_readiness.side_effect = [
+    _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.side_effect = [
         ScenarioReadiness(issues=[_scorer_issue(component="scenario.first")]),
         ScenarioReadiness(),
     ]
@@ -831,7 +861,7 @@ async def test_unregistered_preset_scorer_name_is_an_entry_issue_that_does_not_h
     second_issue = ScenarioConfigurationIssue(
         role="objective_target", component="scenario.second", reason="Target is missing.", remediation="Pick one."
     )
-    _execution_mod.ScenarioConfigurationResolver.resolve_readiness.side_effect = [
+    _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.side_effect = [
         ScenarioReadiness(),
         ScenarioReadiness(issues=[second_issue]),
     ]
@@ -874,7 +904,7 @@ async def test_launch_scorer_override_replaces_preset_scorers_async(execution_co
     service, suite_registry, preset_registry, _, calls, _ = execution_context
     _pin_first_preset_scorer(preset_registry)
     stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
-    _execution_mod.ScenarioConfigurationResolver.resolve_readiness.side_effect = [
+    _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.side_effect = [
         ScenarioReadiness(
             bindings=[
                 ScenarioRoleBinding(
@@ -919,18 +949,20 @@ async def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer
     configured_requests: list[RunScenarioRequest] = []
 
     def create_configured_scenario(
-        *, scenario_name: str, request: RunScenarioRequest, dataset_config: object = None
+        *, scenario_name: str, request: RunScenarioRequest, seed_groups: object
     ) -> MagicMock:
         configured_requests.append(request)
         scenario = MagicMock()
-        scenario.get_readiness.return_value = ScenarioReadiness(
-            bindings=[
-                ScenarioRoleBinding(
-                    role="objective_scorer",
-                    component=scenario_name,
-                    identifier=ComponentIdentifier(class_name="SubStringScorer"),
-                )
-            ]
+        scenario.get_readiness_async = AsyncMock(
+            return_value=ScenarioReadiness(
+                bindings=[
+                    ScenarioRoleBinding(
+                        role="objective_scorer",
+                        component=scenario_name,
+                        identifier=ComponentIdentifier(class_name="SubStringScorer"),
+                    )
+                ]
+            )
         )
         return scenario
 
@@ -938,7 +970,7 @@ async def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer
     resolver = _execution_mod.ScenarioConfigurationResolver
     try:
         with (
-            patch.object(resolver, "resolve_readiness", _REAL_RESOLVE_READINESS),
+            patch.object(resolver, "resolve_readiness_async", _REAL_RESOLVE_READINESS),
             patch.object(resolver, "resolve_target", return_value=MockPromptTarget()),
             patch.object(
                 resolver, "resolve_scenario_class", side_effect=lambda *, scenario_name: scenario_classes[scenario_name]
@@ -974,19 +1006,18 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
     default_pool = CompatibleScorers(
         candidates=[ScorerCandidate(scorer=SubStringScorer(substring="default"), evaluation="harm.hate")]
     )
-    hate_datasets = DatasetAttackConfiguration(
-        sources=[DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(evaluation="harm.hate"))]
-    )
     resolver = _execution_mod.ScenarioConfigurationResolver
 
     def create_configured_scenario(
-        *, scenario_name: str, request: RunScenarioRequest, dataset_config: object = None
+        *, scenario_name: str, request: RunScenarioRequest, seed_groups: object
     ) -> RapidResponse:
         kwargs = resolver.resolve_constructor_kwargs(
             scenario_class=RapidResponse, objective_scorer=request.objective_scorer
         )
         scenario = RapidResponse(**(kwargs or {"objective_scorer": default_pool}))
-        scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "dataset_config": hate_datasets})
+        scenario.set_params_from_args(
+            args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(dataset_names=["airt_hate"])}
+        )
         return scenario
 
     with (
@@ -994,7 +1025,12 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
             "pyrit.scenario.scenarios.airt.rapid_response._build_rapid_response_technique",
             return_value=PromptInject()._technique_class,
         ),
-        patch.object(resolver, "resolve_readiness", _REAL_RESOLVE_READINESS),
+        patch.object(
+            RapidResponse,
+            "_get_scorer_requirements_by_dataset",
+            return_value={"airt_hate": ScorerRequirements(evaluation="harm.hate")},
+        ),
+        patch.object(resolver, "resolve_readiness_async", _REAL_RESOLVE_READINESS),
         patch.object(resolver, "resolve_target", return_value=MockPromptTarget()),
         patch.object(resolver, "resolve_scenario_class", return_value=RapidResponse),
         patch.object(resolver, "create_configured_scenario", side_effect=create_configured_scenario),
@@ -1017,7 +1053,7 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
 async def test_scenario_default_scorer_issue_keeps_the_generic_remediation_async(execution_context) -> None:
     service, suite_registry, _, _, _, _ = execution_context
     stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
-    _execution_mod.ScenarioConfigurationResolver.resolve_readiness.side_effect = [
+    _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async.side_effect = [
         ScenarioReadiness(issues=[_scorer_issue(component="scenario.first")]),
         ScenarioReadiness(),
     ]

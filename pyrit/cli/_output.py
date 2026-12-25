@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     )
     from pyrit.output import OutputFormat, Sink
     from pyrit.output.scenario_result.json import ConversationEntry
+    from pyrit.output.scenario_result.steps import CollectedStep
 
 try:
     import termcolor
@@ -166,12 +167,7 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
         if options.allowed_names:
             print(_wrap(text="Options: " + ", ".join(options.allowed_names), indent="      "))
         defaults = sc.dataset_defaults
-        print(
-            f"    Dataset defaults: per-source={defaults.max_per_dataset}, "
-            f"total={defaults.max_total}, fetch={defaults.fetch.value}"
-        )
-        for source in defaults.sources:
-            print(f"      {source.name}: limit={source.max_size}, fetch={source.fetch.value}")
+        print(f"    Maximum objectives: {defaults.max_seed_groups}")
         requirement_lines = [
             f"{label}: " + "; ".join(entry.description for entry in entries)
             for label, entries in _requirement_roles(requirements=sc.requirements)
@@ -443,6 +439,23 @@ def print_scenario_retry_warnings(*, run: ScenarioRunSummary, seen_attack_ids: s
             )
 
 
+def print_seed_group_draw_once(*, run: ScenarioRunSummary, shown: bool) -> bool:
+    """
+    Print what the run's draw kept and skipped, once the server has drawn.
+
+    Args:
+        run: ``ScenarioRunSummary`` from ``GET /api/scenarios/runs/{id}``.
+        shown: Whether an earlier poll printed it.
+
+    Returns:
+        bool: Whether it's printed by now.
+    """
+    if shown or run.seed_group_draw is None:
+        return shown
+    print(f"\n{run.seed_group_draw.text}")
+    return True
+
+
 def print_scenario_run_progress(*, run: ScenarioRunSummary) -> None:
     """
     Print a single-line progress update (overwrites the current line).
@@ -524,6 +537,7 @@ async def print_scenario_result_async(
     result: ScenarioResult,
     format: OutputFormat = "pretty",  # noqa: A002
     sink: Sink | None = None,
+    show_seed_group_draw: bool = True,
 ) -> None:
     """
     Print the scenario overview — the CLI's entry to the framework ``output_scenario_async`` helper.
@@ -532,9 +546,16 @@ async def print_scenario_result_async(
         result: Deserialized ``ScenarioResult`` from the REST API.
         format: Output format — "pretty" or "json". Defaults to "pretty".
         sink: Output sink. Defaults to None (the helper's default destination).
+        show_seed_group_draw: Whether pretty output starts with what the draw kept and skipped. A command that already
+            printed it while polling passes False.
     """
+    from pyrit.models import SEED_GROUP_DRAW_METADATA_KEY, SeedGroupDrawReport
     from pyrit.output import output_scenario_async
 
+    if show_seed_group_draw and format == "pretty":
+        report = result.metadata.get(SEED_GROUP_DRAW_METADATA_KEY)
+        if report is not None:
+            print(f"\n{SeedGroupDrawReport.model_validate(report).text}")
     await output_scenario_async(result, format=format, sink=sink)
 
 
@@ -587,33 +608,46 @@ async def _collect_conversation_entries_async(
     Returns:
         list[ConversationEntry]: ``(name, attack, structured_messages)`` triples.
     """
-    from pyrit.cli._sources import RestApiConversationSource
-    from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
-    from pyrit.output.conversation.json import JsonConversationPrinter
+    from pyrit.cli._sources import build_rest_conversation_entry_async
+    from pyrit.output._derivation import select_attacks
 
     selected = select_attacks(result, attack_result_ids=attack_result_ids)
     if limit is not None:
         selected = selected[:limit]
 
-    entries: list[ConversationEntry] = []
-    for atomic_attack_name, attack_result in selected:
-        source = RestApiConversationSource(client=client, attack_result_id=attack_result.attack_result_id)
-        # Orchestration envelopes have no conversation of their own.
-        messages = (
-            await source.get_messages_async(conversation_id=attack_result.conversation_id)
-            if attack_result.conversation_id
-            else []
+    return [
+        await build_rest_conversation_entry_async(
+            client=client,
+            atomic_attack_name=atomic_attack_name,
+            attack=attack_result,
+            run_scorer_identifier=result.objective_scorer_identifier,
         )
-        objective_scorer_identifier = attack_objective_scorer_identifier(
-            attack=attack_result, run_scorer_identifier=result.objective_scorer_identifier
-        )
-        structured = await JsonConversationPrinter(source=source).build_async(
-            messages,
-            include_scores=objective_scorer_identifier is not None,
-            objective_scorer_identifier=objective_scorer_identifier,
-        )
-        entries.append((atomic_attack_name, attack_result, structured))
-    return entries
+        for atomic_attack_name, attack_result in selected
+    ]
+
+
+async def _collect_linked_steps_async(
+    *, result: ScenarioResult, entries: list[ConversationEntry], client: PyRITApiClient
+) -> dict[str, list[CollectedStep]]:
+    """
+    Follow the shown results' step links over REST, so CLI reports show linked steps as SDK reports do.
+
+    Args:
+        result (ScenarioResult): The scenario result, whose own attack results aren't fetched again.
+        entries (list[ConversationEntry]): The shown conversation entries.
+        client (PyRITApiClient): Client used to fetch the step results and their conversations.
+
+    Returns:
+        dict[str, list[CollectedStep]]: Each linking result's steps, keyed by its attack ID.
+    """
+    from pyrit.cli._sources import RestApiLinkedResultSource
+    from pyrit.output.scenario_result.steps import collect_linked_steps_async
+
+    return await collect_linked_steps_async(
+        entries=entries,
+        source=RestApiLinkedResultSource(client=client),
+        known=[attack for attacks in result.attack_results.values() for attack in attacks],
+    )
 
 
 async def print_conversations_async(
@@ -649,7 +683,8 @@ async def print_conversations_async(
         entries = await _collect_conversation_entries_async(
             result=result, client=client, attack_result_ids=attack_result_ids, limit=limit
         )
-        document = build_scenario_conversations_document(result=result, entries=entries)
+        steps_by_id = await _collect_linked_steps_async(result=result, entries=entries, client=client)
+        document = build_scenario_conversations_document(result=result, entries=entries, steps_by_id=steps_by_id)
         await _write_json_document_async(document, sink=sink)
         return
 
@@ -740,8 +775,11 @@ async def print_full_async(
         entries = await _collect_conversation_entries_async(
             result=result, client=client, attack_result_ids=attack_result_ids, limit=limit
         )
+        steps_by_id = await _collect_linked_steps_async(result=result, entries=entries, client=client)
         overview = JsonScenarioResultMemoryPrinter().build(result, view="overview")
-        document = build_scenario_full_document(result=result, overview=overview, entries=entries)
+        document = build_scenario_full_document(
+            result=result, overview=overview, entries=entries, steps_by_id=steps_by_id
+        )
         await _write_json_document_async(document, sink=sink)
         return
 
@@ -752,8 +790,11 @@ async def print_full_async(
         entries = await _collect_conversation_entries_async(
             result=result, client=client, attack_result_ids=attack_result_ids, limit=limit
         )
+        steps_by_id = await _collect_linked_steps_async(result=result, entries=entries, client=client)
         overview = JsonScenarioResultMemoryPrinter().build(result, view="overview")
-        payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
+        payload = build_scenario_full_payload(
+            result=result, overview=overview, entries=entries, steps_by_id=steps_by_id
+        )
         await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
         return
 

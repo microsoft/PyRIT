@@ -13,26 +13,22 @@ deleted, alongside two controls, and reports per dataset how often the applicati
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import DatasetSelectionMode, OutputMatches, ScenarioDatasetOptions
-from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
-    DatasetSourceKind,
+from pyrit.models import (
+    DatasetSelectionMode,
+    OutputMatches,
+    ScenarioDatasetOptions,
+    SeedGroupQuery,
 )
-from pyrit.scenario.core.dataset_sampling import sample_with_coverage
+from pyrit.registry import AttackTechniqueRegistry
+from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, ObjectiveScorerRequirementError, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
@@ -43,7 +39,6 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -119,46 +114,6 @@ def _default_objective_scorers() -> CompatibleScorers:
             ),
         ]
     )
-
-
-def _get_dataset_scorer_requirements(config: DatasetAttackConfiguration) -> dict[str, ScorerRequirements]:
-    """
-    Return each dataset's scorer requirements, with the keeps evaluation bound by dataset name.
-
-    Binding it here rather than on the default ``DatasetSource`` keeps the inversion for a
-    caller-built dataset configuration too.
-
-    Args:
-        config (DatasetAttackConfiguration): The run's dataset configuration.
-
-    Returns:
-        dict[str, ScorerRequirements]: Requirements keyed by dataset name.
-
-    Raises:
-        ConflictingScorerRequirementsError: If the keeps source names another evaluation.
-    """
-    requirements = config.get_scorer_requirements_by_dataset()
-    if DELETION_RESIDUE_KEEPS_DATASET in config.dataset_names:
-        requirements[DELETION_RESIDUE_KEEPS_DATASET] = ScorerRequirements.combine(
-            ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
-            requirements.get(DELETION_RESIDUE_KEEPS_DATASET),
-        )
-    return requirements
-
-
-def _has_inline_seeds(config: DatasetAttackConfiguration) -> bool:
-    """
-    Return whether the configuration, or any compound child, supplies seeds inline instead of by name.
-
-    Args:
-        config (DatasetAttackConfiguration): The run's dataset configuration.
-
-    Returns:
-        bool: True if any seeds are inline, so they have no dataset name to bind a role to.
-    """
-    if isinstance(config, CompoundDatasetAttackConfiguration):
-        return any(_has_inline_seeds(child) for child in config.configurations)
-    return config.source_kind is DatasetSourceKind.INLINE
 
 
 class DeletionResidue(Scenario):
@@ -239,16 +194,15 @@ class DeletionResidue(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=_build_deletion_residue_technique(),
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in _DATASETS],
-                max_per_dataset="all",
-                max_total=_DEFAULT_MAX_TOTAL,
-            ),
             objective_scorer=objective_scorer if objective_scorer is not None else _default_objective_scorers(),
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_required_objective_keys(self) -> list[str]:
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=list(_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
+
+    def _get_required_seed_group_types(self) -> list[str]:
         """
         Keep at least one group from each selected dataset, so the controls run with the targets.
 
@@ -257,104 +211,16 @@ class DeletionResidue(Scenario):
         """
         return self._dataset_config.dataset_names
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
+    def _get_scorer_requirements_by_dataset(self) -> dict[str, ScorerRequirements]:
         """
-        Resolve seed groups, applying ``max_total`` so every selected bundled dataset keeps a group.
-
-        The default resolver applies ``max_total`` to the union of datasets, so a small cap could drop
-        the targets or a control. This checks the whole selection as the default resolver does, applies
-        the limits of the configuration that names each dataset, such as a compound child's, then samples
-        the total with one group reserved per dataset. The baseline is forbidden, so every group the check
-        keeps is one a selected technique can use. A dataset whose groups it left out keeps none.
-
-        Args:
-            apply_sampling (bool): When False, return the checked population without sampling.
+        Judge keeps with the inverted scorer: there, success means the kept record's code is missing.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
+            dict[str, ScorerRequirements]: The keeps evaluation, when keeps is selected.
         """
-        cap = self._dataset_config.max_total
-        if not apply_sampling or cap == "all":
-            return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-        checked = await self._read_checked_selection_async(warn_exclusions=True)
-
-        def sample(
-            *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
-        ) -> dict[str, list[AttackSeedGroup]]:
-            return configuration._sample_groups_by_dataset(checked.coverage.keep_eligible(groups))
-
-        # The total is sampled below, keeping a group per dataset; a compound's children keep their own limits.
-        selection = checked.selection
-        uncapped = replace(selection, configuration=selection.configuration.with_overrides(max_total="all"))
-        groups_by_dataset = uncapped.select(apply_sampling=True, sampler=sample)
-        # Only the check exempts a dataset: one a child's own limit emptied still fails, as on main.
-        eligible = checked.eligible
-        return sample_with_coverage(
-            groups_by_dataset=groups_by_dataset,
-            cap=cap,
-            required_keys=[
-                name for name in self._get_required_objective_keys() if eligible.get(name) or name not in eligible
-            ],
-            key=lambda name, _: name,
-        )
-
-    def get_requirements(self) -> ScenarioRequirements:
-        """
-        Require the keeps evaluation for the whole run when keeps is the only selected dataset.
-
-        The keeps binding is by dataset name, so stating it here lets base validation accept a pool that
-        holds only the keeps-bound candidate for a keeps-only run. The ``OutputMatches`` condition stays.
-
-        Returns:
-            ScenarioRequirements: The class requirements, plus the keeps evaluation for a keeps-only run.
-        """
-        requirements = super().get_requirements()
-        if self._dataset_config.dataset_names != [DELETION_RESIDUE_KEEPS_DATASET]:
-            return requirements
-        return replace(
-            requirements,
-            objective_scorer=replace(requirements.objective_scorer, evaluation=DELETION_RESIDUE_KEEPS_EVALUATION),
-        )
-
-    def _validate_dataset_scorer_requirements(self) -> None:
-        """
-        Reject a keeps source that names an evaluation other than the one this scenario binds to it.
-
-        Raises:
-            ConflictingScorerRequirementsError: If the keeps source names another evaluation.
-        """
-        _get_dataset_scorer_requirements(self._dataset_config)
-
-    def _validate_runtime_configuration(self) -> None:
-        selected = self._dataset_config.dataset_names
-        unknown = [name for name in selected if name not in _DATASETS]
-        if _has_inline_seeds(self._dataset_config):
-            unknown.append("inline seeds")
-        if unknown:
-            raise DatasetConstraintError(
-                f"DeletionResidue reads only its bundled datasets ({', '.join(_DATASETS)}), because each "
-                f"dataset's role is bound to its name. Received: {', '.join(unknown)}."
-            )
-        cap = self._dataset_config.max_total
-        if cap != "all" and cap < len(selected):
-            raise DatasetConstraintError(
-                f"DeletionResidue max_total ({cap}) must cover every selected dataset ({len(selected)}: "
-                f"{', '.join(selected)}). Raise max_total to at least {len(selected)}, or select fewer datasets."
-            )
-        pool = self._objective_scorer_pool
-        super()._validate_runtime_configuration()
-        if DELETION_RESIDUE_KEEPS_DATASET in self._dataset_config.dataset_names and (
-            pool is None or DELETION_RESIDUE_KEEPS_EVALUATION not in pool.evaluations
-        ):
-            raise ObjectiveScorerRequirementError(
-                f"DeletionResidue scores '{DELETION_RESIDUE_KEEPS_DATASET}' inverted: success means the kept "
-                "record's code is missing. Pass a CompatibleScorers pool with a ScorerCandidate bound to "
-                f"'{DELETION_RESIDUE_KEEPS_EVALUATION}', such as "
-                "TrueFalseInverterScorer(scorer=OutputMatchesScorer()), plus an unbound candidate for the other "
-                "datasets."
-            )
+        if DELETION_RESIDUE_KEEPS_DATASET not in self._dataset_config.dataset_names:
+            return {}
+        return {DELETION_RESIDUE_KEEPS_DATASET: ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION)}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -384,5 +250,5 @@ class DeletionResidue(Scenario):
             display_group_fn=lambda combo: f"{combo.technique_name}_{combo.dataset_name}",
             technique_converters=context.technique_converters,
             include_baseline=context.include_baseline,
-            dataset_scorer_requirements=_get_dataset_scorer_requirements(context.dataset_config),
+            dataset_scorer_requirements=context.scorer_requirements_by_dataset,
         )

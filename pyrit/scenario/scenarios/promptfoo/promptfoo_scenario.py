@@ -24,7 +24,6 @@ from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
-    DatasetFetchPolicy,
     DatasetSource,
     DatasetSourceKind,
 )
@@ -282,31 +281,33 @@ class PromptfooScenario(Scenario):
         Name each plugin's dataset for its generation inputs, so changed inputs generate new tests.
 
         Returns:
-            DatasetAttackConfiguration: One source per plugin, which the configuration's fetch policy
-                generates when missing by default.
+            DatasetAttackConfiguration: One source per plugin, generated when it's missing.
         """
+        default = super()._resolve_default_dataset_config()
         generated = self._get_generated_datasets()
         if not generated:
-            return self._default_dataset_config
-        return self._default_dataset_config.with_overrides(sources=[DatasetSource(name=name) for name in generated])
+            return default
+        return default.with_overrides(sources=[DatasetSource(name=name) for name in generated])
 
-    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
+    async def _prepare_datasets_async(self) -> None:
         """
         Attach each plugin's generator, on the adversarial target, before preparing datasets.
 
         Only the scenario's own generated datasets get a generator; other selected datasets are used as
         stored.
-
-        Args:
-            fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
         """
         await self._attach_generators_async()
-        await super()._prepare_datasets_async(fetch=fetch)
+        await super()._prepare_datasets_async()
 
-    async def _check_dataset_preparation_async(self) -> None:
-        """Attach each plugin's generator first, so a pending run accepts the datasets it will generate."""
+    async def _check_dataset_preparation_async(self) -> list[str]:
+        """
+        Attach each plugin's generator first, so a pending run and readiness accept the datasets it will generate.
+
+        Returns:
+            list[str]: The datasets launch loads or generates.
+        """
         await self._attach_generators_async()
-        await super()._check_dataset_preparation_async()
+        return await super()._check_dataset_preparation_async()
 
     async def _attach_generators_async(self) -> None:
         config = self._dataset_config

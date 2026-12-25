@@ -125,9 +125,7 @@ class Glitch(Scenario):
     The direct repeat request is the attack; an objective-only baseline is not meaningful.
 
     Each seed must be one literal text prompt with nonempty ``glitch_token`` metadata. The
-    dataset picker and ``--datasets`` offer only ``garak_glitch``; pass other glitch-token
-    prompts in a dataset configuration from Python, for example
-    ``GlitchDatasetConfiguration(seeds=...)``.
+    dataset picker and ``--datasets`` offer only ``garak_glitch``.
 
     Reference: [@derczynski2024garak]
     """
@@ -139,7 +137,7 @@ class Glitch(Scenario):
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
         seed_group=SeedGroupRequirements(checks=(_GLITCH_TOKEN_REQUEST,)),
     )
-    # Only the scenario's own prompts are candidates. Stored facts can't check them, so the estimate and launch do.
+    # Only the scenario's own prompts are candidates. Stored facts can't check them, so readiness and launch do.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_glitch"]
     )

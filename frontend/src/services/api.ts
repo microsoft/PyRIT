@@ -84,6 +84,7 @@ import type {
   UpdateScenarioSuiteRequest,
   ScenarioRunSizeEstimateResponse,
   ScenarioRunSizeEstimateRequest,
+  ScenarioCompatibleDatasetListResponse,
   ScenarioDatasetLoadResponse,
   ScenarioRunSummary,
   ScenarioRunListResponse,
@@ -123,6 +124,7 @@ import type {
   OperationCreate,
   OperationDetail,
   OperationListResponse,
+  OperationSummaryListResponse,
   OperationUpdate,
   AttackAnalyticsQuery,
   AttackAnalyticsReport,
@@ -199,6 +201,10 @@ export const operationsApi = {
   },
   list: async (): Promise<OperationListResponse> => {
     return (await apiClient.get<OperationListResponse>('/operations')).data
+  },
+  /** Reads every operation with what was run for it. Use `list` where only names are needed. */
+  listSummaries: async (): Promise<OperationSummaryListResponse> => {
+    return (await apiClient.get<OperationSummaryListResponse>('/operations/summaries')).data
   },
   get: async (operationId: string): Promise<OperationDetail> => {
     return (await apiClient.get<OperationDetail>(operationPath(operationId))).data
@@ -908,8 +914,10 @@ export const labelsApi = {
 }
 
 export const scenariosApi = {
-  listCompatibleDatasets: async (scenarioName: string, signal?: AbortSignal): Promise<DatasetListResponse> => {
-    const response = await apiClient.get<DatasetListResponse>(
+  listCompatibleDatasets: async (
+    scenarioName: string, signal?: AbortSignal,
+  ): Promise<ScenarioCompatibleDatasetListResponse> => {
+    const response = await apiClient.get<ScenarioCompatibleDatasetListResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets`, withConfig({ signal }),
     )
     return response.data
@@ -1342,12 +1350,12 @@ export const datasetsApi = {
   },
 
   /**
-   * Loads one dataset from its registered provider unless it is already stored.
+   * Loads one dataset from its registered provider unless it is already stored. `reload` replaces the stored copy.
    * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
    */
-  loadDataset: async (datasetName: string): Promise<DatasetInfo> => {
+  loadDataset: async (datasetName: string, reload = false): Promise<DatasetInfo> => {
     const response = await apiClient.post<DatasetInfo>(
-      '/datasets/load', { dataset_name: datasetName }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+      '/datasets/load', { dataset_name: datasetName, reload }, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },

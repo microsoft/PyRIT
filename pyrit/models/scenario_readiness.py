@@ -8,7 +8,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from pyrit.models.catalog.scenario import SeedGroupIssue
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+from pyrit.models.scenario_dataset import SeedGroupDrawReport
 
 SCENARIO_ROLE_REFERENCES_METADATA_KEY = "scenario_role_references_v1"
 
@@ -47,15 +49,40 @@ class ScenarioRoleBinding(BaseModel):
 
 
 class ScenarioReadiness(BaseModel):
-    """Resolved dependencies and all discoverable configuration issues."""
+    """Whether a configured run can start: its resolved dependencies, and every issue that keeps it from starting."""
 
     bindings: list[ScenarioRoleBinding] = Field(default_factory=list)
     issues: list[ScenarioConfigurationIssue] = Field(default_factory=list)
+    seed_group_issues: list[SeedGroupIssue] = Field(
+        default_factory=list,
+        description=(
+            "Each passed seed group a technique, the baseline, or the scenario won't run as given, by its "
+            "position. These mark rows; whether the run can start is in issues."
+        ),
+    )
+    unresolved_techniques: list[str] = Field(
+        default_factory=list,
+        description="Selected techniques the seed group marks leave out, because they resolve only at launch",
+    )
+    missing_datasets: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Datasets that aren't stored and can be loaded. While any is listed, the selection's contents aren't "
+            "checked. The server loads them at launch; in Python, call scenario.load_datasets_async() first."
+        ),
+    )
+    seed_group_draw: SeedGroupDrawReport | None = Field(
+        None,
+        description=(
+            "What a draw of the query keeps and skips now; None for a list, and when nothing was drawn. "
+            "Launch draws again, so it can keep other seed groups."
+        ),
+    )
 
     @property
     def ready(self) -> bool:
-        """Whether every required role is configured."""
-        return not self.issues
+        """Whether nothing keeps the run from starting and every dataset it needs is stored."""
+        return not self.issues and not self.missing_datasets
 
 
 class ScenarioConfigurationError(ValueError):

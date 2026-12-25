@@ -16,7 +16,6 @@ import pytest
 from pyrit.models import AttackSeedGroup, JsonResponseConfig, MessagePiece, SeedObjective
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.benchmark.adversarial import _build_benchmark_technique
 from pyrit.score import SubStringScorer
@@ -86,10 +85,7 @@ def _benchmark(
             "objective_target": objective_target,
             "adversarial_targets": [ADVERSARIAL_NAME],
             "scenario_techniques": [_build_benchmark_technique()("crescendo_simulated")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in objectives],
-                max_total=len(objectives),
-            ),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in objectives],
             "use_cached": use_cached,
         }
     )

@@ -1,17 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Scenario-owned override validation and lightweight dataset projections."""
+"""How a scenario applies the ``seed_groups`` a run asks for, and how it describes its dataset settings."""
 
 from dataclasses import replace
 from typing import Any
 
 from pyrit.models import (
+    BoundedDatasetSize,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
-    ScenarioDatasetRequest,
     ScenarioDatasetSettings,
-    ScenarioDatasetSourceSettings,
+    SeedGroupQuery,
 )
 from pyrit.scenario.core.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
@@ -19,61 +19,51 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetConstraintError,
     DatasetSource,
     DatasetSourceKind,
-    _without_fetch_deprecation,
 )
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 
 
-def apply_dataset_overrides(
+def apply_seed_group_query(
     *,
     config: DatasetAttackConfiguration,
-    request: ScenarioDatasetRequest,
+    query: SeedGroupQuery,
     options: ScenarioDatasetOptions,
 ) -> DatasetAttackConfiguration:
     """
-    Apply named-source edits without rebuilding custom configurations.
+    Copy a configuration with the names, filters, and maximum a query sets.
+
+    A maximum replaces the configuration's limits for each dataset too, so it is the only limit left.
 
     Returns:
-        DatasetAttackConfiguration: Shallow copy preserving live object identity.
+        DatasetAttackConfiguration: The copy, which keeps the configuration's class and providers.
 
     Raises:
-        DatasetConstraintError: If a requested edit is unsupported.
+        DatasetConstraintError: If the scenario doesn't support what the query sets.
     """
-    if not options.supports_overrides and request != ScenarioDatasetRequest():
-        raise DatasetConstraintError("This scenario does not support dataset overrides.")
-    if not options.per_dataset_limit and (
-        request.max_per_dataset != "default" or any(source.max_size != "default" for source in request.sources or [])
-    ):
-        raise DatasetConstraintError("This scenario does not support per-dataset limits.")
-    if not options.total_limit and request.max_total != "default":
-        raise DatasetConstraintError("This scenario does not support a total dataset limit.")
-    if not options.filters and request.filters:
-        raise DatasetConstraintError("This scenario does not support dataset filters.")
-    if isinstance(config, CompoundDatasetAttackConfiguration) and request.sources is not None:
-        raise DatasetConstraintError("Compound sources are fixed; source edits are ambiguous.")
-    # Requests keep accepting the deprecated 'never' policy and per-source fetch, from saved presets and older
-    # clients, without warning.
-    with _without_fetch_deprecation():
-        kwargs: dict[str, Any] = {}
-        if request.sources is not None:
-            existing = {source.name: source for source in config.sources}
-            selected = []
-            for source in request.sources:
-                base = existing.get(source.name, DatasetSource(name=source.name))
-                edits = {
-                    **({"max_size": source.max_size} if source.max_size != "default" else {}),
-                    **({"fetch": source.fetch} if source.fetch is not None else {}),
-                }
-                selected.append(replace(base, **edits) if edits else base)
-            kwargs["sources"] = selected
-        if request.fetch is not None:
-            kwargs["fetch"] = request.fetch
-        effective = config.with_overrides(
-            **kwargs,
-            max_per_dataset=request.max_per_dataset,
-            max_total=request.max_total,
-            filters=request.filters,
-        )
+    filters = {
+        key: list(values)
+        for key, values in (("harm_categories", query.harm_categories), ("data_types", query.data_types))
+        if values is not None
+    }
+    if not options.supports_overrides and query != SeedGroupQuery():
+        raise DatasetConstraintError("This scenario doesn't let you choose its datasets.")
+    if not options.total_limit and query.max_seed_groups is not None:
+        raise DatasetConstraintError("This scenario doesn't take a maximum.")
+    if not options.filters and any(filters.values()):
+        raise DatasetConstraintError("This scenario doesn't support dataset filters.")
+    if isinstance(config, CompoundDatasetAttackConfiguration) and query.dataset_names is not None:
+        raise DatasetConstraintError("This scenario's datasets are fixed.")
+    limits: dict[str, Any] = {}
+    sources = list(config.sources)
+    if query.max_seed_groups is not None:
+        limits = {"max_total": query.max_seed_groups, "max_per_dataset": "all"}
+        sources = [replace(source, max_size="default") for source in sources]
+    if query.dataset_names is not None:
+        existing = {source.name: source for source in sources}
+        sources = [existing.get(name, DatasetSource(name=name)) for name in query.dataset_names]
+    if sources != list(config.sources):
+        limits["sources"] = sources
+    effective = config.with_overrides(**limits, filters=filters)
     validate_dataset_selection(config=effective, defaults=config, options=options)
     return effective
 
@@ -94,7 +84,8 @@ def validate_dataset_selection(
         return
     names = config.dataset_names
     if options.mode is DatasetSelectionMode.FIXED and names != defaults.dataset_names:
-        raise DatasetConstraintError(f"Dataset sources are fixed: {', '.join(defaults.dataset_names)}.")
+        fixed = f": {', '.join(defaults.dataset_names)}" if defaults.dataset_names else ""
+        raise DatasetConstraintError(f"This scenario's datasets are fixed{fixed}.")
     # A configuration passed from Python may name other datasets; an override can keep those or select allowed ones.
     selectable = {*options.allowed_names, *defaults.dataset_names}
     if options.mode is DatasetSelectionMode.SUBSET and (not names or set(names) - selectable):
@@ -121,30 +112,17 @@ def project_dataset_settings(
     config: DatasetAttackConfiguration, *, required_data: ScenarioRequiredData | None = None
 ) -> ScenarioDatasetSettings:
     """
-    Project configuration settings without memory reads or live wire objects.
-
-    Required datasets come first as uncapped sources, so clients keep seeing and
-    refreshing every dataset a run loads.
+    Describe a configuration's settings without reading memory.
 
     Returns:
-        ScenarioDatasetSettings: Effective settings for response data.
+        ScenarioDatasetSettings: The settings, with the most seed groups its limits allow together.
     """
-    children = config.configurations if isinstance(config, CompoundDatasetAttackConfiguration) else (config,)
-    required_sources = required_data.project_sources() if required_data is not None else []
+    budget = config.get_size_budget()
+    filters = config.filters
     return ScenarioDatasetSettings(
-        sources=required_sources
-        + [
-            ScenarioDatasetSourceSettings(
-                name=source.name,
-                max_size=child.source_limit(source.name),
-                fetch=source.fetch or child.fetch,
-                configured_provider=getattr(source, "provider", None) is not None,
-            )
-            for child in children
-            for source in child.sources
-        ],
-        max_per_dataset=config.max_per_dataset,
-        max_total=config.max_total,
-        fetch=children[0].fetch,
-        filters=config.filters,
+        required_datasets=required_data.dataset_names if required_data is not None else [],
+        dataset_names=config.dataset_names,
+        harm_categories=filters.get("harm_categories", []),
+        data_types=filters.get("data_types", []),
+        max_seed_groups=budget.value if isinstance(budget, BoundedDatasetSize) and budget.value else config.max_total,
     )
