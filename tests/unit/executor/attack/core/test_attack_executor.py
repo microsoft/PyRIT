@@ -1122,6 +1122,51 @@ class TestAttackExecutorResult:
                 incomplete_result_ids=["first", "second"],
             )
 
+    def test_results_by_input_index_and_lookup_with_partial_results(self) -> None:
+        r0 = create_attack_result("Obj0")
+        r2 = create_attack_result("Obj2")
+        result = AttackExecutorResult(
+            completed_results=[r0, r2],
+            incomplete_objectives=[("Obj1", RuntimeError("failed"))],
+            input_indices=[0, 2],
+        )
+
+        assert result.results_by_input_index() == {0: r0, 2: r2}
+        assert result.get_result_for_input(index=0) is r0
+        assert result.get_result_for_input(index=1) is None
+        assert result.get_result_for_input(index=2) is r2
+
+    def test_results_by_input_index_complete_fallback_and_validation(self) -> None:
+        r0 = create_attack_result("Obj0")
+        complete = AttackExecutorResult(completed_results=[r0], incomplete_objectives=[])
+        assert complete.results_by_input_index() == {0: r0}
+        assert complete.get_result_for_input(index=0) is r0
+
+        partial_without_indices = AttackExecutorResult(
+            completed_results=[r0],
+            incomplete_objectives=[("Obj1", RuntimeError("failed"))],
+        )
+        with pytest.raises(ValueError, match="input_indices is required"):
+            partial_without_indices.results_by_input_index()
+
+        all_failed = AttackExecutorResult(
+            completed_results=[],
+            incomplete_objectives=[("Obj0", RuntimeError("failed"))],
+            input_indices=[],
+        )
+        assert all_failed.results_by_input_index() == {}
+        assert all_failed.get_result_for_input(index=0) is None
+
+        with pytest.raises(ValueError, match="non-negative integer"):
+            complete.get_result_for_input(index=-1)
+
+        with pytest.raises(ValueError, match="non-negative integer"):
+            complete.get_result_for_input(index=True)
+
+    def test_attack_executor_rejects_bool_max_concurrency(self) -> None:
+        with pytest.raises(ValueError, match="max_concurrency must be a positive integer"):
+            AttackExecutor(max_concurrency=True)
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestParamsTypeIntegration:

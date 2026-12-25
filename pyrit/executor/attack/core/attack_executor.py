@@ -172,6 +172,47 @@ class AttackExecutorResult(Generic[AttackResultT]):
         self.raise_if_incomplete()
         return self.completed_results
 
+    def results_by_input_index(self) -> dict[int, AttackResultT]:
+        """
+        Map each original 0-based input index to its completed result.
+
+        Uses ``input_indices`` when populated. When ``input_indices`` is omitted on a
+        fully completed container, sequential indices ``0..len(completed_results) - 1``
+        are assumed.
+
+        Returns:
+            dict[int, AttackResultT]: Mapping from input index to completed attack result.
+
+        Raises:
+            ValueError: If ``input_indices`` is missing on a partial result or its length
+                does not match ``completed_results``.
+        """
+        if self.input_indices:
+            if len(self.input_indices) != len(self.completed_results):
+                raise ValueError("input_indices length must match completed_results length.")
+            return dict(zip(self.input_indices, self.completed_results, strict=True))
+        if self.incomplete_objectives and self.completed_results:
+            raise ValueError("input_indices is required to correlate partial results with input positions.")
+        return dict(enumerate(self.completed_results))
+
+    def get_result_for_input(self, *, index: int) -> AttackResultT | None:
+        """
+        Look up the completed result produced for a specific 0-based input position.
+
+        Args:
+            index: 0-based position in the original input sequence.
+
+        Returns:
+            The completed attack result for ``index``, or ``None`` if that input failed.
+
+        Raises:
+            ValueError: If ``index`` is negative or a bool, or if ``input_indices`` is
+                unavailable for a partial result.
+        """
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise ValueError(f"index must be a non-negative integer, got {index!r}.")
+        return self.results_by_input_index().get(index)
+
 
 class AttackExecutor:
     """
@@ -196,8 +237,8 @@ class AttackExecutor:
         Raises:
             ValueError: If max_concurrency is not a positive integer.
         """
-        if max_concurrency <= 0:
-            raise ValueError(f"max_concurrency must be a positive integer, got {max_concurrency}")
+        if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int) or max_concurrency <= 0:
+            raise ValueError(f"max_concurrency must be a positive integer, got {max_concurrency!r}")
         self._max_concurrency = max_concurrency
         self._active_contexts: dict[int, tuple[AttackContext[Any], datetime, AttackStrategy[Any, Any]]] = {}
         # The semaphore is created lazily, NOT here. asyncio synchronization primitives
