@@ -8560,6 +8560,9 @@ class MemoryInterface(abc.ABC):
                         session.query(EmbeddingDataEntry).filter(EmbeddingDataEntry.id.in_(piece_ids)).delete(
                             synchronize_session=False
                         )
+                        session.query(PromptConverterIdentifierEntry).filter(
+                            PromptConverterIdentifierEntry.prompt_memory_entry_id.in_(piece_ids)
+                        ).delete(synchronize_session=False)
                         session.query(PromptMemoryEntry).filter(PromptMemoryEntry.id.in_(piece_ids)).delete(
                             synchronize_session=False
                         )
