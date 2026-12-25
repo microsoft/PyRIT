@@ -145,7 +145,7 @@ async def test_a_runner_for_a_scenario_with_a_deprecated_run_needs_its_id_async(
             scenario = _Runnable(scenario_result_id=saved.id)
             scenario.set_params_from_args(args={"objective_target": target})
 
-    with pytest.raises(ValueError, match=rf"^Scenario '_Runnable' belongs to run '{saved.id}'\. Pass scenario_result_id"):
+    with pytest.raises(ValueError, match=rf"belongs to run '{saved.id}'\. Pass scenario_result_id='{saved.id}'"):
         ScenarioRunner(scenario)
     result = await ScenarioRunner(scenario, scenario_result_id=saved.id).run_async()
 

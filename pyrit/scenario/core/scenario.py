@@ -700,7 +700,7 @@ class Scenario(ABC):
         return self.params
 
     def _add_runner(self, *, scenario_result_id: str | None) -> None:
-        """Keep this scenario, and what it stores while it builds, for the runner that calls this."""
+        # Keeps this scenario, and what it stores while it builds, for the runner that calls this.
         self._require_no_runner()
         run_id = self._get_deprecated_run_id()
         if run_id is not None and run_id != scenario_result_id:
