@@ -279,7 +279,7 @@ describe('DatasetSelection', () => {
     loadButton.focus()
     await user.keyboard('{Enter}')
 
-    expect(post).toHaveBeenCalledWith('/datasets/load', { dataset_name: datasetQueryName(notLoaded) }, { timeout: 300_000 })
+    expect(post).toHaveBeenCalledWith('/datasets/load', { dataset_name: datasetQueryName(notLoaded), reload: false }, { timeout: 300_000 })
     // The control stays mounted and focused while the load runs.
     expect(screen.getByRole('button', { name: 'Loading public-provider…' })).toHaveFocus()
     expect(screen.getByRole('button', { name: 'Loading public-provider…' })).toHaveAttribute('aria-disabled', 'true')
@@ -605,6 +605,82 @@ function unloadedProvider(): DatasetInfo {
     },
   })
 }
+
+describe('reloading a stored dataset', () => {
+  const stored = makeDataset({ name: 'harmbench', dataset_name: 'harmbench' })
+
+  function mockReads(catalog: { current: DatasetInfo }): void {
+    mockGet = jest.spyOn(apiClient, 'get').mockImplementation((url: string) => {
+      if (url.startsWith('/datasets/seeds')) {
+        return Promise.resolve({ data: { ...EMPTY_SEED_PAGE, total: catalog.current.seed_group_count } })
+      }
+      if (url === '/prompt-generations/from-dataset') return Promise.reject(new Error('Not generated'))
+      return Promise.resolve({ data: { items: [catalog.current] } })
+    })
+  }
+
+  it('asks first, then replaces the dataset and reads its rows again', async () => {
+    const user = userEvent.setup()
+    const reloaded = { ...stored, seed_group_count: 5, objectives: 5, objective_rows: 5 }
+    const catalog = { current: stored }
+    mockReads(catalog)
+    const answer = deferred<{ data: DatasetInfo }>()
+    const post = jest.spyOn(apiClient, 'post').mockReturnValue(answer.promise)
+    renderSelection(`${datasetDetailPath('harmbench')}&cursor=old-page`)
+
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    const cancelled = await screen.findByRole('dialog', { name: 'Reload harmbench?' })
+    expect(cancelled).toHaveTextContent('Reload replaces this dataset in full, including manual edits.')
+    await user.click(within(cancelled).getByRole('button', { name: 'Cancel' }))
+    expect(post).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reload' }))
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/datasets/load', { dataset_name: 'harmbench', reload: true }, { timeout: 300_000 })
+    expect(await screen.findByRole('button', { name: 'Reloading…' })).toHaveAttribute('aria-disabled', 'true')
+    const reads = seedCalls().length
+    catalog.current = reloaded
+    await act(async () => { answer.resolve({ data: reloaded }) })
+
+    expect(await screen.findByText('Reloaded harmbench')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'About harmbench' })).toHaveTextContent('5 objectives')
+    await waitFor(() => expect(seedCalls().length).toBeGreaterThan(reads))
+    expect(seedCalls().at(-1)?.[1]).toEqual(expect.objectContaining({
+      params: expect.not.objectContaining({ cursor: 'old-page' }),
+    }))
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeEnabled()
+  })
+
+  it('shows why a reload failed and keeps the stored rows', async () => {
+    const user = userEvent.setup()
+    mockReads({ current: stored })
+    jest.spyOn(apiClient, 'post').mockRejectedValueOnce({
+      isAxiosError: true, response: { status: 502, data: { detail: 'Provider offline.' } },
+    })
+    renderSelection(datasetDetailPath('harmbench'))
+
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Reload' }))
+
+    expect(await screen.findByTestId('dataset-reload-error')).toHaveTextContent(
+      "Couldn't reload this dataset Provider offline.",
+    )
+    expect(screen.getByRole('region', { name: 'About harmbench' })).toHaveTextContent('2 objectives')
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeEnabled()
+  })
+
+  it.each([
+    ['has no provider', { ...stored, provider_available: false }],
+    ["isn't stored yet", unloadedProvider()],
+  ])('offers no Reload for a dataset that %s', async (_label, dataset) => {
+    mockReads({ current: dataset })
+    renderSelection(datasetDetailPath(datasetQueryName(dataset)))
+
+    expect(await screen.findByRole('region', { name: `About ${dataset.name}` })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument()
+  })
+})
 
 describe('a dataset loaded on this page', () => {
   beforeEach(() => {

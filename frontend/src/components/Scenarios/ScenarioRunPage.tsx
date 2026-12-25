@@ -197,7 +197,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
             </AccordionItem>
           </Accordion>
         )}
-        {!singleGroupId && <ScenarioRunConfigurationSection run={run} />}
+        {(!singleGroupId || run.seed_group_draw) && <ScenarioRunConfigurationSection run={run} />}
       </div>
       <CancelScanDialog open={controls.cancelOpen} cancelling={controls.cancelling} error={controls.cancelError}
         onOpenChange={controls.setCancelOpen} onConfirm={controls.cancel} />

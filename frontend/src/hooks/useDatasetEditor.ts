@@ -127,6 +127,11 @@ export function useDatasetEditor({ name, onSaved }: DatasetEditorOptions) {
     onSaved(change)
   }
 
+  /** The whole dataset was replaced, so the page reads its rows again and forgets the last add or delete. */
+  const rowsReplaced = (): void => {
+    setChanges((current) => ({ revision: current.revision + 1, rows: {}, added: null, deleted: null }))
+  }
+
   const update = (current: number, change: (state: RowEditorState) => RowEditorState): void => {
     if (session.current !== current) return
     setEditor((state) => (state ? change(state) : state))
@@ -302,6 +307,7 @@ export function useDatasetEditor({ name, onSaved }: DatasetEditorOptions) {
     editor,
     deletion,
     changes,
+    rowsReplaced,
     openEdit,
     openAdd,
     change,

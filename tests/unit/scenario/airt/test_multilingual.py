@@ -25,7 +25,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration
+from pyrit.scenario import AttackTechniqueFactory
 from pyrit.scenario.scenarios.airt import (
     Multilingual,
 )
@@ -112,8 +112,7 @@ def mock_objective_scorer() -> MagicMock:
 @contextmanager
 def _patch_seed_groups(mock_memory_seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-        patch.object(DatasetAttackConfiguration, "check_preparation_async", new_callable=AsyncMock, return_value=[]),
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             Multilingual,
             "_resolve_seed_groups_by_dataset_async",
@@ -360,14 +359,14 @@ class TestMultilingual:
 
         with (
             _patch_seed_groups(mock_memory_seed_groups),
-            patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):
                 await configured().get_readiness_async()
             with pytest.raises(ValueError, match=message):
                 await configured().initialize_async()
-        # Neither reads, prepares, or refreshes a dataset before it rejects the parameters.
-        prepare.assert_not_awaited()
+        # Neither checks or reads a dataset before it rejects the parameters.
+        find_missing.assert_not_awaited()
 
     def test_invalid_translation_strategy_raises(self, mock_adversarial_chat, mock_objective_scorer):
         scenario = Multilingual(

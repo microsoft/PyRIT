@@ -36,6 +36,7 @@ from pyrit.models import (
     ScenarioSuiteExecutionStatus,
     ScenarioSuiteLaunchEntrySnapshot,
     ScenarioSuiteSubmissionState,
+    SeedGroupQuery,
 )
 from pyrit.models.catalog import (
     RunScenarioRequest,
@@ -52,7 +53,6 @@ from pyrit.registry import (
     ScenarioSuiteStorage,
     ScorerRegistry,
 )
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.garak import ApiKey, PromptInject
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
@@ -361,13 +361,13 @@ async def test_preflight_blocks_on_a_data_issue_and_readiness_names_each_entry_s
     )
     resolve = _execution_mod.ScenarioConfigurationResolver.resolve_readiness_async
     resolve.side_effect = [
-        ScenarioReadiness(datasets_loaded_at_launch=["airt_hate"]),
+        ScenarioReadiness(missing_datasets=["airt_hate"]),
         ScenarioReadiness(issues=[data_issue]),
     ]
 
     readiness = await service.get_readiness_async(name="weekly", request=_launch_request(suite_version=stored.version))
 
-    assert readiness.datasets_loaded_at_launch == ["Entry 1 (first): airt_hate"]
+    assert readiness.missing_datasets == ["Entry 1 (first): airt_hate"]
     [issue] = readiness.issues
     assert (issue.entry_id, issue.role, issue.component) == (ENTRY_TWO, "datasets", "Entry 2 (second): stored_cases")
     resolve.side_effect = [ScenarioReadiness(), ScenarioReadiness(issues=[data_issue])]
@@ -949,7 +949,7 @@ async def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer
     configured_requests: list[RunScenarioRequest] = []
 
     def create_configured_scenario(
-        *, scenario_name: str, request: RunScenarioRequest, dataset_config: object = None
+        *, scenario_name: str, request: RunScenarioRequest, seed_groups: object
     ) -> MagicMock:
         configured_requests.append(request)
         scenario = MagicMock()
@@ -1006,25 +1006,29 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
     default_pool = CompatibleScorers(
         candidates=[ScorerCandidate(scorer=SubStringScorer(substring="default"), evaluation="harm.hate")]
     )
-    hate_datasets = DatasetAttackConfiguration(
-        sources=[DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(evaluation="harm.hate"))]
-    )
     resolver = _execution_mod.ScenarioConfigurationResolver
 
     def create_configured_scenario(
-        *, scenario_name: str, request: RunScenarioRequest, dataset_config: object = None
+        *, scenario_name: str, request: RunScenarioRequest, seed_groups: object
     ) -> RapidResponse:
         kwargs = resolver.resolve_constructor_kwargs(
             scenario_class=RapidResponse, objective_scorer=request.objective_scorer
         )
         scenario = RapidResponse(**(kwargs or {"objective_scorer": default_pool}))
-        scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "dataset_config": hate_datasets})
+        scenario.set_params_from_args(
+            args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(dataset_names=["airt_hate"])}
+        )
         return scenario
 
     with (
         patch(
             "pyrit.scenario.scenarios.airt.rapid_response._build_rapid_response_technique",
             return_value=PromptInject()._technique_class,
+        ),
+        patch.object(
+            RapidResponse,
+            "_get_scorer_requirements_by_dataset",
+            return_value={"airt_hate": ScorerRequirements(evaluation="harm.hate")},
         ),
         patch.object(resolver, "resolve_readiness_async", _REAL_RESOLVE_READINESS),
         patch.object(resolver, "resolve_target", return_value=MockPromptTarget()),

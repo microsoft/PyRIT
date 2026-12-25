@@ -4,7 +4,6 @@ import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstima
 import { scenariosApi } from '@/services/api'
 import { apiErrorMessage, toApiError } from '@/services/errors'
 import type {
-  ScenarioDatasetSettings,
   ScenarioRunEstimateResult,
   ScenarioRunEstimateState,
   ScenarioRunSizeEstimateRequest,
@@ -19,8 +18,8 @@ const REJECTED_CONFIGURATION_LABEL = 'Fix the configuration to request an estima
 type SuccessfulEstimateResult = Extract<ScenarioRunEstimateResult, { status: 'available' | 'conditional' }>
 
 /** The backend answer for one request key. */
-export type EstimateRequestState =
-  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult, datasetSettings?: ScenarioDatasetSettings | undefined }
+type EstimateRequestState =
+  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult }
   | { status: 'error', requestKey: string, error: string, httpStatus: number | null }
 
 interface UseScenarioRunEstimateInput {
@@ -40,8 +39,6 @@ export interface ScenarioRunEstimate {
   state: ScenarioRunEstimateState
   /** The latest dataset projection from the backend, if any. */
   datasetProjection: ScenarioRunSizeEstimateResponse | null
-  /** The backend answer for the current request, or null while it's pending. */
-  current: EstimateRequestState | null
   /** Estimate the current request again, such as after what the server rejected is fixed outside the form. */
   retry: () => void
 }
@@ -91,7 +88,7 @@ export function useScenarioRunEstimate({
           if (isStale()) return
           const result = mapScenarioRunEstimate(response)
           setDatasetProjection(response)
-          setRequestState({ status: 'resolved', requestKey, result, datasetSettings: response.effective_datasets })
+          setRequestState({ status: 'resolved', requestKey, result })
           if (result.status === 'available' || result.status === 'conditional') {
             setLastGoodEstimate(result)
           }
@@ -100,17 +97,14 @@ export function useScenarioRunEstimate({
           if (isStale()) return
           const error = toApiError(err)
           setRequestState({ status: 'error', requestKey, error: apiErrorMessage(error), httpStatus: error.status })
-          if (request.datasets && (error.status === 400 || error.status === 422)) {
+          if (request.seed_groups && (error.status === 400 || error.status === 422)) {
             const defaultRequest = { ...request }
-            delete defaultRequest.datasets
+            delete defaultRequest.seed_groups
             // Keep invalid edits visible while refreshing parameter-aware allowed sources.
             void scenariosApi.estimateRun(scenarioName, defaultRequest, controller.signal)
               .then((response) => {
                 if (isStale()) return
-                setDatasetProjection((previous) => ({
-                  ...response,
-                  effective_datasets: previous?.effective_datasets ?? response.effective_datasets,
-                }))
+                setDatasetProjection(response)
               })
               .catch(() => { /* The original validation error remains authoritative. */ })
           }
@@ -131,7 +125,6 @@ export function useScenarioRunEstimate({
   return {
     state: estimateState({ invalidReason: request === null ? invalidReason : null, current, lastGoodEstimate }),
     datasetProjection,
-    current,
     retry,
   }
 }

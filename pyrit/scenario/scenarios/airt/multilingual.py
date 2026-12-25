@@ -21,6 +21,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     SeedDataset,
+    SeedGroupQuery,
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.registry import AttackTechniqueRegistry
@@ -28,20 +29,21 @@ from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioRequirements,
     ScenarioTechnique,
     get_default_adversarial_target,
 )
-from pyrit.scenario.core.dataset_configuration import DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
-    build_baseline_atomic_attack,
+    build_baseline_atomic_attacks,
     resolve_technique_factories,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
@@ -236,12 +238,13 @@ class Multilingual(Scenario):
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]], max_per_dataset="all", max_total=5
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=5)
 
     @classmethod
     def _get_default_languages(cls) -> list[str]:
@@ -391,6 +394,10 @@ class Multilingual(Scenario):
         metadata[_LANGUAGES_METADATA_KEY] = list(self._resolved_languages)
         return metadata
 
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Every technique sends through this one or RandomTranslationConverter, which takes the same data types.
+        return [TranslationConverter]
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the technique x dataset x translation-strategy/language attack matrix.
@@ -431,8 +438,8 @@ class Multilingual(Scenario):
 
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=list(context.seed_groups),

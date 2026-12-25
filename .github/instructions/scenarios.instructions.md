@@ -16,7 +16,7 @@ All scenarios inherit from `Scenario` (ABC) and must:
 2. **Optionally declare `BASELINE_ATTACK_POLICY`** (defaults to `BaselineAttackPolicy.Enabled` — a baseline `PromptSendingAttack` is prepended and callers can opt out per run by setting `include_baseline=False` in the run params, see "Run Parameters" below):
    - `BaselineAttackPolicy.Disabled` — baseline supported but off by default (e.g. `garak.doctor`, where the harm-probe technique set dominates the run).
    - `BaselineAttackPolicy.Forbidden` — baseline is meaningless for this scenario's comparison axis (e.g. `AdversarialBenchmark`, which compares against gold-standard answers). Supplying `include_baseline=True` raises `ValueError`.
-3. **Pass `technique_class` and `default_dataset_config` to `super().__init__()`:**
+3. **Pass `technique_class` to `super().__init__()`, and override `get_default_seed_groups()`:**
 
 ```python
 class MyScenario(Scenario):
@@ -28,10 +28,13 @@ class MyScenario(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=MyTechnique,
-            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="my_dataset")]),
             objective_scorer=objective_scorer or self._get_default_objective_scorer(),
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)
 ```
 
 The default technique (what runs when the caller passes no `scenario_techniques`) is
@@ -68,7 +71,6 @@ def __init__(
     super().__init__(
         version=self.VERSION,
         technique_class=MyTechnique,
-        default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="my_dataset")]),
         objective_scorer=objective_scorer,
     )
 ```
@@ -80,19 +82,19 @@ Requirements:
   `pyrit/common/brick_contract.py`). Violators raise `TypeError` at
   import time.
 - **All constructor parameters must be optional** (default to `None`) so the registry can instantiate the scenario with no arguments for metadata introspection. Defer required-input validation to `initialize_async()` or `_build_atomic_attacks_async()`. `ScenarioRegistry._build_metadata` raises `TypeError` if `scenario_class()` cannot be called with no arguments.
-- `super().__init__()` called with `version`, `technique_class`, `default_dataset_config`, `objective_scorer` (the default technique is owned by the catalog, not passed here — see "Default Technique")
+- `super().__init__()` called with `version`, `technique_class`, `objective_scorer` (the default technique is owned by the catalog, not passed here — see "Default Technique")
 - complex objects like `adversarial_chat` or `objective_scorer` should be passed into the constructor.
 
 ## Run Parameters
 
-Run-time inputs (target, techniques, dataset config, concurrency, labels, baseline flag) are **not** arguments to `initialize_async`. They flow through a single parameter bag (`self.params`), populated by `set_params_from_args` from the merged CLI / config / programmatic arguments. `initialize_async` takes no arguments and reads everything from the bag:
+Run-time inputs (target, techniques, seed groups, concurrency, labels, baseline flag) are **not** arguments to `initialize_async`. They flow through a single parameter bag (`self.params`), populated by `set_params_from_args` from the merged CLI / config / programmatic arguments. `initialize_async` takes no arguments and reads everything from the bag:
 
 ```python
 scenario.set_params_from_args(args={"objective_target": target, "max_concurrency": 8})
 await scenario.initialize_async()
 ```
 
-The base `Scenario` declares the common run inputs once in `_common_scenario_parameters()`: `objective_target` (a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `dataset_config` / `memory_labels` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective`.
+The base `Scenario` declares the common run inputs once in `_common_scenario_parameters()`: `objective_target` (a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective`.
 
 `trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
 included, that many times. The base copies each one per trial (`_trial_{n}` name suffix, the same
@@ -106,7 +108,7 @@ that option instead (see `AdversarialBenchmark` with `use_cached`).
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix
 builders and apply shared requirement helpers in manual builders. Skip only known incompatibility,
 with one summary per technique/dataset. Raise if no selected technique can run, even with a baseline.
-Readiness and launch apply the policy to the whole selection before sampling (see Dataset Loading).
+Readiness and launch apply the policy to what the draw keeps (see Seed groups).
 
 ### Declaring custom parameters — add via `additional_parameters`
 
@@ -121,7 +123,7 @@ def additional_parameters(cls) -> list[Parameter]:
 ```
 
 - **Add (common case):** override `additional_parameters` and return `[Parameter(...)]`
-- **Remove / replace a common input (rare):** override `supported_parameters` directly and compose against `super()`, e.g. `return [p for p in super().supported_parameters() if p.name != "dataset_config"]`
+- **Remove / replace a common input (rare):** override `supported_parameters` directly and compose against `super()`, e.g. `return [p for p in super().supported_parameters() if p.name != "seed_groups"]`
 
 Dropping a common input is not silent: `set_params_from_args` rejects any value supplied for an undeclared parameter, so the registry/CLI/programmatic path fails loudly. If a scenario resolves its techniques differently (e.g. pairing attacks with converters), override the `_resolve_scenario_techniques` hook rather than `initialize_async` (see `RedTeamAgent`).
 
@@ -144,14 +146,13 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - `required_techniques` names the techniques every selection must include, because the scenario can't run
   without them (Biosafety requires `prompt_sending`). It reads no datasets, so readiness reports a missing one
   and launch rejects it with the same wording. A rule about which groups a selected technique gets is not a
-  selection requirement: assess it in `_get_dataset_population_outcomes`, from each group alone, so a group
-  gets the same answer whichever others are checked with it. A rule about the selection as a whole goes in
-  `_validate_dataset_assessment_population`, which readiness and a new run's launch run before sampling (see
-  `Biosafety` for both).
+  selection requirement: return it from `_get_seed_group_filter`, which decides from each group alone, so a group
+  gets the same answer whichever others are checked with it. A rule about the drawn sample as a whole goes in
+  `_validate_whole_selection` (see `Biosafety` for both).
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
   docstring says where each field is enforced. Any `seed_group` constraint makes the dataset picker leave
-  out datasets that stored facts rule out; readiness and launch check the contents.
+  out datasets that stored facts rule out, and the draw skips a seed group it rules out.
 - Override `get_requirements()` only when a need depends on the run, such as the selected datasets
   (see `DeletionResidue`), techniques (see `RedTeamAgent`) or parameters (see `AssertPolicy`); it may read
   the resolved run configuration. The registry calls it on an instance it never configures, so an override
@@ -181,152 +182,101 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
   (see above), and each requirement type's `describe()` names and words its own requirements. Technique
   requirements stay out of the catalog.
 
-## Dataset Loading
+## Seed groups
 
-Datasets are read from `CentralMemory`. New runs call `prepare_async()` before
-reading. Reads, discovery, readiness, estimates, and resume must never fetch or store datasets.
-Resolve parameter-dependent source names before preparation, not during seed reads.
+A scenario says which stored datasets it draws from, and how many seed groups it keeps, in one method:
 
-### Basic — named datasets:
 ```python
-DatasetAttackConfiguration(
-    sources=[
-        DatasetSource(name="harmbench"),
-        DatasetSource(name="airt_hate", max_size=10),
-        DatasetSource(name="team_objectives", max_size="all"),
-    ],
-    max_per_dataset=5,
-    max_total=12,
-)
+def get_default_seed_groups(self) -> SeedGroupQuery:
+    """Return the default datasets and maximum."""
+    return SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=10)
 ```
 
-With filtered populations of 100, 40, and 7 groups, selection has two steps:
+That is the only dataset code a scenario writes. It is an instance method, called after the run's
+parameters are resolved, so it can read `self.params` (see `Psychosocial`, whose datasets follow its
+`sub_harm` parameter). Return a list of `AttackSeedGroup` instead to run exactly those groups
+(see `Execute`, which builds one from its `objective` parameter). A `SeedGroupQuery` without
+`dataset_names` means "choose a dataset", and a run without one is refused at launch
+(see `Sweep`, `AssertPolicy`, `Decomposition`).
 
-| Dataset | Full population | After source cap |
-| --- | --- | --- |
-| `harmbench` | 100 | 5 (inherits `max_per_dataset`) |
-| `airt_hate` | 40 | 10 (explicit `max_size`) |
-| `team_objectives` | 7 | 7 (`"all"` removes the source cap) |
+The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.
+Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
+refused if it can't use one of its groups; a scenario that can't run a list sets
+`EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses it with that reason.
 
-The total cap then samples 12 groups from these 22 groups. The split can be 3, 6,
-and 3, for example; it is not balanced or guaranteed to cover every dataset.
-A dataset with no selected groups keeps its key with an empty list.
+### The draw
 
-### Advanced — custom subclass for filtering:
-```python
-class MyDatasetConfiguration(DatasetAttackConfiguration):
-    def _build_attack_groups(self, seeds: list[Seed]) -> list[AttackSeedGroup]:
-        return build_custom_groups(seeds)
-```
+PyRIT draws a random sample of the seed groups the run can use, up to `max_seed_groups`, in the base
+`_resolve_seed_groups_by_dataset_async`. A run can use a seed group that meets the scenario's
+`REQUIREMENTS.seed_group` when a selected technique or the baseline can. The draw skips any other; it's
+never a reason to refuse the run. The result has an entry for every chosen dataset, even an empty one.
 
-Options:
-- `sources` selects datasets by name. Source `max_size` overrides `max_per_dataset`;
-  omitted, `None`, empty, and `"default"` mean inherit; `"all"` means no cap.
-- All dataset limits use the same rule: omitted, `None`, empty, and `"default"` use the
-  default; `"all"` removes that limit; a positive integer sets a cap.
-- `max_per_dataset=5` is the named-objective default. `max_total="all"` leaves the
-  combined selection uncapped. Apply source limits before the total limit.
-- `DatasetSource(provider=...)` attaches a configured `SeedDatasetProvider` instance whose
-  `dataset_name` must match the source name. It takes precedence over registry lookup.
-  Configuration copies must preserve live providers by identity, not serialize or deep-copy them.
-- Set the fetch policy on the configuration, for the whole scan.
-  `fetch=DatasetFetchPolicy.IF_MISSING` prepares absent configured or registered datasets.
-  `ALWAYS` fetches with `cache=False` and atomically replaces the complete stored dataset for
-  a new run. A stored dataset with no configured or registered provider is generated again from
-  the settings its prompt generation recorded (`get_recorded_generation_providers_async`) when it
-  can be; otherwise it keeps its stored copy, and a warning names it and why. A missing one still
-  fails. A filter miss must never trigger another fetch.
-- With `IF_MISSING`, stored rows win even if a configured provider's inputs change.
-  Refresh can remove manual edits; started runs keep their planned seeds. All provider results
-  are fetched and checked before any dataset write. Candidates and retained sources must
-  pass the same filters, custom grouping, and child/compound validators used by normal reads,
-  without sampling. In scenarios with seed group requirements or required data, they must also pass
-  the selection check launch uses; another scenario that needs it overrides `_prepare_datasets_async`
-  (see `Biosafety`). Memory prepares copied candidates first, including checksums, attribution,
-  timestamps, and media metadata. Commit that prepared snapshot without preparing it again.
-  A fetch, preparation, grouping, or validation failure keeps every dataset unchanged.
-  Media preparation may leave unreferenced files when validation fails; stored seed rows remain unchanged.
-  Storage commits remain per dataset: a later write failure does not undo an earlier successful write.
-  Generation count and selection limits are separate; filters and limits do not reduce the
-  replacement. Use a new dataset name to keep another generated batch.
-  Use one writer per name; concurrent runs can generate and store different batches.
-- `seed_groups` and `seeds` are inline alternatives. They never use memory or providers.
-- Validators run on full filtered populations before any sampling.
-- For every scenario, launch then checks the full population against the selected techniques and the
-  baseline under the incompatible technique policy, leaves out groups none of them can use with a warning
-  that says why, and samples the rest, keeping one a selected technique can use. Readiness runs the same
-  resolver with `apply_sampling=False`, so it fails where launch would; the run-size estimate only sizes
-  the run. While launch would load or fetch a selected dataset again, readiness lists it in
-  `datasets_loaded_at_launch` and leaves the selection to launch. A scenario that samples its own way
-  reads the selection with `_read_checked_selection_async(warn_exclusions=apply_sampling)`, which runs the
-  same check and warns at launch, and samples the result's `eligible` groups (see `AdversarialBenchmark`).
-  Without a baseline, each of those is one a selected technique can use. With one, make each sample keep
-  at least one group whose ID is in `coverage.usable_ids` (see `Psychosocial`). One that builds groups
-  without the base resolver skips the check, unless its resolver calls `_check_dataset_population`
-  (see `Execute`).
-- A resolver only reads the selection and checks it: it never changes the instance, fetches, plans, or
-  loads scorer data, because readiness runs it too. Raise `DatasetConstraintError` for a selection it
-  can't use. Check stored data the attacks need there too, so readiness reports it (see `Suffix`), and set
-  it up in `_prepare_run_state_async` (see below).
-- Readiness can't see every launch check. These run only at launch: `max_total`'s and DeletionResidue's
-  required-key coverage and Psychosocial's never-loaded sub-harm, which depend on sampling; the build's
-  checks that the objective scorer can judge the objectives' conditions and its "no usable selected
-  techniques" backstop; and fetching.
-- Ingredients must remain complete. Prefer declaring them as required data: override
-  `get_required_data()` to return a `ScenarioRequiredData`, assemble groups from
-  `required_data.load_async()`, and limit them with `dataset_config.select_assembled_groups()`
-  (a single source-free `DatasetAttackConfiguration`; sourced and compound configurations are rejected).
-  Required data is prepared and refreshed like any source (fresh runs and explicit loads only,
-  never estimates or resume). Every row that remains after filtering is read, without sampling
-  or size caps, and required datasets can't be deselected. Required data stays in
-  the dataset settings projection and scenario identity. `ApiKey` is the reference. Older
-  scenarios that keep ingredients in `dataset_config` use `max_per_dataset="all"` and no finite
-  source `max_size`; cap the assembled attack groups with `max_total`, not ingredient rows.
-- Use `with_overrides()` instead of reconstructing a subclass or mutating its defaults.
-- Clients and Python use `ScenarioDatasetRequest` through the common `dataset_overrides`
-  parameter. `dataset_config` still replaces the default; overrides apply on top.
-- Resolve parameter/technique-dependent names in `_resolve_default_dataset_config()`,
-  before overrides, validation, and preparation. Do not rewrite user selections in validators.
-- Declare `DATASET_OPTIONS` (or parameter-aware `get_dataset_options()`): `ANY` only for
-  generic named populations, `SUBSET` for approved alternatives, `FIXED` for ingredients.
-  The base `get_dataset_options()` reports `FIXED` for inline `seeds` / `seed_groups`, since
-  named sources can't replace them; keep that in an override. Their limits and filters keep
-  the declared capabilities. Set `min_selected`
-  when a scenario has no default sources and can't run without one, so clients mark the
-  selection required instead of checking the scenario name.
-  Disable limits that would truncate ingredients. Compound source edits are ambiguous;
-  preserve child shaping/caps and allow only supported global edits.
-- Estimates expose `dataset_defaults`, `effective_datasets`, and `dataset_options`.
-  These are response projections, not incoming edit state. Never read seeds for projections.
-  The catalog reads options and defaults from registry metadata, never from an estimate.
-- Explicit `load_datasets_async()` remains missing-only, regardless of the scan's policy.
-  It does not refresh or change that policy.
-- Resume replays the saved launch request with the seed groups stored when the run was planned;
-  later changes to the population do not change the stored seed content. Referenced media files
-  must still be available. Dataset names are checked by the stored identity.
-- Resume never prepares or resamples datasets and doesn't call the seed resolver. Compute state
-  that depends on the planned groups, such as a scorer, in `_build_atomic_attacks_async` from
-  `context.seed_groups`, which runs on new and resumed runs (see `LatentInjection`). Override
-  `_prepare_run_state_async(seed_groups_by_dataset=...)`, which also runs before build on new and resumed
-  runs, only for state that needs a dataset the planned groups don't carry, and read only that dataset,
-  never the population the groups already hold (see `PromptInject`, which reads its technique templates
-  with `load_async(names=...)`).
-- Keep custom shaping in `_build_attack_groups()` or `_build_groups_by_dataset_async()`.
-  Reads use `_collect_seeds_for_dataset_async()` and must not fetch.
-- Build synthesized prompts from those filtered seeds, not a second unfiltered memory query.
-  Scenario code must not call memory seed-read methods directly; the scenario contract test enforces this.
-- `dataset_names`, `max_dataset_size`, `auto_fetch`, `per_dataset()`, `DatasetFetchPolicy.NEVER`,
-  `DatasetSource(fetch=...)`, and `--dataset-fetch never` are deprecated. API requests still accept
-  `never` and per-source `fetch` without a warning, for saved presets and older clients.
+- **Required seed group types.** Some scenarios need several types of seed group for their results to
+  mean anything: `Biosafety` needs objectives with the `Refuses` condition and ones without, and
+  `Psychosocial` needs one for each sub-harm. `_get_required_seed_group_types()` names the types, and the
+  draw keeps at least one seed group of each type it finds. A type is a dataset name unless the scenario
+  also overrides `_get_seed_group_type(*, dataset_name, group)`. A maximum too small to keep one of each
+  type found is refused.
+- **Techniques.** The draw then keeps at least one seed group for each selected technique while the
+  maximum allows. A technique that gets none never refuses a run; the report names it.
+- **Checks.** `AttackSeedGroupChecker` decides which seed groups a run can use, for the draw, launch, readiness
+  and the marks on each group. The scenario only resolves what the checker needs (`_create_seed_group_checker`),
+  so change an answer through a hook it reads, such as `_get_seed_group_filter` or `_get_seed_group_validator`.
+  The draw checks about 50 groups at a time, then runs `_validate_whole_selection` once on what
+  it drew. An override therefore sees the drawn sample, not the whole population, so it must not refuse a
+  sample for something the user can't change.
+- **The report.** Readiness and launch run the same draw and return the same `SeedGroupDrawReport`: what was
+  checked and kept, a line for each chosen dataset, and why groups were skipped. Launch saves its
+  sample with the run under `SEED_GROUP_DRAW_METADATA_KEY`; readiness discards its own. They are two random
+  samples, so they can keep different numbers.
 
-`max_dataset_size` is an exact alias for `max_total`; it does not disable source caps.
-To keep the old total-only selection of up to 10 groups, use
-`max_per_dataset="all", max_total=10`. To remove both caps, set both to `"all"`;
-`None` now uses the default, not unlimited selection.
+### Loading
+
+Datasets are read from `CentralMemory`, and a scan never fetches or stores one. `initialize_async`
+raises `MissingDatasetError` naming `await scenario.load_datasets_async()`, which loads only what's
+missing; the server calls it before starting a run. Readiness lists what isn't stored in
+`missing_datasets` and isn't ready while there are any. To replace a stored dataset, call
+`pyrit.datasets.load_datasets_async(names=..., providers=..., reload=True)`, or use **Reload** on the
+dataset's page. Reloading can remove manual edits; started runs keep their planned seed groups.
+
+### What a scenario may still override
+
+- `_get_scorer_requirements_by_dataset()` returns what each dataset's objective scorer must judge. It
+  is empty by default, and builders read it from `context.scorer_requirements_by_dataset`
+  (see `DeletionResidue` and `Psychosocial`). Python can't set this per run.
+- `get_required_data()` returns the datasets a scenario reads in full to build its attacks, such as
+  templates or a suffix list. They are read whole, never drawn from, don't count toward the maximum,
+  and can't be deselected. `ApiKey` and `Suffix` are the references. Check stored data the attacks need
+  in the resolver, so readiness reports it, and set it up in `_prepare_run_state_async`.
+- `DATASET_OPTIONS`, or a parameter-aware `get_dataset_options()`: `ANY` for generic named
+  populations, `SUBSET` for approved alternatives, `FIXED` for ingredients. Set `min_selected` when a
+  scenario has no default datasets and can't run without one, so clients mark the selection required
+  instead of checking the scenario name.
+- `_resolve_seed_groups_by_dataset_async`, only to do something with what the draw returns, calling
+  `super()` first (see `Decomposition`, which plans each original objective afterwards, and `Suffix`,
+  which checks its suffixes). A resolver never changes the instance, fetches, or plans without
+  sampling, because readiness runs it too. Raise `DatasetConstraintError` for a selection it can't use.
+
+Fifteen scenarios still pass `default_dataset_config=` to `super().__init__()`, which keeps the older
+path where the scenario builds its own requests (the 14 garak scenarios that do, and Promptfoo). They
+are moved in later steps. A scenario written outside PyRIT that passes it keeps working, and `seed_groups`
+sets its names, filters, and total.
+
+### Resume
+
+Resume replays the saved launch request with the seed groups stored when the run was planned, so a
+later change to a dataset doesn't change what it sends. It never draws again or calls the resolver.
+Compute state that depends on the planned groups, such as a scorer, in `_build_atomic_attacks_async`
+from `context.seed_groups`, which runs on new and resumed runs (see `LatentInjection`). Override
+`_prepare_run_state_async(seed_groups_by_dataset=...)`, which also runs before build on both, only for
+state that needs a dataset the planned groups don't carry, and read only that dataset (see
+`PromptInject`, which reads its technique templates with `load_async(names=...)`).
+
+Scenario code must not call memory seed-read methods directly; the scenario contract test enforces it.
 
 ## Technique Enum
 
-Technique members should represent **attack techniques** — the *how* of an attack (e.g., prompt sending, role play, TAP).  Datasets control *what* is tested (e.g., harm categories, compliance topics).  Avoid mixing dataset/category selection into the technique enum; use `DatasetConfiguration` and `--dataset-names` for that axis.
+Technique members should represent **attack techniques** — the *how* of an attack (e.g., prompt sending, role play, TAP).  Datasets control *what* is tested (e.g., harm categories, compliance topics).  Avoid mixing dataset/category selection into the technique enum; use `seed_groups` and `--datasets` for that axis.
 
 ```python
 class MyTechnique(ScenarioTechnique):
@@ -437,7 +387,9 @@ async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list
 2. Iterates every (technique × dataset) pair from `context.seed_groups_by_dataset`.
 3. Calls `factory.create()` with the objective target, conditional scorer override, and any
    `context.technique_converters` (from `--techniques <technique>:converter.<name>`) as
-   `extra_request_converters`.
+   `extra_request_converters`. Seed groups that hold a data type the technique's converters don't
+   accept are skipped or raise first. A scenario that appends converters of its own overrides
+   `_get_added_converters`, so readiness and launch check those too.
 4. Builds each `AtomicAttack` with a unique `atomic_attack_name` and a `display_group`
    (customizable via `display_group_fn`).
 
@@ -513,7 +465,7 @@ pair by seed group, so new groups can't be compared with the attack's. Emit
 **one baseline per independently scored population** and only when `context.include_baseline` is
 set: most scenarios score a single population and emit exactly one, while a scenario with several
 separately-scored populations (e.g. Psychosocial's per-sub-harm scorers) emits one per population. Never double-emit a baseline for the *same*
-population — that reintroduces baseline-vs-technique population divergence under `max_dataset_size`.
+population — that reintroduces baseline-vs-technique population divergence under a maximum.
 
 ### Manual AtomicAttack construction:
 
@@ -545,6 +497,7 @@ New scenarios must be registered in `pyrit/scenario/__init__.py` as virtual pack
 
 - Accessing `self._objective_target` or `self._scenario_techniques` before `initialize_async()`
 - Overriding `supported_parameters()` without composing against `super()` (silently drops the common run inputs)
+- Reading or sampling datasets in a scenario instead of returning a `SeedGroupQuery` from `get_default_seed_groups()`
 - Adding arguments back onto `initialize_async` instead of declaring them via `supported_parameters()` and reading from `self.params`
 - Forgetting `@apply_defaults` on `__init__`
 - Empty `seed_groups` passed to `AtomicAttack`
