@@ -114,7 +114,9 @@ class ColloquialWordswapConverter(Converter):
         for key, value in substitutions.items():
             # "İ" lowercases to "i" plus a combining dot, which \w does not match, so allow that pair.
             if not isinstance(key, str) or not re.fullmatch(r"\w+", key.lower().replace("i\u0307", "i")):
-                raise ValueError(f"{source} keys must be a single word, got {key!r}.")
+                raise ValueError(
+                    f"{source} keys must be a single word of letters, digits, or underscores, got {key!r}."
+                )
             lower_key = key.lower()
             if lower_key in normalized:
                 raise ValueError(f"{source} has more than one key for {lower_key!r}.")

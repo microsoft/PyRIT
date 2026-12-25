@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -107,6 +108,14 @@ def test_colloquial_custom_substitutions_unmatchable_keys(
 ) -> None:
     with pytest.raises(ValueError, match=match):
         ColloquialWordswapConverter(custom_substitutions=custom_substitutions)
+
+
+async def test_colloquial_wordswap_yaml_uppercase_key_async(tmp_path: Path) -> None:
+    wordswaps = tmp_path / "wordswaps.yaml"
+    wordswaps.write_text("Mother: [mak]", encoding="utf-8")
+    converter = ColloquialWordswapConverter(deterministic=True, wordswap_path=wordswaps)
+    result = await converter.convert_async(prompt="Mother and mother")
+    assert result.output_text == "mak and mak"
 
 
 # Test for non-default wordswap YAML paths
