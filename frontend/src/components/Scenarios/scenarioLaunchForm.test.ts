@@ -1,4 +1,4 @@
-import type { RegisteredScenario, RunScenarioRequest, SeedGroupSelection, TargetInstance } from '@/types'
+import type { RegisteredScenario, RunScenarioRequest, SeedGroupSelectionEntry, TargetInstance } from '@/types'
 
 import {
   initialScenarioLaunchForm,
@@ -20,7 +20,8 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     adversarialTargetName: '',
     selectedTechniques: ['a'],
     baselineChecked: false,
-    datasetInput: { kind: 'datasets', edits: {} },
+    seedGroupEdits: {},
+    seedGroupList: null,
     datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
@@ -163,12 +164,10 @@ describe('scenario launch form', () => {
   })
 
   describe('a saved run with exact seed groups', () => {
-    const selection: SeedGroupSelection = {
-      seed_groups: [
-        { dataset_name: 'ds', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
-        { objective: 'Typed objective' },
-      ],
-    }
+    const selection: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'ds', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
+      { objective: 'Typed objective' },
+    ]
     const initialForm = (run: Partial<RunScenarioRequest>, datasetNames?: string[]): ScenarioLaunchFormState =>
       initialScenarioLaunchForm({
         scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
@@ -179,23 +178,25 @@ describe('scenario launch form', () => {
         defaultTechniques: ['a'],
         dynamicParameters: [],
         initialConversationId: '',
-        initialRun: { scenario_name: 'scenario', seed_group_selection: selection, ...run },
+        initialRun: { scenario_name: 'scenario', seed_groups: selection, ...run },
         ...(datasetNames ? { datasetNames } : {}),
       })
 
     it('keeps them unchanged until the scan returns to datasets', () => {
       const initial = initialForm({})
 
-      expect(initial.datasetInput).toEqual({ kind: 'seedGroups', selection })
-      expect(reduce(initial, [{ type: 'useDatasets' }]).datasetInput).toEqual({ kind: 'datasets', edits: {} })
-    })
-
-    it('keeps them when an API run also saved default dataset settings, which the server allows', () => {
-      expect(initialForm({ datasets: { max_total: 'default' } }).datasetInput).toEqual({ kind: 'seedGroups', selection })
+      expect(initial.seedGroupList).toEqual(selection)
+      expect(initial.seedGroupEdits).toEqual({})
+      const next = reduce(initial, [{ type: 'useDatasets' }])
+      expect(next.seedGroupList).toBeNull()
+      expect(next.seedGroupEdits).toEqual({})
     })
 
     it('replaces them with datasets a link names', () => {
-      expect(initialForm({}, ['linked']).datasetInput).toMatchObject({ kind: 'datasets', edits: { sources: [{ name: 'linked' }] } })
+      const initial = initialForm({}, ['linked'])
+
+      expect(initial.seedGroupList).toBeNull()
+      expect(initial.seedGroupEdits).toEqual({ dataset_names: ['linked'] })
     })
   })
 

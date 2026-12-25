@@ -71,7 +71,7 @@ for (const [status, type] of [
   [400, "urn:pyrit:compatibility:invalid"],
   [409, "urn:pyrit:compatibility:mismatch"],
 ] as const) {
-  test(`latches a later ${status} rejection without replaying a mutation`, async ({ page }) => {
+  test(`latches a later ${status} rejection without replaying a mutation @dev-server`, async ({ page }) => {
     await mockBusinessRequests(page);
     let mutations = 0;
     await page.route(/\/api\/attacks$/, async (route) => {
@@ -97,7 +97,7 @@ for (const [status, type] of [
   });
 }
 
-test("blocks interaction with an open Fluent dialog while retaining its draft", async ({ page }) => {
+test("blocks interaction with an open Fluent dialog while retaining its draft @dev-server", async ({ page }) => {
   await mockBusinessRequests(page);
   await page.route(/\/api\/attacks$/, async (route) => {
     if (route.request().method() !== "POST") return route.fallback();

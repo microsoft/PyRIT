@@ -112,17 +112,16 @@ export function useScenarioRunEstimate({
             httpStatus: error.status,
             selectionRejected: seedGroupSelectionProblems(error) !== null,
           })
-          if (request.datasets && (error.status === 400 || error.status === 422)) {
+          // An exact list the server refused is never swapped for the scenario's defaults.
+          if (request.seed_groups && !Array.isArray(request.seed_groups)
+            && (error.status === 400 || error.status === 422)) {
             const defaultRequest = { ...request }
-            delete defaultRequest.datasets
+            delete defaultRequest.seed_groups
             // Keep invalid edits visible while refreshing parameter-aware allowed sources.
             void scenariosApi.estimateRun(scenarioName, defaultRequest, controller.signal)
               .then((response) => {
                 if (isStale()) return
-                setDatasetProjection((previous) => ({
-                  ...response,
-                  effective_datasets: previous?.effective_datasets ?? response.effective_datasets,
-                }))
+                setDatasetProjection(response)
               })
               .catch(() => { /* The original validation error remains authoritative. */ })
           }

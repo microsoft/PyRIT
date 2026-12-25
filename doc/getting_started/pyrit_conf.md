@@ -140,7 +140,9 @@ initializers:
 
 #### Optional Dataset Preload
 
-`load_datasets` is not required for `pyrit_scan`. Scenario `DatasetAttackConfiguration` objects fetch only their requested datasets from registered providers on demand, then add them to memory.
+`load_datasets` is not required for `pyrit_scan`, the GUI, suites, or the API: each of them loads the selected datasets that aren't stored yet, from their registered providers, before the run starts. A scan never replaces a stored dataset. To get a new copy, choose **Reload** on the dataset's page under Datasets, or use `load_datasets` with `reload: true` (below).
+
+A scan started from Python loads nothing. Call `await scenario.load_datasets_async()` after you set the run's parameters and before you start it, or the run raises `MissingDatasetError` naming that call.
 
 Use `load_datasets` only when you intentionally want to preload datasets—for example, to warm a shared cache, prepare an offline environment, or have a deployment load its datasets when it starts:
 
@@ -536,7 +538,7 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
-  # Optional preload/cache warming; scenarios fetch requested datasets on demand.
+  # Optional preload/cache warming; a scan loads the datasets it needs that aren't stored yet.
   # Preloading can take several minutes and may require network access,
   # provider credentials, accepted dataset licenses, and a larger startup_timeout.
   # - name: load_datasets

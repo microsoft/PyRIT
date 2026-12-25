@@ -1,11 +1,10 @@
 import { render, screen, within } from '@testing-library/react'
 
-import type { SeedGroupSelection } from '@/types'
+import type { SeedGroupSelectionEntry } from '@/types'
 
 import SelectedSeedGroupsList from './SelectedSeedGroupsList'
 
-const SELECTION: SeedGroupSelection = {
-  seed_groups: [
+const SELECTION: SeedGroupSelectionEntry[] = [
     { dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
     { dataset_name: null, group_id: 'group-2', fingerprint: 'b'.repeat(64) },
     {
@@ -17,8 +16,7 @@ const SELECTION: SeedGroupSelection = {
       ],
     },
     { objective: 'Typed without turns' },
-  ],
-}
+]
 
 describe('SelectedSeedGroupsList', () => {
   it('names stored seed groups by dataset and id, and shows what typed ones send, in order and read-only', () => {

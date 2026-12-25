@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from pyrit.models.catalog.scenario import SeedGroupIssue
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+from pyrit.models.scenario_dataset import SeedGroupDrawReport
 
 SCENARIO_ROLE_REFERENCES_METADATA_KEY = "scenario_role_references_v1"
 
@@ -63,22 +64,25 @@ class ScenarioReadiness(BaseModel):
         default_factory=list,
         description="Selected techniques the seed group marks leave out, because they resolve only at launch",
     )
-    datasets_loaded_at_launch: list[str] = Field(
+    missing_datasets: list[str] = Field(
         default_factory=list,
         description=(
-            "Datasets launch loads before it checks the selection. While any is listed, readiness "
-            "hasn't checked the selection's contents; launch checks the whole selection once these load."
+            "Datasets that aren't stored and can be loaded. While any is listed, the selection's contents aren't "
+            "checked. The server loads them at launch; in Python, call scenario.load_datasets_async() first."
+        ),
+    )
+    seed_group_draw: SeedGroupDrawReport | None = Field(
+        None,
+        description=(
+            "What a draw of the query keeps and skips now; None for a list, and when nothing was drawn. "
+            "Launch draws again, so it can keep other seed groups."
         ),
     )
 
     @property
     def ready(self) -> bool:
-        """
-        Whether readiness found nothing that keeps the run from starting.
-
-        When ``datasets_loaded_at_launch`` names datasets, launch checks the selection after it loads them.
-        """
-        return not self.issues
+        """Whether nothing keeps the run from starting and every dataset it needs is stored."""
+        return not self.issues and not self.missing_datasets
 
 
 class ScenarioConfigurationError(ValueError):

@@ -61,10 +61,17 @@ def _register_components(sent: list[str]) -> None:
     from pyrit.common import apply_defaults
     from pyrit.common.async_compatibility import run_legacy_sync_async
     from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
-    from pyrit.models import DatasetSelectionMode, Message, MessagePiece, Parameter, ScenarioDatasetOptions
+    from pyrit.models import (
+        DatasetSelectionMode,
+        Message,
+        MessagePiece,
+        Parameter,
+        ScenarioDatasetOptions,
+        SeedGroupQuery,
+    )
     from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
     from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-    from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource, Scenario
+    from pyrit.scenario import AttackTechniqueFactory, Scenario
     from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, ScenarioTechnique
     from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
     from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
@@ -117,16 +124,11 @@ def _register_components(sent: list[str]) -> None:
                 version=self.VERSION,
                 technique_class=DatasetTechnique,
                 objective_scorer=objective_scorer or pyrit.score.SubStringScorer(substring="Offline acceptance"),
-                default_dataset_config=DatasetAttackConfiguration(
-                    sources=[
-                        DatasetSource(name="acceptance_primary", max_size=2),
-                        DatasetSource(name="acceptance_secondary"),
-                    ],
-                    max_per_dataset=4,
-                    max_total=5,
-                ),
                 scenario_result_id=scenario_result_id,
             )
+
+        def get_default_seed_groups(self) -> SeedGroupQuery:
+            return SeedGroupQuery(dataset_names=["acceptance_primary", "acceptance_secondary"], max_seed_groups=5)
 
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
             return await run_legacy_sync_async(
@@ -149,9 +151,9 @@ def _register_components(sent: list[str]) -> None:
         @apply_defaults
         def __init__(self, *, scenario_result_id: str | None = None) -> None:
             super().__init__(scenario_result_id=scenario_result_id)
-            self._default_dataset_config = DatasetAttackConfiguration(
-                sources=[DatasetSource(name="acceptance_background")], max_total=1
-            )
+
+        def get_default_seed_groups(self) -> SeedGroupQuery:
+            return SeedGroupQuery(dataset_names=["acceptance_background"], max_seed_groups=1)
 
     class FixedBackgroundDatasetScenario(BackgroundDatasetScenario):
         """Named sources remain applicable without user-editable dataset inputs."""
@@ -160,11 +162,7 @@ def _register_components(sent: list[str]) -> None:
 
         @classmethod
         def supported_parameters(cls) -> list[Parameter]:
-            return [
-                parameter
-                for parameter in super().supported_parameters()
-                if parameter.name not in {"dataset_config", "dataset_overrides"}
-            ]
+            return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
 
     class InlineCaptureScenario(Execute):
         """Real Execute lifecycle with only a local scorer and inline objective."""

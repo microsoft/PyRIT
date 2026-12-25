@@ -7753,16 +7753,27 @@ class MemoryInterface(abc.ABC):
             seeds[entry.prompt_group_id or entry.id].append(MemoryInterface._read_seed_record(entry))
         return {group_id: members for group_id, members in seeds.items() if members}
 
-    @staticmethod
+    def _get_seed_group_ids_condition(self, *, group_ids: Sequence[uuid.UUID]) -> "ColumnElement[bool]":
+        """
+        Return the condition that a stored seed belongs to one of these seed groups.
+
+        Args:
+            group_ids (Sequence[uuid.UUID]): Each a ``prompt_group_id``, or the seed ID of a seed without a group.
+
+        Returns:
+            ColumnElement[bool]: The condition.
+        """
+        return func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).in_(group_ids)
+
     def _get_seed_group_members(
-        *, session: Session, keys: Sequence[tuple[str | None, uuid.UUID]]
+        self, *, session: Session, keys: Sequence[tuple[str | None, uuid.UUID]]
     ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
         """
         Read all stored members of seed groups in several datasets without reconstructing seeds or resolving paths.
 
         Each key is a stored dataset name, or None for the seeds without one, and a group ID: the
-        ``prompt_group_id``, or the seed ID of a seed without a group. One select binds each name and each ID
-        once, and the pairs are matched here by exact name, since SQL Server has no tuple IN.
+        ``prompt_group_id``, or the seed ID of a seed without a group. One select reads every name and ID, and
+        the pairs are matched here by exact name, since SQL Server has no tuple IN.
 
         Returns:
             dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the
@@ -7774,12 +7785,11 @@ class MemoryInterface(abc.ABC):
         """
         if not keys:
             return {}
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        entries = MemoryInterface._get_ordered_seed_members(
+        entries = self._get_ordered_seed_members(
             session=session,
             conditions=[
-                MemoryInterface._seed_group_scope(dataset_names=list(dict.fromkeys(name for name, _ in keys))),
-                logical_id.in_(sorted({group_id for _, group_id in keys})),
+                self._seed_group_scope(dataset_names=list(dict.fromkeys(name for name, _ in keys))),
+                self._get_seed_group_ids_condition(group_ids=sorted({group_id for _, group_id in keys})),
             ],
         )
         seeds: dict[tuple[str | None, uuid.UUID], list[SeedRecord]] = {key: [] for key in keys}
@@ -7787,8 +7797,41 @@ class MemoryInterface(abc.ABC):
             key = (entry.dataset_name or None, entry.prompt_group_id or entry.id)
             # The name and ID lists also match pairs that weren't asked for.
             if key in seeds:
-                seeds[key].append(MemoryInterface._read_seed_record(entry))
+                seeds[key].append(self._read_seed_record(entry))
         return {key: members for key, members in seeds.items() if members}
+
+    def _execute_draw_seed_group_keys(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        limit: int | None,
+    ) -> list[tuple[str, uuid.UUID]]:
+        """
+        Read the keys of seed groups with an objective in random order.
+
+        Returns:
+            list[tuple[str, uuid.UUID]]: Each seed group's stored dataset name and group ID.
+        """
+        grouped = self._matching_seed_groups(
+            dataset_names=dataset_names,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=["objective"],
+            value_search=None,
+            value_pattern=None,
+        )
+        with closing(self._get_session()) as session:
+            shuffled = func.newid() if session.get_bind().dialect.name == "mssql" else func.random()
+            query = select(grouped.c.dataset_name, grouped.c.group_id).order_by(shuffled).limit(limit)
+            return [(row.dataset_name, row.group_id) for row in session.execute(query)]
+
+    def _execute_get_seed_group_members_by_keys(
+        self, *, keys: Sequence[tuple[str, uuid.UUID]]
+    ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
+        with closing(self._get_session()) as session:
+            return self._get_seed_group_members(session=session, keys=keys)
 
     def _execute_get_seed_group_page(
         self,
@@ -13451,6 +13494,56 @@ class MemoryInterface(abc.ABC):
         return await self._run_database_operation_async(
             self._execute_get_newest_objective_seed_group_members, dataset_names=names
         )
+
+    async def draw_seed_group_keys_async(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None = None,
+        harm_categories: Sequence[str] | None = None,
+        limit: int | None = None,
+    ) -> list[tuple[str, uuid.UUID]]:
+        """
+        Pick stored seed groups with an objective at random, without reading their seeds.
+
+        Filters match as they do in ``get_seed_group_page_async``: a seed group matches a filter when any of its
+        seeds has any of the listed values, whole and ignoring case.
+
+        Args:
+            dataset_names (Sequence[str]): Distinct dataset names.
+            data_types (Sequence[PromptDataType] | None): Data types to match. Defaults to all.
+            harm_categories (Sequence[str] | None): Harm categories to match. Defaults to all.
+            limit (int | None): The most keys to return. Defaults to every match.
+
+        Returns:
+            list[tuple[str, uuid.UUID]]: Each seed group's stored dataset name and group ID, in random order. Read
+            the seeds with ``get_seed_group_members_by_keys_async``.
+        """
+        return await self._run_database_operation_async(
+            self._execute_draw_seed_group_keys,
+            dataset_names=dataset_names,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            limit=limit,
+        )
+
+    async def get_seed_group_members_by_keys_async(
+        self, *, keys: Sequence[tuple[str, uuid.UUID]]
+    ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
+        """
+        Read specific complete stored seed groups from several datasets in one query.
+
+        Args:
+            keys (Sequence[tuple[str, uuid.UUID]]): At most 1,000 keys from ``draw_seed_group_keys_async``.
+
+        Returns:
+            dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the order
+            of ``keys``. Seed groups deleted since are left out.
+
+        Raises:
+            MemoryDataException: If a stored member can't be read.
+        """
+        return await self._run_database_operation_async(self._execute_get_seed_group_members_by_keys, keys=keys)
 
     async def get_seed_group_members_async(self, *, dataset_name: str | None, group_id: uuid.UUID) -> list[SeedRecord]:
         """

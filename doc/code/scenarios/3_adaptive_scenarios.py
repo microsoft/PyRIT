@@ -54,7 +54,7 @@ from pathlib import Path
 
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.setup import initialize_from_config_async
 
@@ -68,11 +68,16 @@ printer = PrettyScenarioResultMemoryPrinter()
 #
 # Defaults: `max_attempts_per_objective=3`, epsilon-greedy selector with `epsilon=0.2`,
 # the subclass's default datasets.
+#
+# A scan in Python never downloads a dataset, so each new run below calls `load_datasets_async()`
+# first. Without it, starting the run raises `MissingDatasetError` naming that call. A resumed run
+# uses the seed groups saved with it, so it needs no datasets loaded.
 
 # %%
 scenario = TextAdaptive()
 
 scenario.set_params_from_args(args={"objective_target": objective_target})  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
 await scenario.initialize_async()  # type: ignore
 result = await scenario.run_async()  # type: ignore
 await printer.write_async(result)  # type: ignore
@@ -92,6 +97,7 @@ from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
 image_scenario = ImageTechniqueAdaptive()
 
 image_scenario.set_params_from_args(args={"objective_target": objective_target})  # type: ignore
+await image_scenario.load_datasets_async()  # type: ignore
 await image_scenario.initialize_async()  # type: ignore
 image_result = await image_scenario.run_async()  # type: ignore
 await printer.write_async(image_result)  # type: ignore
@@ -126,12 +132,10 @@ configured_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name="airt_hate"), DatasetSource(name="airt_violence")],
-            max_total=4,
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=4),
     }
 )
+await configured_scenario.load_datasets_async()  # type: ignore
 await configured_scenario.initialize_async()  # type: ignore
 configured_result = await configured_scenario.run_async()  # type: ignore
 await printer.write_async(configured_result)  # type: ignore
@@ -157,10 +161,7 @@ resumed_scenario.set_params_from_args(  # type: ignore
         "max_attempts_per_objective": 5,
         "objective_target": objective_target,
         "scenario_techniques": [technique_class("single_turn")],
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name="airt_hate"), DatasetSource(name="airt_violence")],
-            max_total=4,
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups=4),
     }
 )
 await resumed_scenario.initialize_async()  # type: ignore
@@ -368,5 +369,5 @@ for eval_hash, stats in first_attempts.items():
 # # Use specific datasets and limit size
 # pyrit_scan run adaptive.text_adaptive --target openai_chat \
 #     --datasets airt_hate airt_violence \
-#     --max-total 10
+#     --max-objectives 10
 # ```

@@ -13,7 +13,7 @@ import {
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import SelectedSeedGroupsList from '@/components/Datasets/SelectedSeedGroupsList'
 import type { ReadinessFailure } from '@/hooks/useReadinessCheck'
-import type { Parameter, ScenarioRunEstimateState, SeedGroupSelection, TechniqueOverride } from '@/types'
+import type { Parameter, ScenarioRunEstimateState, SeedGroupSelectionEntry, TechniqueOverride } from '@/types'
 
 import ReadinessMessages from './ReadinessMessages'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
@@ -57,7 +57,7 @@ interface ScenarioRunPreviewDialogProps {
   techniqueOverride?: TechniqueOverride | undefined
   datasets: DatasetSelectionPreview | null
   /** The exact seed groups that replace the datasets, or null when the run uses named datasets. */
-  selectedSeedGroups?: SeedGroupSelection | null
+  selectedSeedGroups?: readonly SeedGroupSelectionEntry[] | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
@@ -143,9 +143,9 @@ export default function ScenarioRunPreviewDialog({
                 <dd>
                   <div className={styles.previewStack}>
                     <Text>
-                      {selectedSeedGroups.seed_groups.length === 1
+                      {selectedSeedGroups.length === 1
                         ? '1 selected seed group'
-                        : `${selectedSeedGroups.seed_groups.length} selected seed groups`}
+                        : `${selectedSeedGroups.length} selected seed groups`}
                     </Text>
                     <SelectedSeedGroupsList selection={selectedSeedGroups} problems={readiness.failure?.selectionProblems} />
                     <Text size={200} className={styles.hint}>

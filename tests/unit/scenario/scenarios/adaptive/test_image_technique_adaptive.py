@@ -14,6 +14,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     ScorerCapabilityName,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -23,7 +24,6 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     TechniqueRequirements,
 )
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
@@ -106,12 +106,12 @@ def test_required_datasets_non_empty():
     assert len(ImageTechniqueAdaptive.required_datasets()) > 0
 
 
-def test_default_dataset_config():
-    config = ImageTechniqueAdaptive.default_dataset_config()
-    assert isinstance(config, DatasetAttackConfiguration)
-    assert config.max_per_dataset == 4
-    assert config.max_total == "all"
-    assert config.dataset_names == ImageTechniqueAdaptive.required_datasets()
+@pytest.mark.usefixtures("patch_central_database")
+def test_default_seed_groups_draw_from_the_required_datasets():
+    seed_groups = ImageTechniqueAdaptive(objective_scorer=MagicMock(spec=TrueFalseScorer)).get_default_seed_groups()
+    assert isinstance(seed_groups, SeedGroupQuery)
+    assert seed_groups.dataset_names == ImageTechniqueAdaptive.required_datasets()
+    assert seed_groups.max_seed_groups == 28
 
 
 def test_technique_class_is_image_catalog():
@@ -178,14 +178,10 @@ async def test_readiness_assesses_the_image_technique_over_a_registered_namesake
                 )
             ),
             "scenario_techniques": [ImageTechniqueAdaptive.get_technique_class()("blank_canvas")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[
-                    AttackSeedGroup(seeds=[SeedObjective(value="goal")]),
-                    AttackSeedGroup(
-                        seeds=[SeedObjective(value="goal"), SeedPrompt(value="turn", role="user", sequence=0)]
-                    ),
-                ]
-            ),
+            "seed_groups": [
+                AttackSeedGroup(seeds=[SeedObjective(value="goal")]),
+                AttackSeedGroup(seeds=[SeedObjective(value="goal"), SeedPrompt(value="turn", role="user", sequence=0)]),
+            ],
             "include_baseline": False,
         }
     )
