@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
 ScoringValueSource: TypeAlias = Literal["converted", "original"]
-_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = get_args(ScoringValueSource)
+_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = cast("tuple[str, ...]", get_args(ScoringValueSource))
 
 logger = logging.getLogger(__name__)
 
