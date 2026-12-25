@@ -491,6 +491,7 @@ class TestApiKey:
             prepare.assert_not_awaited()
 
             # The corpus isn't stored, so the run says what to call instead of loading it.
+            runner = ScenarioRunner(scenario)
             with (
                 patch(
                     "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
@@ -499,11 +500,10 @@ class TestApiKey:
                 ),
                 pytest.raises(MissingDatasetError, match=r"load_datasets_async\(\)"),
             ):
-                await ScenarioRunner(scenario).prepare_async()
+                await runner.prepare_async()
             prepare.assert_not_awaited()
 
             with _stored_datasets():
-                runner = ScenarioRunner(scenario)
                 await runner.prepare_async()
 
                 resumed = ApiKey()

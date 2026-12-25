@@ -870,6 +870,7 @@ async def test_a_run_never_loads_a_dataset_and_says_how_to(block_dataset_provide
     block_dataset_provider_lookup.side_effect = None
     block_dataset_provider_lookup.return_value = {"fresh": provider}
     scenario = _configure(_MatrixScenario(), seed_groups=SeedGroupQuery(dataset_names=["fresh"]))
+    runner = ScenarioRunner(scenario)
 
     with _technique(_DIRECT):
         with pytest.raises(
@@ -879,10 +880,9 @@ async def test_a_run_never_loads_a_dataset_and_says_how_to(block_dataset_provide
                 r"Load them with: await scenario\.load_datasets_async\(\)$"
             ),
         ):
-            await ScenarioRunner(scenario).prepare_async()
+            await runner.prepare_async()
         provider.fetch_dataset_async.assert_not_awaited()
         await scenario.load_datasets_async()
-        runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
     provider.fetch_dataset_async.assert_awaited_once()

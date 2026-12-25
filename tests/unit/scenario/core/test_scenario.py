@@ -879,11 +879,10 @@ class TestScenarioInitialization2:
             atomic_attacks_to_return=mock_atomic_attacks,
         )
 
-        runner = ScenarioRunner(scenario)
-        assert len(runner.atomic_attacks) == 0
-
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario, metadata={"scheduler_managed_by": "test"})
+        assert len(runner.atomic_attacks) == 0
+
         await runner.prepare_async()
 
         assert len(runner.atomic_attacks) == len(mock_atomic_attacks)
@@ -1246,7 +1245,7 @@ class TestScenarioExecution:
         gc.collect()
         assert logged_by_asyncio == []
 
-    async def test_a_prepared_run_keeps_its_settings_when_the_scenario_gets_other_parameters(
+    async def test_deprecated_initialize_keeps_the_run_settings_when_the_scenario_gets_other_parameters(
         self, mock_atomic_attacks, sample_attack_results, mock_objective_target
     ):
         executors: list[AttackExecutor] = []
@@ -1262,11 +1261,11 @@ class TestScenarioExecution:
         scenario = ConcreteScenario(name="Test", version=1, atomic_attacks_to_return=mock_atomic_attacks[:1])
         parameters = {"objective_target": mock_objective_target, "max_concurrency": 5, "max_retries": 1}
         scenario.set_params_from_args(args=parameters)
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
+        with pytest.warns(DeprecationWarning):
+            await scenario.initialize_async()
 
-        scenario.set_params_from_args(args={**parameters, "max_concurrency": 2, "max_retries": 0})
-        result = await runner.run_async()
+            scenario.set_params_from_args(args={**parameters, "max_concurrency": 2, "max_retries": 0})
+            result = await scenario.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert [executor._max_concurrency for executor in executors] == [5, 5]

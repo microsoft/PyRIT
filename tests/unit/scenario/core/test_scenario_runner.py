@@ -93,73 +93,66 @@ def _configure(scenario: Scenario, *, target: MockPromptTarget, technique: _Tech
     )
 
 
-_CONFIGURED_LATER = "was configured after this runner was created"
+_HAS_A_RUN = r"^Scenario '_RecordingScenario' already has a run\. Create another scenario for another run\.$"
 
 
-async def test_one_scenario_runs_for_one_target_after_the_other_async() -> None:
-    targets = [MockPromptTarget(id="first"), MockPromptTarget(id="second")]
-    scenario = _RecordingScenario()
-    for target in targets:
-        _configure(scenario, target=target)
-        await ScenarioRunner(scenario).run_async()
-
-    assert [target.prompt_sent for target in targets] == [["objective"], ["objective"]]
-
-
-async def test_runners_created_for_each_target_before_any_runs_need_a_scenario_each_async() -> None:
-    first, second = MockPromptTarget(id="first"), MockPromptTarget(id="second")
-    scenario = _RecordingScenario()
-    runners = []
-    for target in (first, second):
-        _configure(scenario, target=target)
-        runners.append(ScenarioRunner(scenario))
-
-    with pytest.raises(ValueError, match=_CONFIGURED_LATER):
-        await runners[0].run_async()
-    await runners[1].run_async()
-
-    assert (first.prompt_sent, second.prompt_sent) == ([], ["objective"])
-
-
-async def test_a_scenario_configured_only_after_its_runner_is_refused_async() -> None:
-    scenario = _RecordingScenario()
-    runner = ScenarioRunner(scenario)
-    _configure(scenario, target=MockPromptTarget())
-
-    with pytest.raises(ValueError, match=_CONFIGURED_LATER):
-        await runner.run_async()
-
-
-async def test_a_run_saved_first_never_takes_a_later_configuration_async(sqlite_instance: MemoryInterface) -> None:
+@pytest.mark.parametrize("stage", ["created", "saved first", "prepared", "finished"])
+async def test_a_scenario_with_a_run_refuses_another_async(stage: str) -> None:
     first, second = MockPromptTarget(id="first"), MockPromptTarget(id="second")
     scenario = _RecordingScenario()
     _configure(scenario, target=first)
     runner = ScenarioRunner(scenario)
-    await runner.save_pending_async()
-
-    _configure(scenario, target=second, technique=_Technique.OTHER)
-    await ScenarioRunner(scenario).run_async()
-    with pytest.raises(ValueError, match=_CONFIGURED_LATER):
+    if stage == "saved first":
+        await runner.save_pending_async()
+    elif stage == "prepared":
         await runner.prepare_async()
+    elif stage == "finished":
+        await runner.run_async()
 
-    assert (first.prompt_sent, second.prompt_sent) == ([], ["objective"])
-    [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
-    assert stored.scenario_identifier.techniques == ["test"]
+    with pytest.raises(ValueError, match=_HAS_A_RUN):
+        _configure(scenario, target=second)
+    with pytest.raises(ValueError, match=_HAS_A_RUN):
+        ScenarioRunner(scenario)
+    await runner.run_async()
+
+    assert (first.prompt_sent, second.prompt_sent) == (["objective"], [])
 
 
-async def test_a_scenario_configured_while_a_run_is_built_saves_nothing_async(sqlite_instance: MemoryInterface) -> None:
+async def test_a_scenario_refuses_other_parameters_while_its_run_is_built_async() -> None:
+    first, second = MockPromptTarget(id="first"), MockPromptTarget(id="second")
     scenario = _RecordingScenario()
     scenario.building = asyncio.Event()
-    _configure(scenario, target=MockPromptTarget(id="first"))
-    preparing = asyncio.create_task(ScenarioRunner(scenario).prepare_async())
+    _configure(scenario, target=first)
+    running = asyncio.create_task(ScenarioRunner(scenario).run_async())
     await asyncio.wait_for(scenario.building.wait(), TEST_WATCHDOG_SECONDS)
 
-    _configure(scenario, target=MockPromptTarget(id="second"), technique=_Technique.OTHER)
+    with pytest.raises(ValueError, match=_HAS_A_RUN):
+        _configure(scenario, target=second, technique=_Technique.OTHER)
     scenario.release.set()
-    with pytest.raises(ValueError, match=_CONFIGURED_LATER):
-        await preparing
+    result = await running
 
-    assert await sqlite_instance.get_scenario_results_async() == []
+    assert (first.prompt_sent, second.prompt_sent) == (["objective"], [])
+    assert result.scenario_identifier.techniques == ["test"]
+
+
+def test_a_scenario_is_configured_before_its_runner_is_created() -> None:
+    scenario = _RecordingScenario()
+    ScenarioRunner(scenario)
+
+    with pytest.raises(ValueError, match=_HAS_A_RUN):
+        _configure(scenario, target=MockPromptTarget())
+
+
+async def test_a_scenario_with_a_run_still_answers_questions_async() -> None:
+    scenario = _RecordingScenario()
+    _configure(scenario, target=MockPromptTarget())
+    before = await scenario.get_run_size_estimate_async()
+    await ScenarioRunner(scenario).run_async()
+
+    assert (await scenario.readiness.check_async()).issues == []
+    assert await scenario.get_run_size_estimate_async() == before
+    assert await scenario.get_default_run_size_estimate_async() is not None
+    assert await scenario.datasets.find_missing_async() == []
 
 
 async def test_an_object_that_the_constructor_gave_the_scenario_sees_the_run_settings_async() -> None:
@@ -225,6 +218,20 @@ async def test_deprecated_initialize_reads_the_parameters_again_async(sqlite_ins
         for _ in range(2):
             _configure(scenario, target=target)
             await scenario.initialize_async()
+        await scenario.run_async()
+
+    assert target.prompt_sent == ["objective"]
+    assert len(await sqlite_instance.get_scenario_results_async()) == 1
+
+
+async def test_deprecated_run_async_prepares_again_after_it_was_refused_async(sqlite_instance: MemoryInterface) -> None:
+    target = MockPromptTarget()
+    scenario = _RecordingScenario()
+    with pytest.warns(DeprecationWarning):
+        with pytest.raises(ValueError, match="objective_target is required"):
+            await scenario.run_async()
+
+        _configure(scenario, target=target)
         await scenario.run_async()
 
     assert target.prompt_sent == ["objective"]

@@ -113,7 +113,7 @@ class Scenario(ABC):
     To write one, set the class attributes that apply, and override ``get_default_seed_groups`` and
     ``_build_atomic_attacks_async``. Most scenarios need nothing else. The constructor must take keyword arguments only.
 
-    To use one, set its parameters and run it:
+    To use one, set its parameters and run it. One object is for one run, so create another scenario for another run:
 
     .. code-block:: python
 
@@ -225,6 +225,7 @@ class Scenario(ABC):
         #: fields of ``ScenarioSettings``. Overrides read it here. It is empty until a caller asks about a run.
         self.settings = ScenarioSettings()
         self._params_resolved = False
+        self._has_run = False
         self._supplied_objective_scorer = objective_scorer
         self._configured_objective_scorer = objective_scorer
         self._resolved_scoring_target: PromptTarget | None = None
@@ -546,8 +547,10 @@ class Scenario(ABC):
             args (dict[str, Any]): The values by parameter name. None counts as not given.
 
         Raises:
-            ValueError: If a parameter is unknown, missing, or can't be converted to its type.
+            ValueError: If a parameter is unknown, missing, or can't be converted to its type, or the scenario already
+                has a run.
         """
+        self._require_no_run()
         for replaced in ("dataset_config", "dataset_overrides"):
             if args.get(replaced) is not None:
                 raise ValueError(
@@ -694,6 +697,16 @@ class Scenario(ABC):
         if not self._params_resolved:
             self.set_params_from_args(args=self.params)
         return self.params
+
+    def _start_run(self) -> None:
+        """Keep this scenario, and what it stores while it builds, for the runner that calls this."""
+        self._require_no_run()
+        self.get_resolved_params()
+        self._has_run = True
+
+    def _require_no_run(self) -> None:
+        if self._has_run:
+            raise ValueError(f"Scenario '{self.name}' already has a run. Create another scenario for another run.")
 
     def _create_components(self) -> _ScenarioComponents:
         """
@@ -862,10 +875,7 @@ class Scenario(ABC):
             new_item="ScenarioRunner(scenario).prepare_async",
             removed_in="1.5.0",
         )
-        # Initializing again reads the parameters again, for the same run. If that is refused, the prepared run stays.
-        runner = self._create_runner()
-        await runner.prepare_async()
-        self._runner = runner
+        self._runner = await self._prepare_runner_async()
 
     async def run_async(self) -> ScenarioResult:
         """
@@ -878,11 +888,17 @@ class Scenario(ABC):
             old_item="Scenario.run_async", new_item="ScenarioRunner(scenario).run_async", removed_in="1.5.0"
         )
         if self._runner is None:
-            self._runner = self._create_runner()
+            self._runner = await self._prepare_runner_async()
         return await self._runner.run_async()
 
-    def _create_runner(self) -> ScenarioRunner:
+    async def _prepare_runner_async(self) -> ScenarioRunner:
         from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
         run_id = self._scenario_result_id_to_resume if self._runner is None else self._runner.scenario_result_id
-        return ScenarioRunner(self, scenario_result_id=run_id)
+        runner = ScenarioRunner(self, scenario_result_id=run_id)
+        try:
+            await runner.prepare_async()
+        finally:
+            # With these methods, a caller can set the parameters again and initialize the same run again.
+            self._has_run = False
+        return runner

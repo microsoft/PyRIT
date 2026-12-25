@@ -897,9 +897,13 @@ async def test_only_resume_says_the_scenario_requirements_changed_since_planning
         patch.object(Scenario, "_get_default_objective_scorer", return_value=SubStringScorer(substring="test")),
         override_default_adversarial_target(MockPromptTarget()),
     ):
+        result_id = None
+        if resume:
+            planned = _CheckedScam()
+            planned.set_params_from_args(args=args)
+            result_id = (await _prepare_async(planned)).scenario_result_id
         scenario = _CheckedScam()
         scenario.set_params_from_args(args=args)
-        result_id = (await _prepare_async(scenario)).scenario_result_id if resume else None
         runner = ScenarioRunner(scenario, scenario_result_id=result_id)
         with (
             patch.object(_CheckedScam, "REQUIREMENTS", stricter),
