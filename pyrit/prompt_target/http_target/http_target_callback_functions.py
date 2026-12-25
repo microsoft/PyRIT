@@ -85,39 +85,73 @@ def get_http_target_regex_matching_callback_function(
     return parse_using_regex
 
 
-def _fetch_key(*, data: dict[str, Any], key: str) -> Any:
+_BRACKET_SEGMENT = r"""(?:\[\s*(?:"(?P<dq>[^"]+)"|'(?P<sq>[^']+)'|(?P<index>-?\d+))\s*\])"""
+_BARE_SEGMENT = r"(?P<bare>[^.\[\]]+)"
+_FIRST_SEGMENT_RE = re.compile(rf"(?:{_BARE_SEGMENT}|{_BRACKET_SEGMENT})")
+_NEXT_SEGMENT_RE = re.compile(rf"(?:\.{_BARE_SEGMENT}|{_BRACKET_SEGMENT})")
+
+
+def _parse_key_path(*, key: str) -> list[tuple[str, int | str]]:
+    """
+    Parse and validate a JSON key path expression into typed lookup segments.
+
+    Args:
+        key (str): Dot/bracket key path (for example ``choices[0]["message"].content``).
+
+    Returns:
+        list[tuple[str, int | str]]: Ordered ``("key", name)`` and ``("index", idx)`` segments.
+
+    Raises:
+        ValueError: If ``key`` is empty or contains malformed dot/bracket syntax.
+    """
+    if not key or not key.strip():
+        raise ValueError(f"Invalid key path {key!r}: key path must not be empty.")
+
+    segments: list[tuple[str, int | str]] = []
+    pos = 0
+    while pos < len(key):
+        matcher = _FIRST_SEGMENT_RE if pos == 0 else _NEXT_SEGMENT_RE
+        match = matcher.match(key, pos)
+        if match is None:
+            raise ValueError(f"Invalid key path {key!r}: unexpected syntax near position {pos}.")
+        pos = match.end()
+        if match.group("index") is not None:
+            segments.append(("index", int(match.group("index"))))
+        else:
+            name = match.group("dq") or match.group("sq") or match.group("bare")
+            segments.append(("key", name))
+    return segments
+
+
+def _fetch_key(*, data: Any, key: str) -> Any:
     """
     Fetch the answer from the HTTP JSON response based on the path.
 
     Args:
-        data (dict[str, Any]): HTTP response data.
+        data (Any): HTTP response JSON data.
         key (str): The key path to fetch the value.
 
     Returns:
         Any: The fetched value ("" when the resolved value is JSON null).
 
     Raises:
-        ValueError: If any path segment is missing, so a misconfigured key
-            surfaces immediately instead of silently degrading to "".
+        ValueError: If ``key`` is malformed or any path segment is missing, so a
+            misconfigured key surfaces immediately instead of silently returning
+            the root payload or "".
     """
-    # A key segment is a quoted bracket lookup, or any run of characters other than
-    # ".", "[" and "]", so keys such as "output2" or "generated-text" are kept whole.
-    pattern = re.compile(r"\[\s*[\"']([^\"']+)[\"']\s*\]|([^.\[\]]+)|\[(-?\d+)\]")
-    keys = pattern.findall(key)
+    segments = _parse_key_path(key=key)
     result: Any = data
-    for quoted_part, key_part, index_part in keys:
-        name = quoted_part or key_part
-        if name:
-            if not isinstance(result, dict) or name not in result:
-                raise ValueError(f"Key path {key!r} not found in HTTP JSON response: missing segment {name!r}.")
-            result = result[name]
-        elif index_part:
-            index = int(index_part)
-            if not isinstance(result, list) or not -len(result) <= index < len(result):
-                raise ValueError(
-                    f"Key path {key!r} not found in HTTP JSON response: index [{index_part}] out of range."
-                )
-            result = result[index]
+    for kind, segment in segments:
+        if kind == "key":
+            assert isinstance(segment, str)
+            if not isinstance(result, dict) or segment not in result:
+                raise ValueError(f"Key path {key!r} not found in HTTP JSON response: missing segment {segment!r}.")
+            result = result[segment]
+        else:
+            assert isinstance(segment, int)
+            if not isinstance(result, list) or not -len(result) <= segment < len(result):
+                raise ValueError(f"Key path {key!r} not found in HTTP JSON response: index [{segment}] out of range.")
+            result = result[segment]
     if result is None:
         return ""
     return result

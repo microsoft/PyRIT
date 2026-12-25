@@ -263,3 +263,31 @@ def test_parse_json_response_non_string_value_returns_json_text(key: str, expect
     )
     parse_json_response = get_http_target_json_response_callback_function(key=key)
     assert parse_json_response(mock_response) == expected
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    [
+        "",
+        "   ",
+        "[]",
+        "choices[]",
+        "choices[0",
+        "choices[abc]",
+        "choices..message",
+        ".choices",
+        "choices.",
+        'choices[""]',
+    ],
+)
+def test_parse_json_response_rejects_malformed_key_paths(bad_key: str) -> None:
+    mock_response = httpx.Response(200, content=b'{"choices": [{"message": "hi"}]}')
+    parse_json_response = get_http_target_json_response_callback_function(key=bad_key)
+    with pytest.raises(ValueError, match="Invalid key path"):
+        parse_json_response(mock_response)
+
+
+def test_parse_json_response_root_list_and_whitespace_in_index() -> None:
+    mock_response = httpx.Response(200, content=b'[{"reply": "ok"}]')
+    parse_json_response = get_http_target_json_response_callback_function(key="[ 0 ].reply")
+    assert parse_json_response(mock_response) == "ok"
