@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
-    from pyrit.scenario.core.technique_selector import TechniqueSelector
+    from pyrit.scenario.core.technique_selector import ScenarioTechniqueSelector
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ class AttackSeedGroupSelector:
         *,
         settings: ScenarioSettings,
         requirements: ScenarioRequirements,
-        techniques: TechniqueSelector,
+        techniques: ScenarioTechniqueSelector,
         checker: AttackSeedGroupChecker,
         prepare_seed_groups_async: _PrepareSeedGroups,
         memory: MemoryInterface,
@@ -60,7 +60,7 @@ class AttackSeedGroupSelector:
         Args:
             settings (ScenarioSettings): The run's settings, with its query or list.
             requirements (ScenarioRequirements): Which types of seed group the scenario needs at least one of.
-            techniques (TechniqueSelector): The selected techniques, which a draw keeps a seed group for.
+            techniques (ScenarioTechniqueSelector): The selected techniques, which a draw keeps a seed group for.
             checker (AttackSeedGroupChecker): Says which seed groups the run can use.
             prepare_seed_groups_async (_PrepareSeedGroups): The scenario's changes to the chosen seed groups.
             memory (MemoryInterface): Where the datasets are stored.

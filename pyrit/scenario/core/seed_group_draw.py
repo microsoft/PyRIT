@@ -162,7 +162,7 @@ class AttackSeedGroupDrawer:
                     self._check_seed_group(seed_group, dataset_name=name, uncovered=uncovered)
 
     def _check_seed_group(self, seed_group: AttackSeedGroup, *, dataset_name: str, uncovered: Collection[str]) -> None:
-        check = self._checker.check(seed_group, dataset_name=dataset_name, unanswered=uncovered)
+        check = self._checker.check(seed_group, dataset_name=dataset_name, must_check=uncovered)
         if check.skip_reason is not None:
             self._count_by_skip_reason[check.skip_reason] += 1
             return
@@ -226,7 +226,7 @@ class AttackSeedGroupDrawer:
         if unused and len(kept) < len(self._eligible):
             # Once a technique had a seed group, later ones may not have been checked for it.
             for group in kept:
-                check = self._checker.check(group.seed_group, dataset_name=group.dataset_name, unanswered=unused)
+                check = self._checker.check(group.seed_group, dataset_name=group.dataset_name, must_check=unused)
                 unused = unused - check.techniques
         # These can use a seed group that the run can use too, which only the maximum left out.
         left_out = {name for name in unused if any(name in group.compatible_techniques for group in self._eligible)}

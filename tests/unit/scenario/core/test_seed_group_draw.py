@@ -34,7 +34,7 @@ class _Checker:
         self._check_value = check_value
 
     def check(
-        self, seed_group: AttackSeedGroup, *, dataset_name: str, unanswered: Collection[str] | None = None
+        self, seed_group: AttackSeedGroup, *, dataset_name: str, must_check: Collection[str] | None = None
     ) -> SeedGroupCheck:
         return self._check_value(seed_group.objective.value)
 

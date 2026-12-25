@@ -75,7 +75,7 @@ class _ResolveTechnique(Protocol):
     def __call__(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique: ...
 
 
-class TechniqueSelector:
+class ScenarioTechniqueSelector:
     """
     Says which of the selected techniques can run, and why the others can't.
 

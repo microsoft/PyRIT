@@ -57,7 +57,7 @@ from pyrit.scenario.core.scenario_role_checker import ScenarioRoleChecker
 from pyrit.scenario.core.scenario_settings import ScenarioSettings, describe_seed_groups, resolve_seed_groups
 from pyrit.scenario.core.scenario_target_defaults import get_default_scorer_target
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.scenario.core.technique_selector import ResolvedTechnique, TechniqueSelector
+from pyrit.scenario.core.technique_selector import ResolvedTechnique, ScenarioTechniqueSelector
 from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -98,7 +98,7 @@ class _ScenarioComponents:
     """The settings of one configured scenario, and the classes that answer questions about it."""
 
     settings: ScenarioSettings
-    techniques: TechniqueSelector
+    techniques: ScenarioTechniqueSelector
     datasets: ScenarioDatasets
     seed_group_checker: AttackSeedGroupChecker
     seed_group_selector: AttackSeedGroupSelector
@@ -724,7 +724,7 @@ class Scenario(ABC):
             requirements=requirements.objective_scorer,
             requirements_by_dataset=requirements.objective_scorer_by_dataset,
         )
-        techniques = TechniqueSelector(
+        techniques = ScenarioTechniqueSelector(
             settings=settings,
             scorers=scorers,
             get_factories=self._get_technique_factories,

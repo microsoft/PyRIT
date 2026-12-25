@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique, TechniqueSelector
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique, ScenarioTechniqueSelector
     from pyrit.score import TrueFalseScorer
 
 _BASELINE = "baseline"
@@ -38,13 +38,13 @@ class SeedGroupCheck:
     Attributes:
         skip_reason (str | None): Why the run can't use it. None when it can.
         techniques (frozenset[str]): The selected techniques that can use it.
-        changes (dict[str, SeedGroupClassification]): Which techniques skip it or send it changed, and why. The
+        outcomes (dict[str, SeedGroupClassification]): Which techniques skip it or send it changed, and why. The
             baseline counts as one here.
     """
 
     skip_reason: str | None = None
     techniques: frozenset[str] = frozenset()
-    changes: dict[str, SeedGroupClassification] = field(default_factory=dict)
+    outcomes: dict[str, SeedGroupClassification] = field(default_factory=dict)
 
 
 class AttackSeedGroupChecker:
@@ -59,7 +59,7 @@ class AttackSeedGroupChecker:
         *,
         settings: ScenarioSettings,
         requirements: ScenarioRequirements,
-        techniques: TechniqueSelector,
+        techniques: ScenarioTechniqueSelector,
         scorers: ObjectiveScorerSelector,
         get_own_scorers: Callable[[str], Sequence[TrueFalseScorer] | None],
     ) -> None:
@@ -69,7 +69,7 @@ class AttackSeedGroupChecker:
         Args:
             settings (ScenarioSettings): The run's settings.
             requirements (ScenarioRequirements): What the scenario and its baseline need from a seed group.
-            techniques (TechniqueSelector): The selected techniques.
+            techniques (ScenarioTechniqueSelector): The selected techniques.
             scorers (ObjectiveScorerSelector): The run's objective scorers.
             get_own_scorers (Callable[[str], Sequence[TrueFalseScorer] | None]): Returns the scorers the scenario judges
                 a dataset with instead, given its name. None for the run's, and an empty one to not check any.
@@ -82,7 +82,7 @@ class AttackSeedGroupChecker:
         self._raises = settings.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
 
     def check(
-        self, seed_group: AttackSeedGroup, *, dataset_name: str, unanswered: Collection[str] | None = None
+        self, seed_group: AttackSeedGroup, *, dataset_name: str, must_check: Collection[str] | None = None
     ) -> SeedGroupCheck:
         """
         Find what the run does with a seed group.
@@ -90,7 +90,7 @@ class AttackSeedGroupChecker:
         Args:
             seed_group (AttackSeedGroup): The seed group.
             dataset_name (str): Its dataset.
-            unanswered (Collection[str] | None): The techniques that are always checked. The others are only checked
+            must_check (Collection[str] | None): The techniques that are always checked. The others are only checked
                 until one can use the seed group, which saves most of the time in a large draw. None checks them all.
 
         Returns:
@@ -99,24 +99,26 @@ class AttackSeedGroupChecker:
         if rejection := self._get_rejection(seed_group, dataset_name=dataset_name):
             return SeedGroupCheck(skip_reason=rejection)
         usable_by: set[str] = set()
-        changes: dict[str, SeedGroupClassification] = {}
+        outcomes: dict[str, SeedGroupClassification] = {}
         for technique in self._techniques.techniques:
-            is_optional = unanswered is not None and technique.name not in unanswered and not self._raises
+            is_optional = must_check is not None and technique.name not in must_check and not self._raises
             if not technique.receives_seed_group(seed_group) or (usable_by and is_optional):
                 continue
-            change = self._check_technique(technique, seed_group=seed_group, dataset_name=dataset_name)
-            if change is not None:
-                changes[technique.name] = change
-            if not _is_skip(change):
+            classification = self._check_technique(technique, seed_group=seed_group, dataset_name=dataset_name)
+            if classification is not None:
+                outcomes[technique.name] = classification
+            if not _is_skip(classification):
                 usable_by.add(technique.name)
         if self._include_baseline:
-            change = classify_seed_group(seed_group=seed_group, requirements=self._requirements.baseline_seed_group)
-            if change is not None:
-                changes[_BASELINE] = change
+            classification = classify_seed_group(
+                seed_group=seed_group, requirements=self._requirements.baseline_seed_group
+            )
+            if classification is not None:
+                outcomes[_BASELINE] = classification
         return SeedGroupCheck(
-            skip_reason=self._get_skip_reason(usable_by, changes=changes),
+            skip_reason=self._get_skip_reason(usable_by, outcomes=outcomes),
             techniques=frozenset(usable_by),
-            changes=changes,
+            outcomes=outcomes,
         )
 
     def get_issues(self, seed_groups: Sequence[AttackSeedGroup]) -> list[SeedGroupIssue]:
@@ -132,15 +134,17 @@ class AttackSeedGroupChecker:
         issues: list[SeedGroupIssue] = []
         for index, seed_group in enumerate(seed_groups):
             check = self.check(seed_group, dataset_name=seed_group.objective.dataset_name or INLINE_DATASET_NAME)
-            if check.skip_reason and not check.changes:
+            if check.skip_reason and not check.outcomes:
                 issues.append(
                     SeedGroupIssue(
                         index=index, technique=None, outcome=SeedGroupOutcome.REJECTED, reason=check.skip_reason
                     )
                 )
             issues.extend(
-                SeedGroupIssue(index=index, technique=name, outcome=change.outcome, reason=change.reason)
-                for name, change in check.changes.items()
+                SeedGroupIssue(
+                    index=index, technique=name, outcome=classification.outcome, reason=classification.reason
+                )
+                for name, classification in check.outcomes.items()
             )
         return issues
 
@@ -177,11 +181,11 @@ class AttackSeedGroupChecker:
         )
 
     def _get_skip_reason(
-        self, usable_by: Collection[str], *, changes: Mapping[str, SeedGroupClassification]
+        self, usable_by: Collection[str], *, outcomes: Mapping[str, SeedGroupClassification]
     ) -> str | None:
         if self._techniques.without_factory:
             return None
-        skips = {name: " ".join(change.reason.split()) for name, change in changes.items() if _is_skip(change)}
+        skips = {name: " ".join(outcome.reason.split()) for name, outcome in outcomes.items() if _is_skip(outcome)}
         baseline_skip = skips.pop(_BASELINE, None)
         if not self._techniques.techniques:
             return baseline_skip if self._include_baseline else "No technique is selected and the baseline is off."
@@ -193,8 +197,8 @@ class AttackSeedGroupChecker:
         return None
 
 
-def _is_skip(change: SeedGroupClassification | None) -> bool:
-    return change is not None and change.outcome is SeedGroupOutcome.SKIPPED
+def _is_skip(classification: SeedGroupClassification | None) -> bool:
+    return classification is not None and classification.outcome is SeedGroupOutcome.SKIPPED
 
 
 def _describe_skips(reasons_by_technique: Mapping[str, str]) -> str:

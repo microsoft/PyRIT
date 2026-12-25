@@ -270,7 +270,7 @@ class DatasetConfigurationScenario(Scenario):
         skipped: Counter[str] = Counter()
         for name, seed_groups in seed_groups_by_dataset.items():
             for seed_group in seed_groups:
-                skip_reason = self._checker.check(seed_group, dataset_name=name, unanswered=()).skip_reason
+                skip_reason = self._checker.check(seed_group, dataset_name=name, must_check=()).skip_reason
                 if skip_reason is None:
                     usable_ids.add(id(seed_group))
                 else:

@@ -33,7 +33,7 @@ from pyrit.scenario.core import (
 from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker, SeedGroupCheck
 from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
-from pyrit.scenario.core.technique_selector import TechniqueSelector
+from pyrit.scenario.core.technique_selector import ScenarioTechniqueSelector
 from pyrit.score import SubStringScorer
 
 _NEEDS_PROMPT = SeedGroupRequirements(required_user_prompt=True)
@@ -55,7 +55,7 @@ class _Technique(ResolvedTechnique):
     scorer_mismatch_by_dataset: Mapping[str, str] = field(default_factory=dict)
 
 
-class _Selector(TechniqueSelector):
+class _Selector(ScenarioTechniqueSelector):
     def get_mismatch(self, technique: ResolvedTechnique, *, dataset_name: str) -> str | None:
         assert isinstance(technique, _Technique)
         return technique.target_mismatch or technique.scorer_mismatch_by_dataset.get(dataset_name)
@@ -74,7 +74,7 @@ def _technique(name: str, *, requirements: SeedGroupRequirements | None = None, 
 
 class _Run(NamedTuple):
     checker: AttackSeedGroupChecker
-    techniques: TechniqueSelector
+    techniques: ScenarioTechniqueSelector
     settings: ScenarioSettings
     requirements: ScenarioRequirements
 
@@ -148,7 +148,7 @@ def test_check_keeps_only_what_a_selected_technique_can_use() -> None:
         assert run.check(prompted).skip_reason is None
         assert run.check(prompted).techniques == {"needs_prompt"}
         assert run.check(bare).techniques == frozenset()
-        assert run.check(bare).skip_reason == f"{_NONE_CAN_USE}{run.check(bare).changes['needs_prompt'].reason}"
+        assert run.check(bare).skip_reason == f"{_NONE_CAN_USE}{run.check(bare).outcomes['needs_prompt'].reason}"
 
 
 def test_only_a_run_of_the_baseline_alone_uses_what_no_technique_can() -> None:
@@ -213,14 +213,14 @@ def test_later_techniques_check_only_seed_groups_still_without_one_under_skip(
         policy=policy,
     )
 
-    skip_reasons = [run.check(group, unanswered=()).skip_reason for group in groups]
+    skip_reasons = [run.check(group, must_check=()).skip_reason for group in groups]
 
     assert [reason is None for reason in skip_reasons] == [True, policy is _SKIP]
     assert [value for name, value in checked if name == "second"] == (["P", "O"] if policy is _RAISE else ["O"])
 
     # The draw still gets every answer it needs.
     checked.clear()
-    checks = [run.check(group, unanswered=["second"]) for group in groups]
+    checks = [run.check(group, must_check=["second"]) for group in groups]
     assert [value for name, value in checked if name == "second"] == ["P", "O"]
     assert checks[0].techniques == {"first", "second"}
 
@@ -247,11 +247,11 @@ def test_a_technique_that_does_not_get_a_seed_group_neither_uses_nor_skips_it() 
         policy=_RAISE,
     )
 
-    checked_refuses = run.check(refuses, unanswered=[])
+    checked_refuses = run.check(refuses, must_check=[])
 
     assert checked_refuses.techniques == {"any"}
     assert checked_refuses.skip_reason is None
-    assert run.check(other, unanswered=[]).techniques == {"any", "others_only"}
+    assert run.check(other, must_check=[]).techniques == {"any", "others_only"}
 
 
 def test_a_technique_no_scorer_can_judge_in_a_dataset_skips_that_dataset_only() -> None:
@@ -284,7 +284,7 @@ def test_a_drawn_seed_group_is_skipped_with_the_reason_nothing_can_use_it() -> N
     marked = RequirementCheck(name="mark", description="a mark", objective_metadata_key="mark")
 
     def get_reason(*techniques: _Technique) -> str | None:
-        return _run(*techniques).check(bare, unanswered=[]).skip_reason
+        return _run(*techniques).check(bare, must_check=[]).skip_reason
 
     needs_prompt = _technique("needs_prompt", requirements=_NEEDS_PROMPT)
     also_needs_prompt = _technique("also_needs_prompt", requirements=_NEEDS_PROMPT)
@@ -303,11 +303,11 @@ def test_a_drawn_seed_group_no_objective_scorer_can_judge_is_skipped() -> None:
     refuses, plain = _group("refuses", conditions=[Refuses()]), _group("plain")
     run = _run(_technique("any"), scorers_by_dataset={"d": [SubStringScorer(substring="x")]})
 
-    checked_refuses = run.check(refuses, unanswered=["any"])
+    checked_refuses = run.check(refuses, must_check=["any"])
 
     assert "Refuses" in (checked_refuses.skip_reason or "")
     assert checked_refuses.techniques == frozenset()
-    assert run.check(plain, unanswered=["any"]).skip_reason is None
+    assert run.check(plain, must_check=["any"]).skip_reason is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
