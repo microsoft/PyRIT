@@ -397,9 +397,9 @@ class ScenarioObjectiveSummary(BaseModel):
 
 
 class ScenarioObjectiveCounts(BaseModel):
-    """Objective verdicts for one display group, separate from its trial outcomes."""
+    """Verdicts for a set of objectives, separate from their trial outcomes."""
 
-    #: Objectives in the group.
+    #: Objectives, each counted once per technique configuration.
     planned: int = Field(ge=1)
     #: Objectives with a verdict.
     completed: int = Field(ge=0)
@@ -444,6 +444,8 @@ class ScenarioExecutionStatistics(BaseModel):
     attack_objective_scorers: list[ScenarioObjectiveScorerStatistics] = Field(default_factory=list)
     attack_technique_count: int = Field(default=0, ge=0)
     attack_objective_count: int = Field(default=0, ge=0)
+    #: Attack-side objective verdicts when the plan repeats trials; None for single-trial and legacy runs.
+    attack_objective_verdicts: ScenarioObjectiveCounts | None = None
 
 
 class ScenarioTechniqueProgress(ScenarioProgressCounts):
