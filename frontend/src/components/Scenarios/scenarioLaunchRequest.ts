@@ -16,7 +16,7 @@ import type { DatasetSettingProblem } from './datasetPresentation'
 
 /**
  * Common/opaque parameters the base scenario declares via
- * `Scenario._common_scenario_parameters` (plus Execute's `local_technique_factory`),
+ * `scenario_parameters.get_common_parameters` (plus Execute's `local_technique_factory`),
  * hidden from the dynamic scenario-specific parameter list. The launch form exposes a
  * purpose-built control for most (target, techniques, datasets, labels, operation,
  * concurrency, retries, baseline); `technique_converters` and the configured

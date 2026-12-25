@@ -262,7 +262,7 @@ class AtomicAttack:
         self._attack_execute_params = attack_execute_params
         if group_kind is not ScenarioRunPlanGroupKind.BASELINE:
             self._validate_request_converters()
-        # Set via set_scenario_result_id() by Scenario._execute_scenario_async
+        # Set via set_scenario_result_id() by the ScenarioRunner
         # before run_async. When set, each persisted AttackResult is linked to
         # the scenario via the attribution_parent_id foreign key on
         # AttackResultEntry.
@@ -277,7 +277,7 @@ class AtomicAttack:
         """
         Bind this atomic attack to a scenario result for attribution.
 
-        Called by ``Scenario._execute_scenario_async`` before each
+        Called by ``ScenarioRunner`` before each
         ``run_async`` so persisted ``AttackResult`` rows carry the
         ``attribution_parent_id`` foreign key back to the scenario. Pass
         ``None`` to clear the binding (e.g. when running an atomic attack

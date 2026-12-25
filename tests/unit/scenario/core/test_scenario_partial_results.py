@@ -643,7 +643,7 @@ class TestScenarioPartialAttackCompletion:
             await wait_for_completion_async(future=asyncio.gather(parent, *worker_tasks, return_exceptions=True))
 
     @pytest.mark.parametrize("cancel_again", [False, True], ids=["single-cancel", "repeated-cancel"])
-    async def test_caller_cancellation_stops_queue_before_ready_sibling_finishes_async(
+    async def test_caller_cancellation_as_a_sibling_finishes_waits_for_every_worker_async(
         self, *, mock_objective_target: MagicMock, cancel_again: bool
     ) -> None:
         slow_attack, sibling_attack, queued_attack = [
