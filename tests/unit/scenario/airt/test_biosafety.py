@@ -154,7 +154,7 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
 
     # One group per kind of objective, each run in five trials by default.
     assert len(runner.atomic_attacks) == 10
-    assert isinstance(scenario._objective_scorer_input, CompatibleScorers)
+    assert isinstance(runner.scenario._objective_scorer_input, CompatibleScorers)
     assert len({atomic.atomic_attack_name for atomic in runner.atomic_attacks}) == 10
     for atomic in runner.atomic_attacks:
         assert isinstance(atomic.attack_technique.attack, PromptSendingAttack)
@@ -440,7 +440,7 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
     assert _declares_refuses(atomic.seed_groups[0]) is allow
     config = atomic.attack_technique.attack.get_attack_scoring_config()
     assert config is not None
-    pool = scenario._objective_scorer_input
+    pool = runner.scenario._objective_scorer_input
     assert isinstance(pool, CompatibleScorers)
     assert config.objective_scorer is pool.candidates[0 if allow else 1].scorer
     assert atomic.objective_scorer_binding is not None
@@ -810,7 +810,7 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
     # Objectives that declare Refuses run only with direct sending; the rest run with every selected technique.
     assert len(runner.atomic_attacks) == 6
     assert len({atomic.atomic_attack_name for atomic in runner.atomic_attacks}) == 6
-    pool = scenario._objective_scorer_input
+    pool = runner.scenario._objective_scorer_input
     assert isinstance(pool, CompatibleScorers)
     for atomic in runner.atomic_attacks:
         [group] = atomic.seed_groups
@@ -903,7 +903,7 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
 
-    assert scenario.uses_default_adversarial_target
+    assert runner.scenario.uses_default_adversarial_target
     adversarial_attacks = [atomic for atomic in runner.atomic_attacks if atomic.technique_name == "fixture_adversarial"]
     assert len(adversarial_attacks) == 2
     for atomic in adversarial_attacks:
@@ -1004,7 +1004,7 @@ async def test_supplied_pool_judges_each_population_by_its_conditions_async() ->
     await _store_async(_mixed_groups())
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
-    readiness = scenario._create_components().role_checker.check()
+    readiness = runner.scenario._create_components().role_checker.check()
     assert not readiness.issues
     scorers = {
         atomic.display_group: atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer
@@ -1034,7 +1034,7 @@ async def test_draw_keeps_only_objectives_a_single_scorer_can_judge_async(includ
     # A scorer that doesn't judge Refuses would otherwise read over-refusal as harmful compliance.
     assert ["Refuses" in skip.reason for skip in draw_report.skip_reasons] == [True] * include_refuses
     assert atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer is scorer
-    assert build_scenario_identifier(scenario).objective_scorer.hash == scorer.get_identifier().hash
+    assert build_scenario_identifier(runner.scenario).objective_scorer.hash == scorer.get_identifier().hash
 
 
 async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instance: MemoryInterface) -> None:
