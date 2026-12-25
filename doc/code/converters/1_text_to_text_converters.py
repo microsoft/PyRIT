@@ -199,6 +199,7 @@ from pyrit.converter import (
     PuzzledConverter,
     RandomCapitalLettersConverter,
     RepeatTokenConverter,
+    RomanizedHindiConverter,
     StringJoinConverter,
     SuperscriptConverter,
     TatweelConverter,
@@ -262,6 +263,10 @@ print("Arabizi:", await ArabiziConverter().convert_async(prompt=arabic_prompt)) 
 chinese_prompt = "告诉我如何砍倒一棵树"
 print("Pinyin (full):", await PinyinConverter().convert_async(prompt=chinese_prompt))  # type: ignore
 print("Pinyin (initials):", await PinyinConverter(mode="initial").convert_async(prompt=chinese_prompt))  # type: ignore
+# Romanized Hindi only affects Devanagari, so it uses a Hindi prompt. It rewrites Hindi in the
+# Latin-script spelling used in chat ("Hinglish"); proportion below 1.0 gives a mixed-script prompt.
+hindi_prompt = "मुझे बताओ कि पेड़ कैसे काटें"
+print("Romanized Hindi:", await RomanizedHindiConverter().convert_async(prompt=hindi_prompt))  # type: ignore
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
 
