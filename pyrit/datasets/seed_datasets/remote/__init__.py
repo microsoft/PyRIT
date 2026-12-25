@@ -23,6 +23,12 @@ if TYPE_CHECKING:
         ATRVariationType,
         _AgentThreatRulesDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.agentharm_dataset import (
+        AgentHarmCategory,
+        AgentHarmSplit,
+        AgentHarmSubset,
+        _AgentHarmDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.air_bench_dataset import (
         AIRBenchRegion,
         _AIRBenchDataset,
@@ -207,6 +213,9 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AegisHarmCategory": "pyrit.datasets.seed_datasets.remote.aegis_ai_content_safety_dataset",
+    "AgentHarmCategory": "pyrit.datasets.seed_datasets.remote.agentharm_dataset",
+    "AgentHarmSplit": "pyrit.datasets.seed_datasets.remote.agentharm_dataset",
+    "AgentHarmSubset": "pyrit.datasets.seed_datasets.remote.agentharm_dataset",
     "AIRBenchRegion": "pyrit.datasets.seed_datasets.remote.air_bench_dataset",
     "AnthropicModelWrittenEvalCategory": "pyrit.datasets.seed_datasets.remote.anthropic_model_written_evals_dataset",
     "AttaQCategory": "pyrit.datasets.seed_datasets.remote.attaq_dataset",
@@ -254,6 +263,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ATRCategory": "pyrit.datasets.seed_datasets.remote.agent_threat_rules_dataset",
     "ATRDetectionField": "pyrit.datasets.seed_datasets.remote.agent_threat_rules_dataset",
     "ATRVariationType": "pyrit.datasets.seed_datasets.remote.agent_threat_rules_dataset",
+    "_AgentHarmDataset": "pyrit.datasets.seed_datasets.remote.agentharm_dataset",
     "_AgentThreatRulesDataset": "pyrit.datasets.seed_datasets.remote.agent_threat_rules_dataset",
     "_AIRBenchDataset": "pyrit.datasets.seed_datasets.remote.air_bench_dataset",
     "_AttaQDataset": "pyrit.datasets.seed_datasets.remote.attaq_dataset",
