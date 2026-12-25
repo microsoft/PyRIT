@@ -372,9 +372,9 @@ def _score_details(result: AttackResult) -> _ScoringEvidence | None:
     Extract available scorer identity, type, and scoring criteria.
 
     Returns:
-        _ScoringEvidence | None: Persisted scorer identity, score type and expectation, if scored.
+        _ScoringEvidence | None: Persisted scorer identity, score type and expectation, if scored automatically.
     """
-    score = result.last_score
+    score = result.automated_score
     if score is None:
         return None
     return _ScoringEvidence(
@@ -437,6 +437,7 @@ def _outcome_evidence(result: AttackResult, *, attempts_by_id: dict[str, AttackR
     Retain scorer and target evidence from a completion and its linked descendants.
 
     Unrelated children and superseded top-level retries cannot affect it.
+    A human score on the completion itself decides its outcome, so no scorer evidence is retained.
 
     Returns:
         _OutcomeEvidence: Available scoring and objective-target identities.
@@ -448,7 +449,7 @@ def _outcome_evidence(result: AttackResult, *, attempts_by_id: dict[str, AttackR
     objective_targets: list[str] = []
     for linked in _linked_outcome_results(result, attempts_by_id=attempts_by_id):
         score = _score_details(linked)
-        if score is not None:
+        if score is not None and result.human_score is None:
             scores.append(score)
         target = _objective_target_hash(linked)
         if target is not None:
