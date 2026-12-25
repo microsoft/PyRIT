@@ -15,8 +15,7 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.airt import Leakage  # type: ignore[ty:import-not-found]
-from pyrit.scenario.core import BaselineAttackPolicy
-from pyrit.scenario.core._technique_resolution import merge_technique_factories
+from pyrit.scenario.core import BaselineAttackPolicy, merge_technique_factories
 from pyrit.scenario.scenarios.airt.leakage import _build_leakage_technique, _leakage_factories
 from pyrit.score import TrueFalseCompositeScorer
 from pyrit.setup.initializers.techniques import build_technique_factories

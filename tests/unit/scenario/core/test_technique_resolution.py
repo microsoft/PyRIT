@@ -12,9 +12,9 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import AttackTechniqueFactory, ScenarioContext
 from pyrit.scenario.core import (
     TechniqueResolutionError,
+    merge_technique_factories,
     resolve_technique_factories,
 )
-from pyrit.scenario.core._technique_resolution import merge_technique_factories
 
 
 def _mock_factory(*, name: str) -> MagicMock:
