@@ -686,6 +686,21 @@ def test_identifier_distinguishes_injection_items(mock_pdf_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+def test_identifier_follows_existing_pdf_content_not_path(mock_pdf_path: Path, tmp_path: Path) -> None:
+    moved = tmp_path / "other_install" / mock_pdf_path.name
+    moved.parent.mkdir()
+    moved.write_bytes(mock_pdf_path.read_bytes())
+    edited = tmp_path / "edited.pdf"
+    edited.write_bytes(mock_pdf_path.read_bytes() + b"\n%edited\n")
+
+    identifier = PDFConverter(existing_pdf=mock_pdf_path).get_identifier()
+
+    assert "existing_pdf_path" not in identifier.params
+    assert PDFConverter(existing_pdf=moved).get_identifier().hash == identifier.hash
+    assert PDFConverter(existing_pdf=edited).get_identifier().hash != identifier.hash
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("text", ["hello", "caf\u00e9"])
 async def test_identifier_normalizes_injected_byte_text_async(*, mock_pdf_path: Path, text: str) -> None:
     byte_text = text.encode("utf-8")
