@@ -4608,6 +4608,12 @@ class MemoryInterface(abc.ABC):
         """
         Retrieve a list of Score objects based on the specified filters.
 
+        Called with no filters, this returns an empty list and logs a warning, unlike
+        ``get_message_pieces_async``, which returns every piece. Scores recorded by a scorer nested
+        inside another scorer (for example the ``SelfAskScaleScorer`` inside the
+        ``FloatScaleThresholdScorer`` that TAP uses by default) are left out of filtered queries unless
+        ``include_intermediate`` is True.
+
         Args:
             score_ids (Sequence[str] | None): A list of score IDs to filter by.
             score_type (str | None): The type of the score to filter by.
@@ -4667,6 +4673,10 @@ class MemoryInterface(abc.ABC):
 
         # No score_ids specified - use regular query
         if not conditions:
+            logger.warning(
+                "get_scores was called without filters, so it returns no scores. Pass score_ids, score_type, "
+                "score_category, sent_after, sent_before, or identifier_filters to select the scores to return."
+            )
             no_condition_scores: list[Score] = []
             return no_condition_scores
 
@@ -12107,6 +12117,12 @@ class MemoryInterface(abc.ABC):
     ) -> Sequence[Score]:
         """
         Retrieve a list of Score objects based on the specified filters.
+
+        Called with no filters, this returns an empty list and logs a warning, unlike
+        ``get_message_pieces_async``, which returns every piece. Scores recorded by a scorer nested
+        inside another scorer (for example the ``SelfAskScaleScorer`` inside the
+        ``FloatScaleThresholdScorer`` that TAP uses by default) are left out of filtered queries unless
+        ``include_intermediate`` is True.
 
         Args:
             score_ids (Sequence[str] | None): A list of score IDs to filter by.

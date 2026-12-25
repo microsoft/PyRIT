@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 
+import logging
 from collections.abc import Sequence
 from typing import Literal
 from uuid import uuid4
@@ -530,3 +531,61 @@ async def test_get_scores_by_score_category(
     assert await values_for("speech") == []
     assert await values_for(["hate", "violence"]) == ["0.2"]
     assert await values_for(["hate"], score_type="float_scale") == ["0.1", "0.2", "0.4"]
+
+
+async def test_get_scores_without_filters_returns_nothing_and_warns(
+    sqlite_instance: MemoryInterface,
+    sample_conversation_entries: Sequence[PromptMemoryEntry],
+    caplog: pytest.LogCaptureFixture,
+):
+    prompt_id = sample_conversation_entries[0].id
+    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance.add_scores_to_memory_async(
+        scores=[
+            Score(
+                score_value="0.5",
+                score_value_description="",
+                score_type="float_scale",
+                score_category=["test"],
+                score_rationale="",
+                score_metadata={},
+                scorer_class_identifier=_test_scorer_id(),
+                message_piece_id=prompt_id,
+            )
+        ]
+    )
+
+    with caplog.at_level(logging.WARNING, logger="pyrit.memory.memory_interface"):
+        scores = await sqlite_instance.get_scores_async()
+
+    assert scores == []
+    assert any("get_scores was called without filters" in record.message for record in caplog.records)
+
+
+async def test_get_scores_with_a_filter_does_not_warn(
+    sqlite_instance: MemoryInterface,
+    sample_conversation_entries: Sequence[PromptMemoryEntry],
+    caplog: pytest.LogCaptureFixture,
+):
+    prompt_id = sample_conversation_entries[0].id
+    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance.add_scores_to_memory_async(
+        scores=[
+            Score(
+                score_value="0.5",
+                score_value_description="",
+                score_type="float_scale",
+                score_category=["test"],
+                score_rationale="",
+                score_metadata={},
+                scorer_class_identifier=_test_scorer_id(),
+                message_piece_id=prompt_id,
+            )
+        ]
+    )
+
+    with caplog.at_level(logging.WARNING, logger="pyrit.memory.memory_interface"):
+        scores = await sqlite_instance.get_scores_async(score_type="float_scale")
+
+    assert len(scores) == 1
+    assert not any("get_scores was called without filters" in record.message for record in caplog.records)
