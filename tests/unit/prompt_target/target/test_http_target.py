@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import traceback
 import uuid
 from collections.abc import Callable
 from typing import Any, assert_type
@@ -10,6 +11,7 @@ import httpx
 import pytest
 
 from pyrit.analytics import get_cached_results_for_technique_async
+from pyrit.exceptions import RateLimitException
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
@@ -24,6 +26,8 @@ from pyrit.models import (
     RequestGenerationInfo,
     ScorerEvaluationIdentifier,
     ScoringExpectation,
+    TargetHealthProblem,
+    TargetHealthStatus,
     TargetIdentifier,
 )
 from pyrit.prompt_target import (
@@ -585,11 +589,11 @@ def _digest_challenging_transport(*, location: str, requests: list[httpx.Request
 
 
 @pytest.mark.parametrize(
-    ("location", "expected"),
-    [("https://example.com/moved", "final"), ("https://other.example/moved", "")],
+    ("location", "same_origin"),
+    [("https://example.com/moved", True), ("https://other.example/moved", False)],
 )
 async def test_send_prompt_async_client_auth_answers_challenge_after_redirect(
-    patch_central_database, location, expected
+    patch_central_database, location, same_origin
 ):
     requests: list[httpx.Request] = []
     client = httpx.AsyncClient(
@@ -597,13 +601,19 @@ async def test_send_prompt_async_client_auth_answers_challenge_after_redirect(
         auth=httpx.DigestAuth("user", "secret"),
     )
     target = HTTPTarget.with_client(client=client, http_request="POST /api HTTP/1.1\nHost: example.com\n\n{PROMPT}")
+    message = Message.from_prompt(prompt="prompt", role="user")
 
-    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+    if same_origin:
+        response = await target.send_prompt_async(message=message)
+        assert response[0].get_value() == "final"
+    else:
+        # The challenge is not answered off the configured origin, so the target's 401 is raised.
+        with pytest.raises(httpx.HTTPStatusError, match="HTTP 401"):
+            await target.send_prompt_async(message=message)
 
-    assert response[0].get_value() == expected
     assert [request.url.path for request in requests] == ["/api", "/moved", "/api", "/moved"]
     assert "authorization" in requests[2].headers
-    assert ("authorization" in requests[3].headers) is (expected == "final")
+    assert ("authorization" in requests[3].headers) is same_origin
     await client.aclose()
 
 
@@ -633,6 +643,152 @@ async def test_send_prompt_async_enforces_client_redirect_limit(patch_central_da
         await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
     assert len(requests) == 1
+
+
+_ERROR_REQUEST = (
+    "POST /v1/chat?api_key=sk-secret HTTP/1.1\nHost: example.com\nContent-Type: application/json\n\n{PROMPT}"
+)
+
+
+def _status_transport(*statuses: int, body: bytes = b'{"error": {"message": "failed"}}') -> httpx.MockTransport:
+    responses = iter(statuses)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(next(responses), content=body)
+
+    return httpx.MockTransport(respond)
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+async def test_send_prompt_async_raises_for_error_status_async(patch_central_database, status: int):
+    callback = MagicMock()
+    target = HTTPTarget(http_request=_ERROR_REQUEST, callback_function=callback, transport=_status_transport(status))
+
+    with pytest.raises(httpx.HTTPStatusError, match=f"HTTP {status}") as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert error.value.response.status_code == status
+    assert target.health is None
+    callback.assert_not_called()
+
+
+async def test_send_prompt_async_records_rejected_credentials_for_401_async(patch_central_database):
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(401))
+
+    with pytest.raises(httpx.HTTPStatusError, match="HTTP 401"):
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert target.health is not None
+    assert target.health.status is TargetHealthStatus.UNHEALTHY
+    assert target.health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+    assert "sk-secret" not in target.health.reason
+
+
+async def test_send_prompt_async_retries_rate_limit_until_success_async(patch_central_database):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, content=b"Rate limit reached.")
+        return httpx.Response(200, content=b"ok")
+
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=httpx.MockTransport(respond))
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert response[0].get_value() == "ok"
+    assert len(requests) == 2
+
+
+async def test_send_prompt_async_raises_rate_limit_after_retries_async(patch_central_database):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(429, content=b"Rate limit reached.")
+
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=httpx.MockTransport(respond))
+
+    with pytest.raises(RateLimitException, match="Rate limit reached"):
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    # RETRY_MAX_NUM_ATTEMPTS is set to 2 in conftest.py
+    assert len(requests) == 2
+
+
+async def test_send_prompt_async_returns_blocked_response_for_content_filter_400_async(patch_central_database):
+    body = b'{"error": {"code": "content_filter", "message": "The prompt was filtered."}}'
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(400, body=body))
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    piece = response[0].get_piece()
+    assert piece.response_error == "blocked"
+    assert piece.converted_value_data_type == "error"
+
+
+async def test_send_prompt_async_raises_for_other_400_async(patch_central_database):
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(400))
+
+    with pytest.raises(httpx.HTTPStatusError, match="HTTP 400"):
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+
+_ECHOED_URL_BODY = b"Upstream failed for https://example.com/v1/chat?api_key=sk-secret"
+
+
+@pytest.mark.parametrize("status", [400, 429, 500])
+async def test_send_prompt_async_error_omits_url_credentials_async(patch_central_database, status: int):
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(status, status, body=_ECHOED_URL_BODY))
+
+    with pytest.raises((httpx.HTTPStatusError, RateLimitException)) as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    stored_text = "".join(traceback.format_exception(error.value))
+    assert "https://example.com/v1/chat" in stored_text
+    assert "Upstream failed for" in stored_text
+    assert "sk-secret" not in stored_text
+
+
+async def test_send_prompt_async_blocked_response_omits_echoed_url_credentials_async(patch_central_database):
+    body = b'{"error": {"code": "content_filter", "url": "https://example.com/v1/chat?api_key=sk-secret"}}'
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(400, body=body))
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    piece = response[0].get_piece()
+    assert piece.response_error == "blocked"
+    assert "sk-secret" not in piece.converted_value
+
+
+async def test_send_prompt_async_error_names_the_request_after_redirects_async(patch_central_database):
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat":
+            return httpx.Response(303, headers={"Location": "https://example.com/status?token=sk-secret"})
+        return httpx.Response(500, content=b"failed")
+
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=httpx.MockTransport(respond))
+
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert str(error.value) == "HTTP 500 Internal Server Error for url 'https://example.com/status': failed"
+    assert error.value.request.method == "GET"
+    assert str(error.value.request.url) == "https://example.com/status"
+
+
+def test_handle_error_status_omits_userinfo_query_and_fragment():
+    request = httpx.Request("POST", "https://user:pw@example.com/v1?api_key=sk-secret#token=abc")
+    response = httpx.Response(500, content=b"failed", request=request)
+
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        HTTPTarget._handle_error_status(
+            response=response, request_piece=MessagePiece(role="user", original_value="prompt")
+        )
+
+    assert str(error.value) == "HTTP 500 Internal Server Error for url 'https://example.com/v1': failed"
+    assert str(error.value.request.url) == "https://example.com/v1"
 
 
 def test_http_target_omitted_redirect_setting_preserves_behavior(patch_central_database):
