@@ -9,7 +9,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypeAlias, TypeVar, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypeAlias, TypeVar, cast, final, get_args, overload
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
 ScoringValueSource: TypeAlias = Literal["converted", "original"]
-_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = ("converted", "original")
+_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = get_args(ScoringValueSource)
 
 logger = logging.getLogger(__name__)
 
