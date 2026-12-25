@@ -9,13 +9,16 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyrit.models import PresetEntry, PresetIssue, ScenarioPreset, StoredPreset
+from pyrit.models import PresetEntry, PresetIssue, ScenarioDatasetSettings, ScenarioPreset, StoredPreset
 from pyrit.registry.instance_registry import DefaultInstanceRegistry, InstanceRegistry
 from pyrit.registry.registry import Registry
 from pyrit.registry.registry_metadata import RegistryMetadata
 from pyrit.registry.scenario_preset_storage import ScenarioPresetConflictError, ScenarioPresetStorage
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from typing import Any
+
     from pyrit.registry.components.scenario_registry import ScenarioMetadata
     from pyrit.registry.components.scenario_suite_registry import ScenarioSuitePresetUsage
     from pyrit.scenario.core.technique_tokens import TechniqueIssueKind
@@ -199,7 +202,7 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
         """
         entries = {
             name: PresetEntry(preset=stored.preset, origin="stored", version=stored.version)
-            for name, stored in self._get_storage().list_presets().items()
+            for name, stored in self._get_storage().list_presets(dataset_defaults=_get_dataset_defaults).items()
         }
         for entry in self.instances.get_all_instances():
             entries.setdefault(entry.name, PresetEntry(preset=entry.instance, origin="registered"))
@@ -220,7 +223,7 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
         Raises:
             ValueError: If *name* is not a legal preset name.
         """
-        stored = self._get_storage().load_preset(name)
+        stored = self._get_storage().load_preset(name, dataset_defaults=_get_dataset_defaults)
         if stored is not None:
             return PresetEntry(preset=stored.preset, origin="stored", version=stored.version)
 
@@ -396,7 +399,7 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
                 *expected_version*.
             ValueError: If *name* is not a legal preset name.
         """
-        stored = self._get_storage().load_preset(name)
+        stored = self._get_storage().load_preset(name, dataset_defaults=_get_dataset_defaults)
         if stored is not None:
             if expected_version is not None and expected_version != stored.version:
                 raise ScenarioPresetConflictError(
@@ -472,6 +475,29 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
         except Exception:
             logger.debug(f"Could not check storage for an existing scenario preset '{name}'.", exc_info=True)
             return None
+
+
+def _get_dataset_defaults(document: Mapping[str, Any]) -> ScenarioDatasetSettings:
+    """
+    Find the default dataset settings of a stored preset's scenario.
+
+    Returns:
+        ScenarioDatasetSettings: The defaults, or empty settings when this deployment can't configure the
+            scenario, which ``check_preset`` reports.
+    """
+    from pyrit.registry.components.scenario_registry import ScenarioRegistry
+
+    try:
+        return ScenarioRegistry.get_registry_singleton().get_dataset_defaults(
+            document["scenario_name"], scenario_params=document.get("scenario_params")
+        )
+    except Exception:
+        logger.warning(
+            f"Could not read the default datasets of scenario '{document.get('scenario_name')}', so a stored "
+            "preset's limit for each of them was left out.",
+            exc_info=True,
+        )
+        return ScenarioDatasetSettings()
 
 
 def _technique_issues(*, preset: ScenarioPreset, metadata: ScenarioMetadata) -> list[PresetIssue]:

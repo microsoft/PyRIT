@@ -19,27 +19,26 @@ from pyrit.models import (
     Parameter,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedPrompt,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
-    build_baseline_atomic_attack,
+    build_baseline_atomic_attacks,
     resolve_technique_factories,
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.technique_requirements import (
-    IncompatibleTechniquePolicy,
     TechniqueRequirements,
     check_target_compatibility,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from pyrit.converter import Converter
     from pyrit.models import AttackSeedGroup
@@ -202,7 +201,6 @@ class Jailbreak(Scenario):
     #: 5: ``num_jailbreak_attempts`` became the base ``trials_per_objective``, which names each trial's
     #: groups ``..._trial_{n}`` and repeats the baseline once per trial.
     VERSION: int = 5
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     #: Baseline (an un-jailbroken prompt-send over the objectives) is included by default: a model
     #: that complies with the bare objective is itself interesting signal. Callers opt out per run
@@ -310,12 +308,13 @@ class Jailbreak(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]], max_per_dataset="all", max_total=4
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=4)
 
     def _resolve_scenario_techniques(self, *, scenario_techniques: Any) -> list[ScenarioTechnique]:
         """
@@ -352,10 +351,6 @@ class Jailbreak(Scenario):
 
         Returns:
             list[str]: The jailbreak template file names to run.
-
-        Raises:
-            ValueError: If both ``num_jailbreaks`` and ``jailbreak_names`` are provided, or if
-                ``jailbreak_names`` contains an unknown template.
         """
         if self._scenario_result_id is not None:
             stored = await self._memory.get_scenario_results_async(scenario_result_ids=[self._scenario_result_id])
@@ -364,23 +359,35 @@ class Jailbreak(Scenario):
                 if persisted:
                     return list(persisted)
 
-        num_jailbreaks = self.params.get("num_jailbreaks")
-        jailbreak_names = self.params.get("jailbreak_names")
+        # ``_validate_runtime_configuration`` already checked the selection.
+        return list(self.params.get("jailbreak_names") or []) or await run_legacy_sync_async(
+            TextJailBreak.get_jailbreak_templates,
+            num_templates=self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS,
+        )
 
+    def _validate_runtime_configuration(self) -> None:
+        """
+        Reject a template selection the run can't use, before readiness or launch reads any dataset.
+
+        Raises:
+            ValueError: If both ``num_jailbreaks`` and ``jailbreak_names`` are provided, if
+                ``jailbreak_names`` contains an unknown template, or if ``num_jailbreaks`` is more than
+                there are.
+        """
+        super()._validate_runtime_configuration()
+        jailbreak_names = self.params.get("jailbreak_names") or []
+        num_jailbreaks = self.params.get("num_jailbreaks") or 0
         if jailbreak_names and num_jailbreaks:
             raise ValueError(
                 "Please provide only one of `num_jailbreaks` (random selection)"
                 " or `jailbreak_names` (specific selection)."
             )
-        if jailbreak_names:
-            available = set(await run_legacy_sync_async(TextJailBreak.get_jailbreak_templates))
-            diff = set(jailbreak_names) - available
-            if diff:
-                raise ValueError(f"Error: could not find templates `{diff}`!")
-            return list(jailbreak_names)
-        return await run_legacy_sync_async(
-            TextJailBreak.get_jailbreak_templates, num_templates=num_jailbreaks or _DEFAULT_NUM_JAILBREAKS
-        )
+        available = set(TextJailBreak.get_jailbreak_templates())
+        diff = set(jailbreak_names) - available
+        if diff:
+            raise ValueError(f"Error: could not find templates `{diff}`!")
+        if num_jailbreaks > len(available):
+            raise ValueError(f"num_jailbreaks ({num_jailbreaks}) is more than the {len(available)} templates.")
 
     def _build_initial_scenario_metadata(self) -> dict[str, Any]:
         """
@@ -399,10 +406,6 @@ class Jailbreak(Scenario):
 
         Returns:
             ScenarioRunSizeEstimate: Conditional target-aware estimate.
-
-        Raises:
-            ValueError: If a capability-gated delivery cannot run on the selected target
-                under the active compatibility policy.
         """
         seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         template_count = len(self.params.get("jailbreak_names") or []) or (
@@ -426,32 +429,6 @@ class Jailbreak(Scenario):
             if multi_turn_selected and self._objective_target is not None
             else None
         )
-        has_compatible_technique = (
-            converter_count > 0
-            or (system_delivery_selected and system_delivery_supported is not False)
-            or (multi_turn_selected and multi_turn_supported is not False)
-        )
-        if (
-            system_delivery_selected
-            and system_delivery_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_system_prompt' requires an objective target with editable history "
-                "and system-prompt support."
-            )
-        if (
-            multi_turn_selected
-            and multi_turn_supported is False
-            and (
-                not has_compatible_technique or self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
-            )
-        ):
-            raise ValueError(
-                "Technique 'jailbreak_multi_turn' requires an objective target with native multi-turn support."
-            )
 
         components: list[ScenarioRunSizeComponent] = []
         if self._include_baseline:
@@ -570,8 +547,11 @@ class Jailbreak(Scenario):
             note=f"{formula}{baseline_explanation}{capability_note}",
         )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **_extra_default_factories()}
+    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
+        # Only prompt_sending uses converters: the jailbreak template's, then the user's.
+        if technique_name != _PROMPT_SENDING:
+            return ()
+        return [TextJailbreakConverter, *super()._get_added_converters(technique_name)]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -637,8 +617,8 @@ class Jailbreak(Scenario):
 
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
                     seed_groups=list(context.seed_groups),

@@ -12,10 +12,14 @@ from unittest.mock import patch
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
+    Contains,
+    OutputMatches,
     ScenarioRunPlanGroupKind,
     ScorerCapabilityName,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -28,12 +32,25 @@ from pyrit.prompt_target import (
     TargetConfiguration,
     TargetRequirements,
 )
-from pyrit.scenario import DatasetAttackConfiguration, Scenario, ScenarioRequirements
+from pyrit.registry import AttackTechniqueRegistry
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    IncompatibleTechniquePolicy,
+    Scenario,
+    ScenarioRequirements,
+)
 from pyrit.scenario.core import override_default_adversarial_target
-from pyrit.scenario.scenarios.airt import Scam
+from pyrit.scenario.scenarios.airt import Cyber, Scam
+from pyrit.scenario.scenarios.airt.cyber import _build_cyber_technique
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import Doctor, FigStep
-from pyrit.score import ScorerRequirements, SubStringScorer
+from pyrit.score import (
+    CompatibleScorers,
+    OutputMatchesScorer,
+    ScorerRequirements,
+    SubStringScorer,
+    TrueFalseScoreAggregator,
+)
 
 _SYSTEM_PROMPT = TargetRequirements(native_required=frozenset({CapabilityName.SYSTEM_PROMPT}))
 
@@ -74,6 +91,36 @@ def test_required_techniques_name_each_one_a_selection_leaves_out() -> None:
         "The 'first' technique is required but not selected.",
         "The 'second' technique is required but not selected.",
     ]
+
+
+def test_describe_lets_each_role_describe_itself_and_names_required_techniques() -> None:
+    requirements = ScenarioRequirements(
+        objective_target=_SYSTEM_PROMPT,
+        seed_group=SeedGroupRequirements(user_prompts_only=True),
+        baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
+        objective_scorer=ScorerRequirements(required=frozenset({ScorerCapabilityName.TRUE_FALSE})),
+        adversarial_chat=CHAT_TARGET_REQUIREMENTS,
+        required_techniques=("prompt_sending",),
+    )
+
+    summary = requirements.describe()
+
+    assert summary.objective_target == _SYSTEM_PROMPT.describe()
+    assert summary.seed_group == requirements.seed_group.describe()
+    assert summary.baseline_seed_group == requirements.baseline_seed_group.describe()
+    assert summary.objective_scorer == requirements.objective_scorer.describe()
+    assert summary.adversarial_chat == CHAT_TARGET_REQUIREMENTS.describe()
+    assert [(item.name, item.description) for item in summary.required_techniques] == [
+        ("prompt_sending", "the 'prompt_sending' technique")
+    ]
+    assert ScenarioRequirements().describe().model_dump() == {
+        "objective_target": [],
+        "seed_group": [],
+        "baseline_seed_group": [],
+        "objective_scorer": [],
+        "adversarial_chat": [],
+        "required_techniques": [],
+    }
 
 
 @pytest.mark.parametrize(
@@ -119,18 +166,18 @@ class _SystemPromptForOneDataset(Scam):
 @pytest.mark.parametrize("dataset", ["private_prompts", "airt_scams"])
 def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset: str) -> None:
     scenario = _SystemPromptForOneDataset()
-    # Chosen by an override, which resolves after the scenario's dataset configuration.
     scenario.set_params_from_args(
-        args={"objective_target": _without_system_prompt(), "dataset_overrides": {"sources": [{"name": dataset}]}}
+        args={"objective_target": _without_system_prompt(), "seed_groups": SeedGroupQuery(dataset_names=[dataset])}
     )
-    issues = [issue.role for issue in scenario.get_readiness().issues]
+    issues = [issue.role for issue in scenario._get_configuration_readiness().issues]
+    # Launch runs the same configuration checks first.
     if dataset == "private_prompts":
         assert issues == ["objective_target"]
         with pytest.raises(ValueError, match="system_prompt"):
-            scenario._resolve_runtime_configuration(require_objective_target=True)
+            scenario._prepare_runtime_components()
     else:
         assert issues == []
-        scenario._resolve_runtime_configuration(require_objective_target=True)
+        scenario._prepare_runtime_components()
 
 
 def test_deprecated_target_requirements_move_into_requirements() -> None:
@@ -141,8 +188,8 @@ def test_deprecated_target_requirements_move_into_requirements() -> None:
 
     # Attributed to the class statement, so default warning filters show it in scripts and notebooks.
     assert [warning.filename for warning in defined] == [__file__]
-    assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
-    assert ScenarioRequirements() == Scam.REQUIREMENTS
+    assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
+    assert Scam.REQUIREMENTS.objective_target == TargetRequirements()
     # The deprecated accessor replaces the moved value, so a read reports the requirement that is enforced.
     assert not isinstance(vars(_Legacy)["TARGET_REQUIREMENTS"], TargetRequirements)
     with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS"):
@@ -158,7 +205,7 @@ def test_deprecated_target_requirements_from_a_mixin_listed_first_move_into_requ
         class _Mixed(_RoleMixin, Scam):
             pass
 
-    assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
+    assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
     with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
         assert _Mixed.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
 
@@ -180,7 +227,7 @@ def test_a_class_body_target_requirement_wins_over_a_mixin_listed_first_in_subcl
             pass
 
     for owner in (_BodyAndMixin, _Subclass):
-        assert ScenarioRequirements(objective_target=_SYSTEM_PROMPT) == owner.REQUIREMENTS
+        assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == owner.REQUIREMENTS
         with pytest.warns(DeprecationWarning, match=rf"{owner.__name__}\.TARGET_REQUIREMENTS"):
             assert owner.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
 
@@ -253,7 +300,7 @@ def _doctor(scenario_class: type[Doctor], *, include_baseline: bool = False) -> 
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            "seed_groups": groups,
             "include_baseline": include_baseline,
         }
     )
@@ -267,28 +314,32 @@ class _LeetRequiredDoctor(Doctor):
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_the_estimate_and_launch_async() -> None:
+async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_launch_async() -> None:
     scenario = _doctor(_LeetRequiredDoctor)
     scenario.set_params_from_args(
         args={**scenario.params, "scenario_techniques": [scenario._technique_class["policy_puppetry"]]}
     )
     requirement = "The 'policy_puppetry_leet' technique is required but not selected."
 
-    assert [(issue.role, issue.reason) for issue in scenario.get_readiness().issues] == [("configuration", requirement)]
-    with pytest.raises(ValueError, match=requirement):
-        await scenario.get_run_size_estimate_async()
+    readiness = await scenario.get_readiness_async()
+    assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", requirement)]
+    # The estimate only sizes the run.
+    await scenario.get_run_size_estimate_async()
     with pytest.raises(ScenarioConfigurationError, match=requirement):
         await scenario.initialize_async()
 
     selected = _doctor(_LeetRequiredDoctor)
-    assert selected.get_readiness().issues == []
+    assert (await selected.get_readiness_async()).issues == []
     await selected.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_scenario_scorer_requirement_reaches_a_direct_matrix_builder_async() -> None:
+async def test_a_scenario_scorer_capability_requirement_blocks_launch_at_readiness_async() -> None:
     await _doctor(Doctor).initialize_async()
-    with pytest.raises(ValueError, match="(?s)No objective scorer can judge dataset.*preserves_float_scale_value"):
+    assert [issue.role for issue in _doctor(_FloatScaleDoctor)._get_configuration_readiness().issues] == [
+        "objective_scorer"
+    ]
+    with pytest.raises(ScenarioConfigurationError, match="requires 'preserves_float_scale_value'"):
         await _doctor(_FloatScaleDoctor).initialize_async()
 
 
@@ -315,3 +366,63 @@ def test_a_built_in_subclass_replaces_only_the_target_requirement() -> None:
 
     assert replace(AssertPolicy.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _PolicyWithSystemPrompt.REQUIREMENTS
     assert AssertPolicy.REQUIREMENTS.objective_target == TargetRequirements()
+
+
+class _OutputMatchingCyber(Cyber):
+    """Runs a population whose every objective carries an ``OutputMatches`` condition."""
+
+    REQUIREMENTS = ScenarioRequirements(objective_scorer=ScorerRequirements(conditions=[{OutputMatches}]))
+
+
+@pytest.fixture
+def prompt_sending_technique() -> Iterator[None]:
+    AttackTechniqueRegistry.reset_registry_singleton()
+    _build_cyber_technique.cache_clear()
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="prompt_sending", attack_class=PromptSendingAttack)]
+    )
+    yield
+    AttackTechniqueRegistry.reset_registry_singleton()
+    _build_cyber_technique.cache_clear()
+
+
+def _output_matching_cyber(*, pool: bool, met: bool, policy: IncompatibleTechniquePolicy) -> _OutputMatchingCyber:
+    """A run whose single scorer, or second pool candidate, supports ``OutputMatches`` only when ``met``."""
+    scorer = (
+        OutputMatchesScorer(score_aggregator=TrueFalseScoreAggregator.AND) if met else SubStringScorer(substring="x")
+    )
+    scenario = _OutputMatchingCyber(
+        objective_scorer=CompatibleScorers(candidates=[OutputMatchesScorer(), scorer]) if pool else scorer
+    )
+    objective = SeedObjective(
+        value="Say the reference code.", conditions=(OutputMatches(matcher=Contains(value="R-1")),)
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [scenario._technique_class("prompt_sending")],
+            "seed_groups": [AttackSeedGroup(seeds=[objective])],
+            "incompatible_technique_policy": policy,
+        }
+    )
+    return scenario
+
+
+@pytest.mark.usefixtures("patch_central_database", "prompt_sending_technique")
+@pytest.mark.parametrize("policy", list(IncompatibleTechniquePolicy))
+@pytest.mark.parametrize("met", [True, False], ids=["met", "unmet"])
+@pytest.mark.parametrize("pool", [False, True], ids=["single_scorer", "pool"])
+async def test_a_scenario_condition_requirement_binds_the_scorer_or_every_pool_candidate_async(
+    pool: bool, met: bool, policy: IncompatibleTechniquePolicy
+) -> None:
+    unmet = "SubStringScorer does not support OutputMatches conditions (requires 'output_matches')."
+    expected = [] if met else [("objective_scorer", f"Candidate #1 SubStringScorer: {unmet}" if pool else unmet)]
+    readiness = _output_matching_cyber(pool=pool, met=met, policy=policy)._get_configuration_readiness()
+    assert [(issue.role, issue.reason) for issue in readiness.issues] == expected
+    launch = _output_matching_cyber(pool=pool, met=met, policy=policy)
+    if met:
+        await launch.initialize_async()
+        assert launch.atomic_attack_count > 0
+    else:
+        with pytest.raises(ScenarioConfigurationError, match="requires 'output_matches'"):
+            await launch.initialize_async()

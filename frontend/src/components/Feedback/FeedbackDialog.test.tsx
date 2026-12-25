@@ -253,7 +253,7 @@ describe("FeedbackDialog", () => {
       const params = new URLSearchParams(url.split("?")[1] ?? "");
       expect(params.get("template")).toBe("bug_report.md");
       expect(params.get("labels")).toBe("GUI,bug");
-      expect(params.get("title")).toContain("[Co-PyRIT Bug]");
+      expect(params.get("title")).toContain("[CoPyRIT Bug]");
       expect(params.get("body")).toContain("#### Describe the bug");
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -263,7 +263,7 @@ describe("FeedbackDialog", () => {
       const user = await pickCategory("praise");
       const body = screen.getByTestId("feedback-praise-body-input");
       await user.click(body);
-      await user.paste("Co-PyRIT is fantastic, thanks team!");
+      await user.paste("CoPyRIT is fantastic, thanks team!");
 
       await user.click(screen.getByTestId("feedback-submit-button"));
 
@@ -272,7 +272,7 @@ describe("FeedbackDialog", () => {
       const params = new URLSearchParams(url.split("?")[1] ?? "");
       expect(params.get("template")).toBe("praise.md");
       expect(params.get("labels")).toBe("GUI,praise");
-      expect(params.get("title")).toContain("[Co-PyRIT Praise]");
+      expect(params.get("title")).toContain("[CoPyRIT Praise]");
       expect(params.get("body")).toContain("#### What do you love?");
     });
 

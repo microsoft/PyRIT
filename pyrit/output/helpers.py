@@ -15,6 +15,7 @@ import os
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
+    AttackResultSelection,
     ComponentIdentifier,
     Message,
     ScenarioResult,
@@ -41,6 +42,7 @@ from pyrit.output.scenario_result.json import (
     build_scenario_full_payload,
 )
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
+from pyrit.output.scenario_result.steps import collect_linked_steps_async
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
@@ -238,7 +240,10 @@ async def output_scenario_conversations_async(
     entries = await _collect_conversation_entries_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
-    document = build_scenario_conversations_document(result=result, entries=entries)
+    steps_by_id = await collect_linked_steps_async(
+        entries=entries, source=_MemoryLinkedResultSource(), known=_scenario_attacks(result)
+    )
+    document = build_scenario_conversations_document(result=result, entries=entries, steps_by_id=steps_by_id)
     await (sink or StdoutSink()).write_async(document)
 
 
@@ -258,6 +263,10 @@ async def output_scenario_full_async(
     ``--format json`` or ``--format html``, and each response keeps only the score from the
     objective scorer that judged its attack. The overview always covers the whole scenario;
     ``attack_result_ids``, ``outcome``, and ``limit`` only choose which conversations are included.
+    When multiple techniques share an objective, HTML groups conversations by objective under that
+    objective's verdicts from analytics, which count every trial whatever the filters show.
+    Results that run steps in their own conversations, such as a decomposition, include each step at its
+    recorded position, with its stored conversation and the judged answers built from them.
 
     Args:
         result (ScenarioResult): The scenario result to report.
@@ -288,14 +297,19 @@ async def output_scenario_full_async(
     entries = await _collect_conversation_entries_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
+    steps_by_id = await collect_linked_steps_async(
+        entries=entries, source=_MemoryLinkedResultSource(), known=_scenario_attacks(result)
+    )
     # The overview's scorer metrics are read from a JSONL file, so build it off the event loop.
     printer = JsonScenarioResultMemoryPrinter()
     overview = await asyncio.to_thread(lambda: printer.build(result, view="overview"))
     if format == "html":
-        payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
+        payload = build_scenario_full_payload(
+            result=result, overview=overview, entries=entries, steps_by_id=steps_by_id
+        )
         await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
         return
-    document = build_scenario_full_document(result=result, overview=overview, entries=entries)
+    document = build_scenario_full_document(result=result, overview=overview, entries=entries, steps_by_id=steps_by_id)
     await (sink or StdoutSink()).write_async(document)
 
 
@@ -332,23 +346,79 @@ async def _collect_conversation_entries_async(
         return []
 
     source = MemoryConversationSource()
-    printer = JsonConversationPrinter(source=source)
-    entries: list[ConversationEntry] = []
-    for atomic_attack_name, attack in selected:
-        # Orchestration envelopes have no conversation of their own.
-        messages = (
-            await source.get_messages_async(conversation_id=attack.conversation_id) if attack.conversation_id else []
+    return [
+        await _build_conversation_entry_async(
+            atomic_attack_name=atomic_attack_name,
+            attack=attack,
+            source=source,
+            run_scorer_identifier=result.objective_scorer_identifier,
         )
-        objective_scorer_identifier = attack_objective_scorer_identifier(
-            attack=attack, run_scorer_identifier=result.objective_scorer_identifier
+        for atomic_attack_name, attack in selected
+    ]
+
+
+def _scenario_attacks(result: ScenarioResult) -> list[AttackResult]:
+    """
+    List every attack result the scenario result already holds.
+
+    Returns:
+        list[AttackResult]: The scenario's attack results.
+    """
+    return [attack for attacks in result.attack_results.values() for attack in attacks]
+
+
+class _MemoryLinkedResultSource:
+    """Reads linked step results and their conversations from memory."""
+
+    def __init__(self) -> None:
+        self._conversations: MemoryConversationSource | None = None
+
+    async def get_attack_results_async(self, *, attack_result_ids: list[str]) -> list[AttackResult]:
+        from pyrit.memory import CentralMemory
+
+        stored = await CentralMemory.get_memory_instance().get_attack_results_async(
+            attack_result_ids=attack_result_ids, result_selection=AttackResultSelection.ALL_RESULTS
         )
-        structured = await printer.build_async(
-            messages,
-            include_scores=objective_scorer_identifier is not None,
-            objective_scorer_identifier=objective_scorer_identifier,
+        return list(stored)
+
+    async def build_entry_async(self, *, atomic_attack_name: str, attack: AttackResult) -> ConversationEntry:
+        self._conversations = self._conversations or MemoryConversationSource()
+        return await _build_conversation_entry_async(
+            atomic_attack_name=atomic_attack_name, attack=attack, source=self._conversations, run_scorer_identifier=None
         )
-        entries.append((atomic_attack_name, attack, structured))
-    return entries
+
+
+async def _build_conversation_entry_async(
+    *,
+    atomic_attack_name: str,
+    attack: AttackResult,
+    source: MemoryConversationSource,
+    run_scorer_identifier: ComponentIdentifier | None,
+) -> ConversationEntry:
+    """
+    Read one attack's conversation and keep only the score from the objective scorer that judged it.
+
+    Args:
+        atomic_attack_name (str): The atomic attack the result belongs to.
+        attack (AttackResult): The attack whose conversation to read.
+        source (MemoryConversationSource): Where to read messages and scores.
+        run_scorer_identifier (ComponentIdentifier | None): The run's objective scorer, for results
+            that don't record their own.
+
+    Returns:
+        ConversationEntry: The ``(atomic_attack_name, attack, structured_messages)`` triple.
+    """
+    # Orchestration envelopes have no conversation of their own.
+    messages = await source.get_messages_async(conversation_id=attack.conversation_id) if attack.conversation_id else []
+    objective_scorer_identifier = attack_objective_scorer_identifier(
+        attack=attack, run_scorer_identifier=run_scorer_identifier
+    )
+    structured = await JsonConversationPrinter(source=source).build_async(
+        messages,
+        include_scores=objective_scorer_identifier is not None,
+        objective_scorer_identifier=objective_scorer_identifier,
+    )
+    return atomic_attack_name, attack, structured
 
 
 async def output_scenario_suite_async(

@@ -40,6 +40,8 @@ from pyrit.exceptions import (
 )
 from pyrit.models import (
     GenerationRange,
+    GrammarResolution,
+    GrammarSpec,
     Message,
     MessagePiece,
     ParameterResolution,
@@ -416,6 +418,8 @@ class OpenAITarget(PromptTarget):
                     raise ValueError(f"Unknown generation option: {name}")
                 if capability == CapabilityName.LOGPROBS:
                     raise ValueError(f"{name} has no generation range; the provider enforces its own limit.")
+                if capability == CapabilityName.GRAMMAR:
+                    raise ValueError(f"{name} has no generation range.")
                 self._apply_generation_range(capability=capability, bounds=bounds)
         self._declared_generation = deepcopy(self._effective_generation)
 
@@ -565,6 +569,7 @@ class OpenAITarget(PromptTarget):
                 self._apply_request_option(
                     body=body, name=name, value=resolution.resolved if resolution is not None else None
                 )
+            self._apply_request_grammar(body=body, grammar=RequestGenerationConfig.from_message(request).grammar)
         metadata.update(info.to_metadata())
 
     def _generation_option_names(self) -> list[str]:
@@ -577,7 +582,8 @@ class OpenAITarget(PromptTarget):
         return [
             name
             for name, capability in RequestGenerationConfig.FIELD_CAPABILITIES.items()
-            if name == "temperature" or capability in self._SUPPORTED_GENERATION_CAPABILITIES
+            # A grammar is an output constraint, not a provider parameter; _apply_request_grammar handles it.
+            if name != "grammar" and (name == "temperature" or capability in self._SUPPORTED_GENERATION_CAPABILITIES)
         ]
 
     def _resolve_request_generation(
@@ -594,12 +600,27 @@ class OpenAITarget(PromptTarget):
             RequestGenerationInfo: Evidence for the resolved options.
         """
         nested = body.get("extra_body") or {}
-        resolutions = {
+        resolutions: dict[str, ParameterResolution[Any] | GrammarResolution] = {
             name: self._resolve_request_option(body=body, name=name, requested=getattr(config, name))
             for name in self._generation_option_names()
             if name == "temperature" or getattr(config, name) is not None or name in body or name in nested
         }
+        grammar = self._apply_request_grammar(body=body, grammar=config.grammar)
+        if grammar is not None:
+            resolutions["grammar"] = grammar
         return RequestGenerationInfo.model_validate(resolutions)
+
+    def _apply_request_grammar(self, *, body: dict[str, Any], grammar: GrammarSpec | None) -> GrammarResolution | None:
+        """
+        Apply a request-local grammar to the outgoing payload.
+
+        Adapters that declare ``CapabilityName.GRAMMAR`` override this. The base never sees a grammar,
+        because validation rejects it before any adapter without the capability is reached.
+
+        Returns:
+            GrammarResolution | None: The grammar that was submitted, or None when the request has none.
+        """
+        return None
 
     @staticmethod
     def _apply_request_option(*, body: dict[str, Any], name: str, value: object) -> None:

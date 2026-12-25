@@ -42,7 +42,10 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     MatrixCombo,
     build_baseline_atomic_attack,
+    build_baseline_atomic_attacks,
     build_matrix_atomic_attacks,
+    filter_compatible_seed_groups,
+    split_seed_groups,
 )
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
@@ -467,6 +470,23 @@ class TestOmittedRequirements:
         assert [(a.atomic_attack_name, a._seed_groups) for a in result] == [("baseline", groups), ("tech_ds", groups)]
 
 
+def test_filter_compatible_seed_groups_warns_and_keeps_the_compatible_groups() -> None:
+    factory = AttackTechniqueFactory(
+        name="strict",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+    )
+    compatible = _seed_group(objective="o1")
+    groups = [compatible, AttackSeedGroup(seeds=[SeedObjective(value="o2"), SeedPrompt(value="p")])]
+
+    with pytest.warns(DeprecationWarning, match="filter_compatible_seed_groups is deprecated") as caught:
+        retained = filter_compatible_seed_groups(factory=factory, seed_groups=groups)
+
+    assert retained == [compatible]
+    assert retained[0] is compatible
+    assert {warning.filename for warning in caught} == {__file__}
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestBuildBaselineHelper:
     """The module-level ``build_baseline_atomic_attack`` helper."""
@@ -495,6 +515,59 @@ class TestBuildBaselineHelper:
         assert baseline.atomic_attack_name == "harm_a_baseline"
         assert baseline.display_group == "harm_a"
         assert baseline._objective_scorer is scorer
+
+    def test_repeated_objective_baselines_share_the_given_display_group(self):
+        groups = [_seed_group(objective="o1"), _seed_group(objective="o1")]
+        baselines = build_baseline_atomic_attacks(
+            objective_target=MagicMock(spec=PromptTarget),
+            objective_scorer=MagicMock(spec=TrueFalseScorer),
+            seed_groups=groups,
+            name="harm_a_baseline",
+            display_group="harm_a",
+        )
+        assert [(b._seed_groups, b.display_group) for b in baselines] == [([group], "harm_a") for group in groups]
+
+    @pytest.mark.parametrize(
+        ("options", "adaptation"),
+        [
+            pytest.param({}, None, id="default"),
+            pytest.param({"objective_only": True}, "objective_only", id="objective_only"),
+        ],
+    )
+    def test_baseline_keeps_its_groups_and_adapts_them_only_when_asked(
+        self, *, options: dict[str, bool], adaptation: str | None
+    ) -> None:
+        group = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored prompt", data_type="text")])
+        for build in (build_baseline_atomic_attack, lambda **kwargs: build_baseline_atomic_attacks(**kwargs)[0]):
+            baseline = build(
+                objective_target=MagicMock(spec=PromptTarget),
+                objective_scorer=MagicMock(spec=TrueFalseScorer),
+                seed_groups=[group],
+                **options,
+            )
+            assert baseline.seed_groups == [group]
+            assert baseline.seed_group_adaptations == ({group.logical_id: adaptation} if adaptation else {})
+
+
+class TestSplitSeedGroups:
+    """The populations one technique cell runs as separate attacks."""
+
+    def test_distinct_objectives_run_together(self):
+        groups = [_seed_group(objective="o1"), _seed_group(objective="o2")]
+        assert split_seed_groups(name="cell", seed_groups=groups) == [("cell", groups, None)]
+
+    def test_repeated_objectives_run_alone_under_unique_names(self):
+        groups = [_seed_group(objective="o1"), _seed_group(objective="o1")]
+        populations = split_seed_groups(name="cell", seed_groups=groups)
+        assert [(population, seed_group) for _, population, seed_group in populations] == [
+            ([group], group) for group in groups
+        ]
+        names = [name for name, _, _ in populations]
+        assert len(set(names)) == 2
+        assert all(name.startswith("cell__") for name in names)
+
+    def test_no_groups_make_no_population(self):
+        assert split_seed_groups(name="cell", seed_groups=[]) == []
 
 
 @pytest.mark.usefixtures("patch_central_database")

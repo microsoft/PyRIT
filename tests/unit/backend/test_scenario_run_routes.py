@@ -153,13 +153,12 @@ class TestStartScenarioRunRoute:
                 json={
                     "scenario_name": "foundry.red_team_agent",
                     "target_name": "my_target",
-                    "initializers": ["target", "load_default_datasets"],
+                    "initializers": ["target", "load_datasets"],
                     "techniques": ["base64", "rot13"],
-                    "dataset_names": ["harmful_content"],
-                    "max_dataset_size": 50,
+                    "seed_groups": {"dataset_names": ["harmful_content"], "max_seed_groups": 50},
                     "max_concurrency": 5,
                     "max_retries": 2,
-                    "memory_labels": {"team": "red"},
+                    "labels": {"team": "red"},
                     "scenario_params": {"max_turns": 10, "threshold": 0.8},
                     "initializer_args": {"target": {"endpoint": "https://example.com"}},
                 },
@@ -247,7 +246,7 @@ class TestResumeScenarioRunRoute:
         response = app.openapi()["paths"][path]["post"]["responses"][status_code]
         refs = {option["$ref"] for option in response["content"]["application/json"]["schema"]["anyOf"]}
         assert refs == {
-            "#/components/schemas/DatasetExampleSelectionProblemDetail",
+            "#/components/schemas/SeedGroupSelectionProblemDetail",
             "#/components/schemas/ProblemDetail",
         }
 

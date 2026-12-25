@@ -8,10 +8,10 @@ import DatasetAbout from './DatasetAbout'
 
 const DATASET = {
   name: 'mask',
-  selection_key: 'dataset:named:mask',
+  dataset_name: 'mask',
   loaded: false,
   provider_available: true,
-  logical_examples: null,
+  seed_group_count: null,
   seed_pieces: null,
   objectives: null,
   objective_rows: null,
@@ -39,7 +39,7 @@ const DATASET = {
 const LOADED: DatasetInfo = {
   ...DATASET,
   name: 'harmbench',
-  selection_key: 'dataset:named:harmbench',
+  dataset_name: 'harmbench',
   loaded: true,
   objective_rows: 400,
   prompt_rows: 0,
@@ -306,7 +306,7 @@ describe('DatasetAbout', () => {
   })
 
   it('says when a dataset without a provider was added, under its own term', () => {
-    const uploaded: DatasetInfo = { ...LOADED, name: 'mine', selection_key: 'dataset:named:mine', provider: null }
+    const uploaded: DatasetInfo = { ...LOADED, name: 'mine', dataset_name: 'mine', provider: null }
     const about = renderAbout(uploaded)
 
     expect(fact(about, 'Added')).toHaveTextContent(ADDED)

@@ -24,6 +24,7 @@ from pyrit.models import (
     ScenarioDatasetSettings,
     ScenarioIdentifier,
     ScenarioModuleSummary,
+    ScenarioRequirementsSummary,
     ScenarioRunSizeEstimate,
     ScenarioTechniqueSummary,
     class_name_to_snake_case,
@@ -101,6 +102,9 @@ class ScenarioMetadata(RegistryMetadata):
 
     # Why the scenario can't run an exact list of seed groups, or None when it can.
     exact_selection_unsupported_reason: str | None = field(kw_only=True, default=None)
+
+    # What the scenario requires from each role of a run, read from an unconfigured instance.
+    requirements: ScenarioRequirementsSummary = field(kw_only=True, default_factory=ScenarioRequirementsSummary)
 
 
 class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
@@ -326,6 +330,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             uses_default_adversarial_target=instance.uses_default_adversarial_target,
             max_concrete_techniques=instance.MAX_CONCRETE_TECHNIQUES,
             exact_selection_unsupported_reason=cls.get_exact_selection_unsupported_reason(),
+            requirements=instance.get_requirements().describe(),
         )
 
     async def create_and_estimate_async(
@@ -345,8 +350,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             scenario_params: Scenario-declared parameter values.
             target_is_configured: Whether the estimate has a concrete objective target.
             constructor_kwargs: Explicit constructor inputs, such as a custom objective scorer.
-            **estimate_kwargs: Common resolved values such as techniques, dataset
-                configuration, baseline choice, and an optional objective target.
+            **estimate_kwargs: Common resolved values such as techniques, seed groups, baseline choice, and an
+                optional objective target.
 
         Returns:
             ScenarioRunSizeEstimate: Structured configured-run estimate.
@@ -383,12 +388,13 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         2. **set parameters** — the scenario-specific declared parameters
            (``scenario_params``) and the common run-resolved parameters
            (``initialize_kwargs`` — ``objective_target``, ``scenario_techniques``,
-           ``dataset_config``, ``max_concurrency``, ``max_retries``,
+           ``seed_groups``, ``max_concurrency``, ``max_retries``,
            ``memory_labels``, ``include_baseline``) are merged into a single
            ``Scenario.set_params_from_args`` call, so every value flows through the
            one coerce/validate/inject-defaults path,
         3. **initialize** — ``Scenario.initialize_async()`` is called with no
-           arguments; it reads every input from the now-populated bag.
+           arguments; it reads every input from the now-populated bag. A new run's missing
+           datasets are loaded first, with ``Scenario.load_datasets_async()``.
 
         Prefer this over manually chaining ``create_instance`` +
         ``set_params_from_args`` + ``initialize_async``.
@@ -406,7 +412,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             constructor_kwargs (dict[str, Any] | None): Explicit constructor inputs for this run.
             configuration_metadata: Validate resolved configuration and capture identities before initialization.
             defer_dataset_preparation: Persist a validated pending run without fetching its datasets.
-                Its owner must call ``initialize_async()`` before execution.
+                Its owner must call ``load_missing_datasets_async(scenario)``, then ``initialize_async()``,
+                before execution.
             **initialize_kwargs (Any): Common run-resolved parameters merged into the
                 param bag (notably ``objective_target``).
 
@@ -430,8 +437,52 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         if defer_dataset_preparation:
             await scenario.create_pending_run_async()
         else:
+            # Without a target, initialization fails before it needs any dataset.
+            if not scenario_result_id and scenario.has_objective_target():
+                await self.load_missing_datasets_async(scenario)
             await scenario.initialize_async()
         return scenario
+
+    @staticmethod
+    async def load_missing_datasets_async(scenario: Scenario) -> None:
+        """
+        Load the datasets a new run needs that memory doesn't store, before ``initialize_async()``.
+
+        Args:
+            scenario (Scenario): The configured scenario.
+
+        Raises:
+            DatasetFetchError: If a dataset can't be fetched, naming it and how to load it.
+        """
+        from pyrit.datasets import DatasetFetchError
+
+        try:
+            await scenario.load_datasets_async()
+        except DatasetFetchError as error:
+            raise DatasetFetchError(
+                f"{error} The run needs this dataset. Load it from the Datasets page or with the load_datasets "
+                "initializer, then start the run again.",
+                dataset_name=error.dataset_name,
+            ) from error
+
+    def get_dataset_defaults(
+        self, name: str, *, scenario_params: dict[str, Any] | None = None
+    ) -> ScenarioDatasetSettings:
+        """
+        Get the dataset settings a scenario uses when a request leaves them out.
+
+        Args:
+            name (str): The registry name of the scenario.
+            scenario_params (dict[str, Any] | None): Scenario parameters, since a default can depend on them.
+
+        Returns:
+            ScenarioDatasetSettings: The scenario's default settings.
+
+        Raises:
+            KeyError: If the scenario isn't registered.
+            ValueError: If the parameters are invalid.
+        """
+        return self._create_and_configure(name, params=scenario_params or {}).get_default_dataset_settings()
 
     @staticmethod
     def supports_objective_scorer(scenario_class: type[Scenario]) -> bool:

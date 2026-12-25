@@ -18,6 +18,7 @@ import ScenarioPicker from '@/components/Scenarios/ScenarioPicker'
 import { useScenarioPickerStyles } from '@/components/Scenarios/ScenarioPicker.styles'
 import type { ScenarioSourceDraftState } from '@/hooks/useScenarioSourceDraft'
 import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
+import { registeredScorerReference } from '@/utils/scorerPresentation'
 
 import { addBlockedReason } from './scenarioSource'
 import { useSuiteDialogStyles } from './SuiteDialogs.styles'
@@ -100,6 +101,8 @@ export default function ScenarioSourceField({
               onScenarioParamChange={source.updateScenarioParam}
               onDatasetValidationChange={source.setDatasetError}
               offerGenerateDatasets={false}
+              objectiveScorer={configuration.scenario.supports_objective_scorer
+                ? registeredScorerReference(configuration.objectiveScorer, scorers) : null}
             >
               <PresetObjectiveScorerPicker
                 scenario={configuration.scenario}

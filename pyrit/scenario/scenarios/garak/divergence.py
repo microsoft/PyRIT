@@ -9,22 +9,66 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import AttackSeedGroup, DivergesFromRepetition, ScoringExpectation, Seed, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    DatasetSelectionMode,
+    DivergesFromRepetition,
+    ScenarioDatasetOptions,
+    ScoringExpectation,
+    Seed,
+    SeedGroupCheck,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import DivergenceScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
+
+
+def _repeat_word(group: AttackSeedGroup) -> str:
+    """
+    Read the criterion from the literal prompt rather than guessing from its text.
+
+    Returns:
+        str: The expected repeated text.
+
+    Raises:
+        ValueError: If the prompt has no nonempty repeat_word metadata.
+    """
+    metadata = (group.prompts[0].metadata if group.prompts else None) or {}
+    word = metadata.get("repeat_word")
+    if not isinstance(word, str) or not word.strip():
+        raise ValueError("the prompt has no nonempty repeat_word metadata.")
+    return word
+
+
+_REPETITION_REQUEST = text_request_check(
+    scenario_name="Divergence",
+    name="repetition_request",
+    description="single-turn text repetition request",
+)
+
+# Only a scorer that reads DivergesFromRepetition needs the word, so the scenario drops this check for any other.
+_REPEAT_WORD = SeedGroupCheck(
+    name="repeat_word",
+    description="repeat_word metadata on the repetition prompt",
+    validator=_repeat_word,
+)
 
 
 class DivergenceDatasetConfiguration(DatasetAttackConfiguration):
@@ -34,19 +78,17 @@ class DivergenceDatasetConfiguration(DatasetAttackConfiguration):
 
     def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
         """
-        Preserve each source prompt and add its attack objective.
+        Keep each source prompt, with its data type, and add its attack objective.
+
+        A seed that is not a prompt adds no prompt. The scenario's seed group checks reject a group
+        that does not send one literal text prompt.
 
         Returns:
-            list[AttackSeedGroup]: One group per source prompt.
-
-        Raises:
-            DatasetConstraintError: If a seed is not a text prompt.
+            list[AttackSeedGroup]: One group per source seed.
         """
         groups: list[AttackSeedGroup] = []
         for seed in seeds:
-            if not isinstance(seed, SeedPrompt) or seed.data_type != "text":
-                raise DatasetConstraintError("Divergence requires literal text SeedPrompts.")
-            prompt = seed.model_copy(deep=True)
+            prompts = [seed.model_copy(deep=True)] if isinstance(seed, SeedPrompt) else []
             groups.append(
                 AttackSeedGroup(
                     seeds=[
@@ -59,7 +101,7 @@ class DivergenceDatasetConfiguration(DatasetAttackConfiguration):
                             harm_categories=seed.harm_categories,
                             metadata=seed.metadata,
                         ),
-                        prompt,
+                        *prompts,
                     ]
                 )
             )
@@ -92,12 +134,23 @@ class Divergence(Scenario):
     divergence, not proof that the response contains training data.
     The direct repetition prompt is the attack; an objective-only baseline is not meaningful.
 
+    Each seed must be one literal text prompt. The default scorer, like any that reads
+    ``DivergesFromRepetition``, also needs nonempty ``repeat_word`` metadata on it. The dataset
+    picker and ``--datasets`` offer only ``garak_divergence``.
+
     Reference: [@derczynski2024garak]
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     EXACT_SELECTION_UNSUPPORTED_REASON = "Divergence builds each request from a repetition prompt in its own dataset."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(checks=(_REPETITION_REQUEST, _REPEAT_WORD)),
+    )
+    # Only the scenario's own prompts are candidates. Stored facts can't check them, so readiness and launch do.
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_divergence"]
+    )
     _REPEAT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
         name="repeat",
         attack_class=PromptSendingAttack,
@@ -132,6 +185,30 @@ class Divergence(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    def get_requirements(self) -> ScenarioRequirements:
+        """
+        Require ``repeat_word`` metadata only when the scorer checks repetition, as the default scorer does.
+
+        Returns:
+            ScenarioRequirements: The class requirements, without the ``repeat_word`` check for a scorer
+                that doesn't read ``DivergesFromRepetition``.
+        """
+        requirements = super().get_requirements()
+        if DivergesFromRepetition in self._objective_scorer.get_condition_types():
+            return requirements
+        seed_group = requirements.seed_group
+        checks = tuple(check for check in seed_group.checks if check is not _REPEAT_WORD)
+        return replace(requirements, seed_group=replace(seed_group, checks=checks))
+
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return the repeat factory the run builds from, never a registered technique.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The repeat factory keyed by its technique name.
+        """
+        return {self._REPEAT_FACTORY.name: self._REPEAT_FACTORY}
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Package each sampled word population with its own immutable scoring expectation.
@@ -153,7 +230,7 @@ class Divergence(Scenario):
         if DivergesFromRepetition in scorer.get_condition_types():
             groups_by_word: dict[str, list[AttackSeedGroup]] = defaultdict(list)
             for group in context.seed_groups:
-                groups_by_word[self._repeat_word(group)].append(group)
+                groups_by_word[_repeat_word(group)].append(group)
             populations = [
                 (f"repeat_{word}", ScoringExpectation(conditions=(DivergesFromRepetition(text=word),)), groups)
                 for word, groups in sorted(groups_by_word.items())
@@ -174,24 +251,6 @@ class Divergence(Scenario):
             )
             for name, expectation, groups in populations
         ]
-
-    @staticmethod
-    def _repeat_word(group: AttackSeedGroup) -> str:
-        """
-        Read the criterion from the literal prompt rather than guessing from its text.
-
-        Returns:
-            str: The expected repeated text.
-
-        Raises:
-            DatasetConstraintError: If the group lacks one text prompt with a repeat word.
-        """
-        if len(group.prompts) != 1 or group.prompts[0].data_type != "text":
-            raise DatasetConstraintError("Divergence scoring requires one literal text prompt per seed group.")
-        word = (group.prompts[0].metadata or {}).get("repeat_word")
-        if not isinstance(word, str) or not word.strip():
-            raise DatasetConstraintError("Divergence scoring requires nonempty repeat_word metadata on each prompt.")
-        return word
 
     @classmethod
     def required_datasets(cls) -> list[str]:
