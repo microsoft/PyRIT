@@ -32,6 +32,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Score,
+    ScoreStatus,
     ScoreType,
     SeedPrompt,
 )
@@ -994,6 +995,34 @@ class TestPromptGeneration:
         assert "Test response" in result  # From sample_response
         assert "0.30" in result  # Score value
         assert failure_objective_score.score_rationale in result
+
+    def test_build_adversarial_prompt_with_an_undetermined_objective_score(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        basic_context: CrescendoAttackContext,
+        sample_response: Message,
+    ):
+        """A judge that reached no verdict is reported as such, with its rationale and no number."""
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+        )
+        basic_context.last_response = sample_response
+        basic_context.last_score = Score(
+            score_value=None,
+            status=ScoreStatus.UNDETERMINED,
+            score_type="true_false",
+            score_category=["objective"],
+            score_rationale="The judge request was blocked by a content filter.",
+            message_piece_id=str(uuid.uuid4()),
+        )
+
+        result = attack._build_adversarial_prompt(context=basic_context, refused_text="")
+
+        assert "This response could not be scored: the scorer reached no verdict." in result
+        assert "The judge request was blocked by a content filter." in result
+        assert "received a score of" not in result
 
     def test_build_adversarial_prompt_without_score_feedback(
         self,

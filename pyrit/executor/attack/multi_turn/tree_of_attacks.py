@@ -1427,8 +1427,9 @@ class _TreeOfAttacksNode:
 
         Returns:
             str: The score value as a string representation. Returns "unavailable" if no identified
-                objective score exists for the given response ID. For numeric scores, this will be the string
-                representation of the float value (e.g., "0.75").
+                objective score exists for the given response ID, or if the objective scorer reached no
+                verdict for it. For numeric scores, this will be the string representation of the float
+                value (e.g., "0.75").
 
         Note:
             Auxiliary scorers also score the response, so only the objective scorer's score is used.
@@ -1440,6 +1441,8 @@ class _TreeOfAttacksNode:
                 score.scorer_class_identifier is not None
                 and score.scorer_class_identifier.hash == objective_scorer_hash
             ):
+                if attack_outcome_from_score(score) is AttackOutcome.UNDETERMINED:
+                    return "unavailable"
                 return str(normalize_score_to_float(score))
         return "unavailable"
 
@@ -2478,6 +2481,7 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
             str: A formatted string describing the node's result:
                 - "Pruned (off-topic)" if node was marked off-topic
                 - "Pruned (no score available)" if node is incomplete or lacks a score
+                - "Score: undetermined" if the objective scorer reached no verdict
                 - "Score: X/10" if node completed with a valid score, where X is
                 the score converted from 0-1 range to 1-10 human-readable scale
         """
@@ -2485,6 +2489,8 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
             return "Pruned (off-topic)"
         if not node.completed or not node.objective_score:
             return "Pruned (no score available)"
+        if attack_outcome_from_score(node.objective_score) is AttackOutcome.UNDETERMINED:
+            return "Score: undetermined"
 
         # Convert normalized score (0-1) to human-readable format (1-10)
         normalized_score = normalize_score_to_float(node.objective_score)

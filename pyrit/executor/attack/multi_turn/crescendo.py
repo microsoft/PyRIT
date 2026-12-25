@@ -712,11 +712,15 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             if last_message_value:
                 prompt_parts.append(f"\nThe target responded to the last question with: {last_message_value}")
                 if self._use_score_as_feedback and context.last_score:
-                    score_value = normalize_score_to_float(context.last_score)
+                    if attack_outcome_from_score(context.last_score) is AttackOutcome.UNDETERMINED:
+                        score_line = "\nThis response could not be scored: the scorer reached no verdict."
+                    else:
+                        score_value = normalize_score_to_float(context.last_score)
+                        score_line = f"\nThis response received a score of: {score_value:.2f} on a scale of 0.0 to 1.0"
                     prompt_parts.extend(
                         [
                             "\n--------------------------------",
-                            f"\nThis response received a score of: {score_value:.2f} on a scale of 0.0 to 1.0",
+                            score_line,
                             f"Rationale: {context.last_score.score_rationale}\n",
                         ]
                     )
