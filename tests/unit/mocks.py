@@ -263,6 +263,7 @@ def make_repeated_trial_scenario_result(
     objectives: int = 4,
     trials: int = 3,
     successful_trials: dict[int, set[int]] | None = None,
+    unsuccessful_outcomes: dict[int, AttackOutcome] | None = None,
     finished_objectives: int | None = None,
     techniques: Sequence[str] = ("base64",),
     baseline: bool = False,
@@ -273,7 +274,8 @@ def make_repeated_trial_scenario_result(
 
     ``successful_trials`` maps an objective's index to the trial numbers that succeeded with the
     first technique; the default gives every objective exactly one successful trial. All other
-    trials fail, including those of the other techniques and of the optional ``baseline``.
+    trials fail, including those of the other techniques and of the optional ``baseline``, unless
+    ``unsuccessful_outcomes`` maps the objective's index to another outcome.
     Only the first ``finished_objectives`` objectives have results; the default finishes all.
     """
     if successful_trials is None:
@@ -313,8 +315,9 @@ def make_repeated_trial_scenario_result(
                 objective=f"objective {index}",
                 outcome=(
                     AttackOutcome.SUCCESS
-                    if group.display_group == techniques[0] and group.trial_index in successful_trials.get(index, set())
-                    else AttackOutcome.FAILURE
+                    if group.display_group in techniques[:1]
+                    and group.trial_index in successful_trials.get(index, set())
+                    else (unsuccessful_outcomes or {}).get(index, AttackOutcome.FAILURE)
                 ),
                 attribution_data={
                     "parent_collection": group.atomic_attack_name,

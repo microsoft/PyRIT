@@ -79,6 +79,54 @@ async def test_write_async_gives_no_objective_rate_while_objectives_are_pending(
     assert line.endswith(f": {expected}")
 
 
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        # Objective 0 also has two errored trials, but one success achieves it, so it isn't listed as errored.
+        (
+            {"successful_trials": {0: {1}}, "unsuccessful_outcomes": dict.fromkeys(range(3), AttackOutcome.ERROR)},
+            "1/4 so far (2 errored)",
+        ),
+        (
+            {
+                "successful_trials": {0: {1}},
+                "unsuccessful_outcomes": dict.fromkeys(range(3), AttackOutcome.ERROR),
+                "finished_objectives": 3,
+            },
+            "1/4 so far (1 pending, 2 errored)",
+        ),
+        (
+            {"successful_trials": {}, "unsuccessful_outcomes": dict.fromkeys(range(4), AttackOutcome.ERROR)},
+            "0/4 so far (4 errored)",
+        ),
+        # Undetermined objectives are finished, so the rate covers them.
+        (
+            {
+                "successful_trials": {0: {1}},
+                "unsuccessful_outcomes": dict.fromkeys(range(3), AttackOutcome.UNDETERMINED),
+            },
+            "1/4 (25%)",
+        ),
+    ],
+)
+async def test_write_async_treats_errored_objectives_as_unfinished_and_undetermined_as_finished(
+    printer, capsys, results, expected
+):
+    await printer.write_async(make_repeated_trial_scenario_result(**results))
+
+    line = next(line for line in capsys.readouterr().out.splitlines() if "Objectives Achieved" in line)
+    assert line.endswith(f": {expected}")
+
+
+async def test_write_async_labels_a_repeated_trial_baseline_only_run_per_trial(printer, capsys):
+    await printer.write_async(make_repeated_trial_scenario_result(techniques=(), baseline=True))
+
+    output = capsys.readouterr().out
+    assert "Objective Executions" not in output
+    assert output.count("Per-Trial Success Rate") == output.count("Success Rate")
+    assert "Objectives Achieved" not in output
+
+
 async def test_write_async_labels_every_repeated_trial_section_per_trial(printer, capsys):
     result = make_repeated_trial_scenario_result(
         techniques=("base64", "rot13"), baseline=True, scorer_per_technique=True

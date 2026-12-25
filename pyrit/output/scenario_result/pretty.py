@@ -203,9 +203,8 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
 
         lines.append(self._format_colored(f"{self._indent}📈 Summary", Style.BRIGHT))
         lines.append(self._format_colored(f"{self._indent * 2}• Total Techniques: {total_techniques}", Fore.GREEN))
-        verdicts = overview.objective_verdicts
-        executions_label = "Trial Executions" if verdicts else "Objective Executions"
-        rate_label = "Per-Trial Success Rate" if verdicts else "Success Rate"
+        executions_label = "Trial Executions" if overview.repeats_trials else "Objective Executions"
+        rate_label = "Per-Trial Success Rate" if overview.repeats_trials else "Success Rate"
         lines.append(
             self._format_colored(
                 f"{self._indent * 2}• Total {executions_label}: {overview.objective_executions}", Fore.GREEN
@@ -233,7 +232,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                 )
             )
         else:
-            overall_label = rate_label if verdicts else "Overall Success Rate"
+            overall_label = rate_label if overview.repeats_trials else "Overall Success Rate"
             lines.append(
                 self._format_colored(
                     f"{self._indent * 2}• {overall_label}: "
@@ -245,8 +244,10 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if scorer_line:
                 lines.append(self._format_colored(f"{self._indent * 2}• Objective Scorer: {scorer_line}", Fore.GREEN))
 
-        if verdicts:
-            lines.append(self._render_objectives_achieved(verdicts, across_scorers=across_scorers))
+        if overview.objective_verdict_counts:
+            lines.append(
+                self._render_objectives_achieved(overview.objective_verdict_counts, across_scorers=across_scorers)
+            )
 
         lines.append(
             self._format_colored(f"{self._indent * 2}• Unique Objectives: {overview.objective_count}", Fore.GREEN)
@@ -313,9 +314,9 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
 
         return "".join(parts)
 
-    def _render_objectives_achieved(self, verdicts: ScenarioObjectiveCounts, *, across_scorers: str) -> str:
+    def _render_objectives_achieved(self, counts: ScenarioObjectiveCounts, *, across_scorers: str) -> str:
         """
-        Render how many objectives any trial achieved, without a rate until every objective has a verdict.
+        Render how many objectives any trial achieved, without a rate while any objective is pending or errored.
 
         Returns:
             str: The rendered line.
@@ -323,11 +324,12 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
         scope = "any trial, counted per technique configuration"
         if across_scorers:
             scope += f"; {across_scorers}"
-        achieved = f"{verdicts.outcomes.successes}/{verdicts.planned}"
-        rate = success_percentage(succeeded=verdicts.outcomes.successes, completed=verdicts.completed)
-        pending = verdicts.planned - verdicts.completed
-        if pending or rate is None:
-            detail, color = f"so far ({pending} pending)", Fore.CYAN
+        achieved = f"{counts.outcomes.successes}/{counts.planned}"
+        rate = success_percentage(succeeded=counts.outcomes.successes, completed=counts.completed)
+        unfinished = {"pending": counts.planned - counts.completed, "errored": counts.outcomes.errors}
+        if any(unfinished.values()) or rate is None:
+            states = ", ".join(f"{count} {state}" for state, count in unfinished.items() if count)
+            detail, color = f"so far ({states})", Fore.CYAN
         else:
             detail, color = f"({rate}%)", self._get_rate_color(rate)
         return self._format_colored(f"{self._indent * 2}• Objectives Achieved ({scope}): {achieved} {detail}", color)

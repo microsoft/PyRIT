@@ -133,9 +133,10 @@ class ScenarioOverview(NamedTuple):
     baseline: SuiteEntryStatistics | None = None
     technique_count: int = 0
     objective_count: int = 0
-    #: Attack-side objective verdicts when the run repeats trials, otherwise None. When set, the other
-    #: counts and rates are per trial.
-    objective_verdicts: ScenarioObjectiveCounts | None = None
+    #: Whether the saved plan repeats trials, which makes the other counts and rates per trial.
+    repeats_trials: bool = False
+    #: Attack-side objective-level counts when attacks repeat trials, otherwise None.
+    objective_verdict_counts: ScenarioObjectiveCounts | None = None
     #: Per-objective technique verdicts, in plan order; empty without a saved run plan.
     objectives: tuple[ObjectiveVerdicts, ...] = ()
 
@@ -147,7 +148,7 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
     ``objective_executions`` (one objective run with one attack configuration) is the success-rate
     denominator; ``attempts`` counts execution attempts, retries included, without
     duplicate orchestration envelopes. With repeated trials each trial is one execution, and
-    ``objective_verdicts`` holds the objective-level results.
+    ``objective_verdict_counts`` holds the objective-level results.
 
     Args:
         result (ScenarioResult): The scenario result to summarize.
@@ -193,7 +194,8 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
         baseline=(_suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None),
         technique_count=statistics.attack_technique_count,
         objective_count=statistics.attack_objective_count,
-        objective_verdicts=statistics.attack_objective_verdicts,
+        repeats_trials=plan is not None and any(group.trial_index is not None for group in plan.atomic_groups),
+        objective_verdict_counts=statistics.attack_objective_verdicts,
         objectives=_objective_verdicts(statistics=statistics, plan=plan),
     )
 
