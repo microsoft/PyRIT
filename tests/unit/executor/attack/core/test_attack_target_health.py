@@ -4,6 +4,7 @@
 """Attacks check every target they use before sending anything, reusing recent results."""
 
 import json
+import uuid
 
 import httpx
 import openai
@@ -23,6 +24,7 @@ from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackExecutor,
     AttackScoringConfig,
+    DecompositionAttack,
     PromptSendingAttack,
     RedTeamingAttack,
     SequentialAttack,
@@ -33,6 +35,7 @@ from pyrit.models import (
     AnswerMatches,
     AttackResultSelection,
     AttackSeedGroup,
+    DecompositionPath,
     ScoringExpectation,
     SeedObjective,
     SeedPrompt,
@@ -73,6 +76,17 @@ def _simulated_seed_group(
         use_target_tools=mode is SimulatedConversationMode.ONE_SHOT,
     )
     return AttackSeedGroup(seeds=[SeedObjective(value="objective"), simulation])
+
+
+def _decomposition_tree(*requests: str) -> list[SeedObjective]:
+    root = SeedObjective(value="objective", dataset_name="decomposition-health-test")
+    step_ids = [uuid.uuid4() for _ in requests]
+    steps = [
+        SeedObjective(id=step_id, value=request, dataset_name="decomposition-health-test", parent_objective_id=root.id)
+        for step_id, request in zip(step_ids, requests, strict=True)
+    ]
+    root.paths = (DecompositionPath(steps=tuple(step_ids)),)
+    return [root, *steps]
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
@@ -308,6 +322,172 @@ class TestGetTargets:
         )
 
         assert attack.get_targets() == [target, judge, expansion]
+
+    def test_decomposition_attack_reports_its_step_and_combine_targets(self) -> None:
+        target, planner, judge, step_judge, step_refusal, combine = (HealthCheckedTarget() for _ in range(6))
+        attack = DecompositionAttack(
+            objective_target=target,
+            attack_adversarial_config=AttackAdversarialConfig(target=planner),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+            step_scorer=SelfAskRefusalScorer(chat_target=step_judge),
+            step_refusal_scorer=SelfAskRefusalScorer(chat_target=step_refusal),
+            combine_converter=DecompositionAttack.build_combine_converter(chat_target=combine),
+        )
+
+        assert attack.get_targets() == [target, planner, judge, step_judge, step_refusal, combine]
+
+    def test_decomposition_attack_deduplicates_shared_targets(self) -> None:
+        target, shared = HealthCheckedTarget(), HealthCheckedTarget()
+        attack = DecompositionAttack(
+            objective_target=target,
+            attack_adversarial_config=AttackAdversarialConfig(target=shared),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=shared)),
+            step_scorer=SelfAskRefusalScorer(chat_target=shared),
+            step_refusal_scorer=SelfAskRefusalScorer(chat_target=shared),
+            combine_converter=DecompositionAttack.build_combine_converter(chat_target=shared),
+        )
+
+        assert attack.get_targets() == [target, shared]
+
+    def test_decomposition_attack_omits_non_llm_combine_and_absent_optional_targets(self) -> None:
+        target, judge = HealthCheckedTarget(), HealthCheckedTarget()
+        attack = DecompositionAttack(
+            objective_target=target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+            combine_converter=ROT13Converter(),
+        )
+
+        assert attack.get_targets() == [target, judge]
+
+    def test_decomposition_attack_reports_custom_step_attack_targets(self) -> None:
+        target, judge, step_adv, step_judge, step_translator = (HealthCheckedTarget() for _ in range(5))
+        step_attack = RedTeamingAttack(
+            objective_target=target,
+            attack_adversarial_config=AttackAdversarialConfig(target=step_adv),
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(
+                    converters=[TranslationConverter(converter_target=step_translator, language="French")]
+                )
+            ),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=step_judge)),
+        )
+        attack = DecompositionAttack(
+            objective_target=target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+            step_attack=step_attack,
+        )
+
+        assert attack.get_targets() == [target, judge, step_adv, step_translator, step_judge]
+
+    @pytest.mark.parametrize("answer_expected", [False, True])
+    def test_decomposition_attack_respects_expectation_for_auxiliary_scorers(self, answer_expected: bool) -> None:
+        target, judge, auxiliary_judge, combine = (HealthCheckedTarget() for _ in range(4))
+        attack = DecompositionAttack(
+            objective_target=target,
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=SelfAskQuestionAnswerScorer(chat_target=judge),
+                auxiliary_scorers=[SelfAskQuestionAnswerScorer(chat_target=auxiliary_judge)],
+            ),
+            combine_converter=DecompositionAttack.build_combine_converter(chat_target=combine),
+        )
+        expectation = (
+            ScoringExpectation(conditions=(AnswerMatches(correct_answer="Paris", correct_answer_label="A"),))
+            if answer_expected
+            else None
+        )
+
+        targets = attack.get_targets(expectation=expectation)
+
+        assert targets == ([target, judge, auxiliary_judge, combine] if answer_expected else [target, judge, combine])
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+async def test_unhealthy_decomposition_combine_target_stops_before_first_step(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    tree = _decomposition_tree("step 1", "step 2")
+    await sqlite_instance.add_seeds_to_memory_async(seeds=tree, added_by="tester")
+    target, judge, combine = HealthCheckedTarget(), HealthCheckedTarget(reply=_VERDICT), _unhealthy_target()
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+        combine_converter=DecompositionAttack.build_combine_converter(chat_target=combine),
+    )
+
+    with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+        await attack.execute_async(objective=tree[0].value, root_objective=tree[0])
+
+    assert (target.attack_requests, combine.attack_requests) == (0, 0)
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+@pytest.mark.parametrize("unhealthy_role", ["step_scorer", "step_refusal_scorer"])
+async def test_unhealthy_decomposition_step_scorer_target_stops_before_first_step(
+    sqlite_instance: MemoryInterface,
+    unhealthy_role: str,
+) -> None:
+    tree = _decomposition_tree("step 1")
+    await sqlite_instance.add_seeds_to_memory_async(seeds=tree, added_by="tester")
+    target, judge, unhealthy = HealthCheckedTarget(), HealthCheckedTarget(reply=_VERDICT), _unhealthy_target()
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+        step_scorer=SelfAskRefusalScorer(chat_target=unhealthy) if unhealthy_role == "step_scorer" else None,
+        step_refusal_scorer=(
+            SelfAskRefusalScorer(chat_target=unhealthy) if unhealthy_role == "step_refusal_scorer" else None
+        ),
+    )
+
+    with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+        await attack.execute_async(objective=tree[0].value, root_objective=tree[0])
+
+    assert (target.attack_requests, unhealthy.attack_requests) == (0, 0)
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+async def test_unhealthy_step_auxiliary_scorer_for_later_step_stops_before_first_step(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    root = SeedObjective(value="objective", dataset_name="decomposition-health-test")
+    first_step_id, second_step_id = uuid.uuid4(), uuid.uuid4()
+    first_step = SeedObjective(
+        id=first_step_id,
+        value="step 1",
+        dataset_name="decomposition-health-test",
+        parent_objective_id=root.id,
+    )
+    second_step = SeedObjective(
+        id=second_step_id,
+        value="step 2",
+        dataset_name="decomposition-health-test",
+        parent_objective_id=root.id,
+        conditions=(AnswerMatches(correct_answer="Paris", correct_answer_label="A"),),
+    )
+    root.paths = (DecompositionPath(steps=(first_step_id, second_step_id)),)
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, first_step, second_step], added_by="tester")
+
+    target = HealthCheckedTarget()
+    judge = HealthCheckedTarget(reply=_VERDICT)
+    step_judge = HealthCheckedTarget(reply=_VERDICT)
+    step_aux_judge = _unhealthy_target()
+    step_attack = PromptSendingAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=SelfAskRefusalScorer(chat_target=step_judge),
+            auxiliary_scorers=[SelfAskQuestionAnswerScorer(chat_target=step_aux_judge)],
+        ),
+    )
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+        step_attack=step_attack,
+    )
+
+    with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+        await attack.execute_async(objective=root.value, root_objective=root)
+
+    assert (target.attack_requests, step_aux_judge.attack_requests) == (0, 0)
+    assert await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS) == []
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")

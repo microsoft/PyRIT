@@ -64,7 +64,12 @@ from pyrit.models import (
     SeedPrompt,
     build_objective_decomposition_tree,
 )
-from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.prompt_target import (
+    CapabilityName,
+    TargetRequirements,
+    ensure_targets_healthy_async,
+    target_health_checks_enabled,
+)
 
 if TYPE_CHECKING:
     import uuid
@@ -575,6 +580,67 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             AttackAdversarialConfig | None: The planner's configuration, or None when the attack doesn't plan.
         """
         return self._adversarial_config
+
+    def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
+        """
+        Get every target an execution of this attack sends to.
+
+        Includes the objective target, the planner's adversarial chat, the objective scoring targets for
+        ``expectation``, the targets of the step attack (such as its converters and step scorer), the step
+        refusal scorer's chat targets, and the combine converter's target.
+
+        Args:
+            expectation (ScoringExpectation | None): The execution's scoring question, as its parameters give it.
+                None is one without conditions.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        targets = super().get_targets(expectation=expectation)
+        targets.extend(self._step_attack.get_targets())
+        if self._step_refusal_scorer is not None:
+            targets.extend(self._step_refusal_scorer.get_chat_targets())
+        if (
+            self._combine_converter is not None
+            and (combine_target := self._combine_converter.get_converter_target()) is not None
+        ):
+            targets.append(combine_target)
+        return list({id(target): target for target in targets}.values())
+
+    async def execute_with_context_async(self, *, context: DecompositionAttackContext) -> DecompositionAttackResult:
+        """
+        Execute a decomposition attack after health-checking its targets and any saved steps' targets.
+
+        Saved steps can carry conditions (such as ``AnswerMatches``) that activate condition-dependent
+        auxiliary scorers on ``step_attack``; preflighting those resolved steps here ensures an unhealthy
+        step scorer stops the run with ``TargetUnhealthyError`` before step 1 is sent.
+
+        Args:
+            context (DecompositionAttackContext): The attack execution context.
+
+        Returns:
+            DecompositionAttackResult: The completed and persisted attack result.
+        """
+        if (
+            context.attack_result_id is None
+            and target_health_checks_enabled()
+            and self._has_saved_tree(params=context.params)
+        ):
+            try:
+                tree = await self._resolve_decomposition_async(params=context.params)
+            except ValueError:
+                tree = None
+            if tree is not None:
+                await ensure_targets_healthy_async(
+                    targets=[
+                        *self.get_targets(expectation=context.params.expectation),
+                        *AttackExecutor.get_seed_group_targets(
+                            attack=self._step_attack,
+                            seed_groups=[AttackSeedGroup(seeds=[step]) for step in tree.steps],
+                        ),
+                    ]
+                )
+        return await super().execute_with_context_async(context=context)
 
     @property
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
