@@ -10,6 +10,7 @@ together answer questions about it, such as whether it can start.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from abc import ABC, abstractmethod
@@ -586,7 +587,7 @@ class Scenario(ABC):
         """
         components = self._create_components()
         if self.settings.objective_target is not None:
-            components.readiness.require_roles()
+            await asyncio.to_thread(components.readiness.require_roles)
         await components.datasets.load_missing_async()
         return describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
 

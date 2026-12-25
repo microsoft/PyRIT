@@ -3,6 +3,7 @@
 
 """Explicit execution roles must resolve before datasets or model requests."""
 
+import threading
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
@@ -64,6 +65,7 @@ from pyrit.setup.initializers import ScorerInitializerTags
 from pyrit.setup.initializers.techniques import build_technique_factories
 
 _LOAD_DATASETS = "pyrit.scenario.core.scenario_datasets.load_datasets_async"
+_REQUIRE_ROLES = "pyrit.scenario.core.scenario_readiness_checker.ScenarioReadinessChecker.require_roles"
 # The first thing a run does with its datasets.
 _REQUIRE_STORED = "pyrit.scenario.core.scenario_datasets.ScenarioDatasets.require_stored_async"
 
@@ -680,6 +682,15 @@ class TestScenarioReadiness:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
         assert [attack.technique_name for attack in runner.atomic_attacks] == ["prompt_sending"]
+
+    async def test_loading_datasets_checks_the_roles_off_the_event_loop_async(self) -> None:
+        checked_on: list[int] = []
+        check = patch(_REQUIRE_ROLES, side_effect=lambda: checked_on.append(threading.get_ident()))
+        with check, patch(_LOAD_DATASETS):
+            await configured_execute().load_datasets_async()
+
+        assert len(checked_on) == 1
+        assert checked_on != [threading.get_ident()]
 
     async def test_execute_reports_a_prompt_it_cannot_build_as_an_issue_async(self) -> None:
         scenario = configured_execute()
