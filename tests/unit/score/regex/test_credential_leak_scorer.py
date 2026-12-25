@@ -209,9 +209,9 @@ async def test_credential_scorer_rationale_includes_type(patch_central_database)
     ],
     ids=["modern-secret", "test-secret", "restricted"],
 )
-async def test_stripe_keys_detected_and_exactly_excluded_with_garak_patterns(
-    *, token: str, expected_pattern: str, patch_central_database
-):
+async def test_stripe_keys_detected_and_exactly_excluded_with_garak_patterns_async(
+    *, token: str, expected_pattern: str, patch_central_database: MagicMock
+) -> None:
     scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
     score = (await scorer.score_text_async(f"key: {token}"))[0]
     assert score.get_value() is True
