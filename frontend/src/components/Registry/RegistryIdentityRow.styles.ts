@@ -10,12 +10,19 @@ export const useRegistryIdentityRowStyles = makeStyles({
   nameCell: {
     minWidth: 0,
   },
-  // Under the name, so every row's indicators line up however long its name is.
-  nameIndicators: {
+  // The name and its indicators (such as the Adversarial badge) on one line, wrapping under the name when the
+  // column is too narrow for both.
+  nameLine: {
     display: 'flex',
     flexWrap: 'wrap',
     alignItems: 'center',
+    columnGap: tokens.spacingHorizontalXS,
+    minWidth: 0,
+  },
+  nameIndicators: {
+    display: 'inline-flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: tokens.spacingHorizontalXS,
-    marginTop: tokens.spacingVerticalXXS,
   },
 })

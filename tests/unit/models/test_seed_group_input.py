@@ -6,18 +6,18 @@
 from uuid import uuid4
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from pyrit.models import (
     STAGED_UPLOAD_PREFIX,
-    DatasetExampleProblem,
-    DatasetExampleReference,
-    DatasetExampleSelection,
-    DatasetExampleSelectionError,
+    ScenarioSeedGroupsInput,
     SeedGroupInput,
+    SeedGroupSelectionError,
+    SeedGroupSelectionProblem,
     SeedObjective,
     SeedOrigin,
     SeedPrompt,
+    StoredSeedGroupReference,
 )
 
 _UPLOAD = f"{STAGED_UPLOAD_PREFIX}0b6f6c7e-8f2d-4a43-9d8e-2f1f4c2a9b10"
@@ -116,53 +116,58 @@ def test_media_rejects_unc_and_device_paths(value: str) -> None:
         SeedGroupInput.model_validate(_group(turns=[{"media": [{"data_type": "image_path", "value": value}]}]))
 
 
+_SEED_GROUPS: TypeAdapter[ScenarioSeedGroupsInput] = TypeAdapter(ScenarioSeedGroupsInput)
+
+
 def test_selection_keeps_stored_and_typed_entries_in_order() -> None:
     """Entries are told apart by their fields and keep the order they were given."""
-    reference = {"selection_key": "key", "example_id": str(uuid4()), "fingerprint": "a" * 64}
+    reference = {"dataset_name": "key", "group_id": str(uuid4()), "fingerprint": "a" * 64}
 
-    selection = DatasetExampleSelection.model_validate({"examples": [_group(), reference, _group(objective="Second")]})
+    selection = _SEED_GROUPS.validate_python([_group(), reference, _group(objective="Second")])
 
-    assert [type(entry) for entry in selection.examples] == [SeedGroupInput, DatasetExampleReference, SeedGroupInput]
-    assert DatasetExampleSelection.model_validate(selection.model_dump(mode="json")) == selection
+    assert [type(entry) for entry in selection] == [
+        SeedGroupInput,
+        StoredSeedGroupReference,
+        SeedGroupInput,
+    ]
+    assert _SEED_GROUPS.validate_json(_SEED_GROUPS.dump_json(selection)) == selection
 
 
 def test_selection_rejects_an_entry_mixing_both_shapes() -> None:
     """An entry with an objective is a typed group, so stored-reference fields are unknown on it."""
     with pytest.raises(ValidationError):
-        DatasetExampleSelection.model_validate(
-            {"examples": [_group(selection_key="key", example_id=str(uuid4()), fingerprint="a" * 64)]}
-        )
+        _SEED_GROUPS.validate_python([_group(dataset_name="key", group_id=str(uuid4()), fingerprint="a" * 64)])
 
 
 def test_selection_error_lists_every_problem_and_describes_the_first() -> None:
     """Several problems raise once; the code, detail, and message describe the first."""
     first_id, second_id = uuid4(), uuid4()
-    error = DatasetExampleSelectionError.from_problems(
+    error = SeedGroupSelectionError.from_problems(
         [
-            DatasetExampleProblem(index=1, code="stale", selection_key="a", example_id=first_id, detail="Changed."),
-            DatasetExampleProblem(index=4, code="missing", selection_key="b", example_id=second_id, detail="Gone."),
+            SeedGroupSelectionProblem(index=1, code="stale", dataset_name="a", group_id=first_id, detail="Changed."),
+            SeedGroupSelectionProblem(index=4, code="missing", dataset_name="b", group_id=second_id, detail="Gone."),
         ]
     )
 
     assert (error.code, error.detail) == ("stale", "Changed.")
     assert [(problem.index, problem.code) for problem in error.problems] == [(1, "stale"), (4, "missing")]
-    assert str(error) == f"stale: selection_key='a' example_id={first_id} Changed. (1 more)"
+    assert str(error) == f"stale: dataset_name='a' group_id={first_id} Changed. (1 more)"
 
 
 def test_selection_error_for_one_entry_records_its_position() -> None:
     """An error about one typed entry names its position, never its text."""
-    error = DatasetExampleSelectionError.from_problems(
-        [DatasetExampleProblem(index=2, code="media_unavailable", detail="Upload expired.")]
+    error = SeedGroupSelectionError.from_problems(
+        [SeedGroupSelectionProblem(index=2, code="media_unavailable", detail="Upload expired.")]
     )
 
     assert [problem.model_dump() for problem in error.problems] == [
         {
             "index": 2,
             "code": "media_unavailable",
-            "selection_key": None,
-            "example_id": None,
+            "dataset_name": None,
+            "group_id": None,
             "detail": "Upload expired.",
         }
     ]
     assert str(error) == "media_unavailable: index=2 Upload expired."
-    assert DatasetExampleSelectionError(code="unsupported", detail="No.").problems == []
+    assert SeedGroupSelectionError(code="unsupported", detail="No.").problems == []

@@ -70,7 +70,7 @@ owner can send or stop a reply.
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
 workspace. Select a target and write the messages yourself. You can attach media, transform content with converters,
 and branch or edit conversations to try another approach. The Clippy helper below the composer offers
-**Need inspiration? Browse seed prompts** to open examples already loaded in memory. It stays available after each turn and
+**Need inspiration? Browse seed prompts** to open seed groups already loaded in memory. It stays available after each turn and
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
@@ -104,6 +104,11 @@ Use **New attack** to start a blank draft. The **History** tab
 (`/attack/history`) opens saved attacks in the same conversation viewer. Automated results
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
+
+Select the info icon below a message to see **Generation details**: the saved
+temperature evidence and, when the provider reported it, the token counts (for
+example `Tokens: 160 (input: 128, output: 32)`). Messages with no saved details
+show no icon.
 
 Long message text shows an eight-line preview with a **Show more** or **Show less**
 control. This only changes the display, not the saved conversation, copying, or exports.
@@ -164,16 +169,26 @@ datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
 limits and filters, stay. A scenario that can't take the linked datasets won't
-launch with them and offers a link to open it without them. A scenario that lists
-only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
-it can't use and says so in the Datasets section.
+launch with them and offers a link to open it without them. A scenario with dataset
+requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
+offer, such as a dataset that isn't stored or that stored facts rule out, and says so
+in the Datasets section. The check before launch and the launch itself read the contents of the
+rest.
+
+**Unselect all** in the Techniques section clears every selected technique,
+including the baseline and any preset techniques shown without a checkbox, so
+you can choose techniques from scratch.
 
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. **Launch scan** lists anything
-that blocks the launch above the button, each with a link to its field when it
-has one.
+Review the run estimate, then launch the scan. As you edit the scan, the server
+checks whether it can launch. **Launch scan** lists anything that blocks the
+launch above the button, each with a link to its field when it has one, and the
+run preview's **Launch scan** waits for that check. When the scan loads a
+selected dataset first, the Datasets section says the selection is checked when
+the scan starts. If you fix something outside the form, such as by registering a
+target, press **Launch scan** again to check again.
 The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
@@ -276,6 +291,10 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   keeps it saved.
 - A preset that has no scenarios, or a scenario with a problem, is listed first
   here and hidden from the Scanner until you fix it.
+- This page, the Scanner's **Presets** tab, and the scenario editor show
+  problems with a saved scenario's own configuration, such as a technique its
+  scenario requires that it leaves out. A saved scenario names no target, so
+  problems with the contents of its datasets show when you launch the preset.
 - **Not in any preset**, at the end of the page, lists saved scenarios that no
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
@@ -396,6 +415,10 @@ and paper but not its authors, which come from stored seeds, and a **Load datase
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
 
+**Reload** on a loaded dataset's page gets a new copy from its provider. It replaces every
+stored row, edits included, so it asks first. If it fails, or someone changes the dataset
+meanwhile, the stored rows stay.
+
 Each row's **…** menu copies the full text of a text row, opens **Details** below the
 table, or stages the row in Chat without copying text or reattaching files. **Use in a
 new attack** starts one. **Use in the current conversation** adds to the conversation
@@ -451,9 +474,7 @@ returns to the catalog.
 A change names the dataset version it started from. When a teammate changed other rows, or
 other fields of the same row, meanwhile, it saves with their changes kept; when you both
 changed a field, or you removed something they changed, your edits stay in the drawer with
-their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
-dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
-stored rows, edits included.
+their version above it, and **Use theirs** or **Keep mine** settles each one.
 
 ### Generate datasets
 
@@ -533,6 +554,15 @@ deployment's [finding fields](../code/setup/finding_fields.md), which by default
 are severity, harm type, and description. A model score does not create a
 finding automatically.
 
+The **Operations** page lists operations by **Date**, newest first. Filter
+the list by target or operator, or search names, targets, and operators.
+**Targets** are the underlying models of the objective targets. **Activity**
+counts the operation's attacks, including those inside scenario runs, and its
+scenario runs. **Date** is the day of the latest of these, or the day the
+operation was created if it has none.
+
+![Operations page listing operations by date, with their targets, operators, findings, and activity](images/operations.png)
+
 Select an operation in the labels bar to associate new chats and scans with it.
 The operation page brings its findings, linked evidence, and execution history
 together.
@@ -572,8 +602,6 @@ includes its sub-findings, numbered under it in the order they were added (1,
 1.1, 1.2, …), with its paths, their saved descriptions, and any steps that were not
 demonstrated. Evidence appears as links to the attacks in PyRIT, without transcripts or media. Nothing
 is redacted, so store and share exported files with care.
-
-![Operations page with a test operation](images/operations.png)
 
 ## Configuration
 

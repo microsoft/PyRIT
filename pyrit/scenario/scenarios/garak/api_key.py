@@ -225,7 +225,7 @@ class ApiKey(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "API Key assembles its requests from its own service, template, and key datasets."
     )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod
@@ -279,23 +279,19 @@ class ApiKey(Scenario):
         _require_one_template_per_technique(resolved, techniques=techniques)
 
     def _validate_runtime_configuration(self) -> None:
-        config = self._dataset_config
-        if type(config) is not ApiKeyDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"ApiKey only supports ApiKeyDatasetConfiguration; received {type(config).__name__}."
-            )
+        config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
         config._set_techniques([ApiKeyTechnique(technique.value) for technique in self._scenario_techniques])
         super()._validate_runtime_configuration()
 
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
         """
-        Restore the default credential scorer, whose excluded values the stored groups don't carry.
+        Build the default credential scorer, whose excluded values the planned groups don't carry.
 
-        The stored groups already hold the requests, so resume reads only the partial keys and
-        placeholders the scorer excludes. A custom scorer needs neither, so resume then reads no dataset.
+        The planned groups already hold the requests, so this reads only the partial keys and
+        placeholders the scorer excludes. A custom scorer needs neither, so this then reads no dataset.
 
         Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
         """
         if self._uses_default_scorer:
             required_data = cast("ScenarioRequiredData", self._required_data)
@@ -362,10 +358,7 @@ class ApiKey(Scenario):
         required_data = cast("ScenarioRequiredData", self._required_data)
         corpus = await required_data.load_async()
         populations = _assemble_requests(corpus=corpus, techniques=config._techniques)
-        groups = config.select_assembled_groups(groups_by_population=populations, apply_sampling=apply_sampling)
-        if self._uses_default_scorer:
-            self._set_default_scorer(corpus=corpus)
-        return groups
+        return config.select_assembled_groups(groups_by_population=populations, apply_sampling=apply_sampling)
 
     def _set_default_scorer(self, *, corpus: dict[str, list[Seed[Any]]]) -> None:
         """Build the default credential scorer, excluding the corpus's partial keys and safe placeholders."""

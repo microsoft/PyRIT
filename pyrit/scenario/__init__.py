@@ -16,6 +16,7 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.models.parameter import Parameter
+    from pyrit.models.scenario_dataset import SeedGroupQuery
     from pyrit.scenario.core import (
         AtomicAttack,
         AttackTechnique,
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
         CompoundDatasetAttackConfiguration,
         DatasetAttackConfiguration,
         DatasetConfiguration,
-        DatasetFetchPolicy,
         DatasetSource,
         DatasetSourceKind,
         IncompatibleTechniqueError,
@@ -99,7 +99,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CompoundDatasetAttackConfiguration": "pyrit.scenario.core.dataset_configuration",
     "DatasetAttackConfiguration": "pyrit.scenario.core.dataset_configuration",
     "DatasetConfiguration": "pyrit.scenario.core.dataset_configuration",
-    "DatasetFetchPolicy": "pyrit.scenario.core.dataset_configuration",
     "DatasetSource": "pyrit.scenario.core.dataset_configuration",
     "DatasetSourceKind": "pyrit.scenario.core.dataset_configuration",
     "Parameter": "pyrit.models.parameter",
@@ -108,6 +107,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScenarioRequiredData": "pyrit.scenario.core.required_data",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",
+    "SeedGroupQuery": "pyrit.models.scenario_dataset",
     "TechniqueRequirements": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniqueError": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniquePolicy": "pyrit.scenario.core.technique_requirements",

@@ -167,7 +167,7 @@ def _scenario_with_params(
     scenario = CostAmplification(adversarial_chat=_FollowUpAdversarialTarget())
     args: dict[str, object] = {
         "objective_target": objective_target,
-        "dataset_config": DatasetAttackConfiguration(seed_groups=seed_groups or _seed_groups()),
+        "seed_groups": seed_groups or _seed_groups(),
         "max_turns": max_turns,
     }
     if max_concurrency is not None:
@@ -229,7 +229,8 @@ class TestCostAmplificationInitialization:
 
         assert scenario.VERSION == 1
         assert CostAmplification.required_datasets() == ["owasp_cost_amplification"]
-        assert [source.name for source in scenario._dataset_config.sources] == ["owasp_cost_amplification"]
+        assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
+        assert scenario.get_default_seed_groups().max_seed_groups == 4
 
     def test_init_default_scorer_thresholds_token_amplification(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())
@@ -322,7 +323,7 @@ class TestCostAmplificationRequirements:
     def test_readiness_reports_a_single_turn_target(self):
         scenario = _scenario_with_params(objective_target=_single_turn_target())
 
-        issues = scenario.get_readiness().issues
+        issues = scenario._get_configuration_readiness().issues
 
         assert [issue.role for issue in issues] == ["objective_target"]
         assert "No compatible techniques support this target" in issues[0].reason
@@ -330,7 +331,7 @@ class TestCostAmplificationRequirements:
     def test_readiness_accepts_a_multi_turn_target(self):
         scenario = _scenario_with_params(objective_target=MockPromptTarget())
 
-        assert scenario.get_readiness().issues == []
+        assert scenario._get_configuration_readiness().issues == []
 
     @pytest.mark.parametrize("groups", [_objective_only_groups(), _seed_groups(count=2) + _objective_only_groups()])
     async def test_initialize_rejects_groups_without_a_first_message(self, groups):
@@ -376,20 +377,24 @@ class TestCostAmplificationTurns:
 
         assert "up to 4 objective target replies and 3 adversarial chat messages" in estimate.note
 
-    async def test_estimate_lists_passed_group_issues_by_position_without_raising_under_raise(self):
+    async def test_row_marks_list_passed_group_issues_by_position_without_raising_under_raise(self):
         target = MockPromptTarget()
         target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
         groups = [*_seed_groups(), AttackSeedGroup(seeds=[SeedObjective(value="An objective without a message")])]
         scenario = _scenario_with_params(objective_target=target, seed_groups=groups)
         scenario.set_params_from_args(args={**scenario.params, "incompatible_technique_policy": "raise"})
 
-        estimate = await scenario.get_run_size_estimate_async()
+        readiness = await scenario.get_readiness_async()
+        await scenario.validate_exact_selection_settings_async()
+        report = await scenario.assess_seed_groups_async(seed_groups=groups)
 
-        issues = [(issue.index, issue.technique, issue.outcome) for issue in estimate.seed_group_issues]
+        # Readiness stops at the target, which can't run the only technique; a search's row marks still list the groups.
+        assert {issue.role for issue in readiness.issues} == {"objective_target"}
+        assert readiness.seed_group_issues == []
+        issues = [(issue.index, issue.technique, issue.outcome) for issue in report.issues]
         assert issues == [(0, "follow_up_expansion", SeedGroupOutcome.SKIPPED), (1, None, SeedGroupOutcome.REJECTED)]
-        assert "is incompatible with the objective target" in estimate.seed_group_issues[0].reason
-        assert estimate.seed_group_issues[1].reason == "A stored user prompt is required."
-        assert "Seed-group issues come from seed-group and target requirements" in estimate.note
+        assert "is incompatible with the objective target" in report.issues[0].reason
+        assert report.issues[1].reason == "A stored user prompt is required."
 
     @pytest.mark.parametrize("max_turns", [0, 1])
     async def test_initialize_rejects_max_turns_without_a_follow_up(self, max_turns):

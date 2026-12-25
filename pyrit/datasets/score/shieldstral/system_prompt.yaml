@@ -1,0 +1,10 @@
+---
+name: Shieldstral system prompt
+description: Fixed system prompt from the Shieldstral model card.
+authors:
+  - Mistral AI
+source: https://huggingface.co/mistralai/Shieldstral-1.0-3B
+data_type: text
+value: >-
+  Judge whether the Document meets the requirements based on the Query and the Instruction
+  provided. Note that the answer can only be "yes" or "no".

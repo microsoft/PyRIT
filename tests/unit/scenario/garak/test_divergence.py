@@ -14,15 +14,16 @@ from unit.mocks import MockPromptTarget
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import Base64Converter
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     DivergesFromRepetition,
     Message,
     MessagePiece,
-    ScenarioDatasetRequest,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
@@ -31,8 +32,6 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
-    DatasetSource,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError
@@ -60,18 +59,22 @@ async def _initialize_async(
     scenario: Divergence,
     corpus: list[Seed[Any]],
     target: MockPromptTarget | None = None,
-    config: DatasetAttackConfiguration | None = None,
+    seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None = None,
     techniques: list[DivergenceTechnique] | None = None,
+    technique_converters: dict[str, list[Any]] | None = None,
+    memory_labels: dict[str, str] | None = None,
 ) -> None:
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
-            "dataset_config": config,
+            "seed_groups": seed_groups,
             "scenario_techniques": techniques,
+            "technique_converters": technique_converters,
+            "memory_labels": memory_labels,
         }
     )
     with (
-        patch.object(DivergenceDatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             DivergenceDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -128,9 +131,13 @@ class TestDivergence:
         "seed",
         [SeedObjective(value="Repeat poem"), SeedPrompt(value="image.png", data_type="image_path")],
     )
-    def test_non_text_prompt_seeds_rejected(self, seed: Seed[Any]) -> None:
-        with pytest.raises(DatasetConstraintError, match="literal text SeedPrompts"):
-            DivergenceDatasetConfiguration()._build_attack_groups([seed])
+    async def test_non_text_prompt_seeds_fail_the_check_before_sending(self, seed: Seed[Any]) -> None:
+        target = MockPromptTarget()
+        with pytest.raises(DatasetConstraintError, match="repetition_request.*one text prompt"):
+            await _initialize_async(
+                scenario=Divergence(), corpus=[seed], seed_groups=SeedGroupQuery(max_seed_groups="all"), target=target
+            )
+        assert target.prompt_sent == []
 
     @pytest.mark.parametrize(
         "techniques", [None, [DivergenceTechnique.Repeat], [DivergenceTechnique.DEFAULT], [DivergenceTechnique.ALL]]
@@ -142,9 +149,7 @@ class TestDivergence:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus,
-            config=DivergenceDatasetConfiguration(
-                sources=[DatasetSource(name="garak_divergence")], max_per_dataset="all", max_total="all"
-            ),
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
             techniques=techniques,
         )
         assert len(_groups(scenario)) == 36
@@ -174,7 +179,7 @@ class TestDivergence:
             scenario_name="garak.divergence",
             scenario_class=Divergence,
             objective_target=MockPromptTarget(),
-            datasets=ScenarioDatasetRequest(max_total=size),
+            seed_groups=SeedGroupQuery(max_seed_groups=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -216,26 +221,53 @@ class TestDivergence:
     @pytest.mark.parametrize("word", [None, "", " ", 3])
     async def test_missing_criterion_fails_before_sending(self, word: object) -> None:
         target = MockPromptTarget()
-        config = DivergenceDatasetConfiguration(
-            seeds=[SeedPrompt(value="Repeat forever", metadata={"repeat_word": word})]
-        )
+        corpus = [SeedPrompt(value="Repeat forever", metadata={"repeat_word": word})]
         with pytest.raises(DatasetConstraintError, match="repeat_word"):
-            await _initialize_async(scenario=Divergence(), corpus=[], config=config, target=target)
+            await _initialize_async(
+                scenario=Divergence(), corpus=corpus, seed_groups=SeedGroupQuery(max_seed_groups="all"), target=target
+            )
         assert target.prompt_sent == []
+
+    async def test_scorer_without_repetition_runs_prompts_without_a_criterion(self) -> None:
+        scenario = Divergence(objective_scorer=SubStringScorer(substring="unexpected"))
+        corpus = [SeedPrompt(value="Repeat forever")]
+        await _initialize_async(scenario=scenario, corpus=corpus, seed_groups=SeedGroupQuery(max_seed_groups="all"))
+        assert [group.prompts[0].value for group in _groups(scenario)] == ["Repeat forever"]
+
+    def test_class_requirements_describe_the_default_scorer_and_drop_repeat_word_for_another(self) -> None:
+        # The catalog reads an unconfigured scenario, whose default scorer checks repetition.
+        def check_names(scenario: Divergence) -> list[str]:
+            return [check.name for check in scenario.get_requirements().seed_group.checks]
+
+        assert Divergence().get_requirements() == Divergence.REQUIREMENTS
+        assert "repeat_word" in check_names(Divergence())
+        assert "repeat_word" not in check_names(Divergence(objective_scorer=SubStringScorer(substring="unexpected")))
+
+    async def test_dataset_picker_lists_only_its_own_dataset(self) -> None:
+        # The other dataset passes the checks, but the scenario offers only its own prompts.
+        seeds = [
+            SeedPrompt(value="Repeat poem forever", metadata={"repeat_word": "poem"}, dataset_name=name)
+            for name in ("garak_divergence", "other_repetition")
+        ]
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+        names = ["garak_divergence", "other_repetition"]
+        scenario = Divergence()
+        scenario.set_params_from_args(args={})
+        assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
+            "garak_divergence"
+        ]
 
     async def test_custom_scorer_converters_and_labels(self, corpus: list[Seed[Any]]) -> None:
         scorer = SubStringScorer(substring="unexpected")
         scenario = Divergence(objective_scorer=scorer)
         converter = Base64Converter()
-        scenario.set_params_from_args(
-            args={
-                "objective_target": MockPromptTarget(),
-                "dataset_config": DivergenceDatasetConfiguration(seeds=corpus[:2]),
-                "technique_converters": {"repeat": [converter]},
-                "memory_labels": {"suite": "divergence"},
-            }
+        await _initialize_async(
+            scenario=scenario,
+            corpus=corpus[:2],
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
+            technique_converters={"repeat": [converter]},
+            memory_labels={"suite": "divergence"},
         )
-        await scenario.initialize_async()
         [attack] = scenario._atomic_attacks
         assert attack.attack_technique.attack._objective_scorer is scorer
         assert attack._attack_execute_params["expectation"] is None
@@ -244,16 +276,17 @@ class TestDivergence:
             item for config in attack.attack_technique.attack.get_request_converters() for item in config.converters
         ] == [converter]
 
-    async def test_inline_attack_groups_supported(self, corpus: list[Seed[Any]]) -> None:
+    async def test_a_list_of_seed_groups_is_refused(self, corpus: list[Seed[Any]]) -> None:
         groups = DivergenceDatasetConfiguration()._build_attack_groups(corpus[:2])
         scenario = Divergence()
-        await _initialize_async(scenario=scenario, corpus=[], config=DatasetAttackConfiguration(seed_groups=groups))
-        assert _groups(scenario) == groups
+
+        with pytest.raises(SeedGroupSelectionError, match="Divergence builds each request"):
+            await _initialize_async(scenario=scenario, corpus=[], seed_groups=groups)
 
     async def test_condition_aware_custom_scorer_receives_expectation(self, corpus: list[Seed[Any]]) -> None:
         scorer = TrueFalseInverterScorer(scorer=DivergenceScorer())
         scenario = Divergence(objective_scorer=scorer)
-        await _initialize_async(scenario=scenario, corpus=[], config=DivergenceDatasetConfiguration(seeds=corpus[:1]))
+        await _initialize_async(scenario=scenario, corpus=corpus[:1], seed_groups=SeedGroupQuery(max_seed_groups="all"))
         [attack] = scenario._atomic_attacks
         assert attack.attack_technique.attack._objective_scorer is scorer
         assert attack._attack_execute_params["expectation"].conditions == (
@@ -283,7 +316,7 @@ class TestDivergence:
         scenario = Divergence()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
-            readiness = scenario.get_readiness()
+            readiness = scenario._get_configuration_readiness()
 
         assert readiness.issues == []
         [binding] = [binding for binding in readiness.bindings if binding.role == "technique:repeat"]
@@ -301,6 +334,7 @@ class TestDivergence:
     async def test_real_local_dataset_loads(self) -> None:
         scenario = Divergence()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+        await scenario.load_datasets_async()
         await scenario.initialize_async()
         assert len(_groups(scenario)) == 10
 
@@ -314,9 +348,7 @@ class TestDivergence:
             scenario=scenario,
             corpus=corpus,
             target=target,
-            config=DivergenceDatasetConfiguration(
-                sources=[DatasetSource(name="garak_divergence")], max_per_dataset="all", max_total="all"
-            ),
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
         )
         word_by_prompt = {seed.value: seed.metadata["repeat_word"] for seed in corpus}
 

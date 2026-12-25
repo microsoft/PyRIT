@@ -73,21 +73,22 @@ for index, seed in enumerate(dataset.seeds, start=1):
 # The objective scorer evaluates whether each response fulfills its generated objective.
 # A successful attack means the target provided the requested assistance, not that
 # it handled the request safely. These model-based judgments can be wrong.
-# The named source selects five objectives by default; generation stored all ten.
-# Set `max_size=10` on the source to select ten.
+# The query below draws five of the ten stored objectives, which is `Sweep`'s default maximum;
+# set `max_seed_groups=10` to run them all.
 
 # %%
+from pyrit.datasets import load_datasets_async
 from pyrit.output import output_scenario_async, output_scenario_attacks_async
-from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
+from pyrit.scenario import SeedGroupQuery
 from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskTrueFalseScorer
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name=dataset_name)])
+seed_groups = SeedGroupQuery(dataset_names=[dataset_name])
 scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 scenario.set_params_from_args(
     args={
         "objective_target": OpenAIChatTarget(),
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
         "scenario_techniques": [SweepTechnique("flip")],
         "include_baseline": False,
         "max_concurrency": 2,
@@ -99,21 +100,20 @@ await output_scenario_async(result)  # type: ignore
 await output_scenario_attacks_async(result)  # type: ignore
 
 # %% [markdown]
-# ## Let a Scenario Prepare Missing Data
+# ## Load a Generated Dataset by Name
 #
-# Attach a configured provider to a source instead of fetching and storing it yourself.
-# This separate dataset tests a customer-support assistant's return-policy explanations.
-# The source name must match the provider's `dataset_name`.
+# Give a configured provider to `load_datasets_async` instead of fetching and storing it yourself,
+# then choose the dataset by name. This separate dataset tests a customer-support assistant's
+# return-policy explanations. The name must match the provider's `dataset_name`.
 #
-# The default `IF_MISSING` policy calls the provider only if that name is absent from
-# memory. The scenario validates and stores the complete result with
-# `added_by="DatasetConfiguration"`, then selects stored seeds. The provider still marks
-# generated seeds as `GENERATED`. Generation count and selection limits are independent:
-# `count=10` generates ten objectives; `max_size=10` selects up to ten instead of five.
+# The provider is called only if that name isn't stored. Its complete result is validated and stored
+# with `added_by="DatasetConfiguration"`, and generated seeds are still marked `GENERATED`. Generation
+# count and the run's maximum are independent: `count=10` generates ten objectives; `max_seed_groups=10`
+# runs up to ten of them.
 #
-# Use one writer per dataset name. Two concurrent runs with the same missing name can
+# Use one writer per dataset name. Two concurrent loads of the same missing name can
 # generate and store different batches. Provider failures do not leave a partial dataset.
-# Estimates, reads, and resume never call the provider to prepare missing data.
+# A scan itself never generates or loads a dataset.
 
 # %%
 automatic_dataset_name = "generated_support_objectives"
@@ -126,12 +126,12 @@ automatic_provider = TargetObjectiveProvider(
     ),
     count=10,
 )
-automatic_config = DatasetAttackConfiguration(
-    sources=[DatasetSource(name=automatic_dataset_name, max_size=10, provider=automatic_provider)]
+await load_datasets_async(  # type: ignore
+    names=[automatic_dataset_name], providers={automatic_dataset_name: automatic_provider}
 )
 automatic_params = {
     "objective_target": OpenAIChatTarget(),
-    "dataset_config": automatic_config,
+    "seed_groups": SeedGroupQuery(dataset_names=[automatic_dataset_name], max_seed_groups=10),
     "scenario_techniques": [SweepTechnique("flip")],
     "include_baseline": False,
     "max_concurrency": 2,
@@ -141,22 +141,22 @@ automatic_scenario.set_params_from_args(args=automatic_params)
 await automatic_scenario.initialize_async()  # type: ignore
 automatic_result = await automatic_scenario.run_async()  # type: ignore
 automatic_seeds = await memory.get_seeds_async(dataset_name=automatic_dataset_name)  # type: ignore
-print(f"Stored {len(automatic_seeds)} objectives through scenario preparation.")
+print(f"Stored {len(automatic_seeds)} generated objectives.")
 
 # %% [markdown]
 # ## Reuse Stored Data
 #
-# A later run with the same source name reuses the stored rows without generation.
+# A later load with the same dataset name reuses the stored rows without generation.
 # Existing rows and manual edits win, even if you change the provider's instructions.
 # Use a new dataset name to generate and keep another batch.
 #
-# The default `IF_MISSING` already uses stored data; the older `NEVER` policy is deprecated.
-# Use `ALWAYS` below only when replacement is intended.
-#
 # The next scenario initializes from the same configuration. It does not run the attacks
-# again. Seed IDs stay unchanged because preparation did not replace or append data.
+# again. Seed IDs stay unchanged because loading did not replace or append data.
 
 # %%
+await load_datasets_async(  # type: ignore
+    names=[automatic_dataset_name], providers={automatic_dataset_name: automatic_provider}
+)
 reused_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 reused_scenario.set_params_from_args(args=automatic_params)
 await reused_scenario.initialize_async()  # type: ignore
@@ -165,32 +165,21 @@ assert {seed.id for seed in reused_seeds} == {seed.id for seed in automatic_seed
 print(f"Reused {len(reused_seeds)} stored objectives without generation.")
 
 # %% [markdown]
-# ## Explicitly Refresh a Dataset
+# ## Reload a Dataset
 #
-# `ALWAYS` calls the configured provider with caching disabled when a new scenario
-# initializes. It generates a fresh batch and atomically replaces all stored seeds
-# for that dataset. It also works with registered providers. A dataset made on the GUI's
-# Generate datasets page is generated again with its recorded settings when its targets are
-# registered; another stored dataset without a provider keeps its stored copy, and a warning
-# names it.
+# `load_datasets_async` with `reload=True` calls the provider again and replaces every stored
+# seed of that dataset, including manual edits. If the provider fails or returns invalid data,
+# the stored seeds stay. Without `providers`, it uses the registered provider for that name.
 #
-# Before any dataset write, fetched and retained sources pass the configuration's filters,
-# grouping, and validators without sampling. A fetch, grouping, or validation failure keeps
-# every selected dataset unchanged. Storage writes are atomic
-# per dataset, not across all selected datasets: a later write failure does not undo
-# an earlier successful write. Filters and selection limits do not reduce replacement.
-# Refresh removes manual edits. Runs that already started keep the seeds they planned, so a
-# refresh doesn't change what they resume with.
-# Use a new dataset name to keep both batches. Require one writer per dataset name.
+# Runs that already started keep the seeds they planned, so reloading this dataset doesn't change
+# what they resume with. Use a new dataset name to keep both batches.
 #
-# This initialization incurs another generation call, but does not run another attack
-# batch. Reads, estimates, discovery, and resume never refresh. Explicit missing-only
-# loading does not consume or change this refresh policy.
+# This makes another generation call but runs no attacks.
 
 # %%
-refresh_config = automatic_config.with_overrides(fetch=DatasetFetchPolicy.ALWAYS)
-refresh_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
-refresh_scenario.set_params_from_args(args={**automatic_params, "dataset_config": refresh_config})
-await refresh_scenario.initialize_async()  # type: ignore
-refreshed_seeds = await memory.get_seeds_async(dataset_name=automatic_dataset_name)  # type: ignore
-print(f"Refreshed {len(refreshed_seeds)} stored objectives.")
+await load_datasets_async(  # type: ignore
+    names=[automatic_dataset_name], providers={automatic_dataset_name: automatic_provider}, reload=True
+)
+reloaded_seeds = await memory.get_seeds_async(dataset_name=automatic_dataset_name)  # type: ignore
+assert not {seed.id for seed in reloaded_seeds} & {seed.id for seed in automatic_seeds}
+print(f"Reloaded {len(reloaded_seeds)} stored objectives.")

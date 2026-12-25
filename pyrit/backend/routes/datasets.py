@@ -20,7 +20,6 @@ from pyrit.backend.models import (
     ProblemDetail,
 )
 from pyrit.backend.models.common import (
-    MAX_CURSOR_LENGTH,
     MAX_ITEMS,
     MAX_LABEL_VALUE_LENGTH,
     CursorStr,
@@ -30,17 +29,20 @@ from pyrit.backend.models.datasets import (
     DatasetLoadRequest,
     DatasetMutationResponse,
     DatasetUploadResponse,
-    SeedExampleDetailResponse,
+    SeedGroupDetailResponse,
     SeedGroupListResponse,
 )
 from pyrit.backend.services import get_dataset_service
-from pyrit.backend.services.dataset_example_fingerprint import parse_dataset_selection_key
 from pyrit.backend.services.dataset_upload_service import upload_dataset_async
 from pyrit.models import PromptDataType, SeedType
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
-_SELECTION_KEY_DESCRIPTION = "The selection_key of a dataset from GET /datasets"
+_DATASET_NAME_DESCRIPTION = (
+    "The dataset_name of a dataset from GET /datasets. Send it empty (dataset_name=) for the seeds stored "
+    "without a dataset name, which GET /datasets lists with a null dataset_name"
+)
 
 
 @router.post(
@@ -113,13 +115,15 @@ async def upload_dataset_route_async(
     response_model=DatasetDeletionResponse,
     responses={
         202: {"model": DatasetDeletionResponse, "description": "Seeds removed; owned-media cleanup pending"},
-        400: {"model": ProblemDetail, "description": "Named selection key required"},
+        400: {"model": ProblemDetail, "description": "A non-empty dataset_name is required"},
         404: {"model": ProblemDetail, "description": "No stored dataset with this exact name"},
     },
 )
 async def delete_dataset_route_async(
     response: Response,
-    selection_key: str = Query(..., max_length=MAX_CURSOR_LENGTH, description=_SELECTION_KEY_DESCRIPTION),
+    dataset_name: str = Query(
+        ..., max_length=MAX_DATASET_NAME_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
+    ),
 ) -> DatasetDeletionResponse:
     """
     Permanently delete exact-name stored seeds, not providers or shared/external media.
@@ -127,7 +131,7 @@ async def delete_dataset_route_async(
     Returns:
         DatasetDeletionResponse: Durable cleanup status and deleted seed count.
     """
-    result = await get_dataset_service().delete_dataset_async(selection_key=selection_key)
+    result = await get_dataset_service().delete_dataset_async(dataset_name=dataset_name)
     response.status_code = 202 if result.status == "pending" else 200
     response.headers["Location"] = f"/api/datasets/deletions/{result.deletion_id}"
     return result
@@ -159,27 +163,28 @@ async def get_dataset_deletion_async(deletion_id: UUID) -> DatasetDeletionRespon
 async def list_datasets(  # pyrit-async-suffix-exempt
     *,
     loaded_only: bool = False,
-    selection_key: str | None = Query(
+    dataset_name: str | None = Query(
         None,
-        max_length=MAX_CURSOR_LENGTH,
+        max_length=MAX_DATASET_NAME_LENGTH,
         description=(
             "Restricts the list to this dataset, counts its attached_prompts, and reads its authors, groups, "
-            "and first_added_at, which are null in the full list"
+            "and first_added_at, which are null in the full list. Send it empty (dataset_name=) for the seeds "
+            "stored without a dataset name"
         ),
     ),
 ) -> DatasetListResponse:
     """
-    List all available datasets, or the one a selection key names.
+    List all available datasets, or one of them.
 
     Args:
         loaded_only (bool): When True, return only datasets that have seeds in memory.
-        selection_key (str | None): Restricts the list to this dataset; a key no dataset has lists none.
+        dataset_name (str | None): Restricts the list to this dataset; a name no dataset has lists none.
 
     Returns:
         DatasetListResponse: Available datasets.
     """
     service = get_dataset_service()
-    return await service.list_datasets_async(loaded_only=loaded_only, selection_key=selection_key)
+    return await service.list_datasets_async(loaded_only=loaded_only, dataset_name=dataset_name)
 
 
 @router.post(
@@ -189,9 +194,10 @@ async def list_datasets(  # pyrit-async-suffix-exempt
         400: {
             "model": ProblemDetail,
             "description": (
-                "Invalid selection key, no registered provider for it, or fetched data that fails PyRIT's checks"
+                "An empty dataset_name, no registered provider for it, or fetched data that fails PyRIT's checks"
             ),
         },
+        409: {"model": ProblemDetail, "description": "The stored dataset changed while it was reloading"},
         502: {
             "model": ProblemDetail,
             "description": (
@@ -203,30 +209,33 @@ async def list_datasets(  # pyrit-async-suffix-exempt
 )
 async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
     """
-    Load one dataset from its registered provider unless memory already stores it.
+    Load one dataset from its registered provider unless memory already stores it, or reload it.
 
     Returns:
         DatasetInfo: The dataset with its stored facts.
     """
-    return await get_dataset_service().load_dataset_async(selection_key=request.selection_key)
+    return await get_dataset_service().load_dataset_async(dataset_name=request.dataset_name, reload=request.reload)
 
 
 @router.get(
     "/seeds",
     response_model=SeedGroupListResponse,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid selection key or cursor"},
+        400: {
+            "model": ProblemDetail,
+            "description": "Invalid cursor, or editable=true for the seeds stored without a dataset name",
+        },
         500: {"model": ProblemDetail, "description": "A stored seed can't be read"},
     },
 )
 async def list_seed_groups(  # pyrit-async-suffix-exempt
     *,
-    selection_key: str = Query(..., max_length=MAX_CURSOR_LENGTH, description=_SELECTION_KEY_DESCRIPTION),
+    dataset_name: str = Query(..., max_length=MAX_DATASET_NAME_LENGTH, description=_DATASET_NAME_DESCRIPTION),
     limit: int = Query(20, ge=1, le=100, description="Maximum seed groups per page"),
     cursor: CursorStr | None = Query(
         None,
         description="The next_cursor of the previous page. A cursor is valid only with the same "
-        "selection_key and filters.",
+        "dataset_name and filters.",
     ),
     search: str | None = Query(
         None,
@@ -255,7 +264,7 @@ async def list_seed_groups(  # pyrit-async-suffix-exempt
         SeedGroupListResponse: The page, its pagination data, and the number of matching seed groups.
     """
     page, _ = await get_dataset_service().list_seed_groups_async(
-        dataset_names=[parse_dataset_selection_key(selection_key)],
+        dataset_names=[dataset_name],
         limit=limit,
         cursor=cursor,
         search=search,
@@ -269,31 +278,32 @@ async def list_seed_groups(  # pyrit-async-suffix-exempt
 
 
 @router.get(
-    "/seeds/{example_id}",
-    response_model=SeedExampleDetailResponse,
+    "/seeds/{group_id}",
+    response_model=SeedGroupDetailResponse,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid selection key"},
-        404: {"model": ProblemDetail, "description": "Seed example not found in the dataset"},
+        400: {"model": ProblemDetail, "description": "editable=true for the seeds stored without a dataset name"},
+        404: {"model": ProblemDetail, "description": "Seed group not found in the dataset"},
         500: {"model": ProblemDetail, "description": "A stored seed can't be read"},
     },
 )
-async def get_seed_example(  # pyrit-async-suffix-exempt
-    example_id: UUID,
-    selection_key: str = Query(..., max_length=MAX_CURSOR_LENGTH, description=_SELECTION_KEY_DESCRIPTION),
+async def get_seed_group_detail(  # pyrit-async-suffix-exempt
+    *,
+    group_id: UUID,
+    dataset_name: str = Query(..., max_length=MAX_DATASET_NAME_LENGTH, description=_DATASET_NAME_DESCRIPTION),
     editable: bool = Query(False, description="Include submit-ready replacements and a snapshot-consistent version"),
-) -> SeedExampleDetailResponse:
+) -> SeedGroupDetailResponse:
     """
-    Get one stored logical seed example with all of its members.
+    Get one stored seed group with all of its members.
 
     Returns:
-        SeedExampleDetailResponse: The example and its members.
+        SeedGroupDetailResponse: The seed group and its members.
 
     Raises:
-        HTTPException: If the dataset does not contain the example.
+        HTTPException: If the dataset does not contain the seed group.
     """
-    example = await get_dataset_service().get_seed_example_async(
-        selection_key=selection_key, example_id=example_id, editable=editable
+    seed_group = await get_dataset_service().get_seed_group_detail_async(
+        dataset_name=dataset_name, group_id=group_id, editable=editable
     )
-    if example is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Seed example '{example_id}' not found")
-    return example
+    if seed_group is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Seed group '{group_id}' not found")
+    return seed_group

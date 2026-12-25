@@ -10,15 +10,16 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import AttackSeedGroup, SeedGroupOutcome, SeedGroupRequirements
+from pyrit.models import AttackSeedGroup, Message, SeedGroupOutcome, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from pyrit.executor.attack import AttackStrategy
-    from pyrit.models import AttackTechniqueSeedGroup
+    from pyrit.models import AttackTechniqueSeedGroup, ChatMessageRole, PromptDataType
+    from pyrit.prompt_normalizer import ConverterConfiguration
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.score import Scorer
@@ -145,7 +146,36 @@ def prepare_seed_group(
         validate_group (Callable | None): Prompt-binding checks on the prepared execution group.
 
     Returns:
-        PreparedSeedGroup: A separate execution group and any applied adaptation.
+        PreparedSeedGroup: An independent execution copy and any applied adaptation.
+
+    Raises:
+        IncompatibleTechniqueError: If input requirements or composition cannot be met.
+    """
+    return _prepare_seed_group(
+        seed_group=seed_group,
+        requirements=requirements,
+        seed_technique=seed_technique,
+        validate_group=validate_group,
+        for_execution=True,
+    )
+
+
+def _prepare_seed_group(
+    *,
+    seed_group: AttackSeedGroup,
+    requirements: SeedGroupRequirements,
+    seed_technique: AttackTechniqueSeedGroup | None,
+    validate_group: Callable[[AttackSeedGroup], None] | None,
+    for_execution: bool,
+) -> PreparedSeedGroup:
+    """
+    Prepare a group to send, or only to check it.
+
+    A group prepared only to check it isn't deep-copied: it is the original or shares its nested values,
+    so it must not be changed or sent.
+
+    Returns:
+        PreparedSeedGroup: The prepared group and any applied adaptation.
 
     Raises:
         IncompatibleTechniqueError: If input requirements or composition cannot be met.
@@ -153,19 +183,19 @@ def prepare_seed_group(
     errors = requirements.check(seed_group=seed_group)
     adaptation = None
     if errors and requirements.try_adapt:
-        objective = seed_group.objective.model_copy(deep=True)
+        objective = seed_group.objective.model_copy(deep=for_execution)
         objective.harm_categories = sorted(seed_group.harm_categories)
         execution_group = AttackSeedGroup(seeds=[objective])
         adaptation = "objective_only"
         errors = requirements.check(seed_group=execution_group)
     else:
-        execution_group = seed_group.model_copy(deep=True)
+        execution_group = seed_group.model_copy(deep=True) if for_execution else seed_group
     if errors:
         raise IncompatibleTechniqueError("\n".join(errors))
 
     if seed_technique is not None:
         try:
-            execution_group = execution_group.with_technique(technique=seed_technique)
+            execution_group = execution_group._merge_technique(technique=seed_technique, deep_copy=for_execution)
         except ValueError as exc:
             raise IncompatibleTechniqueError(f"Technique seeds cannot be composed with dataset input: {exc}") from exc
     if validate_group is not None:
@@ -193,6 +223,9 @@ def classify_seed_group(
     """
     Say how a technique treats one group, with the checks ``prepare_seed_group`` applies.
 
+    It makes no deep copies, so checking a large selection stays cheap: only the groups a run sends get
+    their own copies, when it prepares them.
+
     Args:
         seed_group (AttackSeedGroup): The original dataset group.
         requirements (SeedGroupRequirements): Constraints on the dataset input only.
@@ -204,11 +237,12 @@ def classify_seed_group(
             input requirements that reduce it to its objective, or ``skipped`` with why it can't run.
     """
     try:
-        prepared = prepare_seed_group(
+        prepared = _prepare_seed_group(
             seed_group=seed_group,
             requirements=requirements,
             seed_technique=seed_technique,
             validate_group=validate_group,
+            for_execution=False,
         )
     except IncompatibleTechniqueError as error:
         return SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error), error=error)
@@ -217,6 +251,57 @@ def classify_seed_group(
     return SeedGroupClassification(
         outcome=SeedGroupOutcome.ADAPTED, reason="\n".join(requirements.check(seed_group=seed_group))
     )
+
+
+def validate_request_converters(
+    *,
+    configurations: Sequence[ConverterConfiguration],
+    seed_group: AttackSeedGroup,
+    history_roles: Sequence[ChatMessageRole],
+    overrides: Mapping[str, Any] | None = None,
+) -> None:
+    """
+    Follow each message piece's data type through the request converters that a real send gives it to.
+
+    Args:
+        configurations (Sequence[ConverterConfiguration]): The attack's request converters, in order.
+        seed_group (AttackSeedGroup): The prepared group. Turns its simulated conversation will generate are text
+            and aren't checked.
+        history_roles (Sequence[ChatMessageRole]): The roles whose earlier turns are converted.
+        overrides (Mapping[str, Any] | None): Attack parameters that replace the group's own messages.
+
+    Raises:
+        IncompatibleTechniqueError: If a converter doesn't accept a data type that can reach it.
+    """
+    continues = seed_group.continue_final_assistant_message
+    history = seed_group.get_prepended_conversation(include_final_assistant=continues) or []
+    sent = seed_group.get_next_message(include_final_assistant=continues)
+    simulated = seed_group.simulated_conversation_config
+    if sent is not None and simulated is not None and sent.sequence < simulated.sequence:
+        # The simulated conversation follows this turn, which makes it history.
+        history, sent = [*history, sent], None
+    overrides = overrides or {}
+    history = overrides.get("prepended_conversation", history) or []
+    # Without a next message, the group sends its objective, or a message written from it.
+    sent = overrides.get("next_message", sent) or Message.from_prompt(prompt=seed_group.objective.value, role="user")
+
+    messages = [message for message in history if message.api_role in history_roles]
+    # An assistant prefix is sent as it is.
+    messages += [sent] if sent.api_role != "assistant" else []
+    for message in messages:
+        for index, piece in enumerate(message.message_pieces):
+            data_types: set[PromptDataType] = {piece.converted_value_data_type}
+            for configuration in configurations:
+                converted: set[PromptDataType] = {
+                    item for item in data_types if configuration.applies_to(index=index, data_type=item)
+                }
+                unconverted = data_types - converted
+                for converter in configuration.converters if converted else ():
+                    if refused := converted.difference(converter.SUPPORTED_INPUT_TYPES):
+                        name = (converter if isinstance(converter, type) else type(converter)).__name__
+                        raise IncompatibleTechniqueError(f"{name} doesn't accept {' or '.join(sorted(refused))} input.")
+                    converted = set(converter.SUPPORTED_OUTPUT_TYPES)
+                data_types = unconverted | converted
 
 
 def describe_target_incompatibility(*, technique_name: str, errors: Sequence[str]) -> str:

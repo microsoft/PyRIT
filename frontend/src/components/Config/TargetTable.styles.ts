@@ -174,6 +174,19 @@ export const useTargetTableStyles = makeStyles({
     insetInlineEnd: 0,
     backgroundColor: 'inherit',
     borderLeft: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+    // A shadow on the sticky edge, so a header or cell scrolled underneath reads as cut off by an overlay instead
+    // of running into the Actions column (#5392). Painted by a pseudo-element because Chromium does not paint
+    // box-shadow on the cells of a border-collapse table.
+    '::after': {
+      content: '""',
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      right: '100%',
+      width: '10px',
+      background: `linear-gradient(to left, ${tokens.colorNeutralShadowKey}, transparent)`,
+      pointerEvents: 'none',
+    },
     [TOUCH_INPUT_QUERY]: {
       width: '7rem',
     },

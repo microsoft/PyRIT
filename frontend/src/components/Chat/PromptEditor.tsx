@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 
 import { Button, Caption1, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, Tooltip, mergeClasses } from '@fluentui/react-components'
 import { ArrowShuffleRegular, ArrowUndoRegular, AttachRegular, DismissRegular, OpenRegular } from '@fluentui/react-icons'
@@ -18,6 +18,7 @@ interface PromptEditorProps {
   onAttachmentsChange: (attachments: MessageAttachment[]) => void
   disabled?: boolean
   disabledReason?: string
+  hasError?: boolean | undefined
   fileDropEnabled?: boolean
   header?: ReactNode
   setup?: ReactNode
@@ -38,12 +39,35 @@ interface PromptEditorProps {
   onClearConvertedFileChip?: (() => void) | undefined
 }
 
+// The prompt editor (system prompt, prompt box and toolbar) takes at most this share of the window,
+// so a long prompt scrolls inside the box instead of pushing the composer out of view. The editor
+// root is clamped to the same share in CSS (inputWrapper maxHeight), so past it the editor scrolls.
+const EDITOR_WINDOW_SHARE = 0.5
+const MIN_PROMPT_HEIGHT_PX = 60
+
+/** Height of everything in the editor except the prompt box (system prompt, attachments, toolbar). */
+function editorChromeHeight(textarea: HTMLTextAreaElement, root: HTMLElement | null): number {
+  // scrollHeight, not the bounding rect: when the editor is clamped to its CSS max-height the rect
+  // reports the clamp, which would understate the chrome and leave the box too tall to fit.
+  return root ? root.scrollHeight - textarea.getBoundingClientRect().height : 0
+}
+
+/** Grow the prompt box with its text, up to the space the editor may take; past that it scrolls. */
+function fitPromptBox(textarea: HTMLTextAreaElement, root: HTMLElement | null): void {
+  // Measure the chrome before collapsing the box: collapsed to its rows-height, the toolbar
+  // column beside it tops its row and would be counted as chrome. From the current layout,
+  // repeated fits (via the root's ResizeObserver) converge on the true cap.
+  const maxHeight = Math.max(MIN_PROMPT_HEIGHT_PX, window.innerHeight * EDITOR_WINDOW_SHARE - editorChromeHeight(textarea, root))
+  textarea.style.height = 'auto'
+  textarea.style.height = `${Math.min(textarea.scrollHeight, maxHeight)}px`
+}
+
 function attachmentIcon(kind: MessageAttachment['type']): string {
   return { image: '🖼️', audio: '🎵', video: '🎥', file: '📄' }[kind]
 }
 
 export default function PromptEditor({
-  text, attachments, onInputChange, onAttachmentsChange, disabled = false, disabledReason, fileDropEnabled = true,
+  text, attachments, onInputChange, onAttachmentsChange, disabled = false, disabledReason, hasError = false, fileDropEnabled = true,
   header, setup, warning, actions,
   attachmentMenuItems, showTextInput = true, textareaRef: externalTextareaRef, onKeyDown,
   onToggleConverterPanel, isConverterPanelOpen, undoLastSend, convertedValue, onConvertedValueChange,
@@ -59,12 +83,33 @@ export default function PromptEditor({
   const convertedFileMissing = isMissingDisplayUrl(convertedFileChip?.url)
   const hasConversion = convertedValue != null || Boolean(convertedFileChip)
 
+  const rootRef = useRef<HTMLDivElement>(null)
+
   useLayoutEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto'
-      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`
-    }
+    if (textareaRef.current) fitPromptBox(textareaRef.current, rootRef.current)
   }, [text, textareaRef])
+  useEffect(() => {
+    const root = rootRef.current
+    const fit = (): void => { if (textareaRef.current) fitPromptBox(textareaRef.current, rootRef.current) }
+    window.addEventListener('resize', fit)
+    // Opening the system prompt or adding attachments changes the space left for the prompt box.
+    let chromeHeight: number | null = null
+    const observer = root && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+        const textarea = textareaRef.current
+        if (!textarea) return
+        const height = editorChromeHeight(textarea, root)
+        if (height === chromeHeight) return
+        chromeHeight = height
+        fitPromptBox(textarea, root)
+      })
+      : null
+    if (root) observer?.observe(root)
+    return () => {
+      window.removeEventListener('resize', fit)
+      observer?.disconnect()
+    }
+  }, [textareaRef])
   useLayoutEffect(() => {
     if (convertedRef.current) {
       convertedRef.current.style.height = 'auto'
@@ -83,7 +128,8 @@ export default function PromptEditor({
     event.target.value = ''
   }
 
-  return <FileDropZone className={styles.inputWrapper} testId="prompt-editor" disabled={disabled} disabledReason={disabledReason}
+  return <FileDropZone ref={rootRef} className={mergeClasses(styles.inputWrapper, hasError && styles.inputWrapperError)}
+    testId="prompt-editor" disabled={disabled} disabledReason={disabledReason}
     enabled={fileDropEnabled} onFiles={addFiles}>
     {header && <div className={styles.editHeader}>{header}</div>}
     {setup}

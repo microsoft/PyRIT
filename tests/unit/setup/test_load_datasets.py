@@ -17,12 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import DatasetFetchError, SeedDatasetProvider
 from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedObjective
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario.core import DatasetFetchError
 from pyrit.setup.initializers import LoadDatasets, LoadDefaultDatasets
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -202,13 +201,7 @@ class TestLoadDatasetsLoading:
         )
         provider = _provider("d", values=["new"])
 
-        with (
-            _fake_registry([provider]),
-            patch(
-                "pyrit.datasets.get_recorded_generation_providers_async",
-                side_effect=AssertionError("reload must not generate datasets again"),
-            ),
-        ):
+        with _fake_registry([provider]):
             await _initializer({"dataset_names": ["d"], "reload": "true"}).initialize_async()
 
         provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
