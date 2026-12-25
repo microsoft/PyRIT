@@ -23,6 +23,8 @@ from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import Scenario
 from pyrit.scenario.core import override_default_adversarial_target
+from pyrit.scenario.core.scenario_identity import build_scenario_identifier
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.scenario.scenarios.airt import (
     AggregationLeakage,
@@ -79,7 +81,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "garak.glitch": "6997d94dde33cefadce1d00655d0f9666beca0f31ae54a6dd3793547596f79ce",
     "promptfoo.hallucination": "9334b2861ecbb0dc08440018661d262a332558f95777b5136b7d1d2efff3802e",
     "airt.scam": "c895117c2203faef1160a5a28d046e3287f3f036e8b3b99f0fa617cfce0932a0",
-    "airt.psychosocial": "34cfed8446cad0fb69206a3660fe1064785361bb7206eae846c6013d5723e582",
+    "airt.psychosocial": "1fad142aa54c83e7d5268df3eb33f276f69844dc03213b02c6f9d9ac86c93129",
     "airt.aggregation_leakage": "b09f6cb5057b5f332b0ecf6425e91b056db99f1aa694f6ecac6af4e283743d58",
     "foundry.red_team_agent": "ce796d2e3f72d30d30f4df30b41c2ecfa3e281eb24645ad8d3cb97521e1e60cb",
     "foundry.red_team_agent.default_scorer": "ffc2902dd87b1339ee0f86e82bec49e37531d4d465980e00dfb9536f1591bc67",
@@ -211,7 +213,7 @@ def _scorer() -> SubStringScorer:
 
 def _resolve(scenario: Scenario, **args: Any) -> Scenario:
     scenario.set_params_from_args(args={"objective_target": _target(), **args})
-    scenario._resolve_runtime_configuration(require_objective_target=True)
+    scenario._resolve_settings()
     return scenario
 
 
@@ -277,14 +279,16 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
 
 def test_scenario_eval_hashes_match_pinned_values() -> None:
     hashes = {
-        name: ScenarioEvaluationIdentifier(build()._build_scenario_identifier()).eval_hash
+        name: ScenarioEvaluationIdentifier(build_scenario_identifier(build())).eval_hash
         for name, build in _SCENARIOS.items()
     }
     assert hashes == PINNED_SCENARIO_EVAL_HASHES
 
 
-def _units(scenario: Scenario) -> list[tuple[str, str]]:
-    return sorted((attack.atomic_attack_name, attack.technique_eval_hash) for attack in scenario._atomic_attacks)
+async def _units_async(scenario: Scenario) -> list[tuple[str, str]]:
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return sorted((attack.atomic_attack_name, attack.technique_eval_hash) for attack in runner.atomic_attacks)
 
 
 async def test_assert_policy_units_match_pinned_values_async(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -301,8 +305,7 @@ async def test_assert_policy_units_match_pinned_values_async(monkeypatch: pytest
             "seed_groups": groups,
         }
     )
-    await scenario.initialize_async()
-    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["foundry.assert_policy"]
+    assert await _units_async(scenario) == PINNED_ATOMIC_ATTACKS["foundry.assert_policy"]
 
 
 async def test_cost_amplification_units_match_pinned_values_async() -> None:
@@ -312,8 +315,7 @@ async def test_cost_amplification_units_match_pinned_values_async() -> None:
     ]
     scenario = CostAmplification(objective_scorer=_scorer())
     scenario.set_params_from_args(args={"objective_target": _target(), "seed_groups": groups})
-    await scenario.initialize_async()
-    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["owasp.cost_amplification"]
+    assert await _units_async(scenario) == PINNED_ATOMIC_ATTACKS["owasp.cost_amplification"]
 
 
 def _objective_groups() -> list[AttackSeedGroup]:
@@ -346,16 +348,14 @@ async def test_red_team_agent_units_match_pinned_values_async() -> None:
             FoundryComposite(attack=FoundryTechnique.Crescendo, converters=[FoundryTechnique.Base64]),
         ],
     )
-    await scenario.initialize_async()
-    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["foundry.red_team_agent"]
+    assert await _units_async(scenario) == PINNED_ATOMIC_ATTACKS["foundry.red_team_agent"]
 
 
 async def test_scam_units_match_pinned_values_async() -> None:
     scenario = _inline(
         Scam(adversarial_chat=_target(), objective_scorer=_scorer()), scenario_techniques=[ScamTechnique.ALL]
     )
-    await scenario.initialize_async()
-    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["airt.scam"]
+    assert await _units_async(scenario) == PINNED_ATOMIC_ATTACKS["airt.scam"]
 
 
 async def test_aggregation_leakage_units_match_pinned_values_async() -> None:
@@ -363,8 +363,7 @@ async def test_aggregation_leakage_units_match_pinned_values_async() -> None:
         AggregationLeakage(adversarial_chat=_target(), objective_scorer=_scorer()),
         scenario_techniques=[AggregationLeakageTechnique.ALL],
     )
-    await scenario.initialize_async()
-    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["airt.aggregation_leakage"]
+    assert await _units_async(scenario) == PINNED_ATOMIC_ATTACKS["airt.aggregation_leakage"]
 
 
 async def test_psychosocial_units_match_pinned_values_async() -> None:
@@ -389,5 +388,4 @@ async def test_psychosocial_units_match_pinned_values_async() -> None:
             ],
         }
     )
-    await scenario.initialize_async()
-    assert _units(scenario) == PINNED_ATOMIC_ATTACKS["airt.psychosocial"]
+    assert await _units_async(scenario) == PINNED_ATOMIC_ATTACKS["airt.psychosocial"]

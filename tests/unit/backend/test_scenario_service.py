@@ -57,7 +57,7 @@ from pyrit.models.catalog import RegisteredScenario
 from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
-from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData, ScenarioRequirements
+from pyrit.scenario import Scenario, ScenarioRequirements
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
@@ -370,10 +370,7 @@ async def test_compatible_listing_keeps_required_ingredients_and_rules_out_other
     sqlite_instance: SQLiteMemory,
 ) -> None:
     class RequiredPolicyScenario(Scam):
-        def get_required_data(self) -> ScenarioRequiredData:
-            return ScenarioRequiredData(
-                sources=[DatasetSource(name="required_template"), DatasetSource(name="required_unloaded")]
-            )
+        REQUIRED_DATASETS = ("required_template", "required_unloaded")
 
         REQUIREMENTS = ScenarioRequirements(
             seed_group=SeedGroupRequirements(
@@ -427,7 +424,9 @@ async def test_compatible_listing_keeps_required_ingredients_and_rules_out_other
             patch("pyrit.backend.services.scenario_service.get_dataset_service", return_value=DatasetService()),
             patch.object(Scenario, "load_datasets_async", side_effect=AssertionError("Listing must not prepare data.")),
             patch.object(
-                ScenarioRequiredData, "load_async", side_effect=AssertionError("Listing must not assemble ingredients.")
+                Scenario,
+                "_read_required_seeds_async",
+                side_effect=AssertionError("Listing must not assemble ingredients."),
             ),
         ):
             discovery.return_value = {
@@ -582,8 +581,8 @@ class TestAdversarialEstimateScope:
         target_registry = MagicMock(spec=TargetRegistry.get_registry_singleton())
         target_registry.instances.get.side_effect = targets.get
 
-        async def estimate_async(scenario: Scam, *, target_is_configured: bool = False) -> ScenarioRunSizeEstimate:
-            assert scenario._adversarial_chat is None
+        async def estimate_async(scenario: Scam) -> ScenarioRunSizeEstimate:
+            assert scenario._supplied_adversarial_target is None
             assert get_default_adversarial_target() is selected
             return ScenarioRunSizeEstimate(total_attack_count=0)
 
@@ -667,7 +666,6 @@ class TestAdversarialEstimateScope:
         def construct() -> MagicMock:
             introspected.append(get_default_adversarial_target())
             scenario = MagicMock(spec=Scenario)
-            scenario._default_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="test_dataset")])
             scenario.supported_parameters.return_value = Scenario.supported_parameters()
             return scenario
 
@@ -905,7 +903,7 @@ class TestScenarioServiceListScenarios:
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
-            patch("pyrit.scenario.core.scenario.load_datasets_async") as prepare,
+            patch("pyrit.scenario.core.scenario_datasets.load_datasets_async") as prepare,
         ):
             service = ScenarioService()
             service._registry = MagicMock()
@@ -2131,10 +2129,7 @@ class TestScenarioServiceGetScenario:
             components=[ScenarioRunSizeComponent(label="Configured Jailbreak", count=12)],
         )
         introspection_instance = MagicMock()
-        introspection_instance._technique_class = _EstimateTechnique
-        introspection_instance._default_dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="harmbench")]
-        )
+        introspection_instance.technique_class = _EstimateTechnique
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
         scenario_class.supported_parameters.return_value = [
@@ -2188,10 +2183,7 @@ class TestScenarioServiceGetScenario:
         """Request previews reject techniques omitted by Jailbreak's v4 compatibility policy."""
         metadata = _make_scenario_metadata(registry_name="airt.jailbreak")
         introspection_instance = MagicMock()
-        introspection_instance._technique_class = _EstimateTechnique
-        introspection_instance._default_dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="harmbench")]
-        )
+        introspection_instance.technique_class = _EstimateTechnique
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 
@@ -2217,10 +2209,7 @@ class TestScenarioServiceGetScenario:
             note="Target compatibility is unknown.",
         )
         introspection_instance = MagicMock()
-        introspection_instance._technique_class = _EstimateTechnique
-        introspection_instance._default_dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="harmbench")]
-        )
+        introspection_instance.technique_class = _EstimateTechnique
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 

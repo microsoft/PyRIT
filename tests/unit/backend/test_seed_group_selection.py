@@ -39,6 +39,7 @@ from pyrit.models import (
     AttackSeedGroup,
     DecompositionPath,
     ScenarioResult,
+    ScenarioRunPlan,
     ScenarioRunSizeEstimateRequest,
     Seed,
     SeedGroupQuery,
@@ -61,6 +62,8 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_run_plan import build_run_plan
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import (
@@ -106,17 +109,20 @@ class _ExactScenario(Scenario):
             version=1,
             technique_class=_Technique,
             objective_scorer=objective_scorer or SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(dataset_names=["unused-default"]),
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["unused-default"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return []
 
 
 class _NoDatasetScenario(Scenario):
-    @classmethod
-    def supported_parameters(cls):
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
+    UNSUPPORTED_PARAMETERS = frozenset({"seed_groups"})
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery()
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return []
@@ -629,7 +635,7 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
     scenario = _ExactScenario()
     scenario.set_params_from_args(args=resolved)
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
         patch.object(SeedDatasetProvider, "fetch_dataset_async", new_callable=AsyncMock) as fetch_one,
         patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as fetch_many,
         patch.object(MemoryInterface, "add_seeds_to_memory_async", new_callable=AsyncMock) as add_seeds,
@@ -663,7 +669,7 @@ async def test_a_query_passes_through_and_a_run_without_seed_groups_saves_none()
     assert resolved["seed_groups"] is query
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _ExactScenario
-    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
@@ -684,7 +690,7 @@ async def test_exact_selection_keeps_scorer_staleness_check(sqlite_instance: Mem
     scorer_registry = ScorerRegistry()
     scenario_registry = MagicMock(spec=ScenarioRegistry)
     scenario_registry.get_class.return_value = _ExactScenario
-    scenario_registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    scenario_registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     with (
         patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorer_registry),
@@ -722,7 +728,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
     assert "seed_groups" in _OPTIONAL_LAUNCH_FIELDS
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _ExactScenario
-    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     request_model = RunScenarioRequest(
         scenario_name="test.exact",
@@ -962,19 +968,25 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
     assert resumed_kwargs["seed_groups"] == []
 
 
+def _plan(runner: ScenarioRunner) -> ScenarioRunPlan:
+    """The run plan that the runner's attacks describe."""
+    return build_run_plan(
+        atomic_attacks=runner.atomic_attacks,
+        technique_class=runner.scenario.technique_class,
+        scenario_registry_name=runner.registry_name,
+    )
+
+
 class _PlannedRowsScenario(Scenario):
     """Runs one technique and the baseline over the population, so the run plan lists every planned row."""
 
     BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Enabled
 
-    def __init__(self, *, scenario_result_id: str | None = None) -> None:
-        super().__init__(
-            version=1,
-            technique_class=_Technique,
-            objective_scorer=SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(dataset_names=["unused-default"]),
-            scenario_result_id=scenario_result_id,
-        )
+    def __init__(self) -> None:
+        super().__init__(version=1, technique_class=_Technique, objective_scorer=SubStringScorer(substring="yes"))
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["unused-default"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
@@ -993,7 +1005,7 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
     selection = await _selection(sqlite_instance, group_ids=[group, other.id], dataset_name=DATASET)
     target = MockPromptTarget()
 
-    async def _initialize(*, resume_id: str | None) -> _PlannedRowsScenario:
+    async def _initialize(*, resume_id: str | None) -> ScenarioRunner:
         kwargs = await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.planned_rows",
             scenario_class=_PlannedRowsScenario,
@@ -1002,17 +1014,18 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
             memory=sqlite_instance,
             resume=resume_id is not None,
         )
-        scenario = _PlannedRowsScenario(scenario_result_id=resume_id)
+        scenario = _PlannedRowsScenario()
         scenario.set_params_from_args(args=kwargs)
-        await scenario.initialize_async()
-        return scenario
+        runner = ScenarioRunner(scenario, scenario_result_id=resume_id)
+        await runner.prepare_async()
+        return runner
 
     registry = AttackTechniqueRegistry.get_registry_singleton()
     factory = AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)
     with patch.object(registry, "get_factories", return_value={"direct": factory}):
         original = await _initialize(resume_id=None)
-    planned = [group.objective.value for attack in original._atomic_attacks for group in attack.seed_groups]
-    assert len(original._atomic_attacks) == 2
+    planned = [group.objective.value for attack in original.atomic_attacks for group in attack.seed_groups]
+    assert len(original.atomic_attacks) == 2
     assert sorted(planned) == ["planned goal", "planned goal", "second planned goal", "second planned goal"]
 
     if change == "edit":
@@ -1037,9 +1050,9 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
 
     # Resume rebuilds from the seed groups stored with the run and continues with the planned rows.
     with patch.object(registry, "get_factories", return_value={"direct": factory}):
-        resumed = await _initialize(resume_id=original._scenario_result_id)
-    assert resumed._build_run_plan() == original._build_run_plan()
-    resumed_rows = [group.objective.value for attack in resumed._atomic_attacks for group in attack.seed_groups]
+        resumed = await _initialize(resume_id=original.scenario_result_id)
+    assert _plan(resumed) == _plan(original)
+    resumed_rows = [group.objective.value for attack in resumed.atomic_attacks for group in attack.seed_groups]
     assert resumed_rows == planned
     assert "EDITED_AFTER_LAUNCH_2757" not in resumed_rows
 
@@ -1059,7 +1072,7 @@ async def test_external_context_resume_runs_the_stored_case(sqlite_instance: Mem
     target = MockPromptTarget()
     scorer = SubStringScorer(substring="expected")
 
-    async def _initialize(*, resume_id: str | None) -> AggregationLeakage:
+    async def _initialize(*, resume_id: str | None) -> ScenarioRunner:
         kwargs = await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="airt.aggregation_leakage",
             scenario_class=AggregationLeakage,
@@ -1070,10 +1083,11 @@ async def test_external_context_resume_runs_the_stored_case(sqlite_instance: Mem
             memory=sqlite_instance,
             resume=resume_id is not None,
         )
-        scenario = AggregationLeakage(objective_scorer=scorer, scenario_result_id=resume_id)
+        scenario = AggregationLeakage(objective_scorer=scorer)
         scenario.set_params_from_args(args={**parameters, **kwargs})
-        await scenario.initialize_async()
-        return scenario
+        runner = ScenarioRunner(scenario, scenario_result_id=resume_id)
+        await runner.prepare_async()
+        return runner
 
     original = await _initialize(resume_id=None)
     async with await sqlite_instance.get_session_async() as session:
@@ -1088,9 +1102,9 @@ async def test_external_context_resume_runs_the_stored_case(sqlite_instance: Mem
         "get_seed_group_members_by_ids_async",
         side_effect=AssertionError("resume must not read the selected rows"),
     ):
-        resumed = await _initialize(resume_id=original._scenario_result_id)
-    assert resumed._build_run_plan() == original._build_run_plan()
-    assert [seed.value for seed in resumed._atomic_attacks[0].seed_groups[0].seeds] == [
+        resumed = await _initialize(resume_id=original.scenario_result_id)
+    assert _plan(resumed) == _plan(original)
+    assert [seed.value for seed in resumed.atomic_attacks[0].seed_groups[0].seeds] == [
         "objective",
         "documents",
         "question",

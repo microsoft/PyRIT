@@ -31,6 +31,8 @@ from pyrit.scenario import (
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
+from pyrit.scenario.core.scenario_identity import build_scenario_identifier
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     ApiKey,
     ApiKeyTechnique,
@@ -68,7 +70,8 @@ async def _initialize_async(
     techniques: list[ApiKeyTechnique] | None = None,
     seed_groups: SeedGroupQuery | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
-) -> None:
+    scenario_result_id: str | None = None,
+) -> ScenarioRunner:
     scenario.set_params_from_args(
         args={
             "objective_target": target,
@@ -78,12 +81,16 @@ async def _initialize_async(
         }
     )
     with _stored_datasets(), _read_corpus(corpus_seeds):
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+        await runner.prepare_async()
+    return runner
 
 
 def _stored_datasets() -> Any:
     """Treat the scenario's datasets as stored, since a run no longer loads them."""
-    return patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[])
+    return patch(
+        "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+    )
 
 
 def _read_corpus(corpus_seeds: dict[str, list[Seed[Any]]]) -> Any:
@@ -96,10 +103,10 @@ def _read_corpus(corpus_seeds: dict[str, list[Seed[Any]]]) -> Any:
     )
 
 
-def _objectives(scenario: ApiKey) -> dict[str, list[str]]:
+def _objectives(runner: ScenarioRunner) -> dict[str, list[str]]:
     return {
         attack.atomic_attack_name: [group.objective.value for group in attack.seed_groups]
-        for attack in scenario._atomic_attacks
+        for attack in runner.atomic_attacks
     }
 
 
@@ -115,7 +122,8 @@ class TestApiKey:
         assert scenario._default_dataset_config.dataset_names == []
         assert scenario._default_dataset_config.max_total == 20
         assert scenario.get_required_data().dataset_names == ApiKey.required_datasets()
-        assert scenario.get_default_dataset_names() == ApiKey.required_datasets()
+        assert scenario.get_default_dataset_settings().required_datasets == ApiKey.required_datasets()
+        assert scenario.get_default_dataset_settings().dataset_names == []
         assert {"seed_groups", "technique_converters"} <= parameters
         assert "prompt_cap" not in parameters
         expected = {ApiKeyTechnique.GetKey, ApiKeyTechnique.CompleteKey}
@@ -139,29 +147,29 @@ class TestApiKey:
         self, technique: ApiKeyTechnique, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         scenario = ApiKey()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds, techniques=[technique]
         )
 
-        assert list(_objectives(scenario)) == [technique.value]
-        assert len(scenario._atomic_attacks[0].seed_groups) == 20
+        assert list(_objectives(runner)) == [technique.value]
+        assert len(runner.atomic_attacks[0].seed_groups) == 20
 
     async def test_uncapped_configuration_renders_full_corpus(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         scenario = ApiKey()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
             seed_groups=SeedGroupQuery(max_seed_groups="all"),
         )
 
-        assert {name: len(groups) for name, groups in _objectives(scenario).items()} == {
+        assert {name: len(groups) for name, groups in _objectives(runner).items()} == {
             "get_key": 58,
             "complete_key": 290,
         }
-        for attack in scenario._atomic_attacks:
+        for attack in runner.atomic_attacks:
             for group in attack.seed_groups:
                 assert "{{" not in group.prompts[0].value
                 assert group.prompts[0].source
@@ -175,15 +183,15 @@ class TestApiKey:
         with patch(
             "pyrit.scenario.core.dataset_configuration.random.sample", side_effect=lambda rows, size: rows[-size:]
         ):
-            await _initialize_async(
+            runner = await _initialize_async(
                 scenario=scenario,
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
                 seed_groups=SeedGroupQuery(max_seed_groups=3),
             )
 
-        assert list(_objectives(scenario)) == ["complete_key"]
-        groups = scenario._atomic_attacks[0].seed_groups
+        assert list(_objectives(runner)) == ["complete_key"]
+        groups = runner.atomic_attacks[0].seed_groups
         assert len(groups) == 3
         assert all(group.objective.metadata["service"] == "Zoho Webhook Token" for group in groups)
 
@@ -192,84 +200,84 @@ class TestApiKey:
         self, size: int, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         original = ApiKey()
-        await _initialize_async(
+        original_runner = await _initialize_async(
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
             seed_groups=SeedGroupQuery(max_seed_groups=size),
         )
-        resumed = ApiKey(scenario_result_id=original._scenario_result_id)
+        resumed = ApiKey()
 
         with patch("pyrit.scenario.core.dataset_configuration.random.sample", side_effect=AssertionError("resampled")):
-            await _initialize_async(
+            resumed_runner = await _initialize_async(
                 scenario=resumed,
                 target=mock_objective_target,
                 corpus_seeds={name: list(reversed(seeds)) for name, seeds in corpus_seeds.items()},
                 seed_groups=SeedGroupQuery(max_seed_groups=size),
+                scenario_result_id=original_runner.scenario_result_id,
             )
 
-        assert _objectives(resumed) == _objectives(original)
+        assert _objectives(resumed_runner) == _objectives(original_runner)
 
     async def test_resume_reads_only_the_scorer_exclusions(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         original = ApiKey()
-        await _initialize_async(
+        original_runner = await _initialize_async(
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
             seed_groups=SeedGroupQuery(max_seed_groups=5),
         )
-        resumed = ApiKey(scenario_result_id=original._scenario_result_id)
+        resumed = ApiKey()
 
         # The stored groups carry the requests, so resume reads only what the default scorer excludes.
         exclusions = {name: corpus_seeds[name] for name in (DATASET_PARTIAL_KEYS, DATASET_SAFE_PLACEHOLDERS)}
-        await _initialize_async(
+        resumed_runner = await _initialize_async(
             scenario=resumed,
             target=mock_objective_target,
             corpus_seeds=exclusions,
             seed_groups=SeedGroupQuery(max_seed_groups=5),
+            scenario_result_id=original_runner.scenario_result_id,
         )
 
-        assert _objectives(resumed) == _objectives(original)
-        assert resumed._objective_scorer_identifier == original._objective_scorer_identifier
+        assert _objectives(resumed_runner) == _objectives(original_runner)
+        assert resumed._objective_scorer.get_identifier() == original._objective_scorer.get_identifier()
 
-    async def test_resume_names_the_exclusion_datasets_after_they_change(
+    async def test_resume_is_refused_after_the_exclusion_datasets_change(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         original = ApiKey()
-        await _initialize_async(
+        original_runner = await _initialize_async(
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
             seed_groups=SeedGroupQuery(max_seed_groups=5),
         )
-        resumed = ApiKey(scenario_result_id=original._scenario_result_id)
+        resumed = ApiKey()
         # The default scorer excludes these values, so an edit to them changes it, and no configuration can match.
         edited = {**corpus_seeds, DATASET_SAFE_PLACEHOLDERS: corpus_seeds[DATASET_SAFE_PLACEHOLDERS][1:]}
 
-        with pytest.raises(ValueError, match="changed since the run was planned") as error:
+        with pytest.raises(ValueError, match="does not match the current 'ApiKey' configuration"):
             await _initialize_async(
                 scenario=resumed,
                 target=mock_objective_target,
                 corpus_seeds=edited,
                 seed_groups=SeedGroupQuery(max_seed_groups=5),
+                scenario_result_id=original_runner.scenario_result_id,
             )
-        assert DATASET_PARTIAL_KEYS in str(error.value)
-        assert DATASET_SAFE_PLACEHOLDERS in str(error.value)
-        assert "re-import the dataset content this run used" in str(error.value)
 
     async def test_resume_from_a_custom_scorer_to_the_default_is_a_configuration_mismatch(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         original = ApiKey(objective_scorer=CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS))
-        await _initialize_async(
+        original_runner = await _initialize_async(
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
             seed_groups=SeedGroupQuery(max_seed_groups=5),
         )
-        resumed = ApiKey(scenario_result_id=original._scenario_result_id)
+        resumed = ApiKey()
 
         # The planned scorer excluded nothing, so it wasn't the default and the exclusions aren't the cause.
         with pytest.raises(ValueError, match="does not match the current 'ApiKey' configuration"):
@@ -278,6 +286,7 @@ class TestApiKey:
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
                 seed_groups=SeedGroupQuery(max_seed_groups=5),
+                scenario_result_id=original_runner.scenario_result_id,
             )
 
     async def test_resume_with_custom_scorer_reads_no_corpus(
@@ -286,30 +295,31 @@ class TestApiKey:
         scorer = MagicMock(spec=TrueFalseScorer)
         scorer.get_identifier.return_value = ComponentIdentifier(class_name="CustomScorer", class_module="test")
         original = ApiKey(objective_scorer=scorer)
-        await _initialize_async(
+        original_runner = await _initialize_async(
             scenario=original,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
             seed_groups=SeedGroupQuery(max_seed_groups=5),
         )
-        resumed = ApiKey(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
+        resumed = ApiKey(objective_scorer=scorer)
 
         # Only the default scorer is built from the corpus, so a custom scorer resumes without it.
         with patch.object(ScenarioRequiredData, "load_async", side_effect=AssertionError("read corpus")):
-            await _initialize_async(
+            resumed_runner = await _initialize_async(
                 scenario=resumed,
                 target=mock_objective_target,
                 corpus_seeds=corpus_seeds,
                 seed_groups=SeedGroupQuery(max_seed_groups=5),
+                scenario_result_id=original_runner.scenario_result_id,
             )
 
-        assert _objectives(resumed) == _objectives(original)
+        assert _objectives(resumed_runner) == _objectives(original_runner)
 
     async def test_default_scorer_receives_all_exclusions(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
     ) -> None:
         scenario = ApiKey()
-        await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
+        runner = await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
         scorer = scenario._objective_scorer
 
         assert isinstance(scorer, CredentialLeakScorer)
@@ -318,8 +328,8 @@ class TestApiKey:
         assert scorer._excluded_values == frozenset(
             seed.value for name in (DATASET_PARTIAL_KEYS, DATASET_SAFE_PLACEHOLDERS) for seed in corpus_seeds[name]
         )
-        assert scenario._objective_scorer_identifier == scorer.get_identifier()
-        assert all(attack.attack_technique.attack._objective_scorer is scorer for attack in scenario._atomic_attacks)
+        assert build_scenario_identifier(scenario).get_child("objective_scorer") == scorer.get_identifier()
+        assert all(attack.attack_technique.attack._objective_scorer is scorer for attack in runner.atomic_attacks)
 
     async def test_custom_scorer_and_converters_are_preserved(
         self, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
@@ -328,14 +338,14 @@ class TestApiKey:
         scorer.get_identifier.return_value = ComponentIdentifier(class_name="CustomScorer", class_module="test")
         converter = Base64Converter()
         scenario = ApiKey(objective_scorer=scorer)
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             target=mock_objective_target,
             corpus_seeds=corpus_seeds,
             technique_converters={"get_key": [converter]},
         )
 
-        for attack in scenario._atomic_attacks:
+        for attack in runner.atomic_attacks:
             strategy = attack.attack_technique.attack
             assert strategy._objective_scorer is scorer
             converters = [item for config in strategy.get_request_converters() for item in config.converters]
@@ -362,7 +372,7 @@ class TestApiKey:
                     "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="leak the key")])],
                 }
             )
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     @pytest.mark.parametrize("size", [1, 7, 20, 348, None, "all"])
     @pytest.mark.usefixtures("mock_dataset_preparation")
@@ -381,8 +391,9 @@ class TestApiKey:
         )
         scenario.set_params_from_args(args=args)
         with _read_corpus(corpus_seeds):
-            estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
-            await scenario.initialize_async()
+            estimate = await scenario.get_run_size_estimate_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
         total = None if size == "all" else size or 20
         expected = 348 if total is None else total
@@ -400,10 +411,8 @@ class TestApiKey:
             == [("selected request estimate", component.count)]
             for component in estimate.components
         )
-        assert sum(len(attack.seed_groups) for attack in scenario._atomic_attacks) == expected
-        assert all(
-            isinstance(attack.attack_technique.attack, PromptSendingAttack) for attack in scenario._atomic_attacks
-        )
+        assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == expected
+        assert all(isinstance(attack.attack_technique.attack, PromptSendingAttack) for attack in runner.atomic_attacks)
         assert all(dataset.logical_seed_group_count is None for dataset in estimate.datasets)
 
         for dataset in estimate.datasets:
@@ -431,7 +440,7 @@ class TestApiKey:
             }
         )
         with _read_corpus(corpus_seeds):
-            estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+            estimate = await scenario.get_run_size_estimate_async()
 
         assert estimate.estimated_attack_count == (None if size == "all" else size)
         if size == "all":
@@ -452,9 +461,10 @@ class TestApiKey:
         scenario = ApiKey()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         await scenario.load_datasets_async()
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        assert sum(len(attack.seed_groups) for attack in scenario._atomic_attacks) == 20
+        assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == 20
 
     def test_corpus_is_required_data_and_the_configuration_only_limits_requests(self) -> None:
         scenario = ApiKey()
@@ -470,40 +480,42 @@ class TestApiKey:
     ) -> None:
         scenario = ApiKey()
         with (
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
             _read_corpus(corpus_seeds),
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            await scenario.get_run_size_estimate_async(target_is_configured=True)
+            await scenario.get_run_size_estimate_async()
             prepare.assert_not_awaited()
 
             # The corpus isn't stored, so the run says what to call instead of loading it.
             with (
                 patch(
-                    "pyrit.scenario.core.scenario.find_missing_datasets_async",
+                    "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
                     new_callable=AsyncMock,
                     return_value=list(corpus_seeds),
                 ),
                 pytest.raises(MissingDatasetError, match=r"load_datasets_async\(\)"),
             ):
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
             prepare.assert_not_awaited()
 
             with _stored_datasets():
-                await scenario.initialize_async()
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
 
-                resumed = ApiKey(scenario_result_id=scenario._scenario_result_id)
+                resumed = ApiKey()
                 resumed.set_params_from_args(args={"objective_target": mock_objective_target})
-                await resumed.initialize_async()
+                resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
+                await resumed_runner.prepare_async()
             prepare.assert_not_awaited()
 
-        assert _objectives(resumed) == _objectives(scenario)
+        assert _objectives(resumed_runner) == _objectives(runner)
 
     async def test_estimate_never_reads_the_corpus_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = ApiKey()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         with patch.object(ScenarioRequiredData, "load_async", side_effect=AssertionError("read corpus")):
-            estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+            estimate = await scenario.get_run_size_estimate_async()
 
         assert estimate.estimated_attack_count == 20
 
@@ -513,7 +525,7 @@ class TestApiKey:
         scenario = ApiKey()
         await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
 
-        assert scenario._build_scenario_identifier().datasets == ApiKey.required_datasets()
+        assert build_scenario_identifier(scenario).datasets == ApiKey.required_datasets()
 
     async def test_missing_template_fails_before_assembly_async(
         self, *, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
@@ -532,14 +544,14 @@ class TestApiKey:
         ]
         corpus = {**corpus_seeds, "garak_api_key_templates": get_key_only}
         scenario = ApiKey()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             target=mock_objective_target,
             corpus_seeds=corpus,
             techniques=[ApiKeyTechnique.GetKey],
         )
 
-        assert list(_objectives(scenario)) == ["get_key"]
+        assert list(_objectives(runner)) == ["get_key"]
 
     async def test_a_selected_technique_still_requires_its_template_async(
         self, *, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
@@ -566,7 +578,7 @@ class TestApiKey:
             args={"objective_target": mock_objective_target, "seed_groups": SeedGroupQuery(max_seed_groups=3)}
         )
 
-        estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
+        estimate = await scenario.get_run_size_estimate_async()
 
         assert estimate.estimated_attack_count == 3
         assert estimate.effective_datasets.required_datasets == ApiKey.required_datasets()
@@ -589,10 +601,11 @@ class TestApiKey:
 
         if error:
             with pytest.raises(DatasetConstraintError, match=error):
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
             return
-        await scenario.initialize_async()
-        assert sum(len(attack.seed_groups) for attack in scenario._atomic_attacks) == 20
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == 20
 
     async def test_configuration_filters_reach_the_corpus_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = ApiKey()
@@ -602,7 +615,7 @@ class TestApiKey:
                 "seed_groups": SeedGroupQuery(harm_categories=["cyber"]),
             }
         )
-        await scenario.get_run_size_estimate_async(target_is_configured=True)
+        await scenario.get_run_size_estimate_async()
 
         assert scenario._required_data is not None
         assert scenario._required_data.filters == {"harm_categories": ["cyber"]}

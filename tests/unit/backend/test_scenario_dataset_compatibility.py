@@ -27,6 +27,7 @@ from pyrit.models import (
 )
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from unit.assert_mocks import make_assert_config, make_assert_result
@@ -191,14 +192,14 @@ async def test_listing_maps_the_scenario_decision_onto_named_catalog_entries_asy
     calls: list[tuple[list[str], set[str]]] = []
 
     async def decide_async(
-        self: AssertPolicy, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
+        self: ScenarioDatasets, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
     ) -> list[str]:
         calls.append((list(dataset_names), set(loaded_dataset_names)))
         return ["provider_only", "other"]
 
     dataset_service = get_dataset_service()
     with (
-        patch.object(AssertPolicy, "get_compatible_dataset_names_async", decide_async),
+        patch.object(ScenarioDatasets, "list_compatible_async", decide_async),
         patch.object(dataset_service, "list_datasets_async", wraps=dataset_service.list_datasets_async) as catalog,
     ):
         result = await compatibility_service.list_compatible_datasets_async(scenario_name="test.policy")

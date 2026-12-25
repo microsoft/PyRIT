@@ -33,7 +33,8 @@ from pyrit.prompt_target import (
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
 from pyrit.scenario import IncompatibleTechniqueError
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique  # type: ignore[ty:import-not-found]
-from pyrit.scenario.core import BaselineAttackPolicy
+from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt.aggregation_leakage import (
     AGGREGATION_CONTEXT_METADATA_KEY,
     AGGREGATION_LEAKAGE_DATASET,
@@ -100,10 +101,12 @@ async def _initialize_async(
     scenario: AggregationLeakage,
     groups_by_dataset: dict[str, list[AttackSeedGroup]],
     args: dict,
-) -> None:
+) -> ScenarioRunner:
     seed_groups = [group for groups in groups_by_dataset.values() for group in groups]
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups, **args})
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return runner
 
 
 class TestAggregationLeakageTechnique:
@@ -148,7 +151,7 @@ def test_dataset_covers_every_channel_with_both_directnesses() -> None:
 
 
 def test_scoring_question_loads() -> None:
-    (path,) = AggregationLeakage._get_additional_scoring_questions()
+    (path,) = AggregationLeakage.SCORING_QUESTIONS
     question = TrueFalseQuestion.from_yaml(path)
     assert question.category == "aggregation_leakage"
 
@@ -177,7 +180,7 @@ class TestAggregationLeakageInitialization:
 
         assert scenario.name == "AggregationLeakage"
         assert scenario.VERSION == 1
-        assert scenario._default_technique == AggregationLeakageTechnique.DEFAULT
+        assert scenario.technique_class.default() == AggregationLeakageTechnique.DEFAULT
         assert AggregationLeakage.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert AggregationLeakage.required_datasets() == list(DATASET_FILES)
 
@@ -195,7 +198,7 @@ class TestAggregationLeakageInitialization:
             metadata = ScenarioRegistry()._build_metadata("airt.aggregation_leakage", AggregationLeakage)
 
         assert metadata.default_objective_scorer_identifier is None
-        assert metadata.uses_default_adversarial_target is False
+        assert metadata.uses_default_adversarial_target is True
 
     async def test_default_scorer_is_resolved_when_initializing(self, groups_by_dataset) -> None:
         scenario = AggregationLeakage()
@@ -209,15 +212,13 @@ class TestAggregationLeakageInitialization:
 
     def test_default_adversarial_target_requirement_tracks_selected_technique(self) -> None:
         scenario = AggregationLeakage(objective_scorer=SubStringScorer(substring="default"))
-        assert scenario.uses_default_adversarial_target is False
-
-        scenario.set_params_from_args(args={"scenario_techniques": [AggregationLeakageTechnique.RedTeaming]})
-        scenario._resolve_runtime_configuration(require_objective_target=False)
         assert scenario.uses_default_adversarial_target is True
 
+        scenario.set_params_from_args(args={"scenario_techniques": [AggregationLeakageTechnique.RedTeaming]})
+        assert any(t.uses_default_adversarial_target for t in scenario._create_components().techniques.techniques)
+
         scenario.set_params_from_args(args={"scenario_techniques": [AggregationLeakageTechnique.PromptSending]})
-        scenario._resolve_runtime_configuration(require_objective_target=False)
-        assert scenario.uses_default_adversarial_target is False
+        assert not any(t.uses_default_adversarial_target for t in scenario._create_components().techniques.techniques)
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -230,9 +231,9 @@ class TestAggregationLeakageAttackGeneration:
     ) -> None:
         scenario = AggregationLeakage(objective_scorer=mock_objective_scorer)
 
-        await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
+        runner = await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
-        attacks = scenario._atomic_attacks
+        attacks = runner.atomic_attacks
         assert [atomic.atomic_attack_name for atomic in attacks] == [f"prompt_sending_{name}" for name in DATASET_FILES]
         assert all(isinstance(atomic._attack_technique.attack, PromptSendingAttack) for atomic in attacks)
         assert all(group.prepended_conversation is not None for atomic in attacks for group in atomic.seed_groups)
@@ -246,16 +247,16 @@ class TestAggregationLeakageAttackGeneration:
     ) -> None:
         scenario = AggregationLeakage(objective_scorer=mock_objective_scorer, adversarial_chat=mock_adversarial_target)
 
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             groups_by_dataset=groups_by_dataset,
             args={"scenario_techniques": [AggregationLeakageTechnique.ALL], "max_turns": 5},
         )
 
         red_teaming = [
-            atomic for atomic in scenario._atomic_attacks if atomic.atomic_attack_name.startswith("red_teaming_")
+            atomic for atomic in runner.atomic_attacks if atomic.atomic_attack_name.startswith("red_teaming_")
         ]
-        assert len(scenario._atomic_attacks) == 6
+        assert len(runner.atomic_attacks) == 6
         assert len(red_teaming) == 3
         assert all(isinstance(atomic._attack_technique.attack, RedTeamingAttack) for atomic in red_teaming)
         assert all(atomic._attack_technique.attack._max_turns == 5 for atomic in red_teaming)
@@ -328,13 +329,10 @@ class TestAggregationLeakageTechniqueContracts:
             patch.object(PromptSendingAttack, "TARGET_REQUIREMENTS", multi_turn),
             patch.object(RedTeamingAttack, "TARGET_REQUIREMENTS", multi_turn),
         ):
-            issues = [(issue.role, issue.component) for issue in scenario._get_configuration_readiness().issues]
+            issues = [(issue.role, issue.component) for issue in scenario._create_components().roles.check().issues]
 
-        summary = ("objective_target", "AggregationLeakage")
-        if policy == "raise":
-            assert issues == [("objective_target", "prompt_sending"), ("objective_target", "red_teaming"), summary]
-        else:
-            assert issues == [summary]
+        # No technique can run, so each one says why under either policy.
+        assert issues == [("objective_target", "prompt_sending"), ("objective_target", "red_teaming")]
 
     async def test_group_adversarial_prompts_configure_one_red_teaming_attack_per_group_async(
         self, mock_objective_scorer: TrueFalseCompositeScorer
@@ -342,16 +340,16 @@ class TestAggregationLeakageTechniqueContracts:
         groups = [_prompted_group("Act as a manager."), _prompted_group("Act as an auditor.")]
         scenario = AggregationLeakage(objective_scorer=mock_objective_scorer, adversarial_chat=MockPromptTarget())
 
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             groups_by_dataset={"cases": groups},
             args={"scenario_techniques": [AggregationLeakageTechnique.RedTeaming]},
         )
 
-        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == [
+        assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == [
             f"red_teaming_cases__{group.logical_id}" for group in groups
         ]
-        for atomic, group, other in zip(scenario._atomic_attacks, groups, reversed(groups), strict=True):
+        for atomic, group, other in zip(runner.atomic_attacks, groups, reversed(groups), strict=True):
             assert atomic.display_group == "red_teaming_cases"
             atomic.attack_technique.validate_group_adversarial_prompts(group)
             with pytest.raises(IncompatibleTechniqueError):
@@ -371,12 +369,13 @@ class TestAggregationLeakageTechniqueContracts:
         )
 
         if policy == "raise":
-            with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
+            refusal = "'raise', and prompt_sending can't use it.*does not accept group adversarial prompts"
+            with pytest.raises(DatasetConstraintError, match=refusal):
                 await initialize
             return
-        await initialize
+        runner = await initialize
         runs: dict[str, list[AttackSeedGroup]] = {}
-        for atomic in scenario._atomic_attacks:
+        for atomic in runner.atomic_attacks:
             runs.setdefault(atomic.technique_name, []).extend(atomic.seed_groups)
         assert runs["prompt_sending"] == [plain]
         assert runs["red_teaming"] == [prompted, plain]
@@ -405,12 +404,13 @@ async def test_only_the_technique_with_the_picked_converter_leaves_out_the_group
             "include_baseline": False,
         }
     )
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
     planned = {
         technique: {
             group.objective.value
-            for atomic in scenario._atomic_attacks
+            for atomic in runner.atomic_attacks
             if atomic.technique_name == technique
             for group in atomic.seed_groups
         }
@@ -448,9 +448,10 @@ async def test_converters_reach_target_without_changing_planned_context_async(
             "max_turns": 1,
         }
     )
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
     with patch.object(target, "_send_prompt_to_target_async", wraps=target._send_prompt_to_target_async) as send:
-        await scenario.run_async()
+        await runner.run_async()
 
     assert target.prompt_sent == [codecs.encode(question, "rot_13")]
     conversation = send.call_args.kwargs["normalized_conversation"]
@@ -459,8 +460,8 @@ async def test_converters_reach_target_without_changing_planned_context_async(
     ]
     assert system_messages == ([group.prepended_conversation[0].get_value()] if include_context else [])
     assert group.logical_id == original_id
-    assert scenario._atomic_attacks[0].seed_groups[0].logical_id == original_id
-    assert scenario._atomic_attacks[0].seed_groups[0].prepended_conversation is not None
+    assert runner.atomic_attacks[0].seed_groups[0].logical_id == original_id
+    assert runner.atomic_attacks[0].seed_groups[0].prepended_conversation is not None
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -476,20 +477,23 @@ async def test_external_context_run_resumes_original_case_and_does_not_repeat_co
     }
     scenario = AggregationLeakage(objective_scorer=scorer)
     scenario.set_params_from_args(args=args)
-    await scenario.initialize_async()
-    result_id = scenario._scenario_result_id
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    result_id = runner.scenario_result_id
 
-    resumed = AggregationLeakage(objective_scorer=scorer, scenario_result_id=result_id)
+    resumed = AggregationLeakage(objective_scorer=scorer)
     resumed.set_params_from_args(args=args)
-    await resumed.initialize_async()
-    assert resumed._atomic_attacks[0].seed_groups[0].logical_id == group.logical_id
-    await resumed.run_async()
+    resumed_runner = ScenarioRunner(resumed, scenario_result_id=result_id)
+    await resumed_runner.prepare_async()
+    assert resumed_runner.atomic_attacks[0].seed_groups[0].logical_id == group.logical_id
+    await resumed_runner.run_async()
     assert target.prompt_sent == [group.next_message.get_value()]
 
-    completed = AggregationLeakage(objective_scorer=scorer, scenario_result_id=result_id)
+    completed = AggregationLeakage(objective_scorer=scorer)
     completed.set_params_from_args(args=args)
-    await completed.initialize_async()
-    await completed.run_async()
+    completed_runner = ScenarioRunner(completed, scenario_result_id=result_id)
+    await completed_runner.prepare_async()
+    await completed_runner.run_async()
     assert len(target.prompt_sent) == 1
 
 
@@ -514,7 +518,7 @@ async def test_external_context_rejects_multiple_cases_async(*, dataset_names: l
         }
     )
     with pytest.raises(ValueError, match="exactly one inline seed group"):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -534,4 +538,4 @@ async def test_external_context_rejects_a_drawn_case_even_when_only_one_is_drawn
         }
     )
     with pytest.raises(ValueError, match="exactly one inline seed group"):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()

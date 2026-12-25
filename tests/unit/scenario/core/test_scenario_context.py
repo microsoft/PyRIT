@@ -3,8 +3,8 @@
 
 """Tests for the ``ScenarioContext`` frozen dataclass.
 
-``ScenarioContext`` is the immutable bundle the base ``Scenario`` builds in
-``initialize_async`` and hands to ``_build_atomic_attacks_async``. These tests
+``ScenarioContext`` is the immutable bundle ``ScenarioRunner`` builds in
+``prepare_async`` and hands to ``_build_atomic_attacks_async``. These tests
 pin the field surface, defaults, and immutability that scenario authors rely on.
 """
 
@@ -13,7 +13,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import DatasetConfiguration
 from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
@@ -21,7 +20,6 @@ def _context(**overrides) -> ScenarioContext:
     kwargs = {
         "objective_target": MagicMock(spec=PromptTarget),
         "scenario_techniques": [],
-        "dataset_config": MagicMock(spec=DatasetConfiguration),
     }
     kwargs.update(overrides)
     return ScenarioContext(**kwargs)
@@ -30,15 +28,15 @@ def _context(**overrides) -> ScenarioContext:
 def test_required_fields_are_stored():
     target = MagicMock(spec=PromptTarget)
     techniques = [MagicMock()]
-    dataset_config = MagicMock(spec=DatasetConfiguration)
+    seed_groups_by_dataset = {"dataset": [MagicMock()]}
     context = ScenarioContext(
         objective_target=target,
         scenario_techniques=techniques,
-        dataset_config=dataset_config,
+        seed_groups_by_dataset=seed_groups_by_dataset,
     )
     assert context.objective_target is target
     assert context.scenario_techniques is techniques
-    assert context.dataset_config is dataset_config
+    assert context.seed_groups_by_dataset is seed_groups_by_dataset
 
 
 def test_memory_labels_defaults_to_empty_dict():

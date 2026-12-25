@@ -115,7 +115,7 @@ def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int 
     assert resolved == {"seed_groups": query}
     scenario = ApiKey()
     scenario.set_params_from_args(args=resolved)
-    scenario._resolve_runtime_configuration(require_objective_target=False)
+    scenario._resolve_settings()
     assert scenario._dataset_config.max_total == expected
 
 
@@ -253,7 +253,8 @@ async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
         active -= 1
         return ScenarioReadiness()
 
-    scenario = MagicMock(get_readiness_async=readiness_async)
+    scenario = MagicMock()
+    scenario.readiness.check_async = readiness_async
     with (
         patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
         patch.object(ScenarioConfigurationResolver, "create_configured_scenario", return_value=scenario),

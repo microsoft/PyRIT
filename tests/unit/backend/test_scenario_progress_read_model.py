@@ -56,9 +56,10 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import AttackTechnique, DatasetConfiguration
+from pyrit.scenario import AttackTechnique
 from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, Scenario, ScenarioTechnique
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.adaptive import (
     ADAPTIVE_ATTEMPT_LABEL,
     AdaptiveTechniqueDispatcher,
@@ -1535,13 +1536,12 @@ class _RoleScenario(Scenario):
             name="RoleScenario",
             version=1,
             technique_class=_Technique,
-            default_dataset_config=DatasetConfiguration(),
             objective_scorer=scorer,
         )
         self._build = build_atomic_attacks
 
-    async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
-        return {}
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return [_SEED_GROUP]
 
     async def _build_atomic_attacks_async(self, *, context):
         return self._build(context.objective_target)
@@ -1590,13 +1590,14 @@ async def _run_and_read_progress_async(
     """Initialize and run a real scenario, then read its persisted plan and rows through the read model."""
     scenario = _RoleScenario(build_atomic_attacks=build_atomic_attacks)
     scenario.set_params_from_args(args={"objective_target": target})
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
     if expect_partial_failure:
         with pytest.raises(ScenarioPartialFailureException):
-            await scenario.run_async()
+            await runner.run_async()
     else:
-        await scenario.run_async()
-    run_id = str(scenario._scenario_result_id)
+        await runner.run_async()
+    run_id = str(runner.scenario_result_id)
     [stored] = await memory.get_scenario_results_async(scenario_result_ids=[run_id])
     plan = ScenarioRunPlan.model_validate(stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY])
     snapshot = await ScenarioProgressReadModel(memory=memory).get_snapshot_async(

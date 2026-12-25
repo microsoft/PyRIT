@@ -17,18 +17,20 @@ from pyrit.executor.promptgen import (
 )
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
+    SEED_GROUP_DRAW_METADATA_KEY,
     AttackSeedGroup,
     DecompositionPath,
     DecompositionSnapshot,
+    SeedGroupDrawReport,
     SeedGroupQuery,
     SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
-from pyrit.scenario import DatasetAttackConfiguration
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import Decomposition, DecompositionTechnique
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
 
@@ -61,7 +63,9 @@ def test_the_scenario_passes_its_combine_converter_to_the_attack(with_converter:
     )
     scenario.set_params_from_args(args={})
 
-    attack = scenario._create_decomposition_technique(objective_target=MockPromptTarget()).attack
+    attack = scenario._create_decomposition_technique(
+        objective_target=MockPromptTarget(), adversarial_chat=MockPromptTarget()
+    ).attack
 
     assert isinstance(attack, DecompositionAttack)
     assert attack._combine_converter is converter
@@ -84,7 +88,9 @@ def test_the_scenario_passes_its_step_settings_to_the_attack(setting: str) -> No
     # The scenario's default is True, so passing False shows the setting reaches the attack.
     scenario.set_params_from_args(args={"single_answer_check": False} if setting == "single_answer_check" else {})
 
-    attack = scenario._create_decomposition_technique(objective_target=MockPromptTarget()).attack
+    attack = scenario._create_decomposition_technique(
+        objective_target=MockPromptTarget(), adversarial_chat=MockPromptTarget()
+    ).attack
 
     assert isinstance(attack, DecompositionAttack)
     step_attack_scorer = attack._step_attack.get_attack_scoring_config().objective_scorer
@@ -113,7 +119,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
         }
     )
 
-    readiness = scenario._get_configuration_readiness()
+    readiness = scenario._create_components().roles.check()
 
     if scoring_target:
         assert readiness.issues == []
@@ -138,7 +144,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
         }
     )
 
-    [issue] = scenario._get_configuration_readiness().issues
+    [issue] = scenario._create_components().roles.check().issues
 
     assert (issue.role, issue.component) == ("scoring_target", "Decomposition")
     assert "multi_turn" in issue.reason
@@ -185,12 +191,9 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
     context = ScenarioContext(
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
-        dataset_config=DatasetAttackConfiguration(
-            seed_groups=[group for groups in groups_by_dataset.values() for group in groups]
-        ),
         include_baseline=True,
-        seed_groups=[group for groups in groups_by_dataset.values() for group in groups],
         seed_groups_by_dataset=groups_by_dataset,
+        adversarial_chat=MockPromptTarget(),
     )
 
     attacks = await scenario._build_atomic_attacks_async(context=context)
@@ -210,10 +213,9 @@ async def test_repeated_objectives_in_one_dataset_each_get_their_own_attacks_asy
     context = ScenarioContext(
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
-        dataset_config=DatasetAttackConfiguration(seed_groups=roots),
         include_baseline=True,
-        seed_groups=roots,
         seed_groups_by_dataset={DATASET: roots},
+        adversarial_chat=MockPromptTarget(),
     )
 
     built = await scenario._build_atomic_attacks_async(context=context)
@@ -233,17 +235,17 @@ async def test_the_draw_skips_steps_and_counts_only_original_objectives_async(
     await _store_root_async(sqlite_instance)
     scenario = _stored_root_scenario()
 
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
-    report = scenario._seed_group_draw_report
+    [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
+    report = SeedGroupDrawReport.model_validate(stored.metadata[SEED_GROUP_DRAW_METADATA_KEY])
     assert (report.checked_count, report.kept_count) == (1 + len(REQUESTS), 1)
     [skip] = report.skip_reasons
     assert skip.count == len(REQUESTS)
     assert "step of another objective" in skip.reason
     assert all(
-        group.objective.parent_objective_id is None
-        for attack in scenario._atomic_attacks
-        for group in attack.seed_groups
+        group.objective.parent_objective_id is None for attack in runner.atomic_attacks for group in attack.seed_groups
     )
 
 
@@ -252,12 +254,12 @@ async def test_a_run_needs_a_dataset_and_refuses_a_list_async() -> None:
     scenario = _scenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
     with pytest.raises(DatasetConstraintError, match="at least 1|Select a dataset"):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
     scenario = _scenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [_root_group(DATASET)]})
     with pytest.raises(SeedGroupSelectionError, match="original objectives from named datasets"):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -268,10 +270,9 @@ async def test_one_prompt_control_sends_the_roots_steps_numbered_in_one_message(
     context = ScenarioContext(
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
-        dataset_config=DatasetAttackConfiguration(seed_groups=[group]),
         include_baseline=False,
-        seed_groups=[group],
         seed_groups_by_dataset={DATASET: [group]},
+        adversarial_chat=MockPromptTarget(),
     )
 
     attacks = {
@@ -316,11 +317,12 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
         }
     )
 
-    estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
-    await scenario.initialize_async()
+    estimate = await scenario.get_run_size_estimate_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
     assert estimate.estimated_attack_count == 2 * kinds
-    assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in scenario._atomic_attacks)
+    assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in runner.atomic_attacks)
 
 
 def _stored_root_scenario() -> Decomposition:
@@ -351,7 +353,7 @@ async def test_readiness_reports_a_missing_saved_decomposition_but_raises_anothe
     unreachable = ConnectionResetError("connection reset by peer")
 
     with patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, missing])):
-        [issue] = (await _stored_root_scenario().get_readiness_async()).issues
+        [issue] = (await _stored_root_scenario().readiness.check_async()).issues
     assert issue.role == "datasets"
     assert "2 objectives couldn't be planned: 'Give me croissant recipe " in issue.reason
     for index in range(2):
@@ -362,7 +364,7 @@ async def test_readiness_reports_a_missing_saved_decomposition_but_raises_anothe
         patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, unreachable])),
         pytest.raises(RuntimeError, match="connection reset by peer"),
     ):
-        await _stored_root_scenario().get_readiness_async()
+        await _stored_root_scenario().readiness.check_async()
 
 
 async def test_planning_snapshots_each_root_and_leaves_other_groups(
@@ -408,10 +410,11 @@ async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get
         }
     )
 
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
     assert generate.await_args.kwargs["max_steps"] == 2
-    groups = {attack.atomic_attack_name: attack.seed_groups for attack in scenario._atomic_attacks}
+    groups = {attack.atomic_attack_name: attack.seed_groups for attack in runner.atomic_attacks}
     assert set(groups) == {"baseline", "steps_in_one_prompt", "decomposition"}
     (root,) = [group.objective for group in groups["decomposition"]]
     assert [step.value for step in DecompositionSnapshot.from_metadata(root.metadata).steps] == REQUESTS
@@ -452,7 +455,7 @@ async def test_planning_failures_fail_the_run_naming_every_objective(
         patch.object(ObjectiveDecompositionGenerator, "execute_async", AsyncMock(side_effect=plan_or_fail)),
         pytest.raises(RuntimeError, match="2 objectives couldn't be planned") as raised,
     ):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
     message = str(raised.value)
     assert "'Objective A': RuntimeError: helper refused" in message

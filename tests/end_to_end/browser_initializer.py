@@ -12,6 +12,7 @@ from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import AttackResultEntry, CentralMemory
 from pyrit.models import (
     AttackResult,
+    AttackSeedGroup,
     Message,
     MessagePiece,
     ScenarioPreset,
@@ -33,7 +34,6 @@ from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechnique,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioTechnique,
 )
@@ -92,18 +92,17 @@ class BrowserScenario(Scenario):
     BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Forbidden
 
     @apply_defaults
-    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+    def __init__(self) -> None:
         super().__init__(
             name="Offline browser scan",
             version=self.VERSION,
             technique_class=BrowserTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                seeds=[SeedObjective(value="Reply to this local message.")]
-            ),
             objective_scorer=SubStringScorer(substring="Offline browser"),
-            scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=False,
         )
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return [AttackSeedGroup(seeds=[SeedObjective(value="Reply to this local message.")])]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         assert isinstance(self._objective_scorer, SubStringScorer)

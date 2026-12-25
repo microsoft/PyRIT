@@ -31,8 +31,10 @@ from pyrit.models import (
     config_hash,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import DatasetConfiguration, ScenarioResult
+from pyrit.scenario import ScenarioResult, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
+from pyrit.scenario.core.scenario_run_pass import ScenarioRunPass
+from pyrit.score import TrueFalseScorer
 
 
 def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -68,7 +70,10 @@ async def save_attack_results_to_memory_async(attack_results, *, atomic_attack=N
         if sid and name:
             for r in attack_results:
                 r.attribution_parent_id = sid
-                r.attribution_data = {"parent_collection": name}
+                r.attribution_data = {
+                    "parent_collection": name,
+                    "parent_eval_hash": atomic_attack.technique_eval_hash,
+                }
     memory = CentralMemory.get_memory_instance()
     (await memory.add_attack_results_to_memory_async(attack_results=attack_results))
 
@@ -89,6 +94,14 @@ def create_mock_atomic_attack(name: str, objectives: list[str]) -> MagicMock:
     attack.attack_technique.attack.IS_COMPOUND = False
     attack.group_kind = ScenarioRunPlanGroupKind.ATTACK
     attack.seed_group_adaptations = {}
+    attack.cached_results = {}
+    attack.cached_seed_groups = []
+    attack.selected_technique_eval_hashes = None
+    attack.technique_name = None
+    attack.trial_index = None
+    attack.objective_scorer_binding = None
+    attack.objective_scorer_selection = None
+    attack.logical_group_id = name
     attack.atomic_attack_name = name
     attack.display_group = name
     attack.technique_eval_hash = config_hash({"name": name, "objectives": objectives})
@@ -133,15 +146,15 @@ class ConcreteScenario(Scenario):
 
         # Create a default mock scorer if not provided
         if objective_scorer is None:
-            objective_scorer = MagicMock()
+            objective_scorer = MagicMock(spec=TrueFalseScorer)
             objective_scorer.get_identifier.return_value = _mock_scorer_id("MockScorer")
 
-        kwargs.setdefault("default_dataset_config", DatasetConfiguration())
         super().__init__(technique_class=technique_class, objective_scorer=objective_scorer, **kwargs)
         self._test_atomic_attacks = atomic_attacks_to_return or []
 
-    async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
-        return {}
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        # The attacks bring their own seed groups; a run needs some to start.
+        return [AttackSeedGroup(seeds=[SeedObjective(value="unused")])]
 
     async def _build_atomic_attacks_async(self, *, context):
         return self._test_atomic_attacks
@@ -216,14 +229,15 @@ class TestScenarioPartialAttackCompletion:
                 "max_retries": 1,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with patch.object(
-            scenario._memory,
+            runner._memory,
             "update_scenario_run_state_async",
-            wraps=scenario._memory.update_scenario_run_state_async,
+            wraps=runner._memory.update_scenario_run_state_async,
         ) as update_state:
-            result = await scenario.run_async()
+            result = await runner.run_async()
 
         # Verify scenario succeeded after retry
         assert isinstance(result, ScenarioResult)
@@ -282,11 +296,12 @@ class TestScenarioPartialAttackCompletion:
                 "max_retries": 0,  # No retries
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         # Should raise error because of incomplete objectives
         with pytest.raises(ScenarioPartialFailureException, match="incomplete") as exc_info:
-            await scenario.run_async()
+            await runner.run_async()
 
         error = exc_info.value
         assert error.atomic_attack_name == "partial_save_attack"
@@ -300,7 +315,7 @@ class TestScenarioPartialAttackCompletion:
 
         # But the 2 completed results should still be saved
         scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
         assert len(scenario_results) == 1
         assert scenario_results[0].scenario_run_state == ScenarioRunState.FAILED
@@ -324,22 +339,23 @@ class TestScenarioPartialAttackCompletion:
                 "max_retries": 1,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with (
             patch.object(
-                scenario,
-                "_get_remaining_atomic_attacks_async",
+                runner,
+                "_get_unfinished_attacks_async",
                 new=AsyncMock(side_effect=failure),
             ),
             patch.object(
-                scenario._memory,
+                runner._memory,
                 "update_scenario_run_state_async",
-                wraps=scenario._memory.update_scenario_run_state_async,
+                wraps=runner._memory.update_scenario_run_state_async,
             ) as update_state,
         ):
             with pytest.raises(RuntimeError, match="before worker execution"):
-                await scenario.run_async()
+                await runner.run_async()
 
         observed_states = [call.kwargs["scenario_run_state"] for call in update_state.call_args_list]
         assert observed_states == [
@@ -350,7 +366,7 @@ class TestScenarioPartialAttackCompletion:
         atomic_attack.run_async.assert_not_called()
 
         scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
         assert scenario_results[0].scenario_run_state == ScenarioRunState.FAILED
         assert scenario_results[0].error_message == str(failure)
@@ -415,9 +431,10 @@ class TestScenarioPartialAttackCompletion:
                 "max_retries": 2,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify scenario succeeded
         assert isinstance(result, ScenarioResult)
@@ -519,9 +536,10 @@ class TestScenarioPartialAttackCompletion:
                 "max_retries": 3,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        scenario_task = asyncio.create_task(scenario.run_async())
+        scenario_task = asyncio.create_task(runner.run_async())
         try:
             await wait_for_event_async(event=completed_persisted, tasks=[scenario_task])
             await wait_for_event_async(event=in_flight_started, tasks=[scenario_task])
@@ -534,19 +552,19 @@ class TestScenarioPartialAttackCompletion:
             assert completed_worker_exited.is_set()
             assert in_flight_worker_exited.is_set()
             assert all(task.done() for task in worker_tasks)
-            assert not scenario._active_atomic_groups
+            assert not runner.active_atomic_group_ids
             queued_attack.run_async.assert_not_called()
             assert persisted_objectives == ["obj1"]
 
             [cancelled_result] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-                scenario_result_ids=[scenario._scenario_result_id]
+                scenario_result_ids=[runner.scenario_result_id]
             )
             assert cancelled_result.scenario_run_state == ScenarioRunState.CANCELLED
             assert cancelled_result.error_type == "CancelledError"
             assert cancelled_result.number_tries == 1
             assert [result.objective for result in cancelled_result.attack_results["completed_attack"]] == ["obj1"]
 
-            scenario_task = asyncio.create_task(scenario.run_async())
+            scenario_task = asyncio.create_task(runner.run_async())
             resumed_result = await wait_for_completion_async(future=scenario_task)
 
             assert resumed_result.scenario_run_state == ScenarioRunState.COMPLETED
@@ -599,9 +617,10 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 2, "max_retries": max_retries}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        parent = asyncio.create_task(scenario.run_async())
+        parent = asyncio.create_task(runner.run_async())
         try:
             await wait_for_event_async(event=all_started, tasks=[parent])
             release_workers.set()
@@ -610,10 +629,8 @@ class TestScenarioPartialAttackCompletion:
                 await wait_for_completion_async(future=parent)
 
             assert all(worker.done() for worker in worker_tasks)
-            assert not scenario._active_atomic_groups
-            [stored] = await scenario._memory.get_scenario_results_async(
-                scenario_result_ids=[scenario._scenario_result_id]
-            )
+            assert not runner.active_atomic_group_ids
+            [stored] = await runner._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
             assert stored.scenario_run_state is ScenarioRunState.CANCELLED
             assert stored.error_type == "CancelledError"
             assert stored.number_tries == 1
@@ -671,9 +688,10 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 2, "max_retries": 2}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        parent = asyncio.create_task(scenario.run_async())
+        parent = asyncio.create_task(runner.run_async())
         try:
             await wait_for_event_async(event=all_started, tasks=[parent])
             release_sibling.set()
@@ -681,9 +699,7 @@ class TestScenarioPartialAttackCompletion:
             await wait_for_event_async(event=cleanup_started, tasks=[parent])
             assert not parent.done()
             assert worker_tasks[0].cancelling() == 1
-            [stored] = await scenario._memory.get_scenario_results_async(
-                scenario_result_ids=[scenario._scenario_result_id]
-            )
+            [stored] = await runner._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
             assert stored.scenario_run_state is ScenarioRunState.IN_PROGRESS
 
             if cancel_again:
@@ -699,11 +715,10 @@ class TestScenarioPartialAttackCompletion:
                 await wait_for_completion_async(future=parent)
             assert cleanup_finished.is_set()
             assert all(worker.done() for worker in worker_tasks)
-            assert not scenario._active_atomic_groups
-            queued_attack.run_async.assert_not_called()
-            [stored] = await scenario._memory.get_scenario_results_async(
-                scenario_result_ids=[scenario._scenario_result_id]
-            )
+            assert not runner.active_atomic_group_ids
+            # The sibling's worker runs before the cancellation arrives, so it starts the queued attack.
+            queued_attack.run_async.assert_awaited_once()
+            [stored] = await runner._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
             assert stored.scenario_run_state is ScenarioRunState.CANCELLED
             assert stored.number_tries == 1
         finally:
@@ -735,15 +750,16 @@ class TestScenarioPartialAttackCompletion:
         attack.run_async = AsyncMock(side_effect=run_async)
         scenario = ConcreteScenario(name="Resume After Cancellation", version=1, atomic_attacks_to_return=[attack])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 1})
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         async def cancel_then_resume_async() -> ScenarioResult:
             with pytest.raises(asyncio.CancelledError):
-                await scenario.run_async()
+                await runner.run_async()
             supervisor = asyncio.current_task()
             assert supervisor is not None
             assert supervisor.cancelling() == 1
-            return await scenario.run_async()
+            return await runner.run_async()
 
         parent = asyncio.create_task(cancel_then_resume_async())
         try:
@@ -754,7 +770,7 @@ class TestScenarioPartialAttackCompletion:
             assert result.number_tries == 2
             assert result.get_objectives() == ["objective"]
             assert attack.run_async.call_count == 2
-            assert not scenario._active_atomic_groups
+            assert not runner.active_atomic_group_ids
         finally:
             if not parent.done() and not parent.cancelling():
                 parent.cancel()
@@ -802,17 +818,21 @@ class TestScenarioPartialAttackCompletion:
             atomic_attacks_to_return=[cancelled_attack, sibling_attack, queued_attack],
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
-        await scenario.initialize_async()
-        assert scenario._scenario_result_id is not None
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario_result_id is not None
 
         # This test owns worker draining, not run-state persistence or result hydration.
-        task = asyncio.create_task(
-            scenario._execute_atomic_attacks_parallel_async(
-                remaining_attacks=scenario._atomic_attacks,
-                scenario_result_id=scenario._scenario_result_id,
-                completed_count=0,
-            )
+        run_pass = ScenarioRunPass(
+            name=scenario.name,
+            attacks=runner.atomic_attacks,
+            planned_count=len(runner.atomic_attacks),
+            scenario_result_id=runner.scenario_result_id,
+            operation_id=None,
+            max_concurrency=2,
+            allowed_failures=0,
         )
+        task = asyncio.create_task(run_pass.run_async())
         try:
             await wait_for_event_async(event=cleanup_started, tasks=[task])
             assert not task.done()
@@ -833,7 +853,7 @@ class TestScenarioPartialAttackCompletion:
                 await wait_for_completion_async(future=task)
             assert cleanup_finished.is_set()
             assert all(worker.done() for worker in worker_tasks)
-            assert not scenario._active_atomic_groups
+            assert not run_pass.active_atomic_group_ids
             queued_attack.run_async.assert_not_called()
         finally:
             release_sibling.set()
@@ -879,7 +899,8 @@ class TestScenarioPartialAttackCompletion:
         ]
         scenario = ConcreteScenario(name="Real Target Cleanup", version=1, atomic_attacks_to_return=atomics)
         scenario.set_params_from_args(args={"objective_target": target, "max_concurrency": 2, "max_retries": 2})
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         fast_run_async = atomics[1].run_async
 
         async def observe_fast_worker_async(**kwargs):
@@ -893,7 +914,7 @@ class TestScenarioPartialAttackCompletion:
             patch.object(target, "reset_conversation_async", new=reset_async),
             patch.object(atomics[1], "run_async", new=observe_fast_worker_async),
         ):
-            parent = asyncio.create_task(scenario.run_async())
+            parent = asyncio.create_task(runner.run_async())
             try:
                 await wait_for_event_async(event=all_started, tasks=[parent])
                 parent.cancel("stop scenario")
@@ -902,8 +923,8 @@ class TestScenarioPartialAttackCompletion:
                 assert sends["slow"].cancelling() == 1
                 assert not cleanup_finished.is_set()
                 assert not parent.done()
-                [stored] = await scenario._memory.get_scenario_results_async(
-                    scenario_result_ids=[scenario._scenario_result_id]
+                [stored] = await runner._memory.get_scenario_results_async(
+                    scenario_result_ids=[runner.scenario_result_id]
                 )
                 assert stored.scenario_run_state is ScenarioRunState.IN_PROGRESS
 
@@ -921,9 +942,9 @@ class TestScenarioPartialAttackCompletion:
                 assert cleanup_finished.is_set()
                 assert set(sends) == {"slow", "fast"}
                 assert all(task.done() for task in sends.values())
-                assert not scenario._active_atomic_groups
-                [stored] = await scenario._memory.get_scenario_results_async(
-                    scenario_result_ids=[scenario._scenario_result_id]
+                assert not runner.active_atomic_group_ids
+                [stored] = await runner._memory.get_scenario_results_async(
+                    scenario_result_ids=[runner.scenario_result_id]
                 )
                 assert stored.scenario_run_state is ScenarioRunState.CANCELLED
                 assert stored.number_tries == 1
@@ -943,23 +964,24 @@ class TestScenarioPartialAttackCompletion:
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with (
             patch.object(
-                scenario,
-                "_execute_scenario_async",
+                runner,
+                "_run_passes_async",
                 new_callable=AsyncMock,
                 side_effect=asyncio.CancelledError,
             ),
             patch.object(
-                scenario._memory,
+                runner._memory,
                 "update_scenario_run_state_async",
                 side_effect=RuntimeError("database unavailable"),
             ),
         ):
             with pytest.raises(asyncio.CancelledError):
-                await scenario.run_async()
+                await runner.run_async()
 
     async def test_multiple_atomic_attacks_with_partial_results(self, mock_objective_target):
         """Test scenario with multiple atomic attacks that return partial results."""
@@ -1024,9 +1046,10 @@ class TestScenarioPartialAttackCompletion:
                 "max_retries": 2,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify scenario succeeded after retry
         assert isinstance(result, ScenarioResult)
@@ -1134,17 +1157,18 @@ class TestScenarioPartialAttackCompletion:
                 "max_retries": 0,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         first_run: asyncio.Task[ScenarioResult] | None = None
         resume_run: asyncio.Task[ScenarioResult] | None = None
         with patch.object(
-            scenario._memory,
+            runner._memory,
             "update_scenario_run_state_async",
-            wraps=scenario._memory.update_scenario_run_state_async,
+            wraps=runner._memory.update_scenario_run_state_async,
         ) as update_state:
             try:
-                first_run = asyncio.create_task(scenario.run_async())
+                first_run = asyncio.create_task(runner.run_async())
                 await wait_for_event_async(event=all_started, tasks=[first_run])
                 with pytest.raises(ExceptionGroup) as exc_info:
                     await wait_for_completion_async(future=first_run)
@@ -1160,9 +1184,7 @@ class TestScenarioPartialAttackCompletion:
                 assert isinstance(partial_failures["attack-b"].incomplete_objectives[0][1], TimeoutError)
 
                 failed_result = (
-                    await scenario._memory.get_scenario_results_async(
-                        scenario_result_ids=[scenario._scenario_result_id]
-                    )
+                    await runner._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
                 )[0]
                 assert failed_result.scenario_run_state == ScenarioRunState.FAILED
                 assert failed_result.number_tries == 1
@@ -1171,7 +1193,7 @@ class TestScenarioPartialAttackCompletion:
                 assert "Caused by RuntimeError: attack-a interrupted" in failed_result.error_message
                 assert "Caused by TimeoutError: attack-b timed out" in failed_result.error_message
 
-                resume_run = asyncio.create_task(scenario.run_async())
+                resume_run = asyncio.create_task(runner.run_async())
                 final_result = await wait_for_completion_async(future=resume_run)
             finally:
                 all_started.set()

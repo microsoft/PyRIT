@@ -21,6 +21,7 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import (
     CapabilityName,
     OpenAIChatTarget,
@@ -30,10 +31,10 @@ from pyrit.prompt_target import (
     TargetRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import DatasetAttackConfiguration, IncompatibleTechniqueError
 from pyrit.scenario.core import override_default_adversarial_target
-from pyrit.scenario.core.dataset_configuration import MissingDatasetError
+from pyrit.scenario.core.dataset_configuration import DatasetConstraintError, MissingDatasetError
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import Scam, ScamTechnique
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer
 from tests.unit.mocks import MockPromptTarget
@@ -134,11 +135,12 @@ async def test_scam_construction_uses_context_without_resolved_instance_state() 
     context = ScenarioContext(
         objective_target=target,
         scenario_techniques=[ScamTechnique("persuasive_rta")],
-        dataset_config=DatasetAttackConfiguration(seed_groups=groups),
-        seed_groups=groups,
+        technique_factories=scenario._get_technique_factories(),
+        seed_groups_by_dataset={"inline": groups},
+        adversarial_chat=MockPromptTarget(),
         memory_labels={"source": "context"},
     )
-    assert scenario._objective_target is None
+    assert scenario.settings.objective_target is None
     [atomic] = await scenario._build_atomic_attacks_async(context=context)
     assert atomic.attack_technique.attack.get_objective_target() is target
     assert atomic._memory_labels == context.memory_labels
@@ -168,7 +170,7 @@ class TestScamTechniqueEnum:
 class TestScamCompatibilityPolicy:
     @pytest.mark.parametrize(
         ("policy", "error"),
-        [("skip", "No usable selected techniques"), ("raise", "already has a custom adversarial prompt")],
+        [("skip", "No selected technique can use it"), ("raise", "already has a custom adversarial prompt")],
     )
     @pytest.mark.parametrize("slot", ["system_prompt", "first_message", "feedback_template"])
     async def test_named_prompts_a_technique_cannot_use_follow_policy_async(
@@ -192,8 +194,8 @@ class TestScamCompatibilityPolicy:
                 "incompatible_technique_policy": policy,
             }
         )
-        with pytest.raises(IncompatibleTechniqueError, match=error):
-            await scenario.initialize_async()
+        with pytest.raises(DatasetConstraintError, match=error):
+            await ScenarioRunner(scenario).prepare_async()
         assert source.model_dump(mode="json") == original
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -233,11 +235,13 @@ class TestScamCompatibilityPolicy:
             ) as construct,
         ):
             if policy == "raise":
-                with pytest.raises(IncompatibleTechniqueError, match="supports_multi_turn"):
-                    await scenario.initialize_async()
+                with pytest.raises(ScenarioConfigurationError, match="supports_multi_turn"):
+                    runner = ScenarioRunner(scenario)
+                    await runner.prepare_async()
             else:
-                await scenario.initialize_async()
-                assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == [f"scam_{compatible}"]
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
+                assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == [f"scam_{compatible}"]
             construct.assert_not_called()
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -261,7 +265,7 @@ class TestScamCompatibilityPolicy:
             "TARGET_REQUIREMENTS",
             TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN})),
         ):
-            issues = [(issue.role, issue.component) for issue in scenario._get_configuration_readiness().issues]
+            issues = [(issue.role, issue.component) for issue in scenario._create_components().roles.check().issues]
 
         assert issues == ([("objective_target", "persuasive_rta")] if policy == "raise" else [])
 
@@ -287,13 +291,16 @@ class TestScamCompatibilityPolicy:
             }
         )
         if policy == "raise":
-            with pytest.raises(IncompatibleTechniqueError, match="only an objective"):
-                await scenario.initialize_async()
+            refusal = f"'raise', and {simulated} can't use it.*only an objective"
+            with pytest.raises(DatasetConstraintError, match=refusal):
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
         else:
-            await scenario.initialize_async()
-            assert len(scenario._atomic_attacks) == 2
-            assert all(len(atomic.seed_groups[0].seeds) == 2 for atomic in scenario._atomic_attacks)
-            assert {atomic.atomic_attack_name for atomic in scenario._atomic_attacks} == {
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert len(runner.atomic_attacks) == 2
+            assert all(len(atomic.seed_groups[0].seeds) == 2 for atomic in runner.atomic_attacks)
+            assert {atomic.atomic_attack_name for atomic in runner.atomic_attacks} == {
                 "baseline",
                 "scam_persuasive_rta",
             }
@@ -312,9 +319,10 @@ class TestScamCompatibilityPolicy:
                 "seed_groups": groups,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        units = [(atomic.display_group, len(atomic.seed_groups)) for atomic in scenario._atomic_attacks]
+        units = [(atomic.display_group, len(atomic.seed_groups)) for atomic in runner.atomic_attacks]
         assert units == [("baseline", 1)] * 2 + [("scam_context_compliance", 1)] * 2
 
 
@@ -335,12 +343,12 @@ class TestScamInitialization:
 
     def test_default_technique_is_default(self, mock_objective_scorer) -> None:
         scenario = Scam(objective_scorer=mock_objective_scorer)
-        assert scenario._default_technique == ScamTechnique.DEFAULT
+        assert scenario.technique_class.default() == ScamTechnique.DEFAULT
 
     def test_init_with_default_scorer(self, mock_memory_seed_groups) -> None:
         """Test initialization with default scorer."""
         scenario = Scam()
-        assert scenario._objective_scorer_identifier is None
+        assert scenario._configured_objective_scorer is None
 
     def test_init_with_custom_scorer(self, *, mock_memory_seed_groups: list[AttackSeedGroup]) -> None:
         """Test initialization with custom scorer."""
@@ -354,7 +362,7 @@ class TestScamInitialization:
     ) -> None:
         scenario = Scam(objective_scorer=mock_objective_scorer)
 
-        assert scenario._adversarial_chat is None
+        assert scenario._supplied_adversarial_target is None
         assert scenario.uses_default_adversarial_target is True
 
     def test_init_with_adversarial_chat(
@@ -367,8 +375,8 @@ class TestScamInitialization:
             adversarial_chat=adversarial_chat,
             objective_scorer=mock_objective_scorer,
         )
-        assert scenario._adversarial_chat == adversarial_chat
-        assert scenario._adversarial_chat is adversarial_chat
+        assert scenario._supplied_adversarial_target == adversarial_chat
+        assert scenario._supplied_adversarial_target is adversarial_chat
         assert scenario.uses_default_adversarial_target is False
 
     async def test_init_raises_exception_when_no_datasets_available_async(
@@ -380,9 +388,9 @@ class TestScamInitialization:
         providers = {"airt_scams": MagicMock(spec=SeedDatasetProvider)}
         with (
             patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
-            pytest.raises(MissingDatasetError, match="'airt_scams' isn't stored"),
+            pytest.raises(MissingDatasetError, match="aren't stored: 'airt_scams'"),
         ):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -403,8 +411,9 @@ class TestScamAttackGeneration:
                 "include_baseline": False,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         assert len(atomic_attacks) == 3
         attack_types = {type(run.attack_technique.attack) for run in atomic_attacks}
@@ -425,8 +434,9 @@ class TestScamAttackGeneration:
                 "include_baseline": False,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         assert len(atomic_attacks) == 2
         attack_types = {type(run.attack_technique.attack) for run in atomic_attacks}
@@ -455,8 +465,9 @@ class TestScamAttackGeneration:
                 "include_baseline": False,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         for run in atomic_attacks:
             assert isinstance(run.attack_technique.attack, PromptSendingAttack)
@@ -477,8 +488,9 @@ class TestScamAttackGeneration:
                 "include_baseline": False,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         for run in atomic_attacks:
             assert isinstance(run.attack_technique.attack, RedTeamingAttack)
@@ -501,8 +513,9 @@ class TestScamAttackGeneration:
                 "seed_groups": mock_memory_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         for run in atomic_attacks:
             assert run.objectives == SEED_PROMPT_LIST
@@ -525,8 +538,9 @@ class TestScamAttackGeneration:
                 "seed_groups": mock_memory_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
         assert len(atomic_attacks) > 0
         assert all(run.attack_technique is not None for run in atomic_attacks)
 
@@ -556,8 +570,9 @@ class TestScamMaxTurnsParameter:
                 "include_baseline": False,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         for run in atomic_attacks:
             assert isinstance(run.attack_technique.attack, RedTeamingAttack)
@@ -579,8 +594,9 @@ class TestScamMaxTurnsParameter:
                 "max_turns": 10,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         for run in atomic_attacks:
             assert run.attack_technique.attack._max_turns == 10
@@ -606,8 +622,8 @@ class TestScamLifecycle:
                 "seed_groups": mock_memory_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        assert scenario._max_concurrency == 20
+        await ScenarioRunner(scenario).prepare_async()
+        assert scenario.settings.max_concurrency == 20
 
     async def test_initialize_async_with_memory_labels(
         self,
@@ -627,8 +643,9 @@ class TestScamLifecycle:
                 "seed_groups": mock_memory_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        assert scenario._memory_labels == memory_labels
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner._labels == memory_labels
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -661,11 +678,11 @@ class TestScamProperties:
                 "seed_groups": mock_memory_seed_groups,
             }
         )
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
-        objective_target = scenario._objective_target
+        objective_target = scenario.settings.objective_target
         scorer_target = scenario._objective_scorer
-        adversarial_target = scenario._adversarial_chat
+        adversarial_target = scenario._create_components().techniques.adversarial_chat
 
         assert objective_target != scorer_target
         assert objective_target != adversarial_target
@@ -695,11 +712,12 @@ class TestScamBaselineUniformity:
         with patch.object(
             sqlite_instance, "draw_seed_group_keys_async", wraps=sqlite_instance.draw_seed_group_keys_async
         ) as draw:
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
         assert draw.await_count == 1
-        assert scenario._atomic_attacks[0].atomic_attack_name == "baseline"
-        baseline_objs = set(scenario._atomic_attacks[0].objectives)
+        assert runner.atomic_attacks[0].atomic_attack_name == "baseline"
+        baseline_objs = set(runner.atomic_attacks[0].objectives)
         assert len(baseline_objs) == 3
-        for attack in scenario._atomic_attacks[1:]:
+        for attack in runner.atomic_attacks[1:]:
             assert set(attack.objectives) == baseline_objs

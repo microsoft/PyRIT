@@ -18,12 +18,18 @@ from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
-from pyrit.models import ScenarioDatasetOptions, Seed, SeedGroupRequirements, SeedObjective, SeedPrompt
+from pyrit.models import (
+    ScenarioDatasetOptions,
+    Seed,
+    SeedGroupQuery,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioTechnique,
     TechniqueRequirements,
@@ -55,8 +61,10 @@ class _RouteScenario(Scenario):
             version=1,
             technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(dataset_names=["unused-default"]),
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["unused-default"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         type(self).prepared_counts.append(len(context.seed_groups))
@@ -73,8 +81,10 @@ class _SelectableScenario(Scenario):
             version=1,
             technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(),
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery()
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return []
@@ -224,10 +234,10 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_technique_conflict_runs_instead_of_returning_400(
+async def test_a_seed_group_no_selected_technique_can_use_is_refused_at_launch(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
-    """The scenario's technique skips or adapts the seed group it can't run, as it would a dataset group."""
+    """The baseline alone doesn't make a listed seed group usable, so launch refuses the list and names it."""
     group = uuid4()
     await _store(
         sqlite_instance,
@@ -252,9 +262,11 @@ async def test_a_technique_conflict_runs_instead_of_returning_400(
 
     assert estimate.status_code == 200
     assert estimate.json()["dataset_size"] == {"kind": "bounded", "value": 2}
-    # The route scenario stops when it builds attacks, after the selection resolved.
-    assert launch.status_code == 500
-    assert _RouteScenario.prepared_counts == [2]
+    # The list is refused before the route scenario builds any attack.
+    assert launch.status_code == 400
+    assert "can't use 1 of its seed groups" in launch.json()["detail"]
+    assert "'conversation goal'" in launch.json()["detail"]
+    assert _RouteScenario.prepared_counts == []
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -266,11 +278,11 @@ async def test_readiness_previews_the_population_the_run_would_use(
     body = await _selection_body(sqlite_instance, seeds)
     readiness_url = f"/api/scenarios/catalog/{SELECTABLE_SCENARIO_NAME}/readiness"
 
-    default_view = await client.post(readiness_url, json={})
+    default_view = await client.post(readiness_url, json={"target_name": TARGET_NAME})
     assert default_view.status_code == 200
     assert any(issue["reason"] == "Select a dataset." for issue in default_view.json()["issues"])
 
-    exact_view = await client.post(readiness_url, json=body)
+    exact_view = await client.post(readiness_url, json={**body, "target_name": TARGET_NAME})
     assert exact_view.status_code == 200
     assert all(issue["reason"] != "Select a dataset." for issue in exact_view.json()["issues"])
 

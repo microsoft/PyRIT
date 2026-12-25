@@ -232,8 +232,11 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
-    # Built-in scenarios pass both requirements to MatrixAtomicAttackBuilder; compatibility tests capture the warning.
+    # Built-in scenarios pass requirements to MatrixAtomicAttackBuilder; compatibility tests capture the warning.
     "error:MatrixAtomicAttackBuilder without:DeprecationWarning",
+    # ScenarioRunner runs a scenario; the test of the PyRIT 1.2 calls captures the warnings.
+    "error:Scenario\\.(initialize_async|run_async) is deprecated:DeprecationWarning",
+    "error:\\w+\\(scenario_result_id=:DeprecationWarning",
     # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
     "error:The n argument of \\w+ is deprecated:DeprecationWarning",
     # VariationConverter uses the {"variation": ...} object contract; shim tests capture the warnings.

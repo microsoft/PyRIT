@@ -20,6 +20,7 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import Cyber
 from pyrit.score import TrueFalseCompositeScorer, TrueFalseInverterScorer, TrueFalseScorer
 from pyrit.setup.initializers.techniques import (
@@ -149,11 +150,11 @@ class TestCyberBasic:
 
     def test_get_technique_class(self):
         strat = _technique_class()
-        assert Cyber()._technique_class is strat
+        assert Cyber().technique_class is strat
 
     def test_get_default_technique_returns_default(self):
         strat = _technique_class()
-        assert Cyber()._default_technique == strat.DEFAULT
+        assert Cyber().technique_class.default() == strat.DEFAULT
 
     def test_default_aggregate_expands_to_red_teaming(self):
         """DEFAULT must be non-empty and select the single curated technique.
@@ -188,7 +189,7 @@ class TestCyberBasic:
 
     def test_initialization_with_default_scorer(self):
         scenario = Cyber()
-        assert scenario._objective_scorer_identifier is None
+        assert scenario._configured_objective_scorer is None
 
     def test_default_objective_scorer_uses_malware_question(self):
         scorer_target = MagicMock(spec=PromptTarget)
@@ -198,7 +199,10 @@ class TestCyberBasic:
         registry.instances.get_by_tag.return_value = []
 
         with (
-            patch("pyrit.scenario.core.scenario.ScorerRegistry.get_registry_singleton", return_value=registry),
+            patch(
+                "pyrit.scenario.core.default_objective_scorer.ScorerRegistry.get_registry_singleton",
+                return_value=registry,
+            ),
             patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=scorer_target),
         ):
             scorer = Cyber()._get_default_objective_scorer()
@@ -221,11 +225,11 @@ class TestCyberBasic:
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "seed_groups": _make_seed_groups()}
         )
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
         # DEFAULT expands to red_teaming (the only registered Cyber technique); a
         # PromptSendingAttack baseline is added separately via the baseline
         # policy, not as a technique.
-        assert len(scenario._scenario_techniques) == 1
+        assert len(scenario.settings.techniques) == 1
 
     async def test_initialize_raises_when_no_datasets(self, mock_objective_target, mock_objective_scorer):
         """A run never loads datasets itself; it names the one to load."""
@@ -234,9 +238,9 @@ class TestCyberBasic:
         providers = {"airt_malware": MagicMock(spec=SeedDatasetProvider)}
         with (
             patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
-            pytest.raises(MissingDatasetError, match="'airt_malware' isn't stored"),
+            pytest.raises(MissingDatasetError, match="aren't stored: 'airt_malware'"),
         ):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_memory_labels_stored(
         self,
@@ -252,8 +256,9 @@ class TestCyberBasic:
                 "seed_groups": _make_seed_groups(),
             }
         )
-        await scenario.initialize_async()
-        assert scenario._memory_labels == labels
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner._labels == labels
 
     async def test_initialize_async_with_max_concurrency(
         self,
@@ -268,8 +273,8 @@ class TestCyberBasic:
                 "seed_groups": _make_seed_groups(),
             }
         )
-        await scenario.initialize_async()
-        assert scenario._max_concurrency == 20
+        await ScenarioRunner(scenario).prepare_async()
+        assert scenario.settings.max_concurrency == 20
 
 
 # ===========================================================================
@@ -298,8 +303,9 @@ class TestCyberAttackGeneration:
         if techniques:
             init_kwargs["scenario_techniques"] = techniques
         scenario.set_params_from_args(args=init_kwargs)
-        await scenario.initialize_async()
-        return scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        return runner.atomic_attacks
 
     async def test_all_technique_includes_red_teaming_and_others(self, mock_objective_target, mock_objective_scorer):
         """ALL now exposes the full registered pool, not just red_teaming."""
@@ -367,8 +373,8 @@ class TestCyberAttackGeneration:
 
     async def test_raises_when_not_initialized(self, mock_objective_scorer):
         scenario = Cyber(objective_scorer=mock_objective_scorer)
-        with pytest.raises(ValueError, match="Scenario not properly initialized"):
-            scenario._build_scenario_context(seed_groups_by_dataset={})
+        with pytest.raises(ValueError, match="objective_target is required"):
+            await ScenarioRunner(scenario).prepare_async()
 
 
 # ===========================================================================

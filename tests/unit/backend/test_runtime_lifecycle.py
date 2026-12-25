@@ -53,7 +53,8 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer, SavedRecipes
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
-from pyrit.scenario import AttackTechniqueFactory, Scenario
+from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.score import SubStringScorer
 from pyrit.setup import ConfigurationLoader
 from pyrit.setup.initialization import reset_setup_registries
@@ -576,21 +577,21 @@ async def test_http_disconnect_retains_scenario_launch_async(runtime: RuntimeLif
     memory.get_scenario_results_async.return_value = [record]
     with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
         service = ScenarioRunService()
-    scenario = MagicMock(spec=Scenario)
-    scenario._scenario_result_id = str(record.id)
-    scenario.active_atomic_group_ids = set()
+    runner = MagicMock(spec=ScenarioRunner)
+    runner.scenario_result_id = str(record.id)
+    runner.active_atomic_group_ids = set()
     entered, release, executed = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def prepare_async(*, request: RunScenarioRequest) -> _PreparedRun:
         entered.set()
         await release.wait()
-        return _PreparedRun(scenario=scenario)
+        return _PreparedRun(runner=runner)
 
     async def run_async() -> None:
         executed.set()
         record.scenario_run_state = ScenarioRunState.COMPLETED
 
-    scenario.run_async = AsyncMock(side_effect=run_async)
+    runner.run_async = AsyncMock(side_effect=run_async)
 
     @runtime.app.post("/api/scenarios/runs")
     async def launch_async(request: RunScenarioRequest) -> dict[str, str]:
@@ -618,7 +619,7 @@ async def test_http_disconnect_retains_scenario_launch_async(runtime: RuntimeLif
                 release.set()
                 await asyncio.wait_for(asyncio.gather(*runtime.operations), TEST_WATCHDOG_SECONDS)
                 await asyncio.wait_for(executed.wait(), TEST_WATCHDOG_SECONDS)
-                scenario.run_async.assert_awaited_once()
+                runner.run_async.assert_awaited_once()
                 assert not service._abandoned_prepare_tasks
             finally:
                 release.set()
@@ -635,8 +636,8 @@ async def test_runtime_retains_abandoned_preparation_until_memory_shutdown_async
     memory = MagicMock(spec=MemoryInterface)
     with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
         service = ScenarioRunService()
-    scenario = MagicMock(spec=Scenario)
-    scenario._scenario_result_id = "abandoned"
+    runner = MagicMock(spec=ScenarioRunner)
+    runner.scenario_result_id = "abandoned"
     entered, release, cleanup_entered, cleanup_release, stopped = (asyncio.Event() for _ in range(5))
     order: list[str] = []
     original_stop = service.stop_admission
@@ -649,7 +650,7 @@ async def test_runtime_retains_abandoned_preparation_until_memory_shutdown_async
         entered.set()
         await release.wait()
         order.append("prepared")
-        return _PreparedRun(scenario=scenario)
+        return _PreparedRun(runner=runner)
 
     async def cleanup_async(**kwargs: object) -> bool:
         assert kwargs["expected_states"] == {
@@ -724,7 +725,7 @@ async def test_runtime_retains_abandoned_preparation_until_memory_shutdown_async
             else:
                 await wait_for_completion_async(future=shutdown)
             assert order == ["prepared", "cleaned", "memory-closed"]
-            scenario.run_async.assert_not_called()
+            runner.run_async.assert_not_called()
         finally:
             release.set()
             cleanup_release.set()

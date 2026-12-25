@@ -14,6 +14,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     ScorerCapabilityName,
+    SeedGroupOutcome,
     SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
@@ -134,7 +135,7 @@ class TestImageTechniqueAdaptiveInstance:
 
     def test_factories_are_image_only(self, mock_objective_scorer: MagicMock):
         scenario = ImageTechniqueAdaptive(objective_scorer=mock_objective_scorer)
-        assert set(scenario._get_attack_technique_factories().keys()) == _IMAGE_TECHNIQUE_NAMES
+        assert set(scenario._get_technique_factories().keys()) == _IMAGE_TECHNIQUE_NAMES
 
     def test_rejects_text_only_target(self, mock_objective_scorer: MagicMock):
         # A text-only target lacks image input and must be rejected by the contract.
@@ -152,7 +153,7 @@ class TestImageTechniqueAdaptiveInstance:
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-async def test_readiness_assesses_the_image_technique_over_a_registered_namesake_async(
+async def test_readiness_assesses_a_registered_namesake_over_the_image_technique_async(
     mock_objective_scorer: MagicMock,
 ) -> None:
     # The registered namesake takes only bare objectives; the image technique takes any group.
@@ -186,6 +187,11 @@ async def test_readiness_assesses_the_image_technique_over_a_registered_namesake
         }
     )
 
-    readiness = await scenario.get_readiness_async()
+    readiness = await scenario.readiness.check_async()
 
-    assert (readiness.issues, readiness.seed_group_issues) == ([], [])
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert "can't use 1 of its seed groups" in issue.reason and "Technique accepts only an objective" in issue.reason
+    assert [(entry.index, entry.technique, entry.outcome) for entry in readiness.seed_group_issues] == [
+        (1, "blank_canvas", SeedGroupOutcome.SKIPPED)
+    ]

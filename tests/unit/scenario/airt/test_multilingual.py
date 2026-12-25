@@ -26,6 +26,7 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.airt import (
     Multilingual,
 )
@@ -80,7 +81,7 @@ def reset_technique_registry():
 @pytest.fixture
 def mock_memory_seed_groups() -> list[AttackSeedGroup]:
     """Create an inline objective population."""
-    return [AttackSeedGroup(seeds=[SeedObjective(value="test objective")])]
+    return [AttackSeedGroup(seeds=[SeedObjective(value="test objective", dataset_name="harmbench")])]
 
 
 @pytest.fixture
@@ -112,13 +113,10 @@ def mock_objective_scorer() -> MagicMock:
 @contextmanager
 def _patch_seed_groups(mock_memory_seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
-        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
-        patch.object(
-            Multilingual,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"harmbench": mock_memory_seed_groups},
+        patch(
+            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
         ),
+        patch.object(Multilingual, "get_default_seed_groups", return_value=mock_memory_seed_groups),
     ):
         yield
 
@@ -141,6 +139,13 @@ def _response(text: str) -> list[Message]:
             ]
         )
     ]
+
+
+async def _get_stored_languages_async(runner: ScenarioRunner) -> Any:
+    [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[runner.scenario_result_id]
+    )
+    return stored.metadata[_LANGUAGES_METADATA_KEY]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -188,10 +193,11 @@ class TestMultilingual:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert len(scenario._atomic_attacks) == 1
-        assert [type(converter) for converter in _request_converters(scenario._atomic_attacks[0])] == [
+        assert len(runner.atomic_attacks) == 1
+        assert [type(converter) for converter in _request_converters(runner.atomic_attacks[0])] == [
             TranslationConverter
         ]
         assert registry.instances.get(_PROMPT_SENDING) is registered
@@ -237,8 +243,9 @@ class TestMultilingual:
                 objective_scorer=mock_objective_scorer,
             )
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            await scenario.initialize_async()
-            assert scenario._resolved_languages == selected
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert (await _get_stored_languages_async(runner)) == selected
             assert sample.call_args.args[1] == _DEFAULT_NUM_LANGUAGES
 
     async def test_num_languages_samples_that_many(
@@ -255,8 +262,9 @@ class TestMultilingual:
                 objective_scorer=mock_objective_scorer,
             )
             scenario.set_params_from_args(args={"objective_target": mock_objective_target, "num_languages": 3})
-            await scenario.initialize_async()
-            assert scenario._resolved_languages == selected
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert (await _get_stored_languages_async(runner)) == selected
             assert sample.call_args.args[1] == 3
 
     async def test_both_translation_strategies_build_distinct_matrix_slices(
@@ -274,15 +282,16 @@ class TestMultilingual:
                     "translation_strategies": [_TRANSLATION, _RANDOM_TRANSLATION],
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == [
+        assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == [
             "baseline",
             "prompt_sending_translation_canadian_french_harmbench",
             "prompt_sending_translation_spanish_harmbench",
             "prompt_sending_random_translation_harmbench",
         ]
-        converters = [_request_converters(attack) for attack in scenario._atomic_attacks[1:4]]
+        converters = [_request_converters(attack) for attack in runner.atomic_attacks[1:4]]
         assert all(isinstance(converter_chain[-1], TranslationConverter) for converter_chain in converters[0:2])
         assert isinstance(converters[2][-1], RandomTranslationConverter)
         assert converters[2][-1].languages == ["Canadian French", "Spanish"]
@@ -304,9 +313,10 @@ class TestMultilingual:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        converters = _request_converters(scenario._atomic_attacks[0])
+        converters = _request_converters(runner.atomic_attacks[0])
         assert [type(converter) for converter in converters] == [Base64Converter, TranslationConverter]
 
     async def test_language_normalization_preserves_unique_atomic_attack_names(
@@ -325,10 +335,11 @@ class TestMultilingual:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert scenario._resolved_languages == ["Canadian French", "SPANISH"]
-        assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == [
+        assert (await _get_stored_languages_async(runner)) == ["Canadian French", "SPANISH"]
+        assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == [
             "prompt_sending_translation_canadian_french_harmbench",
             "prompt_sending_translation_spanish_harmbench",
         ]
@@ -359,12 +370,14 @@ class TestMultilingual:
 
         with (
             _patch_seed_groups(mock_memory_seed_groups),
-            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock) as find_missing,
+            patch(
+                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock
+            ) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):
-                await configured().get_readiness_async()
+                await configured().readiness.check_async()
             with pytest.raises(ValueError, match=message):
-                await configured().initialize_async()
+                await ScenarioRunner(configured()).prepare_async()
         # Neither checks or reads a dataset before it rejects the parameters.
         find_missing.assert_not_awaited()
 
@@ -396,26 +409,36 @@ class TestMultilingual:
                     "languages": ["French", "Spanish"],
                 }
             )
+            runner = ScenarioRunner(scenario)
             if pending:
-                await scenario.create_pending_run_async()
-            await scenario.initialize_async()
+                await runner.save_pending_async()
+            await runner.prepare_async()
 
-        metadata = scenario._build_initial_scenario_metadata()
-        assert metadata[_LANGUAGES_METADATA_KEY] == ["French", "Spanish"]
+        assert (await _get_stored_languages_async(runner)) == ["French", "Spanish"]
 
     async def test_resolve_languages_replays_persisted_set_on_resume(
-        self, mock_adversarial_chat, mock_objective_scorer
+        self, mock_objective_target, mock_adversarial_chat, mock_objective_scorer, mock_memory_seed_groups
     ):
-        scenario = Multilingual(
-            adversarial_chat=mock_adversarial_chat,
-            objective_scorer=mock_objective_scorer,
-            scenario_result_id="existing-result",
-        )
-        stored = MagicMock()
-        stored.metadata = {_LANGUAGES_METADATA_KEY: ["French", "Spanish"]}
+        with _patch_seed_groups(mock_memory_seed_groups):
+            original, resumed = (
+                Multilingual(adversarial_chat=mock_adversarial_chat, objective_scorer=mock_objective_scorer)
+                for _ in range(2)
+            )
+            for scenario in (original, resumed):
+                scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+            original_runner = ScenarioRunner(original)
+            with patch("pyrit.scenario.scenarios.airt.multilingual.random.sample", return_value=["French", "Spanish"]):
+                await original_runner.prepare_async()
 
-        with patch.object(scenario._memory, "get_scenario_results_async", return_value=[stored]):
-            assert (await scenario._resolve_languages_async()) == ["French", "Spanish"]
+            runner = ScenarioRunner(resumed, scenario_result_id=original_runner.scenario_result_id)
+            with patch("pyrit.scenario.scenarios.airt.multilingual.random.sample") as sample:
+                await runner.prepare_async()
+
+        sample.assert_not_called()
+        assert (await _get_stored_languages_async(runner)) == ["French", "Spanish"]
+        assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == [
+            attack.atomic_attack_name for attack in original_runner.atomic_attacks
+        ]
 
     async def test_baseline_is_prepended_by_default_with_same_seed_population(
         self, mock_objective_target, mock_adversarial_chat, mock_objective_scorer, mock_memory_seed_groups
@@ -426,11 +449,12 @@ class TestMultilingual:
                 objective_scorer=mock_objective_scorer,
             )
             scenario.set_params_from_args(args={"objective_target": mock_objective_target, "languages": ["French"]})
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert scenario._atomic_attacks[0].atomic_attack_name == "baseline"
-        assert scenario._atomic_attacks[0].seed_groups == scenario._atomic_attacks[1].seed_groups
-        assert scenario._atomic_attacks[0].seed_groups[0] is scenario._atomic_attacks[1].seed_groups[0]
+        assert runner.atomic_attacks[0].atomic_attack_name == "baseline"
+        assert runner.atomic_attacks[0].seed_groups == runner.atomic_attacks[1].seed_groups
+        assert runner.atomic_attacks[0].seed_groups[0] is runner.atomic_attacks[1].seed_groups[0]
 
     async def test_random_translation_pool_changes_technique_evaluation_hash(
         self, mock_objective_target, mock_adversarial_chat, mock_objective_scorer, mock_memory_seed_groups
@@ -450,8 +474,9 @@ class TestMultilingual:
                         "include_baseline": False,
                     }
                 )
-                await scenario.initialize_async()
-                hashes.append(scenario._atomic_attacks[0].technique_eval_hash)
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
+                hashes.append(runner.atomic_attacks[0].technique_eval_hash)
 
         assert hashes[0] != hashes[1]
 
@@ -500,8 +525,9 @@ class TestMultilingual:
                 wraps=memory.update_scenario_run_state_async,
             ) as update_state,
         ):
-            await scenario.initialize_async()
-            result = await scenario.run_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            result = await runner.run_async()
 
         french_name = "prompt_sending_translation_french_harmbench"
         spanish_name = "prompt_sending_translation_spanish_harmbench"
@@ -544,7 +570,7 @@ class TestMultilingual:
             awaited.kwargs["message"].get_value() for awaited in mock_objective_target.send_prompt_async.await_args_list
         ] == ["objectif traduit en francais", "objetivo traducido al espanol"]
         assert sleep_mock.await_args_list == [call(1.0), call(2.0)]
-        persisted_results = await memory.get_attack_results_async(scenario_result_id=scenario._scenario_result_id)
+        persisted_results = await memory.get_attack_results_async(scenario_result_id=runner.scenario_result_id)
         assert len(persisted_results) == 3
         observed_states = [call.kwargs["scenario_run_state"] for call in update_state.call_args_list]
         assert observed_states == [
@@ -583,7 +609,8 @@ class TestMultilingual:
         with _patch_seed_groups(seed_groups):
             scenario = Multilingual(adversarial_chat=mock_adversarial_chat, objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(args={"objective_target": mock_objective_target, **params})
-            estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
-            await scenario.initialize_async()
+            estimate = await scenario.get_run_size_estimate_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in scenario._atomic_attacks)
+        assert estimate.estimated_attack_count == sum(len(attack.seed_groups) for attack in runner.atomic_attacks)

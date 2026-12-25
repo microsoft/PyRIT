@@ -157,7 +157,7 @@ def make_scenario_identifier(
     """
     Build a ``ScenarioIdentifier`` for tests.
 
-    Mirrors what ``Scenario._build_scenario_identifier`` produces so tests can
+    Mirrors what ``build_scenario_identifier`` produces so tests can
     construct a ``ScenarioResult`` without a live scenario.
     """
     extra: dict[str, Any] = {}

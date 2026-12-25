@@ -218,16 +218,3 @@ def reset_finding_fields() -> Iterator[None]:
     """Restore the default finding fields after the test."""
     yield
     reset_active_finding_fields()
-
-
-# Until the tests use ScenarioRunner themselves: read a run's state from the scenario that started it.
-def _read_runner_state(name: str) -> property:
-    return property(
-        lambda self: getattr(self._get_runner(), name), lambda self, value: setattr(self._get_runner(), name, value)
-    )
-
-
-from pyrit.scenario import Scenario  # noqa: E402
-
-Scenario._atomic_attacks = _read_runner_state("atomic_attacks")
-Scenario._scenario_result_id = _read_runner_state("scenario_result_id")

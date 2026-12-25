@@ -34,7 +34,7 @@ from pyrit.models import (
     FindingEvidence,
     Operation,
 )
-from pyrit.scenario.core import Scenario
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
 RUN_ID = str(uuid.UUID(int=100))
 ATTACK_ID = str(uuid.UUID(int=200))
@@ -122,21 +122,21 @@ def test_live_attack_pages_references_like_saved_references() -> None:
 @pytest.mark.usefixtures("patch_central_database")
 def test_scenario_run_service_finds_only_attacks_its_active_runs_are_running() -> None:
     service = ScenarioRunService()
-    scenario = MagicMock(spec=Scenario)
-    scenario.active_executions = (_execution(),)
-    scenario.active_atomic_group_ids = set()
+    runner = MagicMock(spec=ScenarioRunner)
+    runner.active_executions = (_execution(),)
+    runner.active_atomic_group_ids = set()
     assert service.find_live_attack(attack_result_id=ATTACK_ID) is None
 
-    service._active_tasks[RUN_ID] = _ActiveTask(scenario_result_id=RUN_ID, scenario=scenario)
+    service._active_tasks[RUN_ID] = _ActiveTask(scenario_result_id=RUN_ID, runner=runner)
     live = service.find_live_attack(attack_result_id=ATTACK_ID)
     assert live is not None
     assert (live.scenario_result_id, live.main_conversation_id) == (RUN_ID, "current")
     assert service.find_live_attack(attack_result_id=str(uuid.uuid4())) is None
 
-    scenario.active_executions = (_execution(conversation_ids=(), current=None),)
+    runner.active_executions = (_execution(conversation_ids=(), current=None),)
     assert service.find_live_attack(attack_result_id=ATTACK_ID) is None
 
-    scenario.active_executions = ()
+    runner.active_executions = ()
     assert service.find_live_attack(attack_result_id=ATTACK_ID) is None
 
 

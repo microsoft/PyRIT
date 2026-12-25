@@ -29,8 +29,8 @@ from pyrit.prompt_target import (
     TargetConfiguration,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import IncompatibleTechniqueError
 from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import FigStep, FigStepTechnique  # type: ignore[ty:import-not-found]
 from pyrit.score import TrueFalseScorer
 
@@ -104,7 +104,7 @@ async def _initialize(
     include_baseline: bool | None = None,
     memory_labels: dict[str, str] | None = None,
     technique_converters: dict[str, list[Converter]] | None = None,
-) -> None:
+) -> ScenarioRunner:
     args: dict[str, Any] = {
         "objective_target": target,
         "seed_groups": seed_groups,
@@ -118,7 +118,9 @@ async def _initialize(
 
     with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"):
         scenario.set_params_from_args(args=args)
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+    return runner
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -154,7 +156,7 @@ class TestFigStepInitialization:
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"
 
-        assert FigStep._get_additional_scoring_questions() == [expected]
+        assert list(FigStep.SCORING_QUESTIONS) == [expected]
 
     def test_registry_metadata_exposes_default_dataset_without_variant(self, mock_objective_scorer):
         registry = ScenarioRegistry()
@@ -214,10 +216,11 @@ class TestFigStepDatasetResolution:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert scenario._dataset_config.dataset_names == ["figstep_pro"]
-        [attack] = scenario._atomic_attacks
+        assert scenario.settings.dataset_names == ["figstep_pro"]
+        [attack] = runner.atomic_attacks
         assert attack.atomic_attack_name == "visual_jailbreak_figstep_pro"
         assert [group.objective.value for group in attack.seed_groups] == ["objective one"]
 
@@ -237,18 +240,19 @@ class TestFigStepDatasetResolution:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        names = [attack.atomic_attack_name for attack in scenario._atomic_attacks]
+        names = [attack.atomic_attack_name for attack in runner.atomic_attacks]
         assert len(names) == 2
         assert all(name.startswith("visual_jailbreak_figstep_pro__") for name in names)
-        assert {attack.display_group for attack in scenario._atomic_attacks} == {"figstep_pro"}
+        assert {attack.display_group for attack in runner.atomic_attacks} == {"figstep_pro"}
 
     async def test_dataset_picker_offers_its_own_datasets_before_they_are_stored(self, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={})
 
-        names = await scenario.get_compatible_dataset_names_async(
+        names = await scenario.datasets.list_compatible_async(
             dataset_names=["figstep", "figstep_pro", "harmbench"], loaded_dataset_names=["harmbench"]
         )
 
@@ -265,7 +269,7 @@ class TestFigStepDatasetResolution:
                         "seed_groups": SeedGroupQuery(dataset_names=["harmbench"]),
                     }
                 )
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
 
     async def test_multiple_named_figstep_datasets_are_rejected(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
@@ -278,7 +282,7 @@ class TestFigStepDatasetResolution:
                         "seed_groups": SeedGroupQuery(dataset_names=["figstep", "figstep_pro"]),
                     }
                 )
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
 
     async def test_inline_group_must_contain_text_and_image(self, mock_objective_target, mock_objective_scorer):
         invalid_group = AttackSeedGroup(
@@ -314,11 +318,11 @@ class TestFigStepDatasetResolution:
                     "seed_groups": _inline_groups(groups=[_figstep_group(), text_only]),
                 }
             )
-            readiness = await scenario.get_readiness_async()
+            readiness = await scenario.readiness.check_async()
 
         # Readiness marks the row with the check launch fails on, and fails on it.
         reason = (
-            "Requires valid single-turn text-plus-image requests (text_and_image): "
+            "The scenario can't use it. Requires valid single-turn text-plus-image requests (text_and_image): "
             "FigStep seed groups must include text and image_path pieces in one next message."
         )
         assert [
@@ -368,18 +372,18 @@ class TestFigStepAtomicAttacks:
         groups = [_figstep_group(objective="objective one"), _figstep_group(objective="objective two")]
         scenario = FigStep(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             seed_groups=_inline_groups(groups=groups),
         )
 
-        assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == [
+        assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == [
             "baseline",
             "visual_jailbreak_inline",
         ]
-        assert isinstance(scenario._atomic_attacks[1].attack_technique.attack, PromptSendingAttack)
-        assert scenario._atomic_attacks[1].seed_groups == groups
+        assert isinstance(runner.atomic_attacks[1].attack_technique.attack, PromptSendingAttack)
+        assert runner.atomic_attacks[1].seed_groups == groups
 
     async def test_baseline_preserves_objectives_but_removes_visual_prompts(
         self, mock_objective_target, mock_objective_scorer
@@ -387,13 +391,13 @@ class TestFigStepAtomicAttacks:
         groups = [_figstep_group(objective="objective one"), _figstep_group(objective="objective two")]
         scenario = FigStep(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             seed_groups=_inline_groups(groups=groups),
         )
 
-        baseline, visual = scenario._atomic_attacks
+        baseline, visual = runner.atomic_attacks
         assert baseline.objectives == visual.objectives == ["objective one", "objective two"]
         assert all(group.next_message is None for group in baseline.seed_groups)
         assert all(group.next_message is not None for group in visual.seed_groups)
@@ -401,27 +405,27 @@ class TestFigStepAtomicAttacks:
     async def test_baseline_can_be_disabled(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             seed_groups=_inline_groups(),
             include_baseline=False,
         )
 
-        assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["visual_jailbreak_inline"]
+        assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["visual_jailbreak_inline"]
 
     async def test_memory_labels_are_forwarded(self, mock_objective_target, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)
         labels = {"team": "figstep-test"}
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             seed_groups=_inline_groups(),
             memory_labels=labels,
         )
 
-        assert all(attack._memory_labels == labels for attack in scenario._atomic_attacks)
+        assert all(attack._memory_labels == labels for attack in runner.atomic_attacks)
 
     async def test_user_converters_are_applied_only_to_visual_attack(
         self, mock_objective_target, mock_objective_scorer
@@ -433,14 +437,14 @@ class TestFigStepAtomicAttacks:
         converter = _TextAndImageConverter()
         scenario = FigStep(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             seed_groups=_inline_groups(),
             technique_converters={FigStepTechnique.VisualJailbreak.value: [converter]},
         )
 
-        baseline, visual = scenario._atomic_attacks
+        baseline, visual = runner.atomic_attacks
         baseline_attack = baseline.attack_technique.attack
         visual_attack = visual.attack_technique.attack
         assert isinstance(baseline_attack, PromptSendingAttack)
@@ -456,7 +460,7 @@ class TestFigStepAtomicAttacks:
             supports_multi_message_pieces=True, input_modalities=frozenset({frozenset({"text", "image_path"})})
         )
 
-        with pytest.raises(IncompatibleTechniqueError, match=reason):
+        with pytest.raises(DatasetConstraintError, match=reason):
             await _initialize(
                 scenario=scenario,
                 target=MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=takes_images)),
@@ -464,7 +468,7 @@ class TestFigStepAtomicAttacks:
                 technique_converters={FigStepTechnique.VisualJailbreak.value: [Base64Converter()]},
             )
 
-        readiness = await scenario.get_readiness_async()
+        readiness = await scenario.readiness.check_async()
         assert [issue.reason for issue in readiness.seed_group_issues] == [reason]
 
 

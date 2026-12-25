@@ -20,13 +20,16 @@ from pyrit.models import (
     Contains,
     OutputMatches,
     SatisfiesRubric,
+    ScenarioDatasetOptions,
+    ScenarioDatasetSettings,
     SeedGroupCheck,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
     group_seeds_into_attack_groups,
 )
-from pyrit.scenario.core.dataset_compatibility import assess_candidate_profiles, validate_scenario_groups
+from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
+from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from unit.assert_mocks import make_assert_config, make_assert_result
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
@@ -37,6 +40,19 @@ _ASSERT_METADATA = SeedGroupCheck(
     validator=lambda group: AssertGroupMetadata.from_metadata(group.objective.metadata),
     objective_metadata_key=AssertGroupMetadata.METADATA_KEY,
 )
+
+
+async def _list_compatible_async(
+    *, memory: SQLiteMemory, requirements: SeedGroupRequirements, dataset_names: list[str]
+) -> list[str]:
+    datasets = ScenarioDatasets(
+        settings=ScenarioSettings(),
+        defaults=ScenarioDatasetSettings(),
+        options=ScenarioDatasetOptions(),
+        requirements=requirements,
+        memory=memory,
+    )
+    return await datasets.list_compatible_async(dataset_names=dataset_names, loaded_dataset_names=dataset_names)
 
 
 async def test_group_profiles_compress_counts_without_hydrating_seeds_async(sqlite_instance: SQLiteMemory) -> None:
@@ -130,10 +146,13 @@ async def test_group_profiles_separate_standalone_seed_and_explicit_group_namesp
     assert all(profile.single_objective for profile in profiles)
     assert len(profiles) == (2 if with_prompt else 1)
     requirements = SeedGroupRequirements(checks=(_ASSERT_METADATA,))
-    assert assess_candidate_profiles(profiles=profiles, requirements=requirements) == []
+    listed = await _list_compatible_async(
+        memory=sqlite_instance, requirements=requirements, dataset_names=["collision"]
+    )
+    assert listed == ["collision"]
     hydrated = group_seeds_into_attack_groups(stored)
     assert len(hydrated) == 2
-    validate_scenario_groups(population={"collision": hydrated}, requirements=requirements)
+    assert all(requirements.check(seed_group=group) == [] for group in hydrated)
 
 
 @pytest.mark.parametrize(
@@ -177,12 +196,9 @@ async def test_legacy_prompt_roles_keep_candidate_assessment_conservative_async(
     assert stored_roles.count(None) == roles.count(None)
 
     requirements = SeedGroupRequirements(required_user_prompt=True, checks=(_ASSERT_METADATA,))
-    profiles = await sqlite_instance.get_seed_dataset_group_profiles_async(
-        metadata_keys=[AssertGroupMetadata.METADATA_KEY]
-    )
     # A hint only rules datasets out; unset roles may still hydrate as user prompts.
-    ruled_out = assess_candidate_profiles(profiles=profiles, requirements=requirements)
-    assert bool(ruled_out) is not (None in roles or "user" in roles)
+    listed = await _list_compatible_async(memory=sqlite_instance, requirements=requirements, dataset_names=["legacy"])
+    assert bool(listed) is (None in roles or "user" in roles)
 
     (restored,) = await sqlite_instance.get_seed_groups_async(dataset_name="legacy")
     hydrated = AttackSeedGroup(seeds=restored.seeds)
@@ -193,7 +209,9 @@ async def test_legacy_prompt_roles_keep_candidate_assessment_conservative_async(
     )
     if "assistant" in roles or "system" in roles:
         static_users = SeedGroupRequirements(user_prompts_only=True)
-        assert assess_candidate_profiles(profiles=profiles, requirements=static_users)
+        assert not await _list_compatible_async(
+            memory=sqlite_instance, requirements=static_users, dataset_names=["legacy"]
+        )
         assert static_users.check(seed_group=hydrated)
 
 
@@ -260,15 +278,18 @@ async def test_group_profiles_report_condition_types_and_rule_out_groups_without
     requirements = SeedGroupRequirements(
         checks=(SeedGroupCheck(name="rubric", description="grading rubric", objective_condition_type=SatisfiesRubric),)
     )
-    assert (
-        assess_candidate_profiles(
-            profiles=[profile for profile in profiles if profile.dataset_name == "rubrics"], requirements=requirements
-        )
-        == []
+    # One group that may meet the check keeps a dataset listed; a dataset without any is ruled out.
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(value="only matched", dataset_name="ungraded", conditions=[matches]),
+            SeedObjective(value="only plain", dataset_name="ungraded"),
+        ],
+        added_by="test",
     )
-    assert assess_candidate_profiles(
-        profiles=[profile for profile in profiles if profile.dataset_name == "mixed"], requirements=requirements
-    ) == ["Requires valid grading rubric (rubric): the objective has no SatisfiesRubric condition. (3 group(s))"]
+    listed = await _list_compatible_async(
+        memory=sqlite_instance, requirements=requirements, dataset_names=["rubrics", "mixed", "ungraded"]
+    )
+    assert listed == ["rubrics", "mixed"]
 
 
 @pytest.mark.parametrize("dialect", [sqlite.dialect(), mssql.dialect()])

@@ -23,8 +23,8 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     ResolvedDataset,
-    Scenario,
     ScenarioRequiredData,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import (
     AtomicAttack,
@@ -33,6 +33,7 @@ from pyrit.scenario.core import (
     DatasetConstraintError,
     ScenarioTechnique,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 
@@ -190,10 +191,11 @@ class _Technique(ScenarioTechnique):
         return {"all"}
 
 
-class _TemplatesAndRecordsScenario(Scenario):
+class _TemplatesAndRecordsScenario(DatasetConfigurationScenario):
     """Required ``templates`` and a selectable ``records`` population that only assemble at the same version."""
 
     BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Forbidden
+    REQUIRED_DATASETS = ("templates",)
 
     def __init__(self, *, templates: MagicMock, records: MagicMock, compound: bool = False) -> None:
         self._templates = templates
@@ -211,9 +213,7 @@ class _TemplatesAndRecordsScenario(Scenario):
     def get_required_data(self) -> ScenarioRequiredData:
         return ScenarioRequiredData(sources=[DatasetSource(name="templates", provider=self._templates)])
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
+    async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         assert self._required_data is not None
         templates = (await self._required_data.load_async())["templates"]
         groups = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
@@ -242,7 +242,7 @@ async def _initialize_async(
     )
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
     await scenario.load_datasets_async()
-    await scenario.initialize_async()
+    await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")

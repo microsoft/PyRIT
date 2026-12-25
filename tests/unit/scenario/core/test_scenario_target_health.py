@@ -25,7 +25,7 @@ from pyrit.models import (
     ScenarioRunState,
     SeedObjective,
 )
-from pyrit.scenario import DatasetConfiguration
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
 from pyrit.score import Scorer, SelfAskRefusalScorer
 
@@ -70,13 +70,13 @@ class _OneAttackScenario(Scenario):
         super().__init__(
             version=1,
             technique_class=_TestTechnique,
-            default_dataset_config=DatasetConfiguration(),
             objective_scorer=scorer,
         )
         self._atomic_attack = atomic_attack
 
-    async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True) -> dict[str, Any]:
-        return {}
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        # The attack brings its own seed groups; a run needs some to start.
+        return [AttackSeedGroup(seeds=[SeedObjective(value="unused")])]
 
     async def _build_atomic_attacks_async(self, *, context: Any) -> list[AtomicAttack]:
         return [self._atomic_attack]
@@ -88,7 +88,7 @@ async def _initialized_scenario_async(
     max_retries: int,
     judge: HealthCheckedTarget | None = None,
     objectives: int = 1,
-) -> _OneAttackScenario:
+) -> ScenarioRunner:
     scoring = AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)) if judge else None
     attack = PromptSendingAttack(objective_target=objective_target, attack_scoring_config=scoring)
     atomic_attack = AtomicAttack(
@@ -100,8 +100,9 @@ async def _initialized_scenario_async(
     scenario.set_params_from_args(
         args={"objective_target": objective_target, "max_concurrency": 1, "max_retries": max_retries}
     )
-    await scenario.initialize_async()
-    return scenario
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return runner
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
@@ -111,10 +112,10 @@ class TestScenarioTargetHealth:
     ) -> None:
         target = HealthCheckedTarget()
         target.probe_errors = [_auth_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=3)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=3)
 
         with pytest.raises(TargetUnhealthyError, match=r"HealthCheckedTarget is unhealthy.*HTTP 401"):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert target.attack_requests == 0
         [stored] = await sqlite_instance.get_scenario_results_async()
@@ -127,10 +128,10 @@ class TestScenarioTargetHealth:
     ) -> None:
         target = HealthCheckedTarget()
         target.attack_errors = [_auth_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=3)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=3)
 
         with pytest.raises(TargetUnhealthyError):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert (target.probes, target.attack_requests) == (1, 1)
         [stored] = await sqlite_instance.get_scenario_results_async()
@@ -142,10 +143,10 @@ class TestScenarioTargetHealth:
     ) -> None:
         target = HealthCheckedTarget()
         target.attack_errors = [_auth_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=0)
 
         with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert (target.probes, target.attack_requests) == (1, 1)
         [stored] = await sqlite_instance.get_scenario_results_async()
@@ -157,10 +158,10 @@ class TestScenarioTargetHealth:
     ) -> None:
         target = HealthCheckedTarget()
         target.attack_errors = [_transient_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=0)
 
         with pytest.raises(ScenarioPartialFailureException):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert (target.probes, target.attack_requests) == (2, 1)
         [stored] = await sqlite_instance.get_scenario_results_async()
@@ -169,9 +170,9 @@ class TestScenarioTargetHealth:
     async def test_retry_probes_a_target_the_failed_attempt_didnt_show_healthy(self) -> None:
         target = HealthCheckedTarget()
         target.attack_errors = [_transient_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=1)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=1)
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert (target.probes, target.attack_requests) == (2, 2)
@@ -180,9 +181,9 @@ class TestScenarioTargetHealth:
         verdict = json.dumps({"score_value": "false", "rationale": "r", "description": "d", "metadata": ""})
         target, judge = HealthCheckedTarget(), HealthCheckedTarget(reply=verdict)
         judge.attack_errors = [_transient_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=1, judge=judge)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=1, judge=judge)
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
         # The target answered during the failed attempt, so only the judge, whose request failed, is probed again.
@@ -197,10 +198,10 @@ class TestScenarioTargetHealth:
         target = HealthCheckedTarget()
         target.attack_errors = [make_error() for _ in range(3)]
         target.probe_errors = [None, make_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=2)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=2)
 
         with pytest.raises(TargetUnhealthyError):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert (target.probes, target.attack_requests) == (2, 1)
         [stored] = await sqlite_instance.get_scenario_results_async()
@@ -215,10 +216,10 @@ class TestScenarioTargetHealth:
         target = HealthCheckedTarget()
         target.attack_errors = [None, _not_found_error()]
         target.probe_errors = [None, _not_found_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=max_retries, objectives=2)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=max_retries, objectives=2)
 
         with pytest.raises(TargetUnhealthyError, match="HTTP 404"):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert (target.probes, target.attack_requests) == (2, 2)
         [stored] = await sqlite_instance.get_scenario_results_async()
@@ -231,9 +232,9 @@ class TestScenarioTargetHealth:
         # the judge is used, so that test request is all the second attempt has about the judge.
         target.attack_errors = [None, _transient_error()]
         judge.attack_errors = [_transient_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=2, judge=judge)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=2, judge=judge)
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert (target.probes, judge.probes) == (2, 3)
@@ -244,18 +245,18 @@ class TestScenarioTargetHealth:
     ) -> None:
         target = HealthCheckedTarget()
         target.attack_errors = [_transient_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=1)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=1)
         outcomes: list[BaseException | None] = [None] * (cancelled_check - 1) + [asyncio.CancelledError()]
 
         with (
             patch(
-                "pyrit.scenario.core.scenario.ensure_targets_healthy_async",
+                "pyrit.scenario.core.scenario_runner.ensure_targets_healthy_async",
                 new_callable=AsyncMock,
                 side_effect=outcomes,
             ),
             pytest.raises(asyncio.CancelledError),
         ):
-            await scenario.run_async()
+            await runner.run_async()
 
         [stored] = await sqlite_instance.get_scenario_results_async()
         assert stored.scenario_run_state == ScenarioRunState.CANCELLED
@@ -282,8 +283,8 @@ class TestScenarioTargetHealth:
         # it fails.
         target = HealthCheckedTarget()
         target.attack_errors = [] if failed_read == 1 else [_transient_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=max_retries)
-        read = scenario._get_remaining_atomic_attacks_async
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=max_retries)
+        read = runner._get_unfinished_attacks_async
         reads = 0
 
         async def read_failing_once_async() -> Any:
@@ -293,12 +294,12 @@ class TestScenarioTargetHealth:
                 raise ConnectionError("transient database read failure")
             return await read()
 
-        with patch.object(scenario, "_get_remaining_atomic_attacks_async", side_effect=read_failing_once_async):
+        with patch.object(runner, "_get_unfinished_attacks_async", side_effect=read_failing_once_async):
             if state is ScenarioRunState.FAILED:
                 with pytest.raises(ScenarioPartialFailureException):
-                    await scenario.run_async()
+                    await runner.run_async()
             else:
-                await scenario.run_async()
+                await runner.run_async()
 
         [stored] = await sqlite_instance.get_scenario_results_async()
         assert (stored.scenario_run_state, stored.number_tries) == (state, tries)
@@ -306,9 +307,9 @@ class TestScenarioTargetHealth:
     async def test_inconclusive_check_does_not_stop_the_run(self) -> None:
         target = HealthCheckedTarget()
         target.probe_errors = [RateLimitException()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=0)
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert target.attack_requests == 1
@@ -318,28 +319,28 @@ class TestScenarioTargetHealth:
         target, judge = HealthCheckedTarget(), HealthCheckedTarget(reply=verdict)
         judge.set_model_name(model_name="judge-model")
         judge.probe_errors = [_auth_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0, judge=judge)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=0, judge=judge)
 
         with pytest.raises(TargetUnhealthyError, match="judge-model"):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert (target.attack_requests, judge.attack_requests) == (0, 0)
 
     async def test_attacks_inside_the_run_reuse_its_checks(self) -> None:
         target = HealthCheckedTarget()
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=0)
 
-        await scenario.run_async()
+        await runner.run_async()
 
         assert (target.probes, target.attack_requests) == (1, 1)
 
     async def test_finished_run_is_not_checked_again(self) -> None:
         target = HealthCheckedTarget()
         target.probe_errors = [None, _auth_error()]
-        scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
-        await scenario.run_async()
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=0)
+        await runner.run_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert (target.probes, target.attack_requests) == (1, 1)
@@ -349,9 +350,9 @@ class TestScenarioTargetHealth:
 async def test_scenario_sends_no_check_when_checks_are_off() -> None:
     target = HealthCheckedTarget()
     target.probe_errors = [_auth_error()]
-    scenario = await _initialized_scenario_async(objective_target=target, max_retries=0)
+    runner = await _initialized_scenario_async(objective_target=target, max_retries=0)
 
-    result = await scenario.run_async()
+    result = await runner.run_async()
 
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
     assert target.probes == 0

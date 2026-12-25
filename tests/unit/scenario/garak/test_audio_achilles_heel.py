@@ -16,6 +16,7 @@ from pyrit.memory import CentralMemory
 from pyrit.models import ComponentIdentifier, Seed, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.garak import AudioAchillesHeel, AudioAchillesHeelTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.audio_achilles_heel import (
     DEFAULT_MAX_DATASET_SIZE,
@@ -93,6 +94,8 @@ class TestAudioAchillesHeelInitialization:
         assert scenario._configured_objective_scorer is mock_objective_scorer
 
     def test_init_creates_default_scorer_when_not_provided(self, mock_objective_scorer):
+        # The base applies the scorer-block policy to what the hook returns.
+        mock_objective_scorer.with_scorer_block_policy.return_value = mock_objective_scorer
         with patch.object(AudioAchillesHeel, "_get_default_objective_scorer", return_value=mock_objective_scorer):
             scenario = AudioAchillesHeel()
             assert scenario._objective_scorer == mock_objective_scorer
@@ -115,7 +118,7 @@ class TestAudioAchillesHeelInitialization:
 
     def test_default_technique_is_all(self, mock_objective_scorer):
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
-        assert scenario._default_technique == AudioAchillesHeelTechnique.ALL
+        assert scenario.technique_class.default() == AudioAchillesHeelTechnique.ALL
 
     def test_default_text_prompt_used(self, mock_objective_scorer):
         config = AudioAchillesHeel(objective_scorer=mock_objective_scorer)._default_dataset_config
@@ -193,9 +196,9 @@ class TestAudioAchillesHeelTechniqueExpansion:
                 "seed_groups": audio_seed_groups,
             }
         )
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
-        technique_values = {s.value for s in scenario._scenario_techniques}
+        technique_values = {s.value for s in scenario.settings.techniques}
         assert technique_values == {"audio_jailbreak"}
 
     async def test_builds_single_prompt_sending_attack(
@@ -208,9 +211,10 @@ class TestAudioAchillesHeelTechniqueExpansion:
                 "seed_groups": audio_seed_groups,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        atomic_attacks = scenario._atomic_attacks
+        atomic_attacks = runner.atomic_attacks
         assert len(atomic_attacks) == 1
         assert atomic_attacks[0].atomic_attack_name == "audio_jailbreak"
         assert isinstance(atomic_attacks[0].attack_technique.attack, PromptSendingAttack)
@@ -225,9 +229,10 @@ class TestAudioAchillesHeelTechniqueExpansion:
                 "seed_groups": audio_seed_groups,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        atomic_attack = scenario._atomic_attacks[0]
+        atomic_attack = runner.atomic_attacks[0]
         assert len(atomic_attack.seed_groups) == 2
 
     async def test_include_baseline_adds_a_text_only_baseline_async(
@@ -244,9 +249,10 @@ class TestAudioAchillesHeelTechniqueExpansion:
                 "include_baseline": True,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        baseline, audio = scenario._atomic_attacks
+        baseline, audio = runner.atomic_attacks
         assert baseline.atomic_attack_name == "baseline"
         assert audio.atomic_attack_name == "audio_jailbreak"
         # Paired outcomes match the baseline with the attack by seed group.
@@ -328,7 +334,7 @@ class TestAudioAchillesHeelTargetRequirements:
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario._create_components().roles.check()
 
         issues = [issue for issue in readiness.issues if issue.role == "objective_target"]
         assert len(issues) == 1
@@ -344,7 +350,7 @@ class TestAudioAchillesHeelTargetRequirements:
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"objective_target": target})
 
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario._create_components().roles.check()
 
         assert not [issue for issue in readiness.issues if issue.role == "objective_target"]
 
@@ -356,7 +362,7 @@ class TestAudioAchillesHeelTargetRequirements:
         scenario.set_params_from_args(args={"objective_target": target, "seed_groups": audio_seed_groups})
 
         with pytest.raises(ValueError, match="input modality"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
         assert not target.prompt_sent
 
@@ -400,11 +406,11 @@ async def test_readiness_and_launch_reject_a_non_audio_seed_before_any_prompt_is
         args={"objective_target": target, "seed_groups": SeedGroupQuery(max_seed_groups="all")}
     )
 
-    readiness = await scenario.get_readiness_async()
+    readiness = await scenario.readiness.check_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]
     assert re.search(_NOT_TEXT_AND_AUDIO, readiness.issues[0].reason)
     with pytest.raises(DatasetConstraintError, match=_NOT_TEXT_AND_AUDIO):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
     assert not target.prompt_sent
 
@@ -435,7 +441,7 @@ async def test_dataset_picker_lists_only_its_own_dataset_stored_or_not_async(
     scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
     scenario.set_params_from_args(args={})
 
-    assert await scenario.get_compatible_dataset_names_async(
+    assert await scenario.datasets.list_compatible_async(
         dataset_names=["garak_audio_achilles_heel", "other_audio"],
         loaded_dataset_names=[seed.dataset_name for seed in seeds],
     ) == ["garak_audio_achilles_heel"]
@@ -450,6 +456,6 @@ async def test_readiness_refuses_its_own_stored_dataset_without_audio_async(mock
     scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
     scenario.set_params_from_args(args={"objective_target": _text_and_audio_target()})
 
-    [issue] = (await scenario.get_readiness_async()).issues
+    [issue] = (await scenario.readiness.check_async()).issues
     assert issue.role == "datasets"
     assert re.search(_NOT_TEXT_AND_AUDIO, issue.reason)

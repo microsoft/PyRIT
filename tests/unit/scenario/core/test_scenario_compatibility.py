@@ -5,16 +5,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
+from unit.mocks import MockPromptTarget
 
-from pyrit.models import SeedGroupQuery
-from pyrit.scenario import Scenario, ScenarioContext, ScenarioTechnique
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import AttackSeedGroup, ScenarioRunState, SeedGroupQuery, SeedObjective
+from pyrit.scenario import AtomicAttack, AttackTechnique, Scenario, ScenarioContext, ScenarioTechnique
 from pyrit.scenario.core.scenario_compatibility import _MOVED_TO_RUNNER, _REPLACED_MEMBERS
-
-if TYPE_CHECKING:
-    from pyrit.scenario import AtomicAttack
+from pyrit.score import SubStringScorer, TrueFalseScorer
 
 
 class _Technique(ScenarioTechnique):
@@ -83,3 +83,41 @@ def test_default_dataset_config_says_what_to_define(sqlite_instance) -> None:
 
 def test_a_current_scenario_is_accepted(sqlite_instance) -> None:
     assert _Current().get_default_dataset_settings().dataset_names == ["harmbench"]
+
+
+class _Runnable(_Current):
+    """Sends one objective of its own."""
+
+    def _get_default_objective_scorer(self) -> TrueFalseScorer:
+        return SubStringScorer(substring="default")
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return [AttackSeedGroup(seeds=[SeedObjective(value="goal")])]
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        technique = AttackTechnique(attack=PromptSendingAttack(objective_target=context.objective_target))
+        return [
+            AtomicAttack(atomic_attack_name="direct", attack_technique=technique, seed_groups=list(context.seed_groups))
+        ]
+
+
+async def test_running_a_scenario_itself_still_works_and_warns_at_the_callers_line_async(sqlite_instance) -> None:
+    target = MockPromptTarget()
+    scenario = _Runnable()
+    scenario.set_params_from_args(args={"objective_target": target})
+    with pytest.warns(DeprecationWarning, match=r"^Scenario\.run_async is deprecated .* 1\.5\.0") as warned:
+        result = await scenario.run_async()
+    # Default warning filters only show a warning that points outside PyRIT.
+    assert [warning.filename for warning in warned] == [__file__]
+    assert result.scenario_run_state is ScenarioRunState.COMPLETED
+
+    with pytest.warns(DeprecationWarning, match=r"_Runnable\(scenario_result_id=\.\.\.\)") as warned:
+        resumed = _Runnable(scenario_result_id=result.id)
+    assert [warning.filename for warning in warned] == [__file__]
+    resumed.set_params_from_args(args={"objective_target": target})
+    with pytest.warns(DeprecationWarning, match=r"^Scenario\.initialize_async is deprecated") as warned:
+        await resumed.initialize_async()
+    assert [warning.filename for warning in warned] == [__file__]
+    with pytest.warns(DeprecationWarning):
+        assert (await resumed.run_async()).id == result.id
+    assert target.prompt_sent == ["goal"]

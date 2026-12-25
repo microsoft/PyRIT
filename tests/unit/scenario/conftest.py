@@ -19,7 +19,9 @@ def mock_dataset_preparation() -> Generator[AsyncMock, None, None]:
     """Skip preparation only in tests that supply their own mocked seed populations."""
     # A run saved before its datasets loaded checks them first, so skipping the loading skips that check too.
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as load,
-        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
+        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as load,
+        patch(
+            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+        ),
     ):
         yield load

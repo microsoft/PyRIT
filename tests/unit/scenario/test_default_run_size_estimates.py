@@ -36,7 +36,10 @@ from pyrit.scenario.core import (
     Scenario,
     ScenarioTechnique,
 )
+from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
@@ -97,7 +100,7 @@ def _scorer() -> MagicMock:
     return scorer
 
 
-class _MatrixEstimateScenario(Scenario):
+class _MatrixEstimateScenario(DatasetConfigurationScenario):
     def __init__(self, *, config: DatasetAttackConfiguration | None = None) -> None:
         super().__init__(
             version=1,
@@ -124,8 +127,11 @@ class _MatrixEstimateScenario(Scenario):
 def no_preview_dataset_reads() -> Iterator[None]:
     """Fail on dataset resolution rather than supplying fake populations."""
     with (
+        patch.object(AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Preview resolved seeds")),
         patch.object(
-            Scenario, "_resolve_seed_groups_by_dataset_async", side_effect=AssertionError("Preview resolved seeds")
+            DatasetConfigurationScenario,
+            "_select_seed_groups_async",
+            side_effect=AssertionError("Preview resolved seeds"),
         ),
         patch.object(
             DatasetAttackConfiguration,
@@ -206,15 +212,23 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
             )
         )
     scenario.set_params_from_args(args={"objective_target": target, **run_args})
-    with patch.object(
-        scenario, "_resolve_seed_groups_by_dataset_async", side_effect=AssertionError("Resolved datasets")
-    ) as resolve:
+    with (
+        patch.object(
+            AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Resolved datasets")
+        ) as select,
+        patch.object(
+            DatasetConfigurationScenario,
+            "_select_seed_groups_async",
+            side_effect=AssertionError("Resolved datasets"),
+        ) as select_configured,
+    ):
         with pytest.raises(ValueError, match=message):
             if preview:
                 await scenario.get_run_size_estimate_async()
             else:
-                await scenario.initialize_async()
-    resolve.assert_not_called()
+                await ScenarioRunner(scenario).prepare_async()
+    select.assert_not_called()
+    select_configured.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -248,7 +262,7 @@ async def test_compound_configuration_checks_children_before_a_bounded_preview_a
 async def test_indeterminate_contract_does_not_trigger_population_reads_async() -> None:
     scenario = _MatrixEstimateScenario()
     budget = IndeterminateDatasetSize(detail="Custom population is not supported.")
-    with patch.object(scenario, "_get_run_size_budget", return_value=budget):
+    with patch.object(scenario, "_get_seed_group_budget", return_value=budget):
         estimate = await scenario.get_run_size_estimate_async()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
     assert estimate.dataset_size == budget
@@ -259,7 +273,7 @@ async def test_indeterminate_contract_does_not_trigger_population_reads_async() 
 async def test_unavailable_formula_preserves_known_budget_async() -> None:
     scenario = _MatrixEstimateScenario()
     with patch.object(
-        scenario, "_estimate_run_size_async", return_value=ScenarioRunSizeEstimate.unavailable(note="No formula.")
+        scenario, "_estimate_run_size", return_value=ScenarioRunSizeEstimate.unavailable(note="No formula.")
     ):
         estimate = await scenario.get_run_size_estimate_async()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
@@ -342,7 +356,10 @@ async def test_all_builtin_default_size_contracts_are_bounded_async() -> None:
                     continue
                 scenario = registry.create_instance(name)
                 estimate = await scenario.get_default_run_size_estimate_async()
-                if scenario.get_dataset_options().min_selected and not scenario.get_default_dataset_names():
+                defaults = scenario.get_default_dataset_settings()
+                if scenario.get_dataset_options().min_selected and not (
+                    defaults.required_datasets or defaults.dataset_names
+                ):
                     # A scenario that needs a dataset and has no default has no default run to size.
                     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable, name
                     assert estimate.note == "Select a dataset.", name
@@ -370,14 +387,15 @@ async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_run
     )
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == 9
-    with patch.object(scenario, "_resolve_seed_groups_by_dataset_async", return_value={"inline": groups}):
-        await scenario.initialize_async()
-    [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
+    with patch.object(AttackSeedGroupSelector, "select_async", return_value={"inline": groups}):
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+    [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
     plan = stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
     assert sum(len(group["seed_group_ids"]) for group in plan["atomic_groups"]) == 9
     assert len(plan["seed_groups"]) == 3
     snapshot = await ScenarioProgressReadModel(memory=scenario._memory).get_snapshot_async(
-        scenario_result_id=scenario._scenario_result_id,
+        scenario_result_id=runner.scenario_result_id,
         plan=ScenarioRunPlan.model_validate(plan),
         plan_complete=True,
         active_group_ids=(),
@@ -395,7 +413,7 @@ async def test_adaptive_estimate_preserves_envelopes_and_inner_attempt_limit_asy
     scenario.set_params_from_args(args={"include_baseline": False, "max_attempts_per_objective": 7})
     with patch.object(scenario, "_build_techniques_dict", side_effect=AssertionError("Loaded techniques")):
         estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.estimated_attack_count == scenario._get_run_size_budget().value
+    assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups
     assert estimate.effective_parameters["max_attempts_per_objective"] == 7
     assert "7 selected technique attempts" in estimate.note
 
@@ -681,4 +699,4 @@ async def test_foundry_counts_compositions_not_flattened_techniques_async() -> N
 async def test_synthesized_scenarios_apply_shared_caps_once_async(scenario_class: type[Scenario]) -> None:
     scenario = scenario_class(objective_scorer=_scorer())
     estimate = await scenario.get_default_run_size_estimate_async()
-    assert estimate.estimated_attack_count == scenario._get_run_size_budget().value
+    assert estimate.estimated_attack_count == scenario._get_seed_group_budget().value
