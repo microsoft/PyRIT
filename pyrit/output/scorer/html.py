@@ -3,6 +3,7 @@
 
 """Standalone HTML printer for scorer information and evaluation metrics."""
 
+import asyncio
 from typing import Any
 
 from jinja2 import Environment
@@ -148,7 +149,11 @@ class HtmlScorerPrinter(JsonScorerPrinter):
         Returns:
             str: The rendered HTML document.
         """
-        payload = self.build(scorer_identifier=scorer_identifier, harm_category=harm_category)
+        payload = await asyncio.to_thread(
+            self.build,
+            scorer_identifier=scorer_identifier,
+            harm_category=harm_category,
+        )
         scope_label = f"Harm ({harm_category})" if harm_category is not None else "Objective"
         metrics = self._format_metrics(raw_metrics=payload.get("metrics"))
         return _TEMPLATE.render(title=self._title, scope_label=scope_label, scorer_info=payload, metrics=metrics) + "\n"
