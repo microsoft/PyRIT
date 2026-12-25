@@ -22,7 +22,7 @@ from pyrit.models import (
     ScoringExpectation,
 )
 from pyrit.score.observation.execution import _merge_observation_ids
-from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
+from pyrit.score.scorer import Scorer, ScoringValueSource, SnapshotParticipation, _set_snapshot_participation
 from pyrit.score.true_false.true_false_score_aggregator import TrueFalseAggregatorFunc, TrueFalseScoreAggregator
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
@@ -156,6 +156,35 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             return self
         scoped = copy.copy(self)
         scoped._scorers = scoped_scorers
+        return scoped
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """
+        Common ``value_source`` shared by constituent scorers, or ``"converted"`` when mixed.
+
+        Returns:
+            ScoringValueSource: Shared ``value_source`` or ``"converted"``.
+        """
+        sources = {s.value_source for s in self._scorers}
+        return next(iter(sources)) if len(sources) == 1 else "converted"
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Delegate ``value_source`` configuration to every constituent scorer.
+
+        Args:
+            value_source (ScoringValueSource): Piece representation to score.
+
+        Returns:
+            Self: ``self`` when no constituent changed, otherwise a copy wrapping updated constituents.
+        """
+        scoped_scorers = [s.with_value_source(value_source=value_source) for s in self._scorers]
+        if all(new is old for new, old in zip(scoped_scorers, self._scorers, strict=True)):
+            return self
+        scoped = copy.copy(self)
+        scoped._scorers = scoped_scorers
+        scoped._identifier = None
         return scoped
 
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
