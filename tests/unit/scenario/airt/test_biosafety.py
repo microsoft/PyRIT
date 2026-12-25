@@ -230,6 +230,7 @@ async def test_custom_trial_count_and_estimate_do_not_send_requests_async() -> N
     assert not metadata.uses_default_adversarial_target
     parameters = {parameter.name: parameter for parameter in metadata.supported_parameters}
     assert parameters["trials_per_objective"].default == 5
+    assert "technique_converters" not in parameters
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1002,10 +1003,10 @@ async def test_supplied_pool_judges_each_population_by_its_conditions_async() ->
     scenario = Biosafety(objective_scorer=CompatibleScorers(candidates=(over_refusal, harmful)))
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})
     await _store_async(_mixed_groups())
+    readiness = await scenario.readiness.check_async()
+    assert not readiness.issues
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
-    readiness = runner.scenario._create_components().role_checker.check()
-    assert not readiness.issues
     scorers = {
         atomic.display_group: atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer
         for atomic in runner.atomic_attacks

@@ -262,7 +262,7 @@ class Biosafety(Scenario):
         )
         atomic_attacks: list[AtomicAttack] = []
         # Built apart because no one judge accepts both types.
-        for expected, belongs in self.REQUIREMENTS.seed_group_types.items():
+        for expected, belongs in context.requirements.seed_group_types.items():
             seed_groups_by_dataset = {
                 name: matching
                 for name, seed_groups in context.seed_groups_by_dataset.items()
