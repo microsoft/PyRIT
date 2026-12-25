@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         ResolvedDataset,
         require_nonempty,
     )
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.required_data import ScenarioRequiredData
     from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -72,6 +73,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DatasetSource": "pyrit.scenario.core.dataset_configuration",
     "DatasetSourceKind": "pyrit.scenario.core.dataset_configuration",
     "INLINE_DATASET_NAME": "pyrit.scenario.core.dataset_configuration",
+    "ObjectiveScorerSelector": "pyrit.scenario.core.objective_scorer_selector",
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
     "require_nonempty": "pyrit.scenario.core.dataset_configuration",

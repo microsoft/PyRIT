@@ -36,7 +36,7 @@ from pyrit.scenario.core.scenario_identity import (
     require_same_scenario,
 )
 from pyrit.scenario.core.scenario_run_operation import resolve_run_operation_async
-from pyrit.scenario.core.scenario_run_pass import ScenarioRunPass
+from pyrit.scenario.core.scenario_run_pass import _ScenarioRunPass
 from pyrit.scenario.core.scenario_run_plan import (
     build_run_plan,
     describe_changed_dataset,
@@ -116,7 +116,7 @@ class ScenarioRunner:
         self._pending: ScenarioResult | None = None
         self._operation_id: uuid.UUID | None = None
         self._labels: dict[str, str] = {}
-        self._pass: ScenarioRunPass | None = None
+        self._pass: _ScenarioRunPass | None = None
         self._memory = CentralMemory.get_memory_instance()
 
     @property
@@ -482,7 +482,7 @@ class ScenarioRunner:
         )
         if not unfinished:
             return
-        self._pass = ScenarioRunPass(
+        self._pass = _ScenarioRunPass(
             name=name,
             attacks=unfinished,
             planned_count=len(self.atomic_attacks),

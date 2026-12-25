@@ -163,7 +163,7 @@ def _patch_selected_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator
     with (
         _patch_seed_groups(seed_groups),
         patch(
-            "pyrit.scenario.core.attack_seed_group_selector.AttackSeedGroupSelector.select_async",
+            "pyrit.scenario.core.attack_seed_group_selector._AttackSeedGroupSelector.select_async",
             new_callable=AsyncMock,
             return_value={"harmbench": seed_groups},
         ),

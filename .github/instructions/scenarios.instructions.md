@@ -195,7 +195,7 @@ refused if it can't use one of its groups; a scenario that can't run a list sets
 
 ### The draw
 
-`AttackSeedGroupSelector` draws a random sample of the seed groups the run can use, up to
+`_AttackSeedGroupSelector` draws a random sample of the seed groups the run can use, up to
 `max_seed_groups`. A run can use a seed group that meets the scenario's `REQUIREMENTS.seed_group` when a
 selected technique can, or the baseline when no technique is selected. The draw skips any other; it's
 never a reason to refuse the run. The result has an entry for every chosen dataset, even an empty one.
@@ -207,7 +207,7 @@ never a reason to refuse the run. The result has an entry for every chosen datas
   to keep one of each type found is refused.
 - **Techniques.** The draw then keeps at least one seed group for each selected technique while the
   maximum allows. A technique that gets none refuses a run only under `raise`; the report names it.
-- **Checks.** `AttackSeedGroupChecker` decides which seed groups a run can use, for the draw, launch, readiness
+- **Checks.** `_AttackSeedGroupChecker` decides which seed groups a run can use, for the draw, launch, readiness
   and the marks on each group, so change an answer through what it reads, such as `REQUIREMENTS` or
   `_resolve_technique`.
 - **The report.** Readiness and launch run the same draw and return the same `SeedGroupDrawReport`: what was

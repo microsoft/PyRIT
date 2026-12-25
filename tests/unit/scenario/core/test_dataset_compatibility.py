@@ -52,12 +52,12 @@ from pyrit.scenario.core import (
     DatasetConstraintError,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
+from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
-from pyrit.scenario.core.technique_selector import ScenarioTechniqueSelector
+from pyrit.scenario.core.technique_selector import _ScenarioTechniqueSelector
 from pyrit.scenario.scenarios.airt import Multilingual, Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
@@ -404,9 +404,9 @@ async def test_seed_groups_are_checked_off_the_event_loop_async(use: str) -> Non
         return patch.object(owner, method, call)
 
     with (
-        record_thread(ScenarioTechniqueSelector, "get_mismatch"),
-        record_thread(AttackSeedGroupChecker, "check"),
-        record_thread(AttackSeedGroupChecker, "get_issues"),
+        record_thread(_ScenarioTechniqueSelector, "get_mismatch"),
+        record_thread(_AttackSeedGroupChecker, "check"),
+        record_thread(_AttackSeedGroupChecker, "get_issues"),
     ):
         if use == "readiness":
             await scenario.readiness.check_async()

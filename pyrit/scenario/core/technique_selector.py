@@ -74,12 +74,12 @@ class _ResolveTechnique(Protocol):
     def __call__(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique: ...
 
 
-class ScenarioTechniqueSelector:
+class _ScenarioTechniqueSelector:
     """
     Says which of the selected techniques can run, and why the others can't.
 
     A technique can run when the objective target meets its requirements and an objective scorer can judge it in at
-    least one dataset. Whether it can use a seed group is for ``AttackSeedGroupChecker`` to say.
+    least one dataset. Whether it can use a seed group is for ``_AttackSeedGroupChecker`` to say.
     """
 
     def __init__(

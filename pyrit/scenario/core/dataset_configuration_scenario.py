@@ -23,7 +23,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     SeedGroupQuery,
 )
-from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration import (
     DatasetAttackConfiguration,
     DatasetConstraintError,
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.models import AttackSeedGroup, PromptDataType, ScenarioDatasetSizeEstimate, SeedDatasetGroupProfile
-    from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
+    from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
     from pyrit.scenario.core.required_data import ScenarioRequiredData
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class DatasetConfigurationScenario(Scenario):
         self._dataset_config = default_dataset_config
         #: The run's ``get_required_data``, with the filters that apply to it.
         self._required_data: ScenarioRequiredData | None = None
-        self._checker: AttackSeedGroupChecker | None = None
+        self._checker: _AttackSeedGroupChecker | None = None
 
     # ----- For the scenarios to override -----
 
@@ -288,7 +288,7 @@ class DatasetConfigurationScenario(Scenario):
         return usable_ids
 
 
-class _ConfiguredSeedGroupSelector(AttackSeedGroupSelector):
+class _ConfiguredSeedGroupSelector(_AttackSeedGroupSelector):
     """Gets a run's seed groups from its scenario's configuration."""
 
     def __init__(self, scenario: DatasetConfigurationScenario) -> None:

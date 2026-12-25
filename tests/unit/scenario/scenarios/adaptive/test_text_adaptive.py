@@ -49,7 +49,7 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.adaptive import (
     AdaptiveScenario,
@@ -288,7 +288,7 @@ class TestTextAdaptiveBasics:
         scenario.set_params_from_args(args={"include_baseline": True})
 
         with patch.object(
-            AttackSeedGroupSelector,
+            _AttackSeedGroupSelector,
             "select_async",
             new_callable=AsyncMock,
             side_effect=AssertionError("Preview resolved datasets"),
@@ -310,7 +310,7 @@ class TestTextAdaptiveBasics:
 
         with (
             patch.object(
-                AttackSeedGroupSelector,
+                _AttackSeedGroupSelector,
                 "select_async",
                 new_callable=AsyncMock,
                 side_effect=AssertionError("Preview resolved datasets"),
@@ -633,10 +633,10 @@ class TestTextAdaptiveAtomicAttacks:
 
         with (
             patch.object(
-                AttackSeedGroupSelector,
+                _AttackSeedGroupSelector,
                 "select_async",
                 autospec=True,
-                side_effect=AttackSeedGroupSelector.select_async,
+                side_effect=_AttackSeedGroupSelector.select_async,
             ) as mock_groups,
             patch.object(EpsilonGreedyTechniqueSelector, "select_async", _spy_select_async),
         ):

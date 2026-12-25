@@ -96,7 +96,7 @@ from pyrit.scenario.core import (
     IncompatibleTechniqueError,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.core.scenario_run_progress import save_cached_results_async
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
@@ -676,7 +676,7 @@ class TestAdversarialBenchmarkInit:
                 new_callable=AsyncMock,
                 return_value=[],
             ),
-            patch.object(AttackSeedGroupSelector, "select_async", new_callable=AsyncMock, return_value={}),
+            patch.object(_AttackSeedGroupSelector, "select_async", new_callable=AsyncMock, return_value={}),
             patch.object(bench, "_build_atomic_attacks_async", new_callable=AsyncMock, return_value=[]),
         ):
             runner = ScenarioRunner(bench)

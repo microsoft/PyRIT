@@ -12,8 +12,8 @@ import pytest
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.scenario.core import DatasetConstraintError, seed_group_draw
-from pyrit.scenario.core.attack_seed_group_checker import SeedGroupCheck
-from pyrit.scenario.core.seed_group_draw import AttackSeedGroupDrawer, AttackSeedGroupDrawResult
+from pyrit.scenario.core.attack_seed_group_checker import _SeedGroupCheck
+from pyrit.scenario.core.seed_group_draw import _AttackSeedGroupDrawer, _AttackSeedGroupDrawResult
 
 
 async def _add_objectives_async(memory: MemoryInterface, **counts: int) -> None:
@@ -28,18 +28,18 @@ async def _add_objectives_async(memory: MemoryInterface, **counts: int) -> None:
 
 
 class _Checker:
-    """Answers for each seed group by its objective, in place of ``AttackSeedGroupChecker``."""
+    """Answers for each seed group by its objective, in place of ``_AttackSeedGroupChecker``."""
 
-    def __init__(self, check_value: Callable[[str], SeedGroupCheck]) -> None:
+    def __init__(self, check_value: Callable[[str], _SeedGroupCheck]) -> None:
         self._check_value = check_value
 
     def check(
         self, seed_group: AttackSeedGroup, *, dataset_name: str, must_check: Collection[str] | None = None
-    ) -> SeedGroupCheck:
+    ) -> _SeedGroupCheck:
         return self._check_value(seed_group.objective.value)
 
 
-_ACCEPT_ALL = _Checker(lambda _: SeedGroupCheck())
+_ACCEPT_ALL = _Checker(lambda _: _SeedGroupCheck())
 
 
 async def _draw_async(
@@ -50,8 +50,8 @@ async def _draw_async(
     techniques: Collection[str] = (),
     required_types: Collection[str] = (),
     **query: list[str],
-) -> AttackSeedGroupDrawResult:
-    return await AttackSeedGroupDrawer(
+) -> _AttackSeedGroupDrawResult:
+    return await _AttackSeedGroupDrawer(
         query=SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups, **query),
         techniques=techniques,
         required_types=list(required_types),
@@ -91,7 +91,7 @@ async def test_draw_all_keeps_everything_without_a_check_limit_async(
 
 async def test_draw_skips_what_the_run_cannot_use_and_counts_why_async(sqlite_instance: MemoryInterface) -> None:
     await _add_objectives_async(sqlite_instance, airt_hate=20, airt_violence=8)
-    check = _Checker(lambda value: SeedGroupCheck(skip_reason="It has no image." if "hate" in value else None))
+    check = _Checker(lambda value: _SeedGroupCheck(skip_reason="It has no image." if "hate" in value else None))
 
     draw = await _draw_async(sqlite_instance, "airt_hate", "airt_violence", checker=check)
 
@@ -138,7 +138,7 @@ async def test_draw_stops_at_its_check_limit_async(
 ) -> None:
     monkeypatch.setattr(seed_group_draw, "_MINIMUM_CHECK_LIMIT", 40)
     await _add_objectives_async(sqlite_instance, airt_hate=100)
-    refuse_all = _Checker(lambda _: SeedGroupCheck(skip_reason="No."))
+    refuse_all = _Checker(lambda _: _SeedGroupCheck(skip_reason="No."))
 
     draw = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups=2, checker=refuse_all)
     exact = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups=5, checker=refuse_all)
@@ -167,10 +167,10 @@ async def test_draw_reports_a_dataset_the_check_limit_left_out_async(
 async def test_draw_keeps_a_seed_group_for_each_type_and_technique_async(sqlite_instance: MemoryInterface) -> None:
     await _add_objectives_async(sqlite_instance, common=400, rare=1)
 
-    def check_value(value: str) -> SeedGroupCheck:
+    def check_value(value: str) -> _SeedGroupCheck:
         if value == "common 7":
-            return SeedGroupCheck(techniques=frozenset({"crescendo"}))
-        return SeedGroupCheck(techniques=frozenset({"tap"}))
+            return _SeedGroupCheck(techniques=frozenset({"crescendo"}))
+        return _SeedGroupCheck(techniques=frozenset({"tap"}))
 
     for _ in range(3):
         draw = await _draw_async(
@@ -191,7 +191,7 @@ async def test_draw_keeps_a_seed_group_for_each_type_and_technique_async(sqlite_
 
 async def test_draw_says_the_maximum_left_a_technique_out_async(sqlite_instance: MemoryInterface) -> None:
     await _add_objectives_async(sqlite_instance, airt_hate=2)
-    check = _Checker(lambda value: SeedGroupCheck(techniques=frozenset({"tap" if value.endswith("0") else "flip"})))
+    check = _Checker(lambda value: _SeedGroupCheck(techniques=frozenset({"tap" if value.endswith("0") else "flip"})))
     techniques = ["flip", "tap", "never"]
 
     draw = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups=1, checker=check, techniques=techniques)
@@ -214,9 +214,9 @@ async def test_draw_prefers_a_seed_group_of_a_required_type_that_a_technique_can
     # The checker skips what no selected technique can use, so only those two can fill the types.
     check = _Checker(
         lambda value: (
-            SeedGroupCheck(techniques=frozenset({"tap"}))
+            _SeedGroupCheck(techniques=frozenset({"tap"}))
             if value in ("common 0", "rare 5")
-            else SeedGroupCheck(skip_reason="No selected technique can use it.")
+            else _SeedGroupCheck(skip_reason="No selected technique can use it.")
         )
     )
 
@@ -292,7 +292,7 @@ async def test_draw_skips_seed_groups_that_cannot_be_built_async(sqlite_instance
 
 async def test_report_groups_the_rarest_reasons_async(sqlite_instance: MemoryInterface) -> None:
     await _add_objectives_async(sqlite_instance, airt_hate=20)
-    check = _Checker(lambda value: SeedGroupCheck(skip_reason=f"Reason {value}."))
+    check = _Checker(lambda value: _SeedGroupCheck(skip_reason=f"Reason {value}."))
 
     draw = await _draw_async(sqlite_instance, "airt_hate", checker=check)
 

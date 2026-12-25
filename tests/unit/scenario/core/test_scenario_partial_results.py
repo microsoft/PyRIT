@@ -33,7 +33,7 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import ScenarioResult, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_run_pass import ScenarioRunPass
+from pyrit.scenario.core.scenario_run_pass import _ScenarioRunPass
 from pyrit.score import TrueFalseScorer
 
 
@@ -823,7 +823,7 @@ class TestScenarioPartialAttackCompletion:
         assert runner.scenario_result_id is not None
 
         # This test owns worker draining, not run-state persistence or result hydration.
-        run_pass = ScenarioRunPass(
+        run_pass = _ScenarioRunPass(
             name=scenario.name,
             attacks=runner.atomic_attacks,
             planned_count=len(runner.atomic_attacks),

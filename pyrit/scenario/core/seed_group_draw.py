@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import SeedGroupQuery, SeedRecord
-    from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
+    from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
 
 _SEED_GROUPS_READ_AT_ONCE = 1_000
 _SEED_GROUPS_CHECKED_AT_ONCE = 50
@@ -30,7 +30,7 @@ _MAX_REPORTED_SKIP_REASONS = 5
 
 
 @dataclass(frozen=True)
-class AttackSeedGroupDrawResult:
+class _AttackSeedGroupDrawResult:
     """The seed groups a draw kept, with an entry for every chosen dataset, and its report."""
 
     seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]
@@ -51,7 +51,7 @@ class _GetSeedGroupType(Protocol):
     def __call__(self, dataset_name: str, *, seed_group: AttackSeedGroup) -> str: ...
 
 
-class AttackSeedGroupDrawer:
+class _AttackSeedGroupDrawer:
     """
     One draw: random seed groups with an objective from the chosen datasets, checked until there are enough.
 
@@ -71,7 +71,7 @@ class AttackSeedGroupDrawer:
         techniques: Collection[str],
         required_types: Sequence[str],
         get_seed_group_type: _GetSeedGroupType,
-        checker: AttackSeedGroupChecker,
+        checker: _AttackSeedGroupChecker,
     ) -> None:
         """
         Prepare a draw.
@@ -82,7 +82,7 @@ class AttackSeedGroupDrawer:
             required_types (Sequence[str]): The types of seed group the scenario needs at least one of.
             get_seed_group_type (_GetSeedGroupType): Returns the type of a seed group, given
                 its dataset's name.
-            checker (AttackSeedGroupChecker): Says which seed groups the run can use.
+            checker (_AttackSeedGroupChecker): Says which seed groups the run can use.
         """
         self._query = query
         self._names = list(query.dataset_names or [])
@@ -97,12 +97,12 @@ class AttackSeedGroupDrawer:
         self._checked_count_by_dataset: Counter[str] = Counter()
         self._count_by_skip_reason: Counter[str] = Counter()
 
-    async def draw_async(self, *, memory: MemoryInterface) -> AttackSeedGroupDrawResult:
+    async def draw_async(self, *, memory: MemoryInterface) -> _AttackSeedGroupDrawResult:
         """
         Draw the seed groups.
 
         Returns:
-            AttackSeedGroupDrawResult: The kept seed groups and the report. Nothing is kept when the run can use none.
+            _AttackSeedGroupDrawResult: The kept seed groups and the report. Nothing is kept when the run can use none.
 
         Raises:
             DatasetConstraintError: If the maximum is too small to keep one seed group of each required type found.
@@ -207,7 +207,7 @@ class AttackSeedGroupDrawer:
 
     def _build_result(
         self, *, has_unchecked: bool, datasets_with_objectives: Collection[str]
-    ) -> AttackSeedGroupDrawResult:
+    ) -> _AttackSeedGroupDrawResult:
         """
         Choose the seed groups to keep and report on the draw.
 
@@ -216,7 +216,7 @@ class AttackSeedGroupDrawer:
             datasets_with_objectives (Collection[str]): The normalized names of the datasets the keys came from.
 
         Returns:
-            AttackSeedGroupDrawResult: The kept seed groups and the report.
+            _AttackSeedGroupDrawResult: The kept seed groups and the report.
         """
         kept = self._choose_seed_groups_to_keep()
         kept_by_dataset: dict[str, list[AttackSeedGroup]] = {name: [] for name in self._names}
@@ -236,7 +236,7 @@ class AttackSeedGroupDrawer:
             )
             for name in self._names
         ]
-        return AttackSeedGroupDrawResult(
+        return _AttackSeedGroupDrawResult(
             seed_groups_by_dataset=kept_by_dataset,
             report=SeedGroupDrawReport(
                 checked_count=self._checked_count_by_dataset.total(),

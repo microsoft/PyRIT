@@ -36,7 +36,7 @@ from pyrit.scenario.core import (
     Scenario,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial
@@ -125,7 +125,7 @@ class _MatrixEstimateScenario(DatasetConfigurationScenario):
 def no_preview_dataset_reads() -> Iterator[None]:
     """Fail on dataset resolution rather than supplying fake populations."""
     with (
-        patch.object(AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Preview resolved seeds")),
+        patch.object(_AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Preview resolved seeds")),
         patch.object(
             DatasetConfigurationScenario,
             "_select_seed_groups_async",
@@ -212,7 +212,7 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
     scenario.set_params_from_args(args={"objective_target": target, **run_args})
     with (
         patch.object(
-            AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Resolved datasets")
+            _AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Resolved datasets")
         ) as select,
         patch.object(
             DatasetConfigurationScenario,
@@ -385,7 +385,7 @@ async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_run
     )
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.estimated_attack_count == 9
-    with patch.object(AttackSeedGroupSelector, "select_async", return_value={"inline": groups}):
+    with patch.object(_AttackSeedGroupSelector, "select_async", return_value={"inline": groups}):
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
     [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])

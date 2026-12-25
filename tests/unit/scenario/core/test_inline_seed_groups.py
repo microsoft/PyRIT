@@ -51,7 +51,7 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError, TechniqueResolutionError
-from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
@@ -924,7 +924,7 @@ async def test_role_bindings_read_no_datasets_and_readiness_reads_them_only_afte
     unread = AssertionError("Read datasets")
 
     with (
-        patch.object(AttackSeedGroupSelector, "select_async", side_effect=unread),
+        patch.object(_AttackSeedGroupSelector, "select_async", side_effect=unread),
         patch("pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", side_effect=unread),
     ):
         with _technique(_DIRECT):
@@ -938,10 +938,10 @@ async def test_role_bindings_read_no_datasets_and_readiness_reads_them_only_afte
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_readiness_and_launch_each_read_the_list_once() -> None:
-    select = AttackSeedGroupSelector.select_async
+    select = _AttackSeedGroupSelector.select_async
     calls: list[bool] = []
 
-    async def spy(self: AttackSeedGroupSelector, *, for_launch: bool) -> dict[str, list[AttackSeedGroup]]:
+    async def spy(self: _AttackSeedGroupSelector, *, for_launch: bool) -> dict[str, list[AttackSeedGroup]]:
         calls.append(for_launch)
         return await select(self, for_launch=for_launch)
 
@@ -949,7 +949,7 @@ async def test_readiness_and_launch_each_read_the_list_once() -> None:
     scenario = _configure(_MatrixScenario(), seed_groups=seed_groups)
     runner = ScenarioRunner(scenario)
 
-    with _technique(_DIRECT), patch.object(AttackSeedGroupSelector, "select_async", spy):
+    with _technique(_DIRECT), patch.object(_AttackSeedGroupSelector, "select_async", spy):
         assert (await scenario.readiness.check_async()).issues == []
         await runner.prepare_async()
 

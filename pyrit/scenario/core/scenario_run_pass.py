@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class ScenarioRunPass:
+class _ScenarioRunPass:
     """
     One pass over a run's unfinished atomic attacks. A retry is another pass.
 

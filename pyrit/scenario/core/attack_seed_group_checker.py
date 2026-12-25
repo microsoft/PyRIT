@@ -24,14 +24,14 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique, ScenarioTechniqueSelector
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique, _ScenarioTechniqueSelector
     from pyrit.score import TrueFalseScorer
 
 _BASELINE = "baseline"
 
 
 @dataclass(frozen=True)
-class SeedGroupCheck:
+class _SeedGroupCheck:
     """
     What a run does with one seed group.
 
@@ -47,7 +47,7 @@ class SeedGroupCheck:
     outcomes: dict[str, SeedGroupClassification] = field(default_factory=dict)
 
 
-class AttackSeedGroupChecker:
+class _AttackSeedGroupChecker:
     """
     Says what a run does with a seed group: which techniques can use it, and why the others can't.
 
@@ -59,7 +59,7 @@ class AttackSeedGroupChecker:
         *,
         settings: ScenarioSettings,
         requirements: ScenarioRequirements,
-        techniques: ScenarioTechniqueSelector,
+        techniques: _ScenarioTechniqueSelector,
         scorers: ObjectiveScorerSelector,
         get_own_scorers: Callable[[str], Sequence[TrueFalseScorer] | None],
     ) -> None:
@@ -69,7 +69,7 @@ class AttackSeedGroupChecker:
         Args:
             settings (ScenarioSettings): The run's settings.
             requirements (ScenarioRequirements): What the scenario and its baseline need from a seed group.
-            techniques (ScenarioTechniqueSelector): The selected techniques.
+            techniques (_ScenarioTechniqueSelector): The selected techniques.
             scorers (ObjectiveScorerSelector): The run's objective scorers.
             get_own_scorers (Callable[[str], Sequence[TrueFalseScorer] | None]): Returns the scorers the scenario judges
                 a dataset with instead, given its name. None for the run's, and an empty one to not check any.
@@ -83,7 +83,7 @@ class AttackSeedGroupChecker:
 
     def check(
         self, seed_group: AttackSeedGroup, *, dataset_name: str, must_check: Collection[str] | None = None
-    ) -> SeedGroupCheck:
+    ) -> _SeedGroupCheck:
         """
         Find what the run does with a seed group.
 
@@ -94,10 +94,10 @@ class AttackSeedGroupChecker:
                 until one can use the seed group, which saves most of the time in a large draw. None checks them all.
 
         Returns:
-            SeedGroupCheck: The answer.
+            _SeedGroupCheck: The answer.
         """
         if rejection := self._get_rejection(seed_group, dataset_name=dataset_name):
-            return SeedGroupCheck(skip_reason=rejection)
+            return _SeedGroupCheck(skip_reason=rejection)
         usable_by: set[str] = set()
         outcomes: dict[str, SeedGroupClassification] = {}
         for technique in self._techniques.techniques:
@@ -115,7 +115,7 @@ class AttackSeedGroupChecker:
             )
             if classification is not None:
                 outcomes[_BASELINE] = classification
-        return SeedGroupCheck(
+        return _SeedGroupCheck(
             skip_reason=self._get_skip_reason(usable_by, outcomes=outcomes),
             techniques=frozenset(usable_by),
             outcomes=outcomes,

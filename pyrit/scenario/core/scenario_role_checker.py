@@ -22,14 +22,14 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique, ScenarioTechniqueSelector
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique, _ScenarioTechniqueSelector
 
 
 class _AddRoleChecks(Protocol):
     def __call__(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None: ...
 
 
-class ScenarioRoleChecker:
+class _ScenarioRoleChecker:
     """
     Checks the targets, scorers and techniques a run uses. ``ScenarioReadinessChecker`` adds the datasets.
 
@@ -45,7 +45,7 @@ class ScenarioRoleChecker:
         scenario_name: str,
         settings: ScenarioSettings,
         requirements: ScenarioRequirements,
-        techniques: ScenarioTechniqueSelector,
+        techniques: _ScenarioTechniqueSelector,
         scorers: ObjectiveScorerSelector,
         add_role_checks: _AddRoleChecks,
     ) -> None:
@@ -56,7 +56,7 @@ class ScenarioRoleChecker:
             scenario_name (str): The scenario's name, for the issues that no part of the run owns.
             settings (ScenarioSettings): The run's settings.
             requirements (ScenarioRequirements): What the scenario needs from each role.
-            techniques (ScenarioTechniqueSelector): The selected techniques.
+            techniques (_ScenarioTechniqueSelector): The selected techniques.
             scorers (ObjectiveScorerSelector): The run's objective scorers.
             add_role_checks (_AddRoleChecks): Checks the roles
                 only this scenario has, given the techniques the run is built with.

@@ -29,6 +29,9 @@ class ObjectiveScorerSelector:
     """
     Says which objective scorer judges each dataset and technique.
 
+    ``Scenario`` and ``build_matrix_atomic_attacks`` make one for the run, so most scenarios never do. A scenario
+    that builds its own attacks makes one too, to give each attack the scorer that judges its dataset.
+
     A run has one scorer, or a pool to choose from. One true/false scorer counts as a pool of one, so it faces the
     same checks. Scorers of other types aren't checked, and a run that uses one gets None for every selection.
     """
@@ -44,10 +47,13 @@ class ObjectiveScorerSelector:
         Prepare the choice for one run.
 
         Args:
-            get_scorer (Callable[[], Scorer | CompatibleScorers]): Returns the run's scorer or pool. It is called on
-                first use, because building a default scorer needs a target that some questions about a run don't.
-            requirements (ScorerRequirements): What the scenario needs from every scorer it uses.
-            requirements_by_dataset (Mapping[str, ScorerRequirements] | None): What some datasets need besides.
+            get_scorer (Callable[[], Scorer | CompatibleScorers]): Returns the run's scorer or pool, usually
+                ``lambda: self._objective_scorer_input`` or a pool the scenario builds. It is called on first use,
+                because building a default scorer needs a target that some questions about a run don't.
+            requirements (ScorerRequirements): What the scenario needs from every scorer it uses, usually
+                ``context.requirements.objective_scorer``.
+            requirements_by_dataset (Mapping[str, ScorerRequirements] | None): What some datasets need besides,
+                usually ``context.requirements.objective_scorer_by_dataset``.
         """
         self._get_scorer = get_scorer
         self._requirements = requirements

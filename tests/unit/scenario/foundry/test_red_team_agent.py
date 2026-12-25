@@ -59,7 +59,7 @@ from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfigur
 from pyrit.scenario import AtomicAttack, IncompatibleTechniqueError, ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import AttackTechniqueFactory, DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.seed_group_draw import AttackSeedGroupDrawer
+from pyrit.scenario.core.seed_group_draw import _AttackSeedGroupDrawer
 from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryComposite,
     FoundryTechnique,
@@ -1069,7 +1069,7 @@ class TestRedTeamAgentBaselineUniformity:
             }
         )
         with patch.object(
-            AttackSeedGroupDrawer, "draw_async", autospec=True, side_effect=AttackSeedGroupDrawer.draw_async
+            _AttackSeedGroupDrawer, "draw_async", autospec=True, side_effect=_AttackSeedGroupDrawer.draw_async
         ) as draw:
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()

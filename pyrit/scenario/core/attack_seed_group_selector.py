@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from pyrit.models import SeedGroupQuery
 from pyrit.scenario.core.dataset_configuration import INLINE_DATASET_NAME, DatasetConstraintError
-from pyrit.scenario.core.seed_group_draw import AttackSeedGroupDrawer
+from pyrit.scenario.core.seed_group_draw import _AttackSeedGroupDrawer
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, IncompatibleTechniquePolicy
 
 if TYPE_CHECKING:
@@ -19,10 +19,10 @@ if TYPE_CHECKING:
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import AttackSeedGroup, SeedGroupDrawReport
-    from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
+    from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
-    from pyrit.scenario.core.technique_selector import ScenarioTechniqueSelector
+    from pyrit.scenario.core.technique_selector import _ScenarioTechniqueSelector
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ class _PrepareSeedGroups(Protocol):
     ) -> dict[str, list[AttackSeedGroup]]: ...
 
 
-class AttackSeedGroupSelector:
+class _AttackSeedGroupSelector:
     """
     Gets the seed groups a run attacks: it draws them for a query, and checks that all of a list can run.
 
@@ -49,8 +49,8 @@ class AttackSeedGroupSelector:
         *,
         settings: ScenarioSettings,
         requirements: ScenarioRequirements,
-        techniques: ScenarioTechniqueSelector,
-        checker: AttackSeedGroupChecker,
+        techniques: _ScenarioTechniqueSelector,
+        checker: _AttackSeedGroupChecker,
         prepare_seed_groups_async: _PrepareSeedGroups,
         memory: MemoryInterface,
     ) -> None:
@@ -60,8 +60,8 @@ class AttackSeedGroupSelector:
         Args:
             settings (ScenarioSettings): The run's settings, with its query or list.
             requirements (ScenarioRequirements): Which types of seed group the scenario needs at least one of.
-            techniques (ScenarioTechniqueSelector): The selected techniques, which a draw keeps a seed group for.
-            checker (AttackSeedGroupChecker): Says which seed groups the run can use.
+            techniques (_ScenarioTechniqueSelector): The selected techniques, which a draw keeps a seed group for.
+            checker (_AttackSeedGroupChecker): Says which seed groups the run can use.
             prepare_seed_groups_async (_PrepareSeedGroups): The scenario's changes to the chosen seed groups.
             memory (MemoryInterface): Where the datasets are stored.
         """
@@ -106,7 +106,7 @@ class AttackSeedGroupSelector:
         if not query.dataset_names:
             # Without names, the draw would look in every stored dataset.
             raise DatasetConstraintError("Select a dataset.")
-        drawer = AttackSeedGroupDrawer(
+        drawer = _AttackSeedGroupDrawer(
             query=query,
             techniques=await asyncio.to_thread(self._get_technique_names),
             required_types=self._get_required_types(),

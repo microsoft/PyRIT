@@ -15,10 +15,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.models import AttackSeedGroup, SeedGroupIssue
-    from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
-    from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+    from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
+    from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
     from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
-    from pyrit.scenario.core.scenario_role_checker import ScenarioRoleChecker
+    from pyrit.scenario.core.scenario_role_checker import _ScenarioRoleChecker
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
 
 
@@ -35,10 +35,10 @@ class ScenarioReadinessChecker:
         *,
         scenario_name: str,
         settings: ScenarioSettings,
-        role_checker: ScenarioRoleChecker,
+        role_checker: _ScenarioRoleChecker,
         datasets: ScenarioDatasets,
-        seed_group_selector: AttackSeedGroupSelector,
-        seed_group_checker: AttackSeedGroupChecker,
+        seed_group_selector: _AttackSeedGroupSelector,
+        seed_group_checker: _AttackSeedGroupChecker,
     ) -> None:
         """
         Prepare the checks for one run.
@@ -46,10 +46,10 @@ class ScenarioReadinessChecker:
         Args:
             scenario_name (str): The scenario's name, for the issues that no dataset owns.
             settings (ScenarioSettings): The run's settings.
-            role_checker (ScenarioRoleChecker): Checks the targets, scorers and techniques.
+            role_checker (_ScenarioRoleChecker): Checks the targets, scorers and techniques.
             datasets (ScenarioDatasets): Finds the datasets that aren't stored.
-            seed_group_selector (AttackSeedGroupSelector): Gets the seed groups the run attacks.
-            seed_group_checker (AttackSeedGroupChecker): Says what the run does with each seed group.
+            seed_group_selector (_AttackSeedGroupSelector): Gets the seed groups the run attacks.
+            seed_group_checker (_AttackSeedGroupChecker): Says what the run does with each seed group.
         """
         self._scenario_name = scenario_name
         self._settings = settings

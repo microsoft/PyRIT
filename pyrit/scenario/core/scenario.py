@@ -33,8 +33,8 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry.resolution import resolve_declared_params
 from pyrit.scenario.core._technique_resolution import merge_technique_factories
-from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker
-from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.default_objective_scorer import (
     build_not_refused_scorer,
@@ -54,11 +54,11 @@ from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.core.scenario_parameters import get_common_parameters, resolve_objective_target
 from pyrit.scenario.core.scenario_readiness_checker import ScenarioReadinessChecker
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_role_checker import ScenarioRoleChecker
+from pyrit.scenario.core.scenario_role_checker import _ScenarioRoleChecker
 from pyrit.scenario.core.scenario_settings import ScenarioSettings, describe_seed_groups, resolve_seed_groups
 from pyrit.scenario.core.scenario_target_defaults import get_default_scorer_target
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.scenario.core.technique_selector import ResolvedTechnique, ScenarioTechniqueSelector
+from pyrit.scenario.core.technique_selector import ResolvedTechnique, _ScenarioTechniqueSelector
 from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -99,11 +99,11 @@ class _ScenarioComponents:
     """The settings of one configured scenario, and the classes that answer questions about it."""
 
     settings: ScenarioSettings
-    techniques: ScenarioTechniqueSelector
+    techniques: _ScenarioTechniqueSelector
     datasets: ScenarioDatasets
-    seed_group_checker: AttackSeedGroupChecker
-    seed_group_selector: AttackSeedGroupSelector
-    role_checker: ScenarioRoleChecker
+    seed_group_checker: _AttackSeedGroupChecker
+    seed_group_selector: _AttackSeedGroupSelector
+    role_checker: _ScenarioRoleChecker
     readiness: ScenarioReadinessChecker
 
 
@@ -732,7 +732,7 @@ class Scenario(ABC):
             requirements=requirements.objective_scorer,
             requirements_by_dataset=requirements.objective_scorer_by_dataset,
         )
-        techniques = ScenarioTechniqueSelector(
+        techniques = _ScenarioTechniqueSelector(
             settings=settings,
             scorers=scorers,
             get_factories=self._get_technique_factories,
@@ -740,14 +740,14 @@ class Scenario(ABC):
             adversarial_chat=self._supplied_adversarial_target,
             uses_adversarial_chat=self._uses_default_adversarial_target,
         )
-        seed_group_checker = AttackSeedGroupChecker(
+        seed_group_checker = _AttackSeedGroupChecker(
             settings=settings,
             requirements=requirements,
             techniques=techniques,
             scorers=scorers,
             get_own_scorers=self._get_objective_scorers_for_dataset,
         )
-        seed_group_selector = AttackSeedGroupSelector(
+        seed_group_selector = _AttackSeedGroupSelector(
             settings=settings,
             requirements=requirements,
             techniques=techniques,
@@ -762,7 +762,7 @@ class Scenario(ABC):
             requirements=requirements.seed_group,
             memory=self._memory,
         )
-        role_checker = ScenarioRoleChecker(
+        role_checker = _ScenarioRoleChecker(
             scenario_name=self.name,
             settings=settings,
             requirements=requirements,

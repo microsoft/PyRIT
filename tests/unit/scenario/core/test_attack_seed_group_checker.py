@@ -30,10 +30,10 @@ from pyrit.scenario.core import (
     ScenarioRequirements,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.attack_seed_group_checker import AttackSeedGroupChecker, SeedGroupCheck
-from pyrit.scenario.core.attack_seed_group_selector import AttackSeedGroupSelector
+from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker, _SeedGroupCheck
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
-from pyrit.scenario.core.technique_selector import ScenarioTechniqueSelector
+from pyrit.scenario.core.technique_selector import _ScenarioTechniqueSelector
 from pyrit.score import SubStringScorer
 
 _NEEDS_PROMPT = SeedGroupRequirements(required_user_prompt=True)
@@ -55,7 +55,7 @@ class _Technique(ResolvedTechnique):
     scorer_mismatch_by_dataset: Mapping[str, str] = field(default_factory=dict)
 
 
-class _Selector(ScenarioTechniqueSelector):
+class _Selector(_ScenarioTechniqueSelector):
     def get_mismatch(self, technique: ResolvedTechnique, *, dataset_name: str) -> str | None:
         assert isinstance(technique, _Technique)
         return technique.target_mismatch or technique.scorer_mismatch_by_dataset.get(dataset_name)
@@ -73,12 +73,12 @@ def _technique(name: str, *, requirements: SeedGroupRequirements | None = None, 
 
 
 class _Run(NamedTuple):
-    checker: AttackSeedGroupChecker
-    techniques: ScenarioTechniqueSelector
+    checker: _AttackSeedGroupChecker
+    techniques: _ScenarioTechniqueSelector
     settings: ScenarioSettings
     requirements: ScenarioRequirements
 
-    def check(self, group: AttackSeedGroup, **kwargs: Any) -> SeedGroupCheck:
+    def check(self, group: AttackSeedGroup, **kwargs: Any) -> _SeedGroupCheck:
         return self.checker.check(group, **{"dataset_name": "d", **kwargs})
 
     async def select_async(self) -> dict[str, list[AttackSeedGroup]]:
@@ -89,7 +89,7 @@ class _Run(NamedTuple):
         ) -> dict[str, list[AttackSeedGroup]]:
             return seed_groups_by_dataset
 
-        selector = AttackSeedGroupSelector(
+        selector = _AttackSeedGroupSelector(
             settings=self.settings,
             requirements=self.requirements,
             techniques=self.techniques,
@@ -126,7 +126,7 @@ def _run(
         get_factories=lambda: {name: technique.factory for name, technique in by_name.items()},
         resolve_technique=lambda name, *, factory: by_name[name],
     )
-    checker = AttackSeedGroupChecker(
+    checker = _AttackSeedGroupChecker(
         settings=settings,
         requirements=requirements,
         techniques=selector,
