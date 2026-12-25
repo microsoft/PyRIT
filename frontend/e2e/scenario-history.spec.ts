@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./_fixtures";
+import { openAccordion } from "./_accordion";
 import { makeAttackMetadata } from "./_attacks";
 import { mockVersion } from "./_compatibility";
 
@@ -712,7 +713,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     await expect(page.getByRole("button", { name: "Scanner", exact: true })).toHaveAttribute("aria-current", "page");
     const moduleToggle = page.getByRole("button", { name: "AI Red Team 1 scenario" });
     await expect(moduleToggle).toHaveAttribute("aria-expanded", "false");
-    await moduleToggle.click();
+    await openAccordion(moduleToggle, page.getByTestId("scenario-module-airt").locator(".fui-AccordionPanel"));
     await expect(page).toHaveURL("/scanner/launch?open=airt");
     await expect(page.getByRole("table", { name: "Scenarios in AI Red Team" })).toBeVisible();
     await expect(page.getByRole("columnheader", { name: "Requirements" })).toBeVisible();
