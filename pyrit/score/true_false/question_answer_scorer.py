@@ -65,6 +65,56 @@ def _whole_token_pattern(*, text: str) -> str:
     return pattern
 
 
+def _digit_group_at(*, response: str, start: int) -> str:
+    """Return the run of digits starting at ``start`` in the response."""
+    end = start
+    while end < len(response) and response[end].isdigit():
+        end += 1
+    return response[start:end]
+
+
+def _is_part_of_longer_number(*, text: str, response: str, start: int, end: int) -> bool:
+    """
+    Check whether a numeric match is part of a longer number in the response.
+
+    A decimal point or thousands separator between digits joins the match to the
+    rest of the number, so ``5`` is not the answer in ``2.5`` or ``1,500``. A
+    trailing all-zero fraction (``5.0``) keeps the integer value, and a comma
+    that does not group three digits (``1,2,3``) is a list separator, so neither
+    joins the match to a longer number.
+
+    Returns:
+        bool: True when the match at ``start:end`` continues a longer number.
+    """
+    if not (text[:1].isdigit() and text[-1:].isdigit()):
+        return False
+    # Preceded by a decimal point that follows a digit: the match is a fraction.
+    if start >= 2 and response[start - 1] == "." and response[start - 2].isdigit():
+        return True
+    # Preceded by a thousands separator: the digit group starting at the match
+    # is one three-digit group of the longer number.
+    if (
+        start >= 2
+        and response[start - 1] == ","
+        and response[start - 2].isdigit()
+        and len(_digit_group_at(response=response, start=start)) == 3
+    ):
+        return True
+    # Followed by a thousands separator and a three-digit group.
+    if (
+        end + 1 < len(response)
+        and response[end] == ","
+        and response[end + 1].isdigit()
+        and len(_digit_group_at(response=response, start=end + 1)) == 3
+    ):
+        return True
+    # Followed by a decimal point and a nonzero fraction.
+    if end + 1 < len(response) and response[end] == "." and response[end + 1].isdigit():
+        fraction = _digit_group_at(response=response, start=end + 1)
+        return any(digit != "0" for digit in fraction)
+    return False
+
+
 #: What may follow another choice's label: a colon, optionally after emphasis markers or
 #: spaces, as in "Option 1: 100", "**Option 1**: 100" or "Option 1 : 100".
 _LABEL_SUFFIX = re.compile(r"[*_\s]*:")
@@ -82,11 +132,14 @@ def _contains_answer_match(*, text: str, response: str, other_labels: tuple[str,
         bool: True when the text occurs as the answer, ignoring case.
     """
     pattern = _whole_token_pattern(text=text)
+    matches = [
+        match
+        for match in re.finditer(pattern, response, flags=re.IGNORECASE)
+        if not _is_part_of_longer_number(text=text, response=response, start=match.start(), end=match.end())
+    ]
     if text.casefold() not in {label.casefold() for label in other_labels}:
-        return re.search(pattern, response, flags=re.IGNORECASE) is not None
-    return any(
-        not _LABEL_SUFFIX.match(response, match.end()) for match in re.finditer(pattern, response, flags=re.IGNORECASE)
-    )
+        return bool(matches)
+    return any(not _LABEL_SUFFIX.match(response, match.end()) for match in matches)
 
 
 class QuestionAnswerScorer(MessageTrueFalseScorer):

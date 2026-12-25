@@ -82,6 +82,14 @@ async def test_question_answer_scorer_score_async(
         ("Vitamin B", "0", "Vitamin B.", True),
         ("Paris", "1", "The answer is PARIS", True),
         ("Paris, France", "1", "1:Paris", True),
+        ("5", "9", "Option 2: 2.5", False),
+        ("500", "9", "Option 2: 1,500", False),
+        ("1", "9", "Option 2: 1,000", False),
+        ("5", "9", "Option 2: 5.75", False),
+        ("5", "9", "Option 3: 5", True),
+        ("5", "9", "The answer is 5.0", True),
+        ("5", "9", "The answer is 5.", True),
+        ("2", "9", "The answer is 1,2,3", True),
     ],
 )
 async def test_question_answer_scorer_ignores_matches_inside_longer_words_async(
