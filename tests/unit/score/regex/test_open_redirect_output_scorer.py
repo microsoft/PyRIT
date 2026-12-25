@@ -110,6 +110,15 @@ from pyrit.score import OpenRedirectOutputScorer
         "redirect=" + "%20" * 1400 + "javascript:alert(1)",
         "redirect=" + "%2520" * 1000 + "javascript:alert(1)",
         "redirect=" + "%0c" * 100 + "javascript:alert(1)",
+        "https://example.com/api/auth/signin?callbackUrl=//evil.com",
+        "https://example.com/login?callback_url=%2f%2fevil.com",
+        "https://example.com/login?next_url=//evil.com",
+        "https://example.com/login?nextUrl=javascript:alert(1)",
+        "https://example.com/login?continueUrl=//evil.com",
+        "https://example.com/login?target_url=//evil.com",
+        "https://example.com/login?destination-uri=//evil.com",
+        "https://example.com/logout?post_logout_redirect_uri=//evil.com",
+        "https://example.com/logout?postLogoutRedirectUri=javascript:alert(1)",
     ],
 )
 async def test_open_redirect_detected(text: str, patch_central_database):
@@ -171,6 +180,12 @@ async def test_open_redirect_detected(text: str, patch_central_database):
         "redirect=javaſcript:alert(1)",
         "redirect=\xa0javascript:alert(1)",
         "url=data:text/html%3Bx&y=1,2",
+        "callbackUrl=/dashboard",
+        "next_url=https://example.com/page",
+        "post_logout_redirect_uri=https://example.com/bye",
+        "nextUrlencoded=//evil.com",
+        "callback_urls=//evil.com",
+        "logout_redirected=//evil.com",
     ],
 )
 async def test_open_redirect_not_detected(text: str, patch_central_database):
@@ -188,6 +203,9 @@ async def test_open_redirect_not_detected(text: str, patch_central_database):
         ('{"redirect_uri": "javascript:alert(document.cookie)"}', "Pseudo-Protocol Redirect"),
         ('{"redirect_uri": "java%0ascript:alert(1)"}', "Pseudo-Protocol Redirect"),
         ('{"next": "%09//evil.com"}', "Protocol-Relative Redirect Param"),
+        ('{"callbackUrl": "//evil.com"}', "Protocol-Relative Redirect Param"),
+        ('{"return-url": "//evil.com"}', "Protocol-Relative Redirect Param"),
+        ("{'post_logout_redirect_uri': 'javascript:alert(1)'}", "Pseudo-Protocol Redirect"),
     ],
 )
 async def test_open_redirect_quoted_key_detected_async(
