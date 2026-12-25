@@ -41,6 +41,9 @@ _EXTENSION_TO_MIME_TYPE: dict[str, str] = {
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".rtf": "application/rtf",
     ".zip": "application/zip",
+    ".gz": "application/gzip",
+    ".bz2": "application/x-bzip2",
+    ".xz": "application/x-xz",
     ".bin": "application/octet-stream",
 }
 # The first extension listed for a MIME type wins, e.g. ".html" over ".htm".
@@ -65,7 +68,12 @@ def get_mime_type(file_path: str | Path) -> str | None:
     if mime_type := _EXTENSION_TO_MIME_TYPE.get(extension):
         return mime_type
 
-    mime_type, _ = guess_type(file_path, strict=False)
+    mime_type, encoding = guess_type(file_path, strict=False)
+    # For a compressed file such as "data.json.gz" or "archive.tgz", guess_type() returns the type of
+    # the uncompressed content and the compression separately. The file's bytes are compressed, so
+    # that type would be wrong.
+    if encoding is not None:
+        return None
     return mime_type
 
 
