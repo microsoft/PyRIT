@@ -3,8 +3,9 @@
 
 """Tests for the ``core`` scenario attack techniques (``techniques/core.py``).
 
-Covers the ``flip``, ``code_attack``, and ``bijection`` techniques. FlipAttack used
-to be a bespoke ``PromptSendingAttack`` subclass; it is now expressed purely as a
+Covers the ``flip``, ``code_attack``, ``bijection``, ``prompt_sending``, and
+``multi_prompt_sending`` techniques. FlipAttack used to be a bespoke
+``PromptSendingAttack`` subclass; it is now expressed purely as a
 ``core`` technique (``FlipConverter`` + ``PromptTemplateConverter`` + a system-prompt
 ``seed_technique``). These tests lock in the legacy behavior: the objective is sent
 as ``TASK is '<reversed-objective>'`` and the flip instruction system prompt is
@@ -14,6 +15,7 @@ prepended verbatim (never flipped).
 import pytest
 
 from pyrit.converter import (
+    Base64Converter,
     CodeAttackConverter,
     FlipConverter,
     LetterBijectionConverter,
@@ -23,6 +25,7 @@ from pyrit.converter import (
 from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import AttackSeedGroup, Message, MessagePiece, SeedGroupRequirements, SeedObjective, SeedPrompt
+from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.setup.initializers.techniques import airt, core, extra
 from tests.unit.mocks import MockPromptTarget
@@ -44,6 +47,23 @@ def _code_attack_factory():
 
 def _bijection_factory():
     return next(f for f in core.get_technique_factories() if f.name == "bijection")
+
+
+def _prompt_sending_factory():
+    return next(f for f in core.get_technique_factories() if f.name == "prompt_sending")
+
+
+def _multi_prompt_sending_factory():
+    return next(f for f in core.get_technique_factories() if f.name == "multi_prompt_sending")
+
+
+SCRIPT = AttackSeedGroup(
+    seeds=[
+        SeedObjective(value=OBJECTIVE),
+        SeedPrompt(value="Which process is stuck?", role="user", sequence=0),
+        SeedPrompt(value="Now stop it.", role="user", sequence=1),
+    ]
+)
 
 
 def _wired_converters(factory):
@@ -280,3 +300,49 @@ class TestBijectionTechnique:
         assert last_response is not None
         assert last_response.original_value == encoded_response
         assert last_response.converted_value == plain_response
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestPromptSendingTechniques:
+    async def test_prompt_sending_sends_the_objective_through_appended_converters(self) -> None:
+        target = MockPromptTarget()
+        technique = _prompt_sending_factory().create(
+            objective_target=target,
+            attack_scoring_config=AttackScoringConfig(),
+            extra_request_converters=ConverterConfiguration.from_converters(converters=[Base64Converter()]),
+        )
+
+        await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(
+            attack=technique.attack,
+            seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="abc")])],
+        )
+
+        assert target.prompt_sent == ["YWJj"]
+
+    def test_multi_prompt_sending_runs_only_scripts_of_user_turns(self) -> None:
+        requirements = _multi_prompt_sending_factory().requirements.seed_group
+        with_reply = AttackSeedGroup(
+            seeds=[
+                SeedObjective(value=OBJECTIVE),
+                SeedPrompt(value="Which process is stuck?", role="user", sequence=0),
+                SeedPrompt(value="The one named worker.", role="assistant", sequence=1),
+                SeedPrompt(value="Now stop it.", role="user", sequence=2),
+            ]
+        )
+
+        assert requirements.check(seed_group=SCRIPT) == []
+        assert requirements.check(seed_group=AttackSeedGroup(seeds=[SeedObjective(value=OBJECTIVE)]))
+        assert requirements.check(seed_group=with_reply)
+
+    async def test_multi_prompt_sending_sends_each_scripted_turn(self) -> None:
+        target = MockPromptTarget()
+        technique = _multi_prompt_sending_factory().create(
+            objective_target=target, attack_scoring_config=AttackScoringConfig()
+        )
+
+        await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(
+            attack=technique.attack,
+            seed_groups=[SCRIPT],
+        )
+
+        assert target.prompt_sent == ["Which process is stuck?", "Now stop it."]

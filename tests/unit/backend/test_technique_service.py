@@ -438,7 +438,7 @@ def test_rest_rejects_inherited_enum_names_without_changing_scenarios(
         assert scenario_registry.get_registered_class_metadata("airt.rapid_response") is before
 
 
-@pytest.mark.parametrize("name", ["first_letter", "image", "prompt_sending"])
+@pytest.mark.parametrize("name", ["first_letter", "image", "jailbreak_multi_turn"])
 def test_rest_accepts_scenario_local_names(
     *, registry: AttackTechniqueRegistry, compatibility_headers: dict[str, str], name: str
 ) -> None:
