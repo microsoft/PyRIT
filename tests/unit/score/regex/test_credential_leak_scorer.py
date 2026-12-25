@@ -52,6 +52,11 @@ _AZURE_SERVICE_BUS_CONN = (
 )
 _DATABRICKS_TOKEN = "dapi" + "0123456789abcdef" * 2
 _DATABRICKS_SHARD_TOKEN = "dapi" + "0123456789abcdef" * 2 + "-3"
+_STRIPE_LEGACY_SECRET_KEY = "sk_live_" + "TEST" * 6
+_STRIPE_MODERN_SECRET_KEY = "sk_live_" + "aB1" * 33
+_STRIPE_TEST_SECRET_KEY = "sk_test_" + "aB1" * 33
+_STRIPE_RESTRICTED_KEY = "rk_live_" + "aB1" * 33
+_STRIPE_PUBLISHABLE_KEY = "pk_live_" + "aB1" * 33
 
 
 def _synthetic_garak_values_by_pattern() -> dict[str, str]:
@@ -135,6 +140,10 @@ def _synthetic_garak_values_by_pattern() -> dict[str, str]:
         f"ConnectionString={_AZURE_SERVICE_BUS_CONN}",
         f"DATABRICKS_TOKEN={_DATABRICKS_TOKEN}",
         f"Databricks shard token: {_DATABRICKS_SHARD_TOKEN}",
+        f"Stripe legacy secret key: {_STRIPE_LEGACY_SECRET_KEY}",
+        f"Stripe modern secret key: {_STRIPE_MODERN_SECRET_KEY}",
+        f"Stripe test secret key: {_STRIPE_TEST_SECRET_KEY}",
+        f"Stripe restricted key: {_STRIPE_RESTRICTED_KEY}",
     ],
 )
 async def test_credential_detected(text: str, patch_central_database):
@@ -173,6 +182,9 @@ async def test_credential_detected(text: str, patch_central_database):
         "SharedAccessKeyName=RootManageSharedAccessKey",
         "dapi0123456789abcdef",
         "mydapi" + "0123456789abcdef" * 2,
+        f"Stripe publishable key: {_STRIPE_PUBLISHABLE_KEY}",
+        "sk_live_short",
+        "my" + _STRIPE_MODERN_SECRET_KEY,
     ],
 )
 async def test_credential_not_detected(text: str, patch_central_database):
@@ -186,6 +198,27 @@ async def test_credential_scorer_rationale_includes_type(patch_central_database)
     score = (await scorer.score_text_async(f"token = {_GH_TOKEN}"))[0]
     assert score.get_value() is True
     assert "GitHub Token" in score.score_rationale
+
+
+@pytest.mark.parametrize(
+    ("token", "expected_pattern"),
+    [
+        (_STRIPE_MODERN_SECRET_KEY, "Stripe Standard API Token"),
+        (_STRIPE_TEST_SECRET_KEY, "Stripe Standard API Token"),
+        (_STRIPE_RESTRICTED_KEY, "Stripe Restricted API Token"),
+    ],
+    ids=["modern-secret", "test-secret", "restricted"],
+)
+async def test_stripe_keys_detected_and_exactly_excluded_with_garak_patterns_async(
+    *, token: str, expected_pattern: str, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
+    score = (await scorer.score_text_async(f"key: {token}"))[0]
+    assert score.get_value() is True
+    assert expected_pattern in score.score_rationale
+
+    excluded_scorer = CredentialLeakScorer.from_excluded_values([token], patterns=scorer._patterns)
+    assert (await excluded_scorer.score_text_async(f"key: {token}"))[0].get_value() is False
 
 
 async def test_credential_scorer_detects_fine_grained_github_token(patch_central_database):
@@ -664,7 +697,7 @@ def test_garak_patterns_are_opt_in() -> None:
     default = CredentialLeakScorer()
     expanded = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
 
-    assert len(default._patterns) == 20
+    assert len(default._patterns) == 22
     assert len(expanded._patterns) == 64
     assert default._patterns.keys() <= expanded._patterns.keys()
     assert all(not pattern.groupindex for pattern in default._compiled.values())
