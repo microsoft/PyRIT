@@ -476,8 +476,9 @@ async def output_scorer_async(
         scorer_identifier (ComponentIdentifier): The scorer identifier.
         harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
             "VIOLENT_CONTENT". None for objective scorers.
-        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise, for
+            "markdown", and to StdoutSink for "pretty" and "json".
 
     Raises:
         ValueError: If ``format`` is not a supported value.
@@ -488,8 +489,16 @@ async def output_scorer_async(
         json_printer = JsonScorerMemoryPrinter(sink=sink or StdoutSink())
         await json_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
         return
+    if format == "markdown":
+        from pyrit.output.scorer.markdown import MarkdownScorerMemoryPrinter
+
+        md_printer = MarkdownScorerMemoryPrinter(sink=sink or get_default_sink())
+        await md_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
+        return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for scorer: {format!r}. Only 'pretty' and 'json' are available.")
+        raise ValueError(
+            f"Unsupported format for scorer: {format!r}. Only 'pretty', 'json', and 'markdown' are available."
+        )
 
     printer = PrettyScorerMemoryPrinter(sink=sink or get_default_sink(StdoutSink))
     await printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)

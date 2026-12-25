@@ -240,7 +240,7 @@ async def test_output_scorer_async_with_harm_category(mock_cls):
 
 async def test_output_scorer_async_unsupported_format():
     with pytest.raises(ValueError, match="Unsupported format"):
-        await output_scorer_async(scorer_identifier=AsyncMock(), format="markdown")
+        await output_scorer_async(scorer_identifier=AsyncMock(), format="html")
 
 
 # --- output_conversation_async tests ---
@@ -490,6 +490,23 @@ async def test_output_scorer_async_json(mock_cls):
 
     mock_cls.assert_called_once()
     mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.scorer.markdown.MarkdownScorerMemoryPrinter")
+async def test_output_scorer_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    scorer_identifier = MagicMock()
+    sink = MagicMock()
+
+    await output_scorer_async(
+        scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH", format="markdown", sink=sink
+    )
+
+    mock_cls.assert_called_once_with(sink=sink)
+    mock_printer.write_async.assert_awaited_once_with(scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH")
 
 
 @patch("pyrit.output.helpers.JsonConversationMemoryPrinter")
