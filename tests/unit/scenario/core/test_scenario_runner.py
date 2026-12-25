@@ -93,11 +93,11 @@ def _configure(scenario: Scenario, *, target: MockPromptTarget, technique: _Tech
     )
 
 
-_HAS_A_RUN = r"^Scenario '_RecordingScenario' already has a run\. Create another scenario for another run\.$"
+_HAS_A_RUNNER = r"^Scenario '_RecordingScenario' already has a runner\. Create another scenario for another run\.$"
 
 
 @pytest.mark.parametrize("stage", ["created", "saved first", "prepared", "finished"])
-async def test_a_scenario_with_a_run_refuses_another_async(stage: str) -> None:
+async def test_a_scenario_with_a_runner_refuses_another_async(stage: str) -> None:
     first, second = MockPromptTarget(id="first"), MockPromptTarget(id="second")
     scenario = _RecordingScenario()
     _configure(scenario, target=first)
@@ -109,9 +109,9 @@ async def test_a_scenario_with_a_run_refuses_another_async(stage: str) -> None:
     elif stage == "finished":
         await runner.run_async()
 
-    with pytest.raises(ValueError, match=_HAS_A_RUN):
+    with pytest.raises(ValueError, match=_HAS_A_RUNNER):
         _configure(scenario, target=second)
-    with pytest.raises(ValueError, match=_HAS_A_RUN):
+    with pytest.raises(ValueError, match=_HAS_A_RUNNER):
         ScenarioRunner(scenario)
     await runner.run_async()
 
@@ -126,7 +126,7 @@ async def test_a_scenario_refuses_other_parameters_while_its_run_is_built_async(
     running = asyncio.create_task(ScenarioRunner(scenario).run_async())
     await asyncio.wait_for(scenario.building.wait(), TEST_WATCHDOG_SECONDS)
 
-    with pytest.raises(ValueError, match=_HAS_A_RUN):
+    with pytest.raises(ValueError, match=_HAS_A_RUNNER):
         _configure(scenario, target=second, technique=_Technique.OTHER)
     scenario.release.set()
     result = await running
@@ -139,7 +139,7 @@ def test_a_scenario_is_configured_before_its_runner_is_created() -> None:
     scenario = _RecordingScenario()
     ScenarioRunner(scenario)
 
-    with pytest.raises(ValueError, match=_HAS_A_RUN):
+    with pytest.raises(ValueError, match=_HAS_A_RUNNER):
         _configure(scenario, target=MockPromptTarget())
 
 

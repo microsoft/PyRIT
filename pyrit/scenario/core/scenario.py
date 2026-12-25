@@ -225,7 +225,7 @@ class Scenario(ABC):
         #: fields of ``ScenarioSettings``. Overrides read it here. It is empty until a caller asks about a run.
         self.settings = ScenarioSettings()
         self._params_resolved = False
-        self._has_run = False
+        self._has_runner = False
         self._supplied_objective_scorer = objective_scorer
         self._configured_objective_scorer = objective_scorer
         self._resolved_scoring_target: PromptTarget | None = None
@@ -548,9 +548,9 @@ class Scenario(ABC):
 
         Raises:
             ValueError: If a parameter is unknown, missing, or can't be converted to its type, or the scenario already
-                has a run.
+                has a runner.
         """
-        self._require_no_run()
+        self._require_no_runner()
         for replaced in ("dataset_config", "dataset_overrides"):
             if args.get(replaced) is not None:
                 raise ValueError(
@@ -698,15 +698,21 @@ class Scenario(ABC):
             self.set_params_from_args(args=self.params)
         return self.params
 
-    def _start_run(self) -> None:
+    def _add_runner(self, *, scenario_result_id: str | None) -> None:
         """Keep this scenario, and what it stores while it builds, for the runner that calls this."""
-        self._require_no_run()
+        self._require_no_runner()
+        run_id = self._get_deprecated_run_id()
+        if run_id is not None and run_id != scenario_result_id:
+            raise ValueError(
+                f"Scenario '{self.name}' belongs to run '{run_id}'. Pass scenario_result_id='{run_id}' to its "
+                "ScenarioRunner, or create another scenario for another run."
+            )
         self.get_resolved_params()
-        self._has_run = True
+        self._has_runner = True
 
-    def _require_no_run(self) -> None:
-        if self._has_run:
-            raise ValueError(f"Scenario '{self.name}' already has a run. Create another scenario for another run.")
+    def _require_no_runner(self) -> None:
+        if self._has_runner:
+            raise ValueError(f"Scenario '{self.name}' already has a runner. Create another scenario for another run.")
 
     def _create_components(self) -> _ScenarioComponents:
         """
@@ -894,11 +900,15 @@ class Scenario(ABC):
     async def _prepare_runner_async(self) -> ScenarioRunner:
         from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
-        run_id = self._scenario_result_id_to_resume if self._runner is None else self._runner.scenario_result_id
-        runner = ScenarioRunner(self, scenario_result_id=run_id)
+        runner = ScenarioRunner(self, scenario_result_id=self._get_deprecated_run_id())
         try:
             await runner.prepare_async()
         finally:
             # With these methods, a caller can set the parameters again and initialize the same run again.
-            self._has_run = False
+            self._has_runner = False
         return runner
+
+    def _get_deprecated_run_id(self) -> str | None:
+        # The run these methods prepared, or the one the constructor's ``scenario_result_id`` names.
+        run_id = self._scenario_result_id_to_resume if self._runner is None else self._runner.scenario_result_id
+        return str(run_id) if run_id else None

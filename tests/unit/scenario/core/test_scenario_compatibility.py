@@ -12,7 +12,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import AttackSeedGroup, ScenarioRunState, SeedGroupQuery, SeedObjective
-from pyrit.scenario import AtomicAttack, AttackTechnique, Scenario, ScenarioContext, ScenarioTechnique
+from pyrit.scenario import AtomicAttack, AttackTechnique, Scenario, ScenarioContext, ScenarioRunner, ScenarioTechnique
 from pyrit.scenario.core.scenario_compatibility import _MOVED_TO_RUNNER, _REPLACED_MEMBERS
 from pyrit.score import SubStringScorer, TrueFalseScorer
 
@@ -130,4 +130,25 @@ async def test_running_a_scenario_itself_still_works_and_warns_at_the_callers_li
     assert [warning.filename for warning in warned] == [__file__]
     with pytest.warns(DeprecationWarning):
         assert (await resumed.run_async()).id == result.id
+    assert target.prompt_sent == ["goal"]
+
+
+@pytest.mark.parametrize("named_by", ["scenario_result_id", "initialize_async"])
+async def test_a_runner_for_a_scenario_with_a_deprecated_run_needs_its_id_async(named_by: str, sqlite_instance) -> None:
+    target = MockPromptTarget()
+    scenario = _Runnable()
+    scenario.set_params_from_args(args={"objective_target": target})
+    with pytest.warns(DeprecationWarning):
+        await scenario.initialize_async()
+        [saved] = await sqlite_instance.get_scenario_results_async()
+        if named_by == "scenario_result_id":
+            scenario = _Runnable(scenario_result_id=saved.id)
+            scenario.set_params_from_args(args={"objective_target": target})
+
+    with pytest.raises(ValueError, match=rf"^Scenario '_Runnable' belongs to run '{saved.id}'\. Pass scenario_result_id"):
+        ScenarioRunner(scenario)
+    result = await ScenarioRunner(scenario, scenario_result_id=saved.id).run_async()
+
+    assert result.id == saved.id
+    assert len(await sqlite_instance.get_scenario_results_async()) == 1
     assert target.prompt_sent == ["goal"]

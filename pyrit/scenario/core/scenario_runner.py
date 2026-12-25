@@ -100,11 +100,12 @@ class ScenarioRunner:
             metadata (Mapping[str, Any] | None): What the caller saves with a new run.
 
         Raises:
-            ValueError: If the scenario already has a run, or a required parameter is missing.
+            ValueError: If the scenario already has a runner or belongs to another run, or a required parameter is
+                missing.
         """
-        scenario._start_run()
-        self.scenario = scenario
         self.scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
+        scenario._add_runner(scenario_result_id=self.scenario_result_id)
+        self.scenario = scenario
         self.registry_name = registry_name
         self.metadata: dict[str, Any] = dict(metadata or {})
         self.atomic_attacks: list[AtomicAttack] = []
