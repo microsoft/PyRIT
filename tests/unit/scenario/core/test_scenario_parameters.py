@@ -535,14 +535,14 @@ class TestResumeParameterValidation:
         scenario = _make_scenario(
             declared_params=[Parameter(name="max_turns", description="d", param_type=int, default=5)]
         )
-        scenario.set_params_from_args(args={"max_turns": 10})
+        scenario.set_params_from_args(args={"max_turns": 987654})
 
         stored = self._make_stored_result(scenario_name=type(scenario).__name__, version=1, params={"max_turns": 5})
-        current = self._current_identifier(scenario=scenario, params={"max_turns": 10})
+        current = self._current_identifier(scenario=scenario, params={"max_turns": 987654})
         with pytest.raises(ValueError, match="does not match the current") as exc_info:
             self._require_same_scenario(scenario=scenario, stored_result=stored, current_identifier=current)
         # Generic drift message never leaks the differing param values.
-        assert "10" not in str(exc_info.value)
+        assert "987654" not in str(exc_info.value)
         assert "stored=5" not in str(exc_info.value)
 
     def test_added_param_raises(self) -> None:
