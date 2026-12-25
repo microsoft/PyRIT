@@ -1176,7 +1176,7 @@ class ScenarioRunService:
                     else None,
                     memory_labels=request.labels,
                     scenario_params=request.scenario_params,
-                    resume=request.scenario_result_id is not None,
+                    scenario_result_id=request.scenario_result_id,
                 )
                 init_kwargs["operation_id"] = request.operation_id
                 metadata = dict(

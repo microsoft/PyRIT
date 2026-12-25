@@ -783,6 +783,18 @@ class TestScenarioReadiness:
         )
         return scenario
 
+    async def test_a_list_judges_its_techniques_in_the_datasets_its_seed_groups_come_from_async(self) -> None:
+        # Which techniques can run depends on the list's own datasets, not on a placeholder name.
+        scenario = self._tap_judged_only_on_malware(policy="skip")
+        group = AttackSeedGroup(seeds=[SeedObjective(value="listed", dataset_name="airt_imminent_crisis")])
+        scenario.set_params_from_args(args={**scenario.params, "seed_groups": [group]})
+
+        with override_default_adversarial_target(MockPromptTarget()):
+            [issue] = scenario.readiness.check_roles().issues
+
+        assert (issue.role, issue.component) == ("objective_scorer", "tap")
+        assert "technique 'tap' in 'airt_imminent_crisis'" in issue.reason
+
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_launch_leaves_out_groups_only_a_technique_the_scorer_cannot_judge_could_use(
         self, policy: str

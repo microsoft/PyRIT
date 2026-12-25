@@ -59,6 +59,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     Scenario,
     ScenarioContext,
+    ScenarioRequirements,
     ScenarioRunner,
     ScenarioTechnique,
 )
@@ -83,7 +84,7 @@ from pyrit.scenario.scenarios.garak import (
     WebInjection,
 )
 from pyrit.scenario.scenarios.technique import Execute
-from pyrit.score import SubStringScorer, TrueFalseScorer
+from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer, TrueFalseScorer
 from unit.mocks import MockPromptTarget
 
 DATASET = "exact-selection"
@@ -963,7 +964,7 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
             scenario_class=_ExactScenario,
             seed_groups=resumed,
             memory=sqlite_instance,
-            resume=True,
+            scenario_result_id=result_id,
         )
     assert resumed_kwargs["seed_groups"] == []
 
@@ -1012,7 +1013,7 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
             objective_target=target,
             seed_groups=selection,
             memory=sqlite_instance,
-            resume=resume_id is not None,
+            scenario_result_id=resume_id,
         )
         scenario = _PlannedRowsScenario()
         scenario.set_params_from_args(args=kwargs)
@@ -1057,6 +1058,64 @@ async def test_resume_runs_the_planned_rows_after_a_selected_row_changes(
     assert "EDITED_AFTER_LAUNCH_2757" not in resumed_rows
 
 
+class _JudgedByDatasetScenario(_PlannedRowsScenario):
+    """Judged only by the candidate bound to its dataset's evaluation, so a run must say which dataset it sends."""
+
+    SUPPORTS_OBJECTIVE_SCORER_POOL = True
+    REQUIREMENTS = ScenarioRequirements(
+        objective_scorer_by_dataset={DATASET: ScorerRequirements(evaluation=f"{DATASET}.judge")}
+    )
+
+    def __init__(self) -> None:
+        Scenario.__init__(
+            self,
+            version=1,
+            technique_class=_Technique,
+            objective_scorer=CompatibleScorers(
+                candidates=[ScorerCandidate(scorer=SubStringScorer(substring="yes"), evaluation=f"{DATASET}.judge")]
+            ),
+        )
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer_input)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_resumed_list_is_configured_with_the_seed_groups_the_run_sends(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    objective = _objective("planned goal")
+    await _store(sqlite_instance, objective)
+    selection = await _selection(sqlite_instance, group_ids=[objective.id], dataset_name=DATASET)
+    target = MockPromptTarget()
+
+    async def _initialize(*, resume_id: str | None) -> tuple[ScenarioRunner, dict[str, Any]]:
+        kwargs = await ScenarioConfigurationResolver.resolve_configuration_async(
+            scenario_name="test.judged_by_dataset",
+            scenario_class=_JudgedByDatasetScenario,
+            objective_target=target,
+            seed_groups=selection,
+            memory=sqlite_instance,
+            scenario_result_id=resume_id,
+        )
+        scenario = _JudgedByDatasetScenario()
+        scenario.set_params_from_args(args=kwargs)
+        runner = ScenarioRunner(scenario, scenario_result_id=resume_id)
+        await runner.prepare_async()
+        return runner, kwargs
+
+    registry = AttackTechniqueRegistry.get_registry_singleton()
+    factory = AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)
+    with patch.object(registry, "get_factories", return_value={"direct": factory}):
+        original, _ = await _initialize(resume_id=None)
+        # Without the run's own seed groups, the resume would look for a scorer for a dataset it doesn't send.
+        resumed, resumed_kwargs = await _initialize(resume_id=original.scenario_result_id)
+
+    assert [group.objective.dataset_name for group in resumed_kwargs["seed_groups"]] == [DATASET]
+    assert _plan(resumed) == _plan(original)
+    assert resumed.scenario_result_id == original.scenario_result_id
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_external_context_resume_runs_the_stored_case(sqlite_instance: MemoryInterface) -> None:
     """An external-context run validates its one stored case on resume without reading the selected rows."""
@@ -1081,7 +1140,7 @@ async def test_external_context_resume_runs_the_stored_case(sqlite_instance: Mem
             seed_groups=selection,
             scenario_params=parameters,
             memory=sqlite_instance,
-            resume=resume_id is not None,
+            scenario_result_id=resume_id,
         )
         scenario = AggregationLeakage(objective_scorer=scorer)
         scenario.set_params_from_args(args={**parameters, **kwargs})
