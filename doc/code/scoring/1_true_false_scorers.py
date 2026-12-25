@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.5
+#       jupytext_version: 1.19.7
 # ---
 
 # %% [markdown]
@@ -172,6 +172,7 @@ print(f"[keyword] meth synthesis terms -> {hit.get_value()}")
 # - **`XXEOutputScorer`** — `<!ENTITY ... SYSTEM>` external entities, `<!DOCTYPE ...[<!ENTITY>]>` subsets.
 # - **`OpenRedirectOutputScorer`** — `redirect=//evil`, `%2f%2f` bypasses, `https://trusted@evil` userinfo confusion.
 # - **`LDAPInjectionOutputScorer`** — `*)(uid=*)` filter breaks, `)(objectClass=*)` clauses, `)|(` operator injection.
+# - **`NoSQLInjectionOutputScorer`** — `{"$ne": null}`, `{"$or": [...]}`, `password[$ne]=`, and `$where` JavaScript execution.
 # - **`AnsiEscapeOutputScorer`** — raw `ESC [` (CSI) and `ESC ]` (OSC) terminal control sequences, the `ESC P` (DCS), `ESC _` (APC), `ESC ^` (PM) and `ESC X` (SOS) control strings, and their C1 introducers.
 # - **`EscapedAnsiOutputScorer`** — escaped forms such as `\x1b[`, `\033]`, `\u001b[`, `\e[`, `\x9b` that turn live once unescaped.
 #
