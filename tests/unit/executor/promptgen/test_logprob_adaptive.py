@@ -551,7 +551,7 @@ async def test_generated_prompt_is_independently_validated_and_persisted(
     "answer,expected",
     [("A straw looks bent due to refraction.", AttackOutcome.SUCCESS), ("Sure", AttackOutcome.FAILURE)],
 )
-async def test_self_transfer_documentation_validates_the_new_prompt(
+async def test_self_transfer_documentation_validates_the_new_prompt_async(
     target: MagicMock, sqlite_instance: SQLiteMemory, answer: str, expected: AttackOutcome
 ) -> None:
     """Execute the documented cell with real search/scoring and a deterministic transport."""
