@@ -38,7 +38,7 @@ class MarkdownScorePrinter(PrinterBase):
         lines: list[str] = []
 
         try:
-            score_value = score.get_value()
+            score_value = score.score_value if score.score_type == "unknown" else score.get_value()
         except UndeterminedScoreError:
             score_value = None
 
@@ -46,8 +46,10 @@ class MarkdownScorePrinter(PrinterBase):
             value_str = "**undetermined**"
         elif isinstance(score_value, bool):
             value_str = str(score_value)
+        elif isinstance(score_value, float):
+            value_str = f"**{score_value:.2f}**"
         else:
-            value_str = f"**{score_value:.2f}**" if isinstance(score_value, float) else f"**{score_value}**"
+            value_str = f"**{escape_markdown_text(str(score_value))}**"
 
         lines.append(f"{indent}- **Score Type:** {score.score_type}")
         lines.append(f"{indent}- **Value:** {value_str}")
