@@ -1024,3 +1024,39 @@ async def test_cancel_records_the_cancel_when_the_runs_own_write_fails_async(
     assert failed_writes == [created.id]
     assert cancelled.status == PromptGenerationStatus.CANCELLED
     assert (await _read_async(sqlite_instance, created)).status == PromptGenerationStatus.CANCELLED
+
+
+@pytest.mark.parametrize("bad_dimensions", [123, True, 1.5, "invalid", {"name": "x"}])
+async def test_review_rejects_non_list_dimensions_with_value_error_async(
+    service: PromptGenerationService, target: PromptTarget, bad_dimensions: object
+) -> None:
+    with _respond_with(target):
+        created = await service.create_async(request=_assert_request(pause_for_review=True))
+        generation_id = str(created.id)
+        await _settle_async(service)
+
+        review = await service.get_review_async(generation_id)
+        with pytest.raises(ValueError, match="Review dimensions must be a list"):
+            await service.save_review_async(
+                generation_id=generation_id,
+                update=PromptGenerationReviewUpdate(
+                    payload={"taxonomy": review.payload["taxonomy"], "dimensions": bad_dimensions}
+                ),
+            )
+
+
+async def test_review_treats_none_dimensions_as_empty_async(
+    service: PromptGenerationService, target: PromptTarget
+) -> None:
+    with _respond_with(target):
+        created = await service.create_async(request=_assert_request(pause_for_review=True))
+        generation_id = str(created.id)
+        await _settle_async(service)
+
+    review = await service.get_review_async(generation_id)
+    saved = await service.save_review_async(
+        generation_id=generation_id,
+        update=PromptGenerationReviewUpdate(payload={"taxonomy": review.payload["taxonomy"], "dimensions": None}),
+    )
+
+    assert saved.payload["dimensions"] == []
