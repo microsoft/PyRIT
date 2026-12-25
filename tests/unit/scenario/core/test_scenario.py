@@ -3345,6 +3345,29 @@ class TestScenarioParallelExecution:
         assert isinstance(res2, ScenarioResult)
         assert res1.id != res2.id
 
+    async def test_a_cancel_while_the_failure_is_saved_ends_the_run_as_cancelled(
+        self, sqlite_instance: MemoryInterface, mock_objective_target
+    ):
+        attacks, _ = _make_mock_atomic_attacks(count=1)
+        attacks[0].run_async = AsyncMock(side_effect=RuntimeError("the attack fails"))
+        scenario = ConcreteScenario(name="Cancelled Failure", version=1, atomic_attacks_to_return=attacks)
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        update_async = sqlite_instance.update_scenario_run_state_async
+
+        async def cancel_the_failure(*, scenario_run_state, **kwargs):
+            if scenario_run_state == ScenarioRunState.FAILED:
+                raise asyncio.CancelledError
+            return await update_async(scenario_run_state=scenario_run_state, **kwargs)
+
+        with patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=cancel_the_failure):
+            with pytest.raises(asyncio.CancelledError):
+                await runner.run_async()
+
+        [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
+        assert stored.scenario_run_state == ScenarioRunState.CANCELLED
+
     async def test_cancellation_state_persistence_failure_logs_and_propagates(
         self, sqlite_instance: MemoryInterface, mock_objective_target
     ):

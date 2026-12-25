@@ -394,13 +394,15 @@ class ScenarioRunner:
             override_default_adversarial_target(self._components.techniques.adversarial_chat),
         ):
             try:
-                return await self._run_passes_async()
+                try:
+                    return await self._run_passes_async()
+                except Exception as error:
+                    logger.error(f"Scenario '{self.scenario.name}' failed: {str(error)}", exc_info=True)
+                    await self._mark_failed_async(error)
+                    raise
             except asyncio.CancelledError:
+                # Also when the cancel comes while the failure is being saved.
                 await self._mark_cancelled_async()
-                raise
-            except Exception as error:
-                logger.error(f"Scenario '{self.scenario.name}' failed: {str(error)}", exc_info=True)
-                await self._mark_failed_async(error)
                 raise
 
     @contextmanager
