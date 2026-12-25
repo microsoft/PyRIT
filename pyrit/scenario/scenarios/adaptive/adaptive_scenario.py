@@ -200,11 +200,6 @@ class AdaptiveScenario(Scenario):
         max_attempts = int(self.params.get("max_attempts_per_objective", 3))
         if max_attempts < 1:
             raise ValueError(f"max_attempts_per_objective must be >= 1, got {max_attempts}")
-        if self.settings.trials_per_objective != 1:
-            raise ValueError(
-                f"{type(self).__name__} tries several techniques on each objective, not one technique several times. "
-                "Leave TRIALS_PER_OBJECTIVE at 1, and set max_attempts_per_objective."
-            )
 
     def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
