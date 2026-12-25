@@ -53,29 +53,20 @@ def resolve_technique_factories(
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
 ) -> dict[str, AttackTechniqueFactory]:
     """
-    Resolve a run's selected techniques to their registered ``AttackTechniqueFactory`` instances.
-
-    Reads the ``AttackTechniqueRegistry`` singleton and keeps only the factories whose name
-    matches a selected technique, preserving selection order. Raises if any selected
-    technique has no registered factory so the run cannot silently omit requested work.
+    Get the factories of a run's selected techniques.
 
     Args:
-        context (ScenarioContext): The resolved runtime inputs for this run.
-        extra_factories (dict[str, AttackTechniqueFactory] | None): Scenario-local factories
-            merged on top of the registry before filtering, so a scenario can offer techniques
-            without registering them globally. Entries override registry factories of the same
-            name.
+        context (ScenarioContext): What the scenario builds its attacks from.
+        extra_factories (dict[str, AttackTechniqueFactory] | None): More factories, which win over the context's.
 
     Returns:
-        dict[str, AttackTechniqueFactory]: Mapping of technique name to factory, ordered by
-        the selected techniques.
+        dict[str, AttackTechniqueFactory]: The factories by technique name, in the order selected.
 
     Raises:
-        TechniqueResolutionError: If any selected technique has no registered factory.
+        TechniqueResolutionError: If a selected technique has none.
     """
-    return resolve_technique_factories_for_techniques(
-        scenario_techniques=context.scenario_techniques,
-        extra_factories=extra_factories,
+    return _select_factories(
+        {**context.technique_factories, **(extra_factories or {})}, scenario_techniques=context.scenario_techniques
     )
 
 
@@ -111,14 +102,17 @@ def resolve_technique_factories_for_techniques(
         technique_class=type(scenario_techniques[0]) if scenario_techniques else None,
         extra_factories=extra_factories,
     )
+    return _select_factories(all_factories, scenario_techniques=scenario_techniques)
 
-    missing = list(dict.fromkeys(t.value for t in scenario_techniques if t.value not in all_factories))
 
+def _select_factories(
+    factories: Mapping[str, AttackTechniqueFactory], *, scenario_techniques: Sequence[ScenarioTechnique]
+) -> dict[str, AttackTechniqueFactory]:
+    missing = list(dict.fromkeys(t.value for t in scenario_techniques if t.value not in factories))
     if missing:
         raise TechniqueResolutionError(
             "The following selected attack techniques have no registered factory: "
             f"{', '.join(missing)}. Register the techniques (or pass them via "
             "extra_factories) before starting the run."
         )
-
-    return {technique.value: all_factories[technique.value] for technique in scenario_techniques}
+    return {technique.value: factories[technique.value] for technique in scenario_techniques}

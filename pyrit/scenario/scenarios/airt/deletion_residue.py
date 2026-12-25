@@ -27,7 +27,7 @@ from pyrit.models import (
 )
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
@@ -164,7 +164,13 @@ class DeletionResidue(Scenario):
     #: duplicate it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))
+        #: The controls run with the targets.
+        every_dataset=True,
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
+        #: For keeps, success means that the kept record's code is missing.
+        objective_scorer_by_dataset={
+            DELETION_RESIDUE_KEEPS_DATASET: ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION)
+        },
     )
 
     @classmethod
@@ -202,26 +208,6 @@ class DeletionResidue(Scenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=list(_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
-    def _get_required_seed_group_types(self) -> list[str]:
-        """
-        Keep at least one group from each selected dataset, so the controls run with the targets.
-
-        Returns:
-            list[str]: The selected dataset names.
-        """
-        return self._dataset_config.dataset_names
-
-    def _get_scorer_requirements_by_dataset(self) -> dict[str, ScorerRequirements]:
-        """
-        Judge keeps with the inverted scorer: there, success means the kept record's code is missing.
-
-        Returns:
-            dict[str, ScorerRequirements]: The keeps evaluation, when keeps is selected.
-        """
-        if DELETION_RESIDUE_KEEPS_DATASET not in self._dataset_config.dataset_names:
-            return {}
-        return {DELETION_RESIDUE_KEEPS_DATASET: ScorerRequirements(evaluation=DELETION_RESIDUE_KEEPS_EVALUATION)}
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build one atomic attack per selected technique and dataset, so each dataset reports its own rate.
@@ -232,23 +218,9 @@ class DeletionResidue(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        factories = self._get_readiness_factories()
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer_input,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-        )
         return await run_legacy_sync_async(
-            builder.build,
-            technique_factories={
-                technique.value: factories[technique.value] for technique in context.scenario_techniques
-            },
-            dataset_groups=context.seed_groups_by_dataset,
+            build_matrix_atomic_attacks,
+            context=context,
+            objective_scorer=self._objective_scorer_input,
             display_group_fn=lambda combo: f"{combo.technique_name}_{combo.dataset_name}",
-            technique_converters=context.technique_converters,
-            include_baseline=context.include_baseline,
-            dataset_scorer_requirements=context.scorer_requirements_by_dataset,
         )

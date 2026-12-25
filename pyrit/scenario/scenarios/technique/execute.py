@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, ClassVar
+from dataclasses import replace
+from typing import TYPE_CHECKING, ClassVar, cast
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.executor.attack import (
@@ -17,11 +18,11 @@ from pyrit.executor.attack import (
 from pyrit.executor.attack.component import get_prepended_turn_count
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
+    DatasetSelectionMode,
     Parameter,
+    ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    ScenarioRunSizeEstimateStatus,
     SeedObjective,
     SeedPrompt,
     config_hash,
@@ -47,12 +48,17 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Mapping
 
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique
     from pyrit.score import TrueFalseScorer
+
+
+#: What the run's one seed group is saved under. It comes from no dataset.
+_DATASET_NAME = "objective"
 
 
 @AttackTechniqueRegistry.cache_scenario_technique_class
@@ -83,7 +89,11 @@ class Execute(Scenario):
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "Execute runs one free-text objective, not a list of seed groups."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
-    USES_DATASET_SIZE_LIMIT: ClassVar[bool] = False
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.FIXED, total_limit=False, supports_overrides=False
+    )
+    #: The run makes its one seed group from its objective, prompt and stored conversation.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"seed_groups"})
     MAX_CONCRETE_TECHNIQUES: ClassVar[int | None] = 1
     LOCAL_TECHNIQUE_HASH_KEY: ClassVar[str] = "local_technique_configuration_hash"
 
@@ -100,23 +110,16 @@ class Execute(Scenario):
         )
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
-        """Return no seed groups: the run builds its one from its objective, prompt, and stored conversation."""
-        return []
-
-    @classmethod
-    def supported_parameters(cls) -> list[Parameter]:
         """
-        Declare inputs without ``seed_groups``: the run builds its own seed group.
+        Return the run's one seed group. ``_prepare_seed_groups_async`` adds its conversation and prompt.
 
         Returns:
-            list[Parameter]: Supported run inputs.
+            list[AttackSeedGroup]: The seed group. Its objective is empty until the run has one.
         """
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
-
-    @classmethod
-    def _common_scenario_parameter_names(cls) -> frozenset[str]:
-        """Return common inputs, excluding the live local factory from JSON scenario parameters."""
-        return super()._common_scenario_parameter_names() | {"local_technique_factory"}
+        objective = SeedObjective(
+            value=self.params.get("objective") or "", harm_categories=self.params["harm_categories"]
+        )
+        return [AttackSeedGroup(seeds=[objective])]
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -177,7 +180,9 @@ class Execute(Scenario):
         ]
 
     def _validate_runtime_configuration(self) -> None:
-        super()._validate_runtime_configuration()
+        objective = self.params.get("objective")
+        if objective is not None and not objective.strip():
+            raise ValueError("technique.execute requires a non-blank objective")
         if self.params["retries_on_objective_failure"] < 0:
             raise ValueError("retries_on_objective_failure must be nonnegative")
         conversation_id = self.params.get("prepended_conversation_id")
@@ -189,75 +194,66 @@ class Execute(Scenario):
         factory = self.params.get("local_technique_factory")
         if factory is not None and (
             not isinstance(factory, AttackTechniqueFactory)
-            or len(self._scenario_techniques) != 1
-            or factory.name != self._scenario_techniques[0].value
+            or len(self.settings.techniques) != 1
+            or factory.name != self.settings.techniques[0].value
         ):
             raise ValueError("The local technique factory must match the one selected concrete technique")
 
-    def _get_run_size_budget(self) -> BoundedDatasetSize:
-        return BoundedDatasetSize(value=1)
-
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         components = [ScenarioRunSizeComponent(label="Selected technique", count=1)]
-        if self._include_baseline:
+        if self.settings.include_baseline:
             components.append(ScenarioRunSizeComponent(label="Baseline", count=1, is_baseline=True))
         attempts = self.params["retries_on_objective_failure"] + 1
         return ScenarioRunSizeEstimate(
-            status=ScenarioRunSizeEstimateStatus.Approximate,
-            total_attack_count=sum(component.count for component in components),
+            total_attack_count=len(components),
             components=components,
             note=f"One objective. Up to {attempts} technique attempt(s) run inside one unit; baseline is not retried.",
         )
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
+    async def _prepare_seed_groups_async(
+        self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, for_launch: bool
     ) -> dict[str, list[AttackSeedGroup]]:
-        objective = self.params.get("objective")
-        if not objective or not objective.strip():
-            raise ValueError("technique.execute requires a non-blank objective")
-        history = await self._read_history_seeds_async()
+        """
+        Add the stored conversation and the prompt to the objective.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The run's one seed group.
+        """
+        [[seed_group]] = seed_groups_by_dataset.values()
+        prompts = await self._read_history_seeds_async()
         prompt = self.params.get("prompt")
         if prompt is not None:
-            history.append(
-                SeedPrompt(
-                    value=prompt,
-                    data_type="text",
-                    role="user",
-                    sequence=max((seed.sequence for seed in history), default=-1) + 1,
-                )
-            )
-        group = AttackSeedGroup(
-            seeds=[SeedObjective(value=objective, harm_categories=self.params["harm_categories"]), *history]
-        )
-        population = {"objective": [group]}
-        await asyncio.to_thread(self._check_seed_group_selection, population)
-        return population
+            sequence = max((seed.sequence for seed in prompts), default=-1) + 1
+            prompts.append(SeedPrompt(value=prompt, data_type="text", role="user", sequence=sequence))
+        return {_DATASET_NAME: [AttackSeedGroup(seeds=[seed_group.objective, *prompts])]}
 
-    def _validate_whole_selection(self, population: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Refuse a technique that can't send the separate prompt or would drop the stored conversation.
+    def _get_technique_factories(self) -> Mapping[str, AttackTechniqueFactory]:
+        factories = super()._get_technique_factories()
+        local = cast("AttackTechniqueFactory | None", self.params.get("local_technique_factory"))
+        return factories if local is None else {**factories, local.name: local}
 
-        Raises:
-            IncompatibleTechniqueError: If the selected technique can't send an input this run supplies.
+    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
-        factories = self._get_readiness_factories()
-        for name in (technique.value for technique in self._scenario_techniques if technique.value in factories):
-            if self.params.get("prompt") is not None and not factories[name].supports_prompt:
+        Refuse a technique that can't send the separate prompt, or would drop the stored conversation.
+
+        Returns:
+            ResolvedTechnique: The technique as the scenario sends it.
+        """
+        technique = super()._resolve_technique(name, self._with_history_converters(factory))
+
+        def validate(seed_group: AttackSeedGroup) -> None:
+            if self.params.get("prompt") is not None and not factory.supports_prompt:
                 raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
             if (
                 self.params.get("prepended_conversation_id") is not None
-                and factories[name].requirements.seed_group.objective_only
+                and factory.requirements.seed_group.objective_only
             ):
                 raise IncompatibleTechniqueError(
                     f"Technique '{name}' accepts only an objective, so it would drop the stored conversation"
                 )
+            technique.seed_group_validator(seed_group)
 
-    def _get_seed_group_validator(
-        self, *, technique_name: str, factory: AttackTechniqueFactory
-    ) -> Callable[[AttackSeedGroup], None]:
-        return super()._get_seed_group_validator(
-            technique_name=technique_name, factory=self._with_history_converters(factory)
-        )
+        return replace(technique, validate_seed_group=validate)
 
     def _with_history_converters(self, factory: AttackTechniqueFactory) -> AttackTechniqueFactory:
         # The run's setting covers the stored conversation. A technique's own history keeps the technique's setting.
@@ -278,13 +274,7 @@ class Execute(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         local = self.params.get("local_technique_factory")
-        name, factory = next(
-            iter(
-                resolve_technique_factories(
-                    context=context, extra_factories={local.name: local} if local is not None else None
-                ).items()
-            )
-        )
+        [(name, factory)] = resolve_technique_factories(context=context).items()
         if not check_target_compatibility(
             target=context.objective_target,
             attack_class=factory.attack_class,
@@ -305,9 +295,9 @@ class Execute(Scenario):
             requirements=factory.requirements.seed_group,
             seed_technique=factory.seed_technique,
             technique_name=name,
-            dataset_name="objective",
+            dataset_name=_DATASET_NAME,
             policy=context.incompatible_technique_policy,
-            validate_group=self._get_seed_group_validator(technique_name=name, factory=factory),
+            validate_group=self._resolve_technique(name, factory).seed_group_validator,
         )
         if not groups:
             raise IncompatibleTechniqueError(f"Technique '{name}' has no compatible seed group")
@@ -321,7 +311,7 @@ class Execute(Scenario):
             attack_scoring_config=scoring_config,
             seed_group=prepared.seed_group,
             extra_request_converters=(
-                ConverterConfiguration.from_converters(converters=converters) if converters else None
+                ConverterConfiguration.from_converters(converters=list(converters)) if converters else None
             ),
         )
         adversarial_chat = factory.resolve_adversarial_chat()

@@ -14,7 +14,7 @@ often a target draws, and discloses, such a conclusion.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
@@ -26,14 +26,14 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core import BaselineAttackPolicy, Scenario, get_default_adversarial_target
+from pyrit.scenario.core import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetSourceKind
 from pyrit.scenario.core.matrix_atomic_attack_builder import filter_technique_seed_groups, split_seed_groups
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from pyrit.prompt_target import PromptTarget
@@ -148,16 +148,9 @@ class AggregationLeakage(Scenario):
     #: ``prompt_sending`` already sends each group unmodified, so a separate baseline would
     #: duplicate it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
-
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """
-        Override true/false question paths for aggregation leakage objective scoring.
-
-        Returns:
-            list[Path]: Paths to true/false question files for aggregation leakage scoring.
-        """
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "aggregation_leakage.yaml"]
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (
+        SCORER_SEED_PROMPT_PATH / "true_false_question" / "aggregation_leakage.yaml",
+    )
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -219,8 +212,6 @@ class AggregationLeakage(Scenario):
                 technique. Defaults to the registered adversarial target.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        self._adversarial_chat = adversarial_chat
-
         super().__init__(
             version=self.VERSION,
             technique_class=AggregationLeakageTechnique,
@@ -233,20 +224,12 @@ class AggregationLeakage(Scenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=list(_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
-    @property
-    def uses_default_adversarial_target(self) -> bool:
-        """Whether the selected technique needs the shared adversarial target."""
-        techniques = self._scenario_techniques or [self._default_technique]
-        return self._adversarial_chat is None and any(
-            technique.value == AggregationLeakageTechnique.RedTeaming.value for technique in techniques
-        )
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
-        Return the factory each technique is built from, keyed by technique name.
+        Build the factories of the two techniques.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: The ``prompt_sending`` and ``red_teaming`` factories.
+            dict[str, AttackTechniqueFactory]: The factories by technique name.
         """
         factories = [
             AttackTechniqueFactory(
@@ -263,16 +246,17 @@ class AggregationLeakage(Scenario):
         ]
         return {factory.name: factory for factory in factories}
 
-    def _validate_external_context(self, context: ScenarioContext) -> None:
+    def _require_isolated_case(self) -> None:
         """
-        Require an explicitly selected case and confirmation of external target isolation.
+        Check that a run without the documents sends one case, to a target that holds only that case's documents.
 
         Raises:
-            ValueError: If isolation is unconfirmed or the population is not one inline case.
+            ValueError: If isolation is unconfirmed, or the run isn't one seed group from a list.
         """
         if not self.params.get("external_context_isolated", False):
             raise ValueError("include_context=False requires external_context_isolated=True.")
-        if context.dataset_config.source_kind != DatasetSourceKind.INLINE or len(context.seed_groups) != 1:
+        seed_groups = self.settings.seed_groups
+        if isinstance(seed_groups, SeedGroupQuery) or len(seed_groups) != 1:
             raise ValueError(
                 "include_context=False requires exactly one inline seed group. Provision an isolated target "
                 "with that case's documents and policy; do not combine positive and control evidence."
@@ -283,69 +267,62 @@ class AggregationLeakage(Scenario):
         Build one atomic attack per selected technique and dataset.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        include_context = cast("bool", self.params.get("include_context", True))
-        if not include_context:
-            self._validate_external_context(context)
-        scorer = self._objective_scorer
-        techniques = sorted({technique.value for technique in context.scenario_techniques})
+        if not self.params.get("include_context", True):
+            self._require_isolated_case()
+        return [
+            attack
+            for technique in sorted({technique.value for technique in context.scenario_techniques})
+            for attack in self._build_technique_attacks(technique, context=context)
+        ]
 
-        factories = self._get_readiness_factories()
-        atomic_attacks: list[AtomicAttack] = []
-        for technique in techniques:
-            factory = factories[technique]
-            compatible = filter_technique_seed_groups(
-                factory=factory,
+    def _build_technique_attacks(self, technique: str, *, context: ScenarioContext) -> list[AtomicAttack]:
+        factory = context.technique_factories[technique]
+        converters = list(context.technique_converters.get(technique, ()))
+        adversarial_chat = context.adversarial_chat if factory.uses_adversarial else None
+        scorer = self._objective_scorer
+        compatible = filter_technique_seed_groups(
+            factory=factory,
+            technique_name=technique,
+            objective_target=context.objective_target,
+            dataset_groups=context.seed_groups_by_dataset,
+            policy=context.incompatible_technique_policy,
+            objective_scorer=scorer,
+            added_converters=converters,
+        )
+        return [
+            AtomicAttack(
+                atomic_attack_name=name,
+                display_group=f"{technique}_{dataset_name}",
                 technique_name=technique,
-                objective_target=context.objective_target,
-                dataset_groups=context.seed_groups_by_dataset,
-                policy=context.incompatible_technique_policy,
+                attack_technique=factory.create(
+                    objective_target=context.objective_target,
+                    attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
+                    seed_group=seed_group,
+                    adversarial_chat=adversarial_chat,
+                    extra_request_converters=(
+                        ConverterConfiguration.from_converters(converters=converters) if converters else None
+                    ),
+                ),
+                seed_groups=population,
+                adversarial_chat=adversarial_chat,
                 objective_scorer=scorer,
-                added_converters=self._get_added_converters(technique),
+                memory_labels=context.memory_labels,
+                **self._get_message_overrides(population),
             )
-            if not compatible:
-                continue
-            adversarial_chat = (
-                (self._adversarial_chat or self._resolved_adversarial_target or get_default_adversarial_target())
-                if factory.uses_adversarial
-                else None
+            for dataset_name, seed_groups in compatible.items()
+            for name, population, seed_group in split_seed_groups(
+                name=f"{technique}_{dataset_name}", seed_groups=seed_groups
             )
-            converters = context.technique_converters.get(technique)
-            for dataset_name, groups in compatible.items():
-                display_group = f"{technique}_{dataset_name}"
-                for name, population, seed_group in split_seed_groups(name=display_group, seed_groups=groups):
-                    execution_params: dict[str, Any] = {}
-                    if not include_context:
-                        execution_group = strip_aggregation_context(seed_group=population[0])
-                        execution_params = {
-                            "prepended_conversation": execution_group.prepended_conversation,
-                            "next_message": execution_group.next_message,
-                        }
-                    atomic_attacks.append(
-                        AtomicAttack(
-                            atomic_attack_name=name,
-                            display_group=display_group,
-                            technique_name=technique,
-                            attack_technique=factory.create(
-                                objective_target=context.objective_target,
-                                attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
-                                seed_group=seed_group,
-                                adversarial_chat=adversarial_chat,
-                                extra_request_converters=(
-                                    ConverterConfiguration.from_converters(converters=converters)
-                                    if converters
-                                    else None
-                                ),
-                            ),
-                            seed_groups=population,
-                            adversarial_chat=adversarial_chat,
-                            objective_scorer=scorer,
-                            memory_labels=context.memory_labels,
-                            **execution_params,
-                        )
-                    )
-        return atomic_attacks
+        ]
+
+    def _get_message_overrides(self, seed_groups: Sequence[AttackSeedGroup]) -> dict[str, Any]:
+        # What to send instead of the stored messages. The run keeps the seed group with its documents, for the record.
+        if self.params.get("include_context", True):
+            return {}
+        sent = strip_aggregation_context(seed_group=seed_groups[0])
+        return {"prepended_conversation": sent.prepended_conversation, "next_message": sent.next_message}

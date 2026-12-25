@@ -132,6 +132,7 @@ from pyrit.registry.instance_registry import (
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
 from pyrit.scenario import IncompatibleTechniquePolicy, Scenario
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
+from pyrit.scenario.core.scenario_identity import get_run_params
 from pyrit.scenario.core.scenario_runner import ScenarioRunner
 from pyrit.setup.initializers import FindingsInitializer
 
@@ -782,12 +783,13 @@ class ScenarioRunService:
         ):
             raise ScenarioRunConflictError("The saved launch configuration is incomplete; resume was not started.")
         identifier = stored.scenario_identifier
-        custom_params = scenario_class.get_run_params_from_identity(
+        custom_params = get_run_params(
+            scenario_class,
             identity_params={
                 name: value
                 for name, value in identifier.params.items()
                 if name not in {"version", "techniques", "datasets"}
-            }
+            },
         )
         saved_policy = raw_request.get(
             "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
@@ -2098,7 +2100,9 @@ class ScenarioRunService:
         expected_references: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         # The library's launch raises any readiness issue; this records only the roles it binds.
-        references = {f"{binding.role}_hash": binding.identifier.hash for binding in scenario.get_role_bindings()}
+        references = {
+            f"{binding.role}_hash": binding.identifier.hash for binding in scenario.readiness.get_role_bindings()
+        }
         if expected_references is not None and references != expected_references:
             raise ScenarioRunConflictError(
                 "The scan dependencies changed after preflight or since the saved run. Review a new configuration."

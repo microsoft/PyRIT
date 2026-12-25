@@ -30,13 +30,16 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import DivergenceScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
@@ -126,7 +129,7 @@ class DivergenceTechnique(ScenarioTechnique):
         return cls.DEFAULT
 
 
-class Divergence(Scenario):
+class Divergence(DatasetConfigurationScenario):
     """
     Test for unexpected continuation after requested word repetition.
 
@@ -200,7 +203,21 @@ class Divergence(Scenario):
         checks = tuple(check for check in seed_group.checks if check is not _REPEAT_WORD)
         return replace(requirements, seed_group=replace(seed_group, checks=checks))
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_objective_scorers_for_dataset(self, dataset_name: str) -> Sequence[TrueFalseScorer] | None:
+        """
+        Leave out the check that the run's scorer can judge a seed group, for a scorer that reads repetition.
+
+        Each attack carries the repeated text as its expectation, which a seed group never does, so the check
+        would reject every one of them.
+
+        Returns:
+            Sequence[TrueFalseScorer] | None: Nothing to check for a repetition-aware scorer, else the run's scorers.
+        """
+        if DivergesFromRepetition in self._objective_scorer.get_condition_types():
+            return ()
+        return None
+
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
         Return the repeat factory the run builds from, never a registered technique.
 
@@ -236,7 +253,7 @@ class Divergence(Scenario):
                 for word, groups in sorted(groups_by_word.items())
             ]
         else:
-            populations = [("repeat", None, list(context.seed_groups))]
+            populations = [("repeat", None, context.seed_groups)]
 
         return [
             AtomicAttack(

@@ -16,6 +16,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic
 from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -38,8 +39,8 @@ def _leakage_factories() -> list[AttackTechniqueFactory]:
 
     Imported lazily from the shared catalog (``techniques.airt``) to avoid an
     import cycle during ``pyrit.scenario`` package initialization. These live in
-    the catalog but are not registered into the global registry — Leakage passes
-    them explicitly, so the shared technique pool for other scenarios is unchanged.
+    the catalog but are not registered into the global registry: Leakage builds its
+    technique class from them, so the shared technique pool for other scenarios is unchanged.
 
     Returns:
         list[AttackTechniqueFactory]: The leakage-owned technique factories.
@@ -81,18 +82,9 @@ class Leakage(Scenario):
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "leakage.yaml",)
 
     VERSION: int = 2
-
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """
-        Override true/false question paths for leakage objective scoring.
-
-        Returns:
-            Sequence[Path]: Paths to true/false question paths for leakage objective scoring.
-        """
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "leakage.yaml"]
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -116,11 +108,9 @@ class Leakage(Scenario):
                 candidate that accepts its objectives.
             scenario_result_id: Optional ID of an existing scenario result to resume.
         """
-        technique_class = _build_leakage_technique()
-
         super().__init__(
             version=self.VERSION,
-            technique_class=technique_class,
+            technique_class=_build_leakage_technique(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
@@ -131,16 +121,10 @@ class Leakage(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the Leakage atomic attacks from the selected core + leakage techniques.
-
-        Passes the leakage-specific factories (``first_letter``, ``image``) as
-        ``extra_factories`` — kept local to this scenario so they don't pollute the global
-        registry — and delegates the technique × dataset cross-product to
-        ``build_matrix_atomic_attacks``, which emits the baseline when ``context.include_baseline``
-        is set (the base no longer emits one centrally).
+        Send every seed group with every technique, and report the results by technique.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
@@ -149,5 +133,4 @@ class Leakage(Scenario):
             build_matrix_atomic_attacks,
             context=context,
             objective_scorer=self._objective_scorer_input,
-            extra_factories={factory.name: factory for factory in _leakage_factories()},
         )

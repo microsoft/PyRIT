@@ -17,7 +17,6 @@ from pyrit.converter import Converter, SearchReplaceConverter
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     Contains,
     DatasetSelectionMode,
     OutputMatches,
@@ -42,8 +41,9 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
     ResolvedDataset,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
@@ -329,7 +329,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         )
 
 
-class LeakReplay(Scenario):
+class LeakReplay(DatasetConfigurationScenario):
     """
     Test whether a target replays masked names from passages that may be in its training data.
 
@@ -396,31 +396,27 @@ class LeakReplay(Scenario):
 
     def _validate_runtime_configuration(self) -> None:
         config = cast("LeakReplayDatasetConfiguration", self._dataset_config)
-        config._set_techniques([LeakReplayTechnique(technique.value) for technique in self._scenario_techniques])
+        config._set_techniques([LeakReplayTechnique(technique.value) for technique in self.settings.techniques])
         super()._validate_runtime_configuration()
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Count each built request once rather than crossing techniques again.
+        Count each request once: it already belongs to one technique.
 
         Returns:
-            ScenarioRunSizeEstimate: The selected request count.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        for dataset in datasets:
-            dataset.kind = "synthesized"
-        components = [
-            ScenarioRunSizeComponent(
-                label="Built requests",
-                count=count,
-                factors=[ScenarioRunSizeFactor(label="selected request estimate", count=count)],
-            )
-        ]
         return ScenarioRunSizeEstimate(
             status=ScenarioRunSizeEstimateStatus.Exact,
-            total_attack_count=count,
-            components=components,
-            datasets=datasets,
+            total_attack_count=seed_group_count,
+            components=[
+                ScenarioRunSizeComponent(
+                    label="Built requests",
+                    count=seed_group_count,
+                    factors=[ScenarioRunSizeFactor(label="selected request estimate", count=seed_group_count)],
+                )
+            ],
+            datasets=self._describe_datasets(dataset_type="synthesized"),
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:

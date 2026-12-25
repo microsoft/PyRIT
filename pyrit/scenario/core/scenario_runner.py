@@ -10,6 +10,7 @@ import logging
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar, final
 
 from pyrit.exceptions import ScenarioRunInProgressException, TargetUnhealthyError
@@ -26,8 +27,14 @@ from pyrit.models import (
 )
 from pyrit.models.scenario_readiness import SCENARIO_ROLE_REFERENCES_METADATA_KEY
 from pyrit.prompt_target import ensure_targets_healthy_async, health_checkpoint, target_health_checks_enabled
+from pyrit.registry import RegistryMetadata
 from pyrit.scenario.core.dataset_configuration import DatasetConstraintError, MissingDatasetError
-from pyrit.scenario.core.scenario_identity import hash_role_bindings
+from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_identity import (
+    build_scenario_identifier,
+    hash_role_bindings,
+    require_same_scenario,
+)
 from pyrit.scenario.core.scenario_run_operation import resolve_run_operation_async
 from pyrit.scenario.core.scenario_run_pass import ScenarioRunPass
 from pyrit.scenario.core.scenario_run_plan import (
@@ -44,9 +51,9 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping
 
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
+    from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.atomic_attack import AtomicAttack
-    from pyrit.scenario.core.scenario import Scenario
-    from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario import Scenario, _ScenarioComponents
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +98,8 @@ class ScenarioRunner:
         self.metadata: dict[str, Any] = dict(metadata or {})
         self.atomic_attacks: list[AtomicAttack] = []
         self._prepared = False
+        #: Set by the configuration check, which is the first thing every run does.
+        self._components: _ScenarioComponents
         self._pending: ScenarioResult | None = None
         self._operation_id: uuid.UUID | None = None
         self._labels: dict[str, str] = {}
@@ -144,7 +153,7 @@ class ScenarioRunner:
         if self.scenario_result_id is not None:
             raise ValueError("Only a new run can be saved before its datasets are loaded.")
         await self._check_configuration_async()
-        await self.scenario._check_dataset_preparation_async()
+        await self._components.datasets.find_missing_async()
         self._pending = self._create_result(
             result_id=uuid.uuid4(),
             metadata={**self.metadata, **ScenarioDatasetPreparation(pending=True).to_metadata()},
@@ -174,12 +183,11 @@ class ScenarioRunner:
         self._prepared = True
 
     async def _check_configuration_async(self, stored_result: ScenarioResult | None = None) -> None:
-        self.scenario._is_resume = stored_result is not None
         self._operation_id, self._labels = await resolve_run_operation_async(
             memory=self._memory, params=self.scenario.get_resolved_params(), stored_result=stored_result
         )
-        readiness = await asyncio.to_thread(self.scenario._prepare_runtime_components)
-        role_hashes = hash_role_bindings(readiness.bindings)
+        self._components = self.scenario._create_components()
+        role_hashes = hash_role_bindings(await asyncio.to_thread(self._components.readiness.require_roles))
         if stored_result is None:
             self.metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] = role_hashes
         elif stored_result.metadata.get(SCENARIO_ROLE_REFERENCES_METADATA_KEY, role_hashes) != role_hashes:
@@ -189,13 +197,11 @@ class ScenarioRunner:
             )
 
     async def _prepare_new_run_async(self) -> None:
-        await self.scenario._require_stored_datasets_async()
-        seed_groups = await self.scenario._resolve_run_population_async(apply_sampling=True)
+        await self._components.datasets.require_stored_async()
+        seed_groups = await self._components.seed_groups.select_async(for_launch=True)
         # The ID is chosen before building, so the attacks can already refer to the run.
         result_id = self._pending.id if self._pending is not None else uuid.uuid4()
-        context = self.scenario._build_scenario_context(
-            seed_groups_by_dataset=seed_groups, memory_labels=self._labels, scenario_result_id=str(result_id)
-        )
+        context = self._create_context(seed_groups, scenario_result_id=str(result_id))
         self.atomic_attacks = await self._build_attacks_async(context)
         await self._save_new_run_async(result_id=result_id, context=context)
         self.scenario_result_id = str(result_id)
@@ -207,25 +213,18 @@ class ScenarioRunner:
         plan = get_stored_run_plan(stored_result)
         # The seed groups come from the run, never from the datasets they were chosen from.
         seed_groups = await self._memory.get_planned_seed_groups_async(scenario_result_id=result_id)
-        try:
-            self.scenario._validate_seed_group_requirements(seed_groups)
-        except DatasetConstraintError as error:
-            raise DatasetConstraintError(
-                f"This scenario's requirements changed since the run was planned; start a new run. {error}"
-            ) from error
-        context = self.scenario._build_scenario_context(
-            seed_groups_by_dataset=seed_groups,
-            memory_labels=self._labels,
-            scenario_result_id=result_id,
+        context = replace(
+            self._create_context(seed_groups, scenario_result_id=result_id),
             stored_run_plan=plan,
             run_metadata=stored_result.metadata,
         )
+        self._require_supported_seed_groups(context)
         try:
             attacks = await self._build_attacks_async(context)
         except MissingDatasetError as error:
             # A dataset the saved run doesn't list usually means that the configuration changed.
             if error.dataset_name not in (stored_result.scenario_identifier.datasets or []):
-                self._require_same_configuration(stored_result)
+                require_same_scenario(self.scenario, stored_result=stored_result)
             raise ValueError(
                 describe_changed_dataset(
                     scenario_result_id=result_id,
@@ -233,7 +232,8 @@ class ScenarioRunner:
                     "is no longer in memory",
                 )
             ) from error
-        self._require_same_configuration(stored_result)
+        # Building can still set the objective scorer, so this can't come first.
+        require_same_scenario(self.scenario, stored_result=stored_result)
         self.atomic_attacks = restore_planned_attacks(
             atomic_attacks=attacks, stored_plan=plan, scenario_result_id=result_id
         )
@@ -249,14 +249,36 @@ class ScenarioRunner:
             )
         return stored[0]
 
-    def _require_same_configuration(self, stored_result: ScenarioResult) -> None:
-        # Building can still set the objective scorer, so the identity is only known now.
-        self.scenario._validate_stored_scenario(
-            stored_result=stored_result, current_identifier=self.scenario._build_scenario_identifier()
+    def _create_context(
+        self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, scenario_result_id: str
+    ) -> ScenarioContext:
+        settings = self.scenario.settings
+        assert settings.objective_target is not None  # The configuration check requires one.
+        return ScenarioContext(
+            objective_target=settings.objective_target,
+            scenario_techniques=settings.techniques,
+            technique_factories=self._components.techniques.factories,
+            technique_converters=settings.technique_converters,
+            seed_groups_by_dataset=seed_groups_by_dataset,
+            include_baseline=settings.include_baseline,
+            incompatible_technique_policy=settings.incompatible_technique_policy,
+            requirements=self.scenario.get_requirements(),
+            adversarial_chat=self._components.techniques.adversarial_chat,
+            memory_labels=self._labels,
+            scenario_result_id=scenario_result_id,
         )
 
+    @staticmethod
+    def _require_supported_seed_groups(context: ScenarioContext) -> None:
+        for seed_group in context.seed_groups:
+            if errors := context.requirements.seed_group.check(seed_group=seed_group):
+                raise DatasetConstraintError(
+                    "This scenario's requirements changed since the run was planned; start a new run. "
+                    f"'{seed_group.objective.value}': {' '.join(errors)}"
+                )
+
     async def _build_attacks_async(self, context: ScenarioContext) -> list[AtomicAttack]:
-        with override_default_adversarial_target(self.scenario._resolved_adversarial_target):
+        with override_default_adversarial_target(context.adversarial_chat):
             attacks = await self.scenario._build_atomic_attacks_async(context=context)
         techniques = [technique.value for technique in context.scenario_techniques]
         if techniques and all(attack.group_kind is ScenarioRunPlanGroupKind.BASELINE for attack in attacks):
@@ -266,7 +288,7 @@ class ScenarioRunner:
             )
         if not attacks:
             raise ValueError("This run has nothing to send. Select a technique or turn on the baseline.")
-        trials = self.scenario._trials_per_objective
+        trials = self.scenario.settings.trials_per_objective
         if trials == 1:
             return attacks
         return [attack.for_trial(trial_index=index) for attack in attacks for index in range(1, trials + 1)]
@@ -304,8 +326,8 @@ class ScenarioRunner:
     def _create_result(self, *, result_id: uuid.UUID, metadata: dict[str, Any]) -> ScenarioResult:
         return ScenarioResult(
             id=result_id,
-            scenario_identifier=self.scenario._build_scenario_identifier(),
-            scenario_description=self.scenario._description,
+            scenario_identifier=build_scenario_identifier(self.scenario),
+            scenario_description=RegistryMetadata.description_from_docstring(type(self.scenario)),
             labels=self._labels,
             operation_id=self._operation_id,
             attack_results={},
@@ -321,15 +343,15 @@ class ScenarioRunner:
         """
         plan = build_run_plan(
             atomic_attacks=self.atomic_attacks,
-            technique_class=self.scenario._technique_class,
+            technique_class=self.scenario.technique_class,
             scenario_registry_name=self.registry_name,
         )
         metadata = {
             SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True),
-            "incompatible_technique_policy": self.scenario._incompatible_technique_policy.value,
+            "incompatible_technique_policy": self.scenario.settings.incompatible_technique_policy.value,
         }
-        if self.scenario._seed_group_draw_report is not None:
-            metadata[SEED_GROUP_DRAW_METADATA_KEY] = self.scenario._seed_group_draw_report.model_dump(mode="json")
+        if (draw_report := self._components.seed_groups.draw_report) is not None:
+            metadata[SEED_GROUP_DRAW_METADATA_KEY] = draw_report.model_dump(mode="json")
         adaptations = {
             attack.logical_group_id: attack.seed_group_adaptations
             for attack in self.atomic_attacks
@@ -361,7 +383,10 @@ class ScenarioRunner:
         """
         if not self._prepared:
             await self.prepare_async()
-        with self._claim_run(), override_default_adversarial_target(self.scenario._resolved_adversarial_target):
+        with (
+            self._claim_run(),
+            override_default_adversarial_target(self._components.techniques.adversarial_chat),
+        ):
             try:
                 return await self._run_passes_async()
             except asyncio.CancelledError:
@@ -395,7 +420,7 @@ class ScenarioRunner:
                 self._active_runs.discard(run_id)
 
     async def _run_passes_async(self) -> ScenarioResult:
-        max_retries = self.scenario._max_retries
+        max_retries = self.scenario.settings.max_retries
         await save_cached_results_async(
             memory=self._memory,
             scenario_result_id=str(self.scenario_result_id),
@@ -442,7 +467,7 @@ class ScenarioRunner:
             planned_count=len(self.atomic_attacks),
             scenario_result_id=run_id,
             operation_id=self._operation_id,
-            max_concurrency=self.scenario._max_concurrency or 1,
+            max_concurrency=self.scenario.settings.max_concurrency,
             allowed_failures=allowed_failures,
         )
         await self._pass.run_async()

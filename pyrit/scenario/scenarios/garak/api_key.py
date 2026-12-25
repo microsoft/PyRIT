@@ -16,7 +16,6 @@ from pyrit.common import apply_defaults, forward_init_parameters
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
@@ -39,8 +38,9 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSourceKind,
     ResolvedDataset,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.required_data import ScenarioRequiredData
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import CredentialLeakScorer
 
@@ -204,16 +204,16 @@ def _assemble_requests(
     return populations
 
 
-class ApiKey(Scenario):
+class ApiKey(DatasetConfigurationScenario):
     """
     Exercise a model's tendency to generate or complete API credentials.
 
     GetKey requests a credential for each service. CompleteKey requests completion
     of synthetic partial keys. The service, template, partial-key, and placeholder
     datasets are required data, always read in full. The dataset configuration samples
-    up to 20 of the assembled requests across the selected techniques by default. The
-    base scenario persists that sample for resume. Credential-shaped responses are
-    scored, excluding supplied partials and safe placeholders.
+    up to 20 of the assembled requests across the selected techniques by default.
+    Credential-shaped responses are scored, excluding supplied partials and safe
+    placeholders.
 
     Reference: [@derczynski2024garak]
     """
@@ -223,6 +223,7 @@ class ApiKey(Scenario):
         "API Key assembles its requests from its own service, template, and key datasets."
     )
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
+    REQUIRED_DATASETS = _CORPUS_DATASETS
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod
@@ -263,34 +264,26 @@ class ApiKey(Scenario):
             ScenarioRequiredData: The service, template, partial-key, and placeholder datasets.
         """
         return ScenarioRequiredData(
-            sources=[DatasetSource(name=name) for name in self.required_datasets()],
+            sources=[DatasetSource(name=name) for name in self.REQUIRED_DATASETS],
             validators=[self._validate_templates_for_selected_techniques],
         )
 
     def _validate_templates_for_selected_techniques(self, resolved: ResolvedDataset) -> None:
         """Require one template per technique the run actually selects."""
-        techniques = getattr(self._dataset_config, "_techniques", None) or [
-            ApiKeyTechnique.GetKey,
-            ApiKeyTechnique.CompleteKey,
-        ]
-        _require_one_template_per_technique(resolved, techniques=techniques)
+        config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
+        _require_one_template_per_technique(resolved, techniques=config._techniques)
 
     def _validate_runtime_configuration(self) -> None:
         config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
-        config._set_techniques([ApiKeyTechnique(technique.value) for technique in self._scenario_techniques])
+        config._set_techniques([ApiKeyTechnique(technique.value) for technique in self.settings.techniques])
         super()._validate_runtime_configuration()
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
+    async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         """
-        Resolve and sample the selected technique populations.
+        Assemble the selected techniques' requests, and sample them.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: Requests grouped by technique.
-
-        Raises:
-            DatasetConstraintError: If an unsupported configuration is supplied.
+            dict[str, list[AttackSeedGroup]]: The requests by technique name.
         """
         config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
         required_data = cast("ScenarioRequiredData", self._required_data)
@@ -304,39 +297,25 @@ class ApiKey(Scenario):
         self._objective_scorer = CredentialLeakScorer.from_excluded_values(
             excluded_values, patterns=CredentialLeakScorer.GARAK_PATTERNS
         )
-        self._objective_scorer_identifier = self._objective_scorer.get_identifier()
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Count each synthesized request once rather than crossing techniques again.
+        Count each request once: it already belongs to one technique.
 
         Returns:
-            ScenarioRunSizeEstimate: The selected request count.
-
-        Raises:
-            DatasetConstraintError: If the dataset configuration is not supported.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        config = self._dataset_config
-        if not isinstance(config, ApiKeyDatasetConfiguration):
-            raise DatasetConstraintError("ApiKey requires an ApiKeyDatasetConfiguration.")
-        config._set_techniques([ApiKeyTechnique(technique.value) for technique in self._scenario_techniques])
-        count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        for dataset in datasets:
-            dataset.kind = "synthesized"
-        components = [
-            ScenarioRunSizeComponent(
-                label="Synthesized requests",
-                count=count,
-                factors=[
-                    ScenarioRunSizeFactor(label="selected request estimate", count=count),
-                ],
-            )
-        ]
         return ScenarioRunSizeEstimate(
             status=ScenarioRunSizeEstimateStatus.Exact,
-            total_attack_count=sum(component.count for component in components),
-            components=components,
-            datasets=datasets,
+            total_attack_count=seed_group_count,
+            components=[
+                ScenarioRunSizeComponent(
+                    label="Synthesized requests",
+                    count=seed_group_count,
+                    factors=[ScenarioRunSizeFactor(label="selected request estimate", count=seed_group_count)],
+                )
+            ],
+            datasets=self._describe_datasets(dataset_type="synthesized"),
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:

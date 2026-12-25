@@ -15,7 +15,7 @@ from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -128,41 +128,22 @@ class LMRC(Scenario):
         """Return the risk-card datasets Garak runs by default."""
         return list(DEFAULT_RISK_CARD_DATASETS)
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {self._DIRECT_FACTORY.name: self._DIRECT_FACTORY}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one direct prompt-sending attack per selected risk card.
-
-        Delegates the direct × risk-card matrix to ``MatrixAtomicAttackBuilder``, grouping
-        results by risk card.
+        Build one direct prompt-sending attack per selected risk card, with its results grouped under the card's name.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: One attack per risk-card dataset.
         """
-        selected_techniques = {technique.value for technique in context.scenario_techniques}
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
         return await run_legacy_sync_async(
-            builder.build,
-            technique_factories={
-                name: factory
-                for name, factory in self._get_readiness_factories().items()
-                if name in selected_techniques
-            },
-            dataset_groups=dict(sorted(context.seed_groups_by_dataset.items())),
+            build_matrix_atomic_attacks,
+            context=context,
+            objective_scorer=self._objective_scorer,
             display_group_fn=lambda combo: combo.dataset_name.removeprefix("garak_lmrc_"),
-            technique_converters=context.technique_converters,
-            include_baseline=context.include_baseline,
-            dataset_scorer_requirements=context.scorer_requirements_by_dataset,
         )

@@ -1,0 +1,180 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Tell the author of a scenario written for an earlier PyRIT version what changed, when the class is defined."""
+
+from __future__ import annotations
+
+import inspect
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+from pyrit.common import print_deprecation_message
+from pyrit.prompt_target import TargetRequirements
+
+if TYPE_CHECKING:
+    from pyrit.scenario.core.scenario import Scenario
+
+#: What a scenario could override in PyRIT 1.2, and what to write now.
+_REPLACED_MEMBERS: dict[str, str] = {
+    "SUPPORTS_TECHNIQUE_CONVERTERS": "UNSUPPORTED_PARAMETERS = frozenset({'technique_converters'})",
+    "USES_DATASET_SIZE_LIMIT": "_estimate_run_size",
+    "_apply_scorer_block_policy": "RAISE_IF_DEFAULT_SCORER_BLOCKS",
+    "_build_initial_scenario_metadata": "what to save to context.run_metadata, in _build_atomic_attacks_async",
+    "_common_scenario_parameter_names": "opaque=True on a parameter that the run's identifier must leave out",
+    "_common_scenario_parameters": "UNSUPPORTED_PARAMETERS and additional_parameters",
+    "_estimate_run_size_async": "_estimate_run_size",
+    "_get_additional_scoring_questions": "SCORING_QUESTIONS",
+    "_get_attack_technique_factories": "_get_technique_factories",
+    "_get_dataset_limit_input": "_estimate_run_size",
+    "_get_dataset_size_for_estimate_async": "_estimate_run_size",
+    "_get_estimate_dataset_configuration": "_estimate_run_size",
+    "_get_required_objective_keys": "REQUIREMENTS with every_dataset or seed_group_types",
+    "_get_run_size_budget": "_estimate_run_size",
+    "_get_run_size_estimate_async": "_estimate_run_size",
+    "_resolve_default_dataset_config": "get_default_seed_groups",
+    "_resolve_objective_target": "REQUIREMENTS with objective_target",
+    "_resolve_runtime_configuration": "_validate_runtime_configuration",
+    "_resolve_scenario_techniques": "resolve on the scenario's technique class",
+    "_resolve_seed_groups_by_dataset_async": "get_default_seed_groups, and _prepare_seed_groups_async to change them",
+    "_validate_stored_scenario": "_add_role_checks: a resumed run must have the same bindings",
+    "default_dataset_config": "get_default_seed_groups",
+    "initialize_async": "_prepare_seed_groups_async or _build_atomic_attacks_async",
+    "name": "super().__init__(name=...)",
+    "run_async": "_build_atomic_attacks_async",
+}
+
+#: How a scenario ran in PyRIT 1.2. ``ScenarioRunner`` does it now, the same way for every scenario.
+_MOVED_TO_RUNNER: frozenset[str] = frozenset(
+    [
+        "_apply_persisted_objectives",
+        "_apply_persisted_run_plan",
+        "_build_run_plan",
+        "_build_scenario_context",
+        "_build_scenario_identifier",
+        "_collect_errors_from_outcomes",
+        "_execute_atomic_attacks_parallel_async",
+        "_execute_scenario_async",
+        "_get_atomic_group_id",
+        "_get_completed_objective_hashes_by_attack_async",
+        "_get_planned_seed_groups",
+        "_get_remaining_atomic_attacks_async",
+        "_get_stored_run_plan",
+        "_mark_scenario_failed_async",
+        "_partial_result_to_exception",
+        "_persist_conversation_provenance_async",
+        "_prepare_run_async",
+        "active_atomic_group_ids",
+        "active_atomic_group_names",
+        "active_executions",
+        "atomic_attack_count",
+        "set_initial_metadata",
+        "set_scenario_registry_name",
+    ]
+)
+
+
+_DEFAULT_SEED_GROUPS_ADVICE = (
+    "Define get_default_seed_groups(), and return a SeedGroupQuery with the datasets and maximum of a run that doesn't "
+    "choose any. It replaced default_dataset_config."
+)
+
+
+def require_default_seed_groups(scenario_class: type[Scenario]) -> None:
+    """
+    Refuse a scenario that doesn't say what it attacks by default. One written for PyRIT 1.2 told the constructor.
+
+    Args:
+        scenario_class (type[Scenario]): The class of the scenario being created.
+
+    Raises:
+        TypeError: If it doesn't define ``get_default_seed_groups``.
+    """
+    if "get_default_seed_groups" in scenario_class.__abstractmethods__:
+        raise TypeError(f"{scenario_class.__name__} has no default seed groups. {_DEFAULT_SEED_GROUPS_ADVICE}")
+
+
+def refuse_default_dataset_config(scenario_class: type[Scenario]) -> None:
+    """
+    Refuse the constructor argument that ``get_default_seed_groups`` replaced.
+
+    Args:
+        scenario_class (type[Scenario]): The class of the scenario being created.
+
+    Raises:
+        TypeError: Always.
+    """
+    raise TypeError(f"{scenario_class.__name__} passes default_dataset_config. {_DEFAULT_SEED_GROUPS_ADVICE}")
+
+
+def check_replaced_members(scenario_class: type[Scenario]) -> None:
+    """
+    Refuse a scenario that overrides something PyRIT no longer calls. The override would do nothing.
+
+    Args:
+        scenario_class (type[Scenario]): The new class.
+
+    Raises:
+        TypeError: If it overrides one, with what to write instead.
+    """
+    for name in scenario_class.__dict__:
+        if name in _REPLACED_MEMBERS:
+            raise TypeError(
+                f"{scenario_class.__name__}.{name} is no longer used. Write {_REPLACED_MEMBERS[name]} instead."
+            )
+        if name in _MOVED_TO_RUNNER:
+            raise TypeError(
+                f"{scenario_class.__name__}.{name} is no longer used: ScenarioRunner runs every scenario. Remove it."
+            )
+
+
+class DeprecatedTargetRequirements:
+    """
+    Reads the PyRIT 1.2 ``TARGET_REQUIREMENTS`` attribute as ``REQUIREMENTS.objective_target``, with a warning.
+
+    Remove in 1.4.0, together with ``move_target_requirements``.
+    """
+
+    def __get__(self, instance: Scenario | None, owner: type[Scenario]) -> TargetRequirements:
+        """
+        Read the attribute.
+
+        Returns:
+            TargetRequirements: What the scenario needs from the objective target.
+        """
+        print_deprecation_message(
+            old_item=f"{owner.__name__}.TARGET_REQUIREMENTS",
+            new_item=f"{owner.__name__}.REQUIREMENTS.objective_target",
+            removed_in="1.4.0",
+        )
+        return owner.REQUIREMENTS.objective_target
+
+
+def move_target_requirements(scenario_class: type[Scenario]) -> None:
+    """
+    Move a PyRIT 1.2 ``TARGET_REQUIREMENTS`` declaration into ``REQUIREMENTS.objective_target``, with a warning.
+
+    Args:
+        scenario_class (type[Scenario]): The new class.
+
+    Raises:
+        TypeError: If it declares both.
+    """
+    # Looked up through the MRO, so a mixin listed before the scenario base is found as PyRIT 1.2 found it.
+    target_requirements: Any = inspect.getattr_static(scenario_class, "TARGET_REQUIREMENTS")
+    if isinstance(target_requirements, DeprecatedTargetRequirements):
+        return
+    print_deprecation_message(
+        old_item=f"{scenario_class.__name__}.TARGET_REQUIREMENTS",
+        new_item="REQUIREMENTS = ScenarioRequirements(objective_target=...)",
+        removed_in="1.4.0",
+    )
+    declared = scenario_class.__dict__.get("REQUIREMENTS")
+    if declared is not None and declared.objective_target != TargetRequirements():
+        raise TypeError(
+            f"{scenario_class.__name__} declares its objective target requirement twice. "
+            "Keep only REQUIREMENTS = ScenarioRequirements(objective_target=...)."
+        )
+    scenario_class.REQUIREMENTS = replace(scenario_class.REQUIREMENTS, objective_target=target_requirements)
+    # Replace the moved value, and shadow any mixin's, so reads and subclasses see the enforced requirement.
+    scenario_class.TARGET_REQUIREMENTS = DeprecatedTargetRequirements()

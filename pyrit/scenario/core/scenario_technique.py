@@ -265,8 +265,7 @@ class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
         Resolve technique inputs into a concrete, ordered, deduplicated list.
 
         Handles None (returns expanded default), plain techniques, and aggregate techniques.
-        Callers that accept other technique shapes, such as ``FoundryComposite``, must
-        translate them before they reach this method.
+        A technique class that accepts other shapes, such as ``FoundryComposite``, overrides this to translate them.
 
         Args:
             techniques (Sequence[Any] | None): Techniques to resolve. If None or empty,

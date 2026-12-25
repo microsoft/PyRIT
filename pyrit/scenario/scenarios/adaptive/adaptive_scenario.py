@@ -23,8 +23,6 @@ from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import (
-    BoundedDatasetSize,
-    Parameter,
     ScenarioRunPlanGroupKind,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
@@ -43,6 +41,8 @@ from pyrit.scenario.scenarios.adaptive.dispatcher import AdaptiveTechniqueDispat
 from pyrit.scenario.scenarios.adaptive.selectors import EpsilonGreedyTechniqueSelector, TechniqueSelector
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pyrit.models import AttackSeedGroup, ScenarioRunPlanAtomicGroup
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -62,7 +62,8 @@ class AdaptiveScenario(Scenario):
     """
 
     VERSION: ClassVar[int]
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    #: An objective's attempts are its choices of technique, and ``max_attempts_per_objective`` says how many.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters", "trials_per_objective"})
 
     @classmethod
     @abstractmethod
@@ -75,19 +76,6 @@ class AdaptiveScenario(Scenario):
         merge their resume bookkeeping silently.
         """
         raise NotImplementedError
-
-    @classmethod
-    def supported_parameters(cls) -> list[Parameter]:
-        """
-        Leave out ``trials_per_objective``: an objective's attempts are its adaptive technique choices.
-
-        Each objective is one adaptive group whose saved choices are keyed by its name, and
-        ``max_attempts_per_objective`` already sets how often it is tried.
-
-        Returns:
-            list[Parameter]: The base parameters without ``trials_per_objective``.
-        """
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "trials_per_objective"]
 
     @classmethod
     @abstractmethod
@@ -110,15 +98,7 @@ class AdaptiveScenario(Scenario):
                 (default) an ``EpsilonGreedyTechniqueSelector`` is created
                 with default settings.
             scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
-
-        Raises:
-            TypeError: If a subclass still defines ``default_dataset_config()``, which nothing reads.
         """
-        if hasattr(self, "default_dataset_config"):
-            raise TypeError(
-                f"{type(self).__name__} defines default_dataset_config(), which was replaced by "
-                "get_default_seed_groups(). Return a SeedGroupQuery with its datasets and maximum from there."
-            )
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()
         self._selected_seed_group_adaptations: list[dict[str, str]] = []
 
@@ -129,57 +109,19 @@ class AdaptiveScenario(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    @property
-    def uses_default_adversarial_target(self) -> bool:
-        """Whether the adaptive pool includes a technique that uses the shared target."""
-        factories = self._get_attack_technique_factories()
-        return any(
-            factory.uses_default_adversarial_target
-            for technique in self._technique_class.get_all_techniques()
-            if (factory := factories.get(technique.value)) is not None
-        )
-
-    def _get_attack_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> Mapping[str, AttackTechniqueFactory]:
         """
-        Build factories from the canonical scenario-techniques catalog,
-        augmented with any factory currently in the global
-        ``AttackTechniqueRegistry``.
-
-        The catalog defines the deterministic baseline pool — it is also the
-        source of truth for the technique enum's valid values, so iteration
-        order and presence of techniques do not depend on registry
-        initialization order. Registry-registered factories whose name
-        matches a catalog entry **override** the catalog default, letting
-        operators swap in tuned configurations (custom adversarial chat,
-        different converter chain, etc.) without editing core. Factories
-        registered only in the registry (no matching technique enum value)
-        are returned too but the scenario will only consume those whose
-        names appear in ``self._scenario_techniques``. When the registry
-        has not been initialized yet, the catalog alone is used.
-
-        Subclasses may override to further customize the pool.
+        Let a registered factory replace the catalog's, so that an operator can tune a technique.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: Mapping of technique name to factory.
+            Mapping[str, AttackTechniqueFactory]: The factories by technique name.
         """
-        # Local import: ``techniques`` imports ``pyrit.scenario.core``,
-        # which transitively re-imports this module, so a top-level import
-        # would form a cycle during ``pyrit.scenario`` package initialization.
         from pyrit.registry import AttackTechniqueRegistry
-        from pyrit.setup.initializers.techniques import build_technique_factories
 
-        catalog = {factory.name: factory for factory in build_technique_factories()}
-        try:
-            registry_overrides = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()
-        except RuntimeError:
-            # Registry not initialized yet (e.g. bare CLI parse before
-            # TechniqueInitializer has run). Catalog alone is the
-            # safe fallback and matches the technique enum's value set.
-            registry_overrides = {}
-        return {**catalog, **registry_overrides}
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return self._get_attack_technique_factories()
+        return {
+            **super()._get_technique_factories(),
+            **AttackTechniqueRegistry.get_registry_singleton().get_factories(),
+        }
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -255,49 +197,29 @@ class AdaptiveScenario(Scenario):
         return atomic_attacks
 
     def _validate_runtime_configuration(self) -> None:
-        super()._validate_runtime_configuration()
         max_attempts = int(self.params.get("max_attempts_per_objective", 3))
         if max_attempts < 1:
             raise ValueError(f"max_attempts_per_objective must be >= 1, got {max_attempts}")
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate the configured envelope budget, excluding adaptive inner attempts.
+        Count one adaptive attack for each seed group, however many techniques it tries.
 
         Returns:
-            ScenarioRunSizeEstimate: The adaptive outer-envelope estimate.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        selected_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         max_attempts = int(self.params.get("max_attempts_per_objective", 3))
-        baseline_components = (
-            [
-                ScenarioRunSizeComponent(
-                    label="Baseline",
-                    count=selected_count,
-                    is_baseline=True,
-                )
-            ]
-            if self._include_baseline
-            else []
-        )
-        components = [
-            *baseline_components,
-            ScenarioRunSizeComponent(
-                label="Adaptive attack envelopes",
-                count=selected_count,
-            ),
-        ]
-        estimated_attack_count = sum(component.count for component in components)
-        note = (
-            f"Each planned unit is one persisted adaptive envelope. Up to {max_attempts} selected technique "
-            "attempts may run inside that unit; inner attempts and retries are excluded."
-        )
+        components = [ScenarioRunSizeComponent(label="Adaptive attack envelopes", count=seed_group_count)]
+        if self.settings.include_baseline:
+            components.insert(0, ScenarioRunSizeComponent(label="Baseline", count=seed_group_count, is_baseline=True))
         return ScenarioRunSizeEstimate(
-            total_attack_count=estimated_attack_count,
+            total_attack_count=seed_group_count * len(components),
             components=components,
-            datasets=datasets,
             effective_parameters={"max_attempts_per_objective": max_attempts},
-            note=note,
+            note=(
+                f"Each planned unit is one persisted adaptive envelope. Up to {max_attempts} selected technique "
+                "attempts may run inside that unit; inner attempts and retries are excluded."
+            ),
         )
 
     def _build_techniques_dict(
@@ -321,13 +243,11 @@ class AdaptiveScenario(Scenario):
                 requested techniques and skip reasons.
         """
         selected_techniques = sorted({s.value for s in context.scenario_techniques})
-        factories = self._get_attack_technique_factories()
-
         techniques: dict[str, TechniqueBundle] = {}
         skipped_no_factory: list[str] = []
         skipped_incompatible: dict[str, str] = {}
         for technique_name in selected_techniques:
-            factory = factories.get(technique_name)
+            factory = context.technique_factories.get(technique_name)
             if factory is None:
                 skipped_no_factory.append(technique_name)
                 logger.warning(f"No factory for technique '{technique_name}', skipping.")

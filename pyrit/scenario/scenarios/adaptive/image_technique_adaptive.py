@@ -103,19 +103,6 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
             cls._cached_technique_class = _build_image_technique_adaptive_technique()
         return cls._cached_technique_class
 
-    def _get_attack_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """
-        Return only the source-owned image factories.
-
-        Overrides the base (which merges the global catalog) so the adaptive
-        dispatcher resolves the image technique enum against the image pool, and
-        no image technique ever leaks into another scenario's pool.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: Mapping of technique name to factory.
-        """
-        return {factory.name: factory for factory in _image_technique_factories()}
-
     @classmethod
     def required_datasets(cls) -> list[str]:
         """Return the dataset names this scenario expects when no override is provided."""

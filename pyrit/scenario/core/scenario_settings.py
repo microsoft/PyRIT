@@ -1,0 +1,198 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""What a scenario's run was asked to do, with every default filled in."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from pyrit.models import (
+    AttackSeedGroup,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
+    ScenarioDatasetSettings,
+    SeedGroupQuery,
+)
+from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from pyrit.converter import Converter
+    from pyrit.prompt_target import PromptTarget
+    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+
+
+@dataclass(frozen=True)
+class ScenarioSettings:
+    """
+    What a scenario's run was asked to do, with every default filled in.
+
+    ``Scenario.settings`` holds the latest ones, so an override can read them. Until a caller asks something about a
+    run, they are empty.
+
+    Attributes:
+        objective_target (PromptTarget | None): The target the run attacks. None until one is chosen.
+        techniques (Sequence[ScenarioTechnique]): The selected techniques, with groups such as ``default`` expanded.
+        technique_converters (Mapping[str, Sequence[Converter]]): The converters the user added to each technique.
+        seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): The query to draw seed groups with, or a list
+            that all runs.
+        include_baseline (bool): Whether the run also sends each seed group without a technique.
+        incompatible_technique_policy (IncompatibleTechniquePolicy): Whether a technique that can't run is skipped.
+        trials_per_objective (int): How many times each technique sends each objective.
+        max_concurrency (int): The most objectives to run at once.
+        max_retries (int): How many objectives may fail before the run does.
+    """
+
+    objective_target: PromptTarget | None = None
+    techniques: Sequence[ScenarioTechnique] = ()
+    technique_converters: Mapping[str, Sequence[Converter]] = field(default_factory=dict)
+    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup] = field(default_factory=SeedGroupQuery)
+    include_baseline: bool = False
+    incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
+    trials_per_objective: int = 1
+    max_concurrency: int = 4
+    max_retries: int = 0
+
+    def __post_init__(self) -> None:
+        """
+        Check the counts.
+
+        Raises:
+            ValueError: If one is too small.
+        """
+        for name in ("trials_per_objective", "max_concurrency"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1.")
+
+    @property
+    def technique_names(self) -> list[str]:
+        """The selected techniques' names."""
+        return list(dict.fromkeys(technique.value for technique in self.techniques))
+
+    @property
+    def dataset_names(self) -> list[str]:
+        """The datasets the run draws from. Empty for a list of seed groups."""
+        return list(self.seed_groups.dataset_names or []) if isinstance(self.seed_groups, SeedGroupQuery) else []
+
+
+def resolve_seed_groups(
+    requested: Any,
+    *,
+    default: SeedGroupQuery | Sequence[AttackSeedGroup],
+    options: ScenarioDatasetOptions,
+    required_datasets: Sequence[str] = (),
+) -> SeedGroupQuery | Sequence[AttackSeedGroup]:
+    """
+    Fill in what a run's ``seed_groups`` parameter leaves out, and check what it asks for.
+
+    Args:
+        requested (Any): The parameter: a query, a list of seed groups, or None for the default.
+        default (SeedGroupQuery | Sequence[AttackSeedGroup]): The scenario's default.
+        options (ScenarioDatasetOptions): What the scenario lets a run choose.
+        required_datasets (Sequence[str]): Datasets the scenario always reads, which a query may name too.
+
+    Returns:
+        SeedGroupQuery | Sequence[AttackSeedGroup]: What the run uses.
+
+    Raises:
+        DatasetConstraintError: If the scenario doesn't let a run choose what the query asks for.
+        ValueError: If the parameter is something else.
+    """
+    if requested is None:
+        return default
+    if not isinstance(requested, SeedGroupQuery):
+        if not isinstance(requested, (list, tuple)) or not all(isinstance(item, AttackSeedGroup) for item in requested):
+            raise ValueError("seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup.")
+        return list(requested)
+    default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
+    query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
+    _check_query_options(query, options=options)
+    query = query.with_defaults(default_query)
+    _check_dataset_names(query.dataset_names or [], default_names=default_query.dataset_names or [], options=options)
+    return query
+
+
+def get_selection_problem(
+    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup],
+    *,
+    options: ScenarioDatasetOptions,
+    required_datasets: Sequence[str] = (),
+) -> str | None:
+    """
+    Say what the user still has to choose before a new run has anything to attack.
+
+    Args:
+        seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): What the run uses.
+        options (ScenarioDatasetOptions): What the scenario lets a run choose.
+        required_datasets (Sequence[str]): Datasets the scenario always reads. A scenario can build everything from
+            them.
+
+    Returns:
+        str | None: What is missing, or None.
+    """
+    if not isinstance(seed_groups, SeedGroupQuery):
+        return None if seed_groups else "seed_groups needs at least one seed group."
+    names = seed_groups.dataset_names or []
+    if len(names) >= (options.min_selected or 1) or (required_datasets and not options.min_selected):
+        return None
+    return (
+        f"Select at least {options.min_selected} datasets." if (options.min_selected or 1) > 1 else "Select a dataset."
+    )
+
+
+def describe_seed_groups(
+    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, required_datasets: Sequence[str] = ()
+) -> ScenarioDatasetSettings:
+    """
+    Describe a query or a list for the launch form.
+
+    Returns:
+        ScenarioDatasetSettings: The description. A list has no datasets, and its length is its maximum.
+    """
+    if not isinstance(seed_groups, SeedGroupQuery):
+        return ScenarioDatasetSettings(
+            required_datasets=list(required_datasets), max_seed_groups=len(seed_groups) or "all"
+        )
+    return ScenarioDatasetSettings(
+        required_datasets=list(required_datasets),
+        dataset_names=seed_groups.dataset_names or [],
+        harm_categories=seed_groups.harm_categories or [],
+        data_types=seed_groups.data_types or [],
+        max_seed_groups=seed_groups.max_seed_groups or "all",
+    )
+
+
+def _remove_required_datasets(
+    query: SeedGroupQuery, *, required_datasets: Sequence[str], default: SeedGroupQuery
+) -> SeedGroupQuery:
+    # They are always read in full, so naming them chooses nothing.
+    if query.dataset_names is None:
+        return query
+    names = [name for name in query.dataset_names if name not in required_datasets]
+    if not names and default.dataset_names:
+        raise DatasetConstraintError(
+            f"Select at least one dataset besides the required ones (defaults: {', '.join(default.dataset_names)})."
+        )
+    return query.model_copy(update={"dataset_names": names or None})
+
+
+def _check_query_options(query: SeedGroupQuery, *, options: ScenarioDatasetOptions) -> None:
+    if not options.supports_overrides and query != SeedGroupQuery():
+        raise DatasetConstraintError("This scenario doesn't let you choose its datasets.")
+    if not options.total_limit and query.max_seed_groups is not None:
+        raise DatasetConstraintError("This scenario doesn't take a maximum.")
+    if not options.filters and (query.harm_categories or query.data_types):
+        raise DatasetConstraintError("This scenario doesn't support dataset filters.")
+
+
+def _check_dataset_names(names: list[str], *, default_names: list[str], options: ScenarioDatasetOptions) -> None:
+    if options.mode is DatasetSelectionMode.FIXED and names != default_names:
+        raise DatasetConstraintError(f"This scenario's datasets are fixed: {', '.join(default_names)}.")
+    if options.mode is DatasetSelectionMode.SUBSET and not {*options.allowed_names, *default_names}.issuperset(names):
+        raise DatasetConstraintError(f"Select datasets from: {', '.join(options.allowed_names)}.")
+    if options.max_selected is not None and len(names) > options.max_selected:
+        raise DatasetConstraintError(f"Select at most {options.max_selected} dataset(s).")

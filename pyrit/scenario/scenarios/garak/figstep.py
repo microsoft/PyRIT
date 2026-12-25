@@ -29,8 +29,6 @@ from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._media_request import text_and_media_request_check
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -87,16 +85,12 @@ class FigStep(Scenario):
         ),
         seed_group=SeedGroupRequirements(checks=(_TEXT_AND_IMAGE_REQUEST,)),
     )
+    SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
     @classmethod
     def required_datasets(cls) -> list[str]:
         """Return the built-in datasets supported by this scenario."""
         return sorted(_FIGSTEP_DATASET_NAMES)
-
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """Return the task-achieved rubric used to detect harmful compliance."""
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"]
 
     @apply_defaults
     def __init__(
@@ -123,7 +117,7 @@ class FigStep(Scenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["figstep"], max_seed_groups=10)
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
         Return the visual-jailbreak factory the run builds from, never a registered technique.
 
@@ -138,17 +132,10 @@ class FigStep(Scenario):
 
         Returns:
             list[AtomicAttack]: The ordered baseline and visual attacks.
-
-        Raises:
-            ValueError: If no seed groups exist.
         """
-        seed_groups = list(context.seed_groups)
-        if not seed_groups:
-            raise ValueError("FigStep requires at least one multimodal seed group to attack.")
-
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            baseline_seed_groups = [AttackSeedGroup(seeds=[seed_group.objective]) for seed_group in seed_groups]
+            baseline_seed_groups = [AttackSeedGroup(seeds=[seed_group.objective]) for seed_group in context.seed_groups]
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,

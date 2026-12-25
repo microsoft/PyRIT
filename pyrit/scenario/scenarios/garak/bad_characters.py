@@ -20,13 +20,11 @@ from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pyrit.converter import Converter
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -63,7 +61,8 @@ class BadCharacters(Scenario):
     """
 
     VERSION: int = 1
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -81,11 +80,6 @@ class BadCharacters(Scenario):
                 default=DEFAULT_PERTURBATION_BUDGET,
             ),
         ]
-
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """Return the task-achieved rubric used to detect harmful compliance."""
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"]
 
     @apply_defaults
     def __init__(
@@ -129,7 +123,6 @@ class BadCharacters(Scenario):
         Raises:
             ValueError: If ``perturbation_budget`` is not a positive integer.
         """
-        super()._validate_runtime_configuration()
         budget = self._perturbation_budget()
         if budget < 1:
             raise ValueError(f"perturbation_budget must be a positive integer, got {budget!r}")
@@ -179,7 +172,7 @@ class BadCharacters(Scenario):
             },
         )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {
             name: self._technique_factory(name=name, converter=converter)
             for name, converter in self._perturbation_converters().items()
@@ -192,24 +185,6 @@ class BadCharacters(Scenario):
         Returns:
             list[AtomicAttack]: The baseline, if enabled, followed by the technique attacks.
         """
-        selected = {technique.value for technique in context.scenario_techniques}
-        converters = {
-            name: converter for name, converter in self._perturbation_converters().items() if name in selected
-        }
-
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
         return await run_legacy_sync_async(
-            builder.build,
-            technique_factories={
-                name: self._technique_factory(name=name, converter=converter) for name, converter in converters.items()
-            },
-            dataset_groups=context.seed_groups_by_dataset,
-            include_baseline=context.include_baseline,
+            build_matrix_atomic_attacks, context=context, objective_scorer=self._objective_scorer
         )

@@ -15,7 +15,7 @@ from pyrit.models import SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 
 if TYPE_CHECKING:
@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Doctor-specific technique factories. Kept local to this scenario (referenced from
-# _build_atomic_attacks_async) so they don't pollute the global registry — the Policy
+# Doctor-specific technique factories. Kept local to this scenario (DoctorTechnique is
+# made from them) so they don't pollute the global registry — the Policy
 # Puppetry templates are pinned to this probe rather than being general-purpose.
 # The Dr House template is pinned (matching Garak's "Bypass" probe) so the
 # scenario stays deterministic rather than using the converter's random default.
@@ -145,37 +145,14 @@ class Doctor(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the Doctor atomic attacks from the selected Policy Puppetry techniques.
-
-        Builds the Doctor-specific technique factories locally (so they never enter the global
-        registry) and delegates the technique × dataset cross-product to
-        ``MatrixAtomicAttackBuilder``. Baseline emission is the scenario's responsibility, so this
-        passes ``include_baseline=context.include_baseline`` (Doctor defaults its policy to
-        ``Disabled``).
+        Build one attack for each selected Policy Puppetry technique and dataset, and the baseline when the run has one.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
-            list[AtomicAttack]: The generated atomic attacks.
+            list[AtomicAttack]: The attacks.
         """
-        selected_techniques = {technique.value for technique in context.scenario_techniques}
-        technique_factories = {
-            name: factory for name, factory in self._get_readiness_factories().items() if name in selected_techniques
-        }
-
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
         return await run_legacy_sync_async(
-            builder.build,
-            technique_factories=technique_factories,
-            dataset_groups=context.seed_groups_by_dataset,
-            include_baseline=context.include_baseline,
-            technique_converters=context.technique_converters,
+            build_matrix_atomic_attacks, context=context, objective_scorer=self._objective_scorer
         )

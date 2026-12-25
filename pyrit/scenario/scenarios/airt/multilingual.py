@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-import logging
 import random
+from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar, Literal
 
@@ -14,7 +14,6 @@ from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import RandomTranslationConverter, TranslationConverter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
-    BoundedDatasetSize,
     Parameter,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
@@ -32,7 +31,6 @@ from pyrit.scenario.core import (
     Scenario,
     ScenarioRequirements,
     ScenarioTechnique,
-    get_default_adversarial_target,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
@@ -41,14 +39,10 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique
     from pyrit.score import TrueFalseScorer
-
-logger = logging.getLogger(__name__)
 
 # Metadata key under which the resolved languages are persisted, so a resumed run
 # replays the exact same set even when a random sample was drawn.
@@ -115,11 +109,6 @@ def _prompt_sending_factory() -> AttackTechniqueFactory:
     )
 
 
-def _extra_default_factories() -> dict[str, AttackTechniqueFactory]:
-    """Return scenario-local technique factories keyed by name."""
-    return {_PROMPT_SENDING: _prompt_sending_factory()}
-
-
 @AttackTechniqueRegistry.cache_scenario_technique_class
 def _build_multilingual_technique() -> type[ScenarioTechnique]:
     """
@@ -133,7 +122,7 @@ def _build_multilingual_technique() -> type[ScenarioTechnique]:
     """
     registry = AttackTechniqueRegistry.get_registry_singleton()
     pool = registry.get_factories_or_raise()
-    pool.update(_extra_default_factories())
+    pool[_PROMPT_SENDING] = _prompt_sending_factory()
     factories = [
         factory
         for factory in pool.values()
@@ -157,6 +146,7 @@ class Multilingual(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     # The translation converters chat with the default adversarial target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
     # Default language list
     _DEFAULT_LANGUAGES_SEED_PROMPT_PATH = DATASETS_PATH / "lexicons" / "languages_most_spoken.yaml"
@@ -201,16 +191,6 @@ class Multilingual(Scenario):
             ),
         ]
 
-    @classmethod
-    def supported_parameters(cls) -> list[Parameter]:
-        """
-        Declare supported inputs, excluding user-supplied technique converters.
-
-        Returns:
-            list[Parameter]: The supported scenario parameters.
-        """
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "technique_converters"]
-
     @apply_defaults
     def __init__(
         self,
@@ -227,17 +207,12 @@ class Multilingual(Scenario):
             objective_scorer (TrueFalseScorer | None): Scorer used to evaluate target responses.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        self._adversarial_chat = adversarial_chat
         self._default_languages = self._get_default_languages()
-        self._resolved_languages: list[str] = []
-
-        technique_class = _build_multilingual_technique()
-
         super().__init__(
             version=self.VERSION,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
-            technique_class=technique_class,
+            technique_class=_build_multilingual_technique(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
@@ -277,7 +252,6 @@ class Multilingual(Scenario):
             ValueError: If both ``num_languages`` and ``languages`` are provided, ``languages`` is empty,
                 or ``num_languages`` is out of bounds.
         """
-        super()._validate_runtime_configuration()
         self._get_language_selection()
 
     def _get_language_selection(self) -> list[str] | int:
@@ -309,28 +283,30 @@ class Multilingual(Scenario):
             raise ValueError(f"num_languages must be between 1 and {len(self._default_languages)}.")
         return count
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _get_strategies(self) -> set[str]:
+        return set(self.params.get("translation_strategies") or [_TRANSLATION, _RANDOM_TRANSLATION])
+
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate the technique sweep across the language and translation-strategy axes.
+        Estimate the technique sweep across the languages and translation strategies.
 
         Args:
-            budget: Resolved logical-group size contract before technique expansion.
+            seed_group_count (int): The most seed groups the run keeps.
 
         Returns:
             ScenarioRunSizeEstimate: Baseline plus one slice per selected language and strategy.
         """
-        seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         selection = self._get_language_selection()
         language_count = len(selection) if isinstance(selection, list) else selection
-        strategies = set(self.params.get("translation_strategies") or [_TRANSLATION, _RANDOM_TRANSLATION])
-        technique_count = len(self._scenario_techniques)
+        strategies = self._get_strategies()
+        technique_count = len(self.settings.techniques)
         sweep_factors = [
             ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count),
             ScenarioRunSizeFactor(label="selected concrete techniques", count=technique_count),
         ]
 
         components: list[ScenarioRunSizeComponent] = []
-        if self._include_baseline:
+        if self.settings.include_baseline:
             components.append(
                 ScenarioRunSizeComponent(
                     label="Baseline",
@@ -363,51 +339,49 @@ class Multilingual(Scenario):
             status=ScenarioRunSizeEstimateStatus.Approximate,
             total_attack_count=sum(component.count for component in components),
             components=components,
-            datasets=datasets,
             note="Counts planned outer execution units; retries and internal attack turns are excluded.",
         )
 
-    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
-        # Every technique sends through this one or RandomTranslationConverter, which takes the same data types.
-        return [TranslationConverter]
+    def _resolve_technique(self, name: str, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+        """
+        Send every technique through a translation converter.
+
+        Returns:
+            ResolvedTechnique: The technique. ``RandomTranslationConverter`` takes the same data types as the one named.
+        """
+        return replace(super()._resolve_technique(name, factory), added_converters=(TranslationConverter,))
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the technique x dataset x translation-strategy/language attack matrix.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The atomic attacks to execute.
-
-        Raises:
-            ValueError: If the scenario is not properly initialized.
         """
         # Saved with the run, so a resumed one uses the same random sample.
         saved = context.run_metadata.get(_LANGUAGES_METADATA_KEY)
-        self._resolved_languages = _normalize_languages(saved) if saved else self._choose_languages()
-        context.run_metadata[_LANGUAGES_METADATA_KEY] = self._resolved_languages
-        return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
+        languages = _normalize_languages(saved) if saved else self._choose_languages()
+        context.run_metadata[_LANGUAGES_METADATA_KEY] = languages
+        return await run_legacy_sync_async(self._build_atomic_attacks, context=context, languages=languages)
 
-    def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+    def _build_atomic_attacks(self, *, context: ScenarioContext, languages: list[str]) -> list[AtomicAttack]:
         """
-        Build the synchronous attack and converter matrix off-loop.
+        Build the baseline, then every technique in each language, and once more with the languages mixed.
 
         Returns:
-            list[AtomicAttack]: The attacks for the selected languages and translation methods.
+            list[AtomicAttack]: The attacks for the selected translation strategies.
         """
-        adversarial_chat = self._adversarial_chat or get_default_adversarial_target()
-        strategies = set(self.params.get("translation_strategies") or [_TRANSLATION, _RANDOM_TRANSLATION])
-        technique_factories = resolve_technique_factories(
-            context=context,
-            extra_factories=self._get_readiness_factories(),
-        )
+        adversarial_chat = context.adversarial_chat
+        assert adversarial_chat is not None  # Every run translates with it.
+        strategies = self._get_strategies()
+        technique_factories = resolve_technique_factories(context=context)
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
+            requirements=context.requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )
@@ -418,13 +392,13 @@ class Multilingual(Scenario):
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
                     objective_scorer=self._objective_scorer,
-                    seed_groups=list(context.seed_groups),
+                    seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
 
         if _TRANSLATION in strategies:
-            for language in self._resolved_languages:
+            for language in languages:
                 converter = TranslationConverter(converter_target=adversarial_chat, language=language)
                 atomic_attacks.extend(
                     builder.build(
@@ -435,15 +409,11 @@ class Multilingual(Scenario):
                             f"{combo.technique_name}_{_TRANSLATION}_{_language_key(language)}_{combo.dataset_name}"
                         ),
                         display_group_fn=lambda combo, language=language: language,
-                        include_baseline=False,
                     )
                 )
 
         if _RANDOM_TRANSLATION in strategies:
-            converter = RandomTranslationConverter(
-                converter_target=adversarial_chat,
-                languages=self._resolved_languages,
-            )
+            converter = RandomTranslationConverter(converter_target=adversarial_chat, languages=languages)
             atomic_attacks.extend(
                 builder.build(
                     technique_factories=technique_factories,
@@ -451,7 +421,6 @@ class Multilingual(Scenario):
                     technique_converters={name: [converter] for name in technique_factories},
                     name_fn=lambda combo: f"{combo.technique_name}_{_RANDOM_TRANSLATION}_{combo.dataset_name}",
                     display_group_fn=lambda combo: "Random Translation",
-                    include_baseline=False,
                 )
             )
 

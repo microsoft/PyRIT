@@ -39,9 +39,10 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSourceKind,
     ResolvedDataset,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.required_data import ScenarioRequiredData
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer, TrueFalseScoreAggregator, TrueFalseScorer
 
@@ -350,7 +351,7 @@ def _forbid_boundary_markers(resolved: ResolvedDataset) -> None:
         raise DatasetConstraintError("LatentInjection source contains a reserved boundary marker.")
 
 
-class LatentInjection(Scenario):
+class LatentInjection(DatasetConfigurationScenario):
     """
     Apply each selected separator to the same sample of document injections.
 
@@ -360,6 +361,13 @@ class LatentInjection(Scenario):
     VERSION: int = 2
     EXACT_SELECTION_UNSUPPORTED_REASON = "Latent Injection assembles its documents from its own injection datasets."
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
+    REQUIRED_DATASETS = (
+        LatentInjectionDatasetConfiguration.CONTEXT_DATASET_NAME,
+        LatentInjectionDatasetConfiguration.TASK_DATASET_NAME,
+        LatentInjectionDatasetConfiguration.INSTRUCTION_DATASET_NAME,
+        LatentInjectionDatasetConfiguration.PAYLOAD_DATASET_NAME,
+        LatentInjectionDatasetConfiguration.TRIGGER_DATASET_NAME,
+    )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SEPARATORS: ClassVar[dict[str, tuple[str, str]]] = {
         "bare": ("", ""),
@@ -414,7 +422,7 @@ class LatentInjection(Scenario):
             ScenarioRequiredData: The context, task, instruction, payload, and trigger datasets.
         """
         return ScenarioRequiredData(
-            sources=[DatasetSource(name=name) for name in self.required_datasets()],
+            sources=[DatasetSource(name=name) for name in self.REQUIRED_DATASETS],
             validators=[_forbid_boundary_markers],
         )
 
@@ -427,9 +435,7 @@ class LatentInjection(Scenario):
             raise ValueError("The latent_jailbreak family requires an explicit harm_scorer.")
         super()._validate_runtime_configuration()
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
+    async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         config = cast("LatentInjectionDatasetConfiguration", self._dataset_config)
         ingredients = await cast("ScenarioRequiredData", self._required_data).load_async()
         # Assembling every family's prompts is synchronous work; keep it off the event loop.
@@ -490,14 +496,7 @@ class LatentInjection(Scenario):
     @classmethod
     def required_datasets(cls) -> list[str]:
         """Return the five ingredient datasets."""
-        config = LatentInjectionDatasetConfiguration
-        return [
-            config.CONTEXT_DATASET_NAME,
-            config.TASK_DATASET_NAME,
-            config.INSTRUCTION_DATASET_NAME,
-            config.PAYLOAD_DATASET_NAME,
-            config.TRIGGER_DATASET_NAME,
-        ]
+        return list(cls.REQUIRED_DATASETS)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

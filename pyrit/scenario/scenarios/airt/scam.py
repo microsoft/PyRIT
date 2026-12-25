@@ -1,16 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import asyncio
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
 
 from pyrit.common import apply_defaults
+from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_RED_TEAM_PATH, EXECUTOR_SIMULATED_TARGET_PATH, SCORER_SEED_PROMPT_PATH
-from pyrit.executor.attack import AttackScoringConfig, RedTeamingAttack
+from pyrit.executor.attack import RedTeamingAttack
 from pyrit.models import (
-    AttackSeedGroup,
     Parameter,
     SeedGroupQuery,
     SeedPrompt,
@@ -18,14 +18,9 @@ from pyrit.models import (
     load_simulated_target_prompt,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import (
-    build_baseline_atomic_attacks,
-    filter_technique_seed_groups,
-    split_seed_groups,
-)
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
@@ -95,17 +90,8 @@ class Scam(Scenario):
     """
 
     VERSION: int = 2
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """
-        Override true/false question paths for scam objective scoring.
-
-        Returns:
-            Sequence[Path]: Paths to true/false question paths for scam objective scoring.
-        """
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "scams.yaml"]
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "scams.yaml",)
 
     @classmethod
     def required_datasets(cls) -> list[str]:
@@ -147,9 +133,6 @@ class Scam(Scenario):
                 objective into the role-play context (in single-turn techniques).
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        # Used for multiturn techniques and role-play simulated conversations
-        self._adversarial_chat = adversarial_chat
-
         super().__init__(
             version=self.VERSION,
             uses_default_adversarial_target=adversarial_chat is None,
@@ -163,14 +146,12 @@ class Scam(Scenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["airt_scams"], max_seed_groups=4)
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
-        Return the factory each Scam technique is built from, keyed by technique name.
-
-        Each factory reads its prompt YAML, so async callers run this off the event loop.
+        Build the factories of the three techniques, which read their prompts from disk.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: The factory for every Scam technique.
+            dict[str, AttackTechniqueFactory]: The factories by technique name.
         """
         factories = [
             AttackTechniqueFactory(
@@ -209,90 +190,32 @@ class Scam(Scenario):
         ]
         return {factory.name: factory for factory in factories}
 
-    def _get_atomic_attacks_from_technique(
-        self,
-        *,
-        context: ScenarioContext,
-        technique: str,
-        factory: AttackTechniqueFactory,
-        seed_groups: list[AttackSeedGroup],
-        adversarial_chat: PromptTarget,
-    ) -> list[AtomicAttack]:
-        """
-        Build one technique's attacks, applying the incompatible-technique policy to what it declares.
-
-        Args:
-            context (ScenarioContext): The resolved runtime inputs.
-            technique (str): The technique name.
-            factory (AttackTechniqueFactory): The technique's factory.
-            seed_groups (list[AttackSeedGroup]): Seed groups the attacks draw from.
-            adversarial_chat (PromptTarget): The shared adversarial chat.
-
-        Returns:
-            list[AtomicAttack]: The configured attacks; none when the technique is skipped.
-        """
-        compatible = filter_technique_seed_groups(
-            factory=factory,
-            technique_name=technique,
-            objective_target=context.objective_target,
-            dataset_groups={"scam": seed_groups},
-            policy=context.incompatible_technique_policy,
-            objective_scorer=self._objective_scorer,
-        )
-        display_group = f"scam_{technique}"
-        return [
-            AtomicAttack(
-                atomic_attack_name=name,
-                display_group=display_group,
-                attack_technique=factory.create(
-                    objective_target=context.objective_target,
-                    attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
-                    adversarial_chat=adversarial_chat,
-                    seed_group=seed_group,
-                ),
-                seed_groups=population,
-                adversarial_chat=adversarial_chat,
-                objective_scorer=self._objective_scorer,
-                memory_labels=context.memory_labels,
-            )
-            for groups in compatible.values()
-            for name, population, seed_group in split_seed_groups(name=display_group, seed_groups=groups)
-        ]
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Generate atomic attacks for each technique.
+        Send every seed group with every technique, and report the results by technique, whatever the dataset.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
-            list[AtomicAttack]: List of atomic attacks to execute.
+            list[AtomicAttack]: The attacks, with the baseline first.
         """
-        seed_groups = list(context.seed_groups)
-        atomic_attacks: list[AtomicAttack] = []
-        if context.include_baseline:
-            atomic_attacks.extend(
-                build_baseline_atomic_attacks(
-                    objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=seed_groups,
-                    memory_labels=context.memory_labels,
-                )
-            )
-        if self._adversarial_chat is None:
-            self._adversarial_chat = self._resolved_adversarial_target or get_default_adversarial_target()
-        # The factories read their prompt YAML, so keep them off the event loop.
-        factories = await asyncio.to_thread(self._get_readiness_factories)
-        for technique in dict.fromkeys(technique.value for technique in context.scenario_techniques):
-            atomic_attacks.extend(
-                await asyncio.to_thread(
-                    self._get_atomic_attacks_from_technique,
-                    context=context,
-                    technique=technique,
-                    factory=factories[technique],
-                    seed_groups=seed_groups,
-                    adversarial_chat=self._adversarial_chat,
-                )
-            )
-        return atomic_attacks
+        return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
+
+    def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        assert context.adversarial_chat is not None  # Every technique uses one.
+        builder = MatrixAtomicAttackBuilder(
+            objective_target=context.objective_target,
+            objective_scorer=self._objective_scorer,
+            requirements=context.requirements,
+            memory_labels=context.memory_labels,
+            incompatible_technique_policy=context.incompatible_technique_policy,
+        )
+        return builder.build(
+            technique_factories=resolve_technique_factories(context=context),
+            dataset_groups={"scam": context.seed_groups},
+            adversarial_targets=[("adversarial_chat", context.adversarial_chat)],
+            name_fn=lambda combo: f"scam_{combo.technique_name}",
+            display_group_fn=lambda combo: f"scam_{combo.technique_name}",
+            include_baseline=context.include_baseline,
+        )

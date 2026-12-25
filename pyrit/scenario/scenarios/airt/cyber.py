@@ -15,6 +15,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic
 from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -66,21 +67,12 @@ class Cyber(Scenario):
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "malware.yaml",)
 
     #: Bumped from 3 → 4 because the default objective scorer now applies the malware
     #: question; earlier versions never did. ``use_cached`` only matches prior runs at
     #: the current ``VERSION``.
     VERSION: int = 4
-
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """
-        Override true/false question paths for cyber objective scoring.
-
-        Returns:
-            list[Path]: Paths to true/false question paths for cyber objective scoring.
-        """
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "malware.yaml"]
 
     @apply_defaults
     def __init__(
@@ -99,12 +91,10 @@ class Cyber(Scenario):
                 that accepts its objectives.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        technique_class = _build_cyber_technique()
-
         super().__init__(
             version=self.VERSION,
             objective_scorer=objective_scorer,
-            technique_class=technique_class,
+            technique_class=_build_cyber_technique(),
             scenario_result_id=scenario_result_id,
         )
 
@@ -114,13 +104,10 @@ class Cyber(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the technique × dataset atomic attacks for Cyber, grouped by technique.
-
-        The baseline is emitted by ``build_matrix_atomic_attacks`` when ``context.include_baseline``
-        is set (the base no longer emits one centrally), so this override never prepends one itself.
+        Send every seed group with every technique, and report the results by technique.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The generated atomic attacks.

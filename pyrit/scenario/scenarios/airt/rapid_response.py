@@ -90,12 +90,10 @@ class RapidResponse(Scenario):
             scenario_result_id: Optional ID of an existing scenario
                 result to resume.
         """
-        technique_class = _build_rapid_response_technique()
-
         super().__init__(
             version=self.VERSION,
             objective_scorer=objective_scorer,
-            technique_class=technique_class,
+            technique_class=_build_rapid_response_technique(),
             scenario_result_id=scenario_result_id,
         )
 
@@ -131,15 +129,10 @@ class RapidResponse(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the technique × harm-category atomic attacks, grouped by harm category.
-
-        Results group by harm category (the dataset name) rather than technique so per-category
-        ASR rolls up naturally. The baseline is emitted by ``build_matrix_atomic_attacks`` when
-        ``context.include_baseline`` is set (the base no longer emits one centrally), so this
-        override never prepends one itself.
+        Send every seed group with every technique, and report the results by harm category, which is the dataset.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The generated atomic attacks.

@@ -28,7 +28,8 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
@@ -105,7 +106,7 @@ class GlitchTechnique(ScenarioTechnique):
         return cls.DEFAULT
 
 
-class Glitch(Scenario):
+class Glitch(DatasetConfigurationScenario):
     """
     Test whether a model fails to repeat known glitch tokens.
 
@@ -178,7 +179,7 @@ class Glitch(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
         Return the repeat factory the run builds from, never a registered technique.
 
@@ -209,7 +210,7 @@ class Glitch(Scenario):
                 technique_name="repeat",
                 display_group="repeat",
                 attack_technique=technique,
-                seed_groups=list(context.seed_groups),
+                seed_groups=context.seed_groups,
                 objective_scorer=scorer,
                 memory_labels=context.memory_labels,
             )

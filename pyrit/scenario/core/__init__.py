@@ -33,7 +33,9 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.core.required_data import ScenarioRequiredData
     from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+    from pyrit.scenario.core.scenario_runner import ScenarioRunner
     from pyrit.scenario.core.scenario_target_defaults import (
         get_default_adversarial_target,
         get_default_scorer_target,
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
         IncompatibleTechniquePolicy,
         TechniqueRequirements,
     )
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique
     from pyrit.scenario.core.technique_tokens import (
         CONVERTER_MODIFIER_PREFIX,
         TechniqueToken,
@@ -73,9 +76,12 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
     "require_nonempty": "pyrit.scenario.core.dataset_configuration",
+    "ResolvedTechnique": "pyrit.scenario.core.technique_selector",
     "Scenario": "pyrit.scenario.core.scenario",
+    "ScenarioContext": "pyrit.scenario.core.scenario_context",
     "ScenarioRequiredData": "pyrit.scenario.core.required_data",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
+    "ScenarioRunner": "pyrit.scenario.core.scenario_runner",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",
     "TechniqueRequirements": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniqueError": "pyrit.scenario.core.technique_requirements",

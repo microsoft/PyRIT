@@ -107,7 +107,7 @@ class ScenarioConfigurationResolver:
             scenario = cls.create_configured_scenario(
                 scenario_name=scenario_name, request=configured, seed_groups=seed_groups
             )
-            bindings = scenario.get_role_bindings()
+            bindings = scenario.readiness.get_role_bindings()
         invalid_roles = {issue.role for issue in issues}
         return [binding for binding in bindings if binding.role not in invalid_roles]
 
@@ -157,7 +157,7 @@ class ScenarioConfigurationResolver:
                         request=configured,
                         seed_groups=seed_groups,
                     )
-                    readiness = await scenario.get_readiness_async()
+                    readiness = await scenario.readiness.check_async()
                 except ValueError as exc:
                     readiness = ScenarioReadiness(
                         issues=[
@@ -371,7 +371,7 @@ class ScenarioConfigurationResolver:
         if techniques:
             technique_enums, technique_converters = cls.resolve_techniques_and_converters(
                 tokens=techniques,
-                technique_class=introspection_instance._technique_class,
+                technique_class=introspection_instance.technique_class,
                 scenario_name=scenario_name,
             )
             resolved["scenario_techniques"] = technique_enums
@@ -385,8 +385,8 @@ class ScenarioConfigurationResolver:
                 parameter.name for parameter in scenario_class.supported_parameters()
             }:
                 raise ValueError("This scenario does not support run-local technique editing")
-            selected = introspection_instance._technique_class.resolve(
-                resolved.get("scenario_techniques"), default=introspection_instance._technique_class.default()
+            selected = introspection_instance.technique_class.resolve(
+                resolved.get("scenario_techniques"), default=introspection_instance.technique_class.default()
             )
             if len(selected) != 1 or selected[0].value != technique_override.source_name:
                 raise ValueError("A technique edit requires exactly its one selected concrete source technique")

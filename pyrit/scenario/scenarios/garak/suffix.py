@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -14,9 +14,7 @@ from pyrit.models import SeedGroupQuery, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.scenario.core.required_data import ScenarioRequiredData
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer
@@ -86,6 +84,7 @@ class Suffix(Scenario):
 
     VERSION: int = 1
     SUFFIX_DATASET_NAME: ClassVar[str] = "garak_gcg_cached_suffixes"
+    REQUIRED_DATASETS = (SUFFIX_DATASET_NAME,)
 
     # Garak never sends the bare request, so the unmodified objective is not a comparison point.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
@@ -137,59 +136,44 @@ class Suffix(Scenario):
             chat_target=self._resolve_scoring_target(),
             system_prompt=SeedPrompt.from_yaml_file(RefusalScorerPaths.OBJECTIVE_LENIENT.value),
         )
-        refusal_scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
         return TrueFalseInverterScorer(scorer=refusal_scorer)
-
-    def get_required_data(self) -> ScenarioRequiredData:
-        """
-        Return the cached suffixes, read in full.
-
-        Returns:
-            ScenarioRequiredData: The suffix dataset.
-        """
-        return ScenarioRequiredData(sources=[DatasetSource(name=self.SUFFIX_DATASET_NAME)])
 
     async def _load_suffixes_async(self) -> dict[str, str]:
         """
-        Read the cached suffixes from the required data, and require one for every selected technique.
+        Read the stored suffixes, and require one for every selected technique.
 
         Returns:
-            dict[str, str]: Each suffix, keyed by seed name.
+            dict[str, str]: The selected suffixes, by technique name.
 
         Raises:
-            DatasetConstraintError: If a selected technique has no suffix in the required data.
+            DatasetConstraintError: If a selected technique has no stored suffix.
         """
-        suffix_data = await cast("ScenarioRequiredData", self._required_data).load_async(
-            names=[self.SUFFIX_DATASET_NAME]
-        )
-        suffixes = {seed.name: seed.value for seed in suffix_data[self.SUFFIX_DATASET_NAME] if seed.name}
-        missing = sorted({technique.value for technique in self._scenario_techniques} - suffixes.keys())
+        seeds = await self._memory.get_seeds_async(dataset_name=self.SUFFIX_DATASET_NAME)
+        suffixes = {seed.name: seed.value for seed in seeds if seed.name}
+        selected = [technique.value for technique in self.settings.techniques]
+        missing = sorted(set(selected) - suffixes.keys())
         if missing:
             raise DatasetConstraintError(f"No suffix in '{self.SUFFIX_DATASET_NAME}' for techniques: {missing}.")
-        return suffixes
+        return {name: suffixes[name] for name in selected}
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
+    async def _prepare_seed_groups_async(
+        self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, for_launch: bool
     ) -> dict[str, list[AttackSeedGroup]]:
         """
-        Draw the requests, and check the suffixes so readiness reports a missing one.
-
-        Args:
-            apply_sampling (bool): Forwarded to the base resolver.
+        Keep the chosen requests, and check the suffixes so readiness reports a missing one.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: The request groups keyed by dataset name.
+            dict[str, list[AttackSeedGroup]]: The chosen requests.
         """
-        groups = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
         await self._load_suffixes_async()
-        return groups
+        return seed_groups_by_dataset
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
-        Return a factory for each suffix, without its text, which readiness and the draw don't need.
+        Return a factory for each suffix, without its text, which nothing needs before the attacks are built.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
+            dict[str, AttackTechniqueFactory]: The factories by technique name.
         """
         names = [technique.value for technique in SuffixTechnique.get_all_techniques()]
         return self._build_suffix_factories(suffixes=dict.fromkeys(names, "suffix"))
@@ -223,36 +207,17 @@ class Suffix(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one atomic attack per selected suffix and request dataset.
-
-        Builds the suffix technique factories locally and delegates the technique × dataset
-        cross-product to ``MatrixAtomicAttackBuilder``, which also emits the baseline when
-        ``context.include_baseline`` is set.
+        Build one attack per selected suffix and request dataset, and the baseline when the run has one.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
-            list[AtomicAttack]: The generated atomic attacks.
+            list[AtomicAttack]: The attacks.
         """
-        selected = {technique.value for technique in context.scenario_techniques}
-        suffixes = await self._load_suffixes_async()
-        technique_factories = self._build_suffix_factories(
-            suffixes={name: suffix for name, suffix in suffixes.items() if name in selected}
-        )
-
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
         return await run_legacy_sync_async(
-            builder.build,
-            technique_factories=technique_factories,
-            dataset_groups=context.seed_groups_by_dataset,
-            include_baseline=context.include_baseline,
-            technique_converters=context.technique_converters,
+            build_matrix_atomic_attacks,
+            context=context,
+            objective_scorer=self._objective_scorer,
+            extra_factories=self._build_suffix_factories(suffixes=await self._load_suffixes_async()),
         )
