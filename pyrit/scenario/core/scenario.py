@@ -783,8 +783,9 @@ class Scenario(ABC):
             techniques=self._select_techniques(params.get("scenario_techniques")),
             technique_converters=params.get("technique_converters") or {},
             include_baseline=self._resolve_include_baseline(params.get("include_baseline")),
-            incompatible_technique_policy=params.get("incompatible_technique_policy")
-            or self.INCOMPATIBLE_TECHNIQUE_POLICY,
+            incompatible_technique_policy=IncompatibleTechniquePolicy(
+                params.get("incompatible_technique_policy") or self.INCOMPATIBLE_TECHNIQUE_POLICY
+            ),
             trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
             max_retries=params.get("max_retries", 0),

@@ -665,6 +665,7 @@ class TestScenarioCompatibilityPolicy:
         [
             (IncompatibleTechniquePolicy.SKIP, None, IncompatibleTechniquePolicy.SKIP),
             (IncompatibleTechniquePolicy.RAISE, None, IncompatibleTechniquePolicy.RAISE),
+            ("raise", None, IncompatibleTechniquePolicy.RAISE),
             (IncompatibleTechniquePolicy.RAISE, "skip", IncompatibleTechniquePolicy.SKIP),
             (IncompatibleTechniquePolicy.SKIP, "raise", IncompatibleTechniquePolicy.RAISE),
         ],
@@ -672,7 +673,7 @@ class TestScenarioCompatibilityPolicy:
     async def test_class_default_and_run_override_are_saved_async(
         self,
         *,
-        class_default: IncompatibleTechniquePolicy,
+        class_default: IncompatibleTechniquePolicy | str,
         override: str | None,
         expected: IncompatibleTechniquePolicy,
     ) -> None:
