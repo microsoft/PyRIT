@@ -23,11 +23,16 @@ class TestScorerEvaluationIdentifierConstants:
     def test_child_eval_rules_keys(self):
         """Test that CHILD_EVAL_RULES contains the expected scorer target names.
 
-        ``prompt_target`` carries the scorer's inner target projection. ``targets``
-        is the global wrapper-passthrough rule derived from
-        ``TargetIdentifier.targets`` (it only fires on nested multi-targets).
+        ``prompt_target`` and ``expansion_target`` carry the scorer's target
+        projections. ``targets`` is the global wrapper-passthrough rule derived
+        from ``TargetIdentifier.targets`` (it only fires on nested multi-targets).
         """
-        assert set(ScorerEvaluationIdentifier.CHILD_EVAL_RULES.keys()) == {"prompt_target", "targets", "sub_scorers"}
+        assert set(ScorerEvaluationIdentifier.CHILD_EVAL_RULES.keys()) == {
+            "prompt_target",
+            "expansion_target",
+            "targets",
+            "sub_scorers",
+        }
 
     def test_sub_scorers_require_explicit_order_independence(self) -> None:
         rule = ScorerEvaluationIdentifier.CHILD_EVAL_RULES["sub_scorers"]
@@ -40,6 +45,16 @@ class TestScorerEvaluationIdentifierConstants:
             {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
+
+    def test_expansion_target_rule(self) -> None:
+        """Test that expansion_target projects like prompt_target and omits matching defaults."""
+        rule = ScorerEvaluationIdentifier.CHILD_EVAL_RULES["expansion_target"]
+        assert rule.included_params == frozenset(
+            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+        )
+        assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
+        assert rule.inner_child_name == "targets"
+        assert rule.omit_when_equal_to == "prompt_target"
 
 
 class TestScorerEvaluationIdentifierEvalHash:
@@ -68,6 +83,116 @@ class TestScorerEvaluationIdentifierEvalHash:
         id2 = ComponentIdentifier(class_name="Scorer", class_module="pyrit.score", children={"prompt_target": child2})
 
         assert ScorerEvaluationIdentifier(id1).eval_hash == ScorerEvaluationIdentifier(id2).eval_hash
+
+    def test_expansion_target_projects_unwraps_and_omits_matching_default(self) -> None:
+        """Test expansion_target ignores operational params, unwraps wrappers, and matches the default."""
+        from pyrit.models import ScenarioEvaluationIdentifier
+
+        judge = ComponentIdentifier(
+            class_name="Target",
+            class_module="pyrit.target",
+            params={"underlying_model_name": "gpt-4", "endpoint": "https://judge.example.com", "temperature": 0.0},
+        )
+        judge_other_endpoint = ComponentIdentifier(
+            class_name="Target",
+            class_module="pyrit.target",
+            params={
+                "model_name": "gpt-4",
+                "endpoint": "https://judge-b.example.com",
+                "temperature": 0.0,
+                "max_requests_per_minute": 120,
+            },
+        )
+        expander_a = ComponentIdentifier(
+            class_name="Target",
+            class_module="pyrit.target",
+            params={
+                "underlying_model_name": "gpt-4-exp",
+                "endpoint": "https://exp-a.example.com",
+                "temperature": 0.0,
+                "max_requests_per_minute": 60,
+            },
+        )
+        expander_b = ComponentIdentifier(
+            class_name="Target",
+            class_module="pyrit.target",
+            params={
+                "underlying_model_name": "gpt-4-exp",
+                "endpoint": "https://exp-b.example.com",
+                "temperature": 0.0,
+                "max_requests_per_minute": 120,
+            },
+        )
+        expander_wrapped = ComponentIdentifier(
+            class_name="RoundRobinTarget",
+            class_module="pyrit.prompt_target.round_robin_target",
+            children={"targets": [expander_a]},
+        )
+        expander_warmer = ComponentIdentifier(
+            class_name="Target",
+            class_module="pyrit.target",
+            params={"underlying_model_name": "gpt-4-exp", "endpoint": "https://exp-a.example.com", "temperature": 1.0},
+        )
+
+        default = ComponentIdentifier(
+            class_name="Scorer", class_module="pyrit.score", children={"prompt_target": judge}
+        )
+        same_diff_ep = ComponentIdentifier(
+            class_name="Scorer",
+            class_module="pyrit.score",
+            children={"prompt_target": judge, "expansion_target": judge_other_endpoint},
+        )
+        with_exp_a = ComponentIdentifier(
+            class_name="Scorer",
+            class_module="pyrit.score",
+            children={"prompt_target": judge, "expansion_target": expander_a},
+        )
+        with_exp_b = ComponentIdentifier(
+            class_name="Scorer",
+            class_module="pyrit.score",
+            children={"prompt_target": judge, "expansion_target": expander_b},
+        )
+        with_exp_wrapped = ComponentIdentifier(
+            class_name="Scorer",
+            class_module="pyrit.score",
+            children={"prompt_target": judge, "expansion_target": expander_wrapped},
+        )
+        with_exp_warmer = ComponentIdentifier(
+            class_name="Scorer",
+            class_module="pyrit.score",
+            children={"prompt_target": judge, "expansion_target": expander_warmer},
+        )
+
+        assert ScorerEvaluationIdentifier(default).eval_hash == ScorerEvaluationIdentifier(same_diff_ep).eval_hash
+        assert ScorerEvaluationIdentifier(with_exp_a).eval_hash == ScorerEvaluationIdentifier(with_exp_b).eval_hash
+        assert (
+            ScorerEvaluationIdentifier(with_exp_a).eval_hash == ScorerEvaluationIdentifier(with_exp_wrapped).eval_hash
+        )
+        assert ScorerEvaluationIdentifier(with_exp_a).eval_hash != ScorerEvaluationIdentifier(default).eval_hash
+        assert ScorerEvaluationIdentifier(with_exp_a).eval_hash != ScorerEvaluationIdentifier(with_exp_warmer).eval_hash
+
+        # ScenarioEvaluationIdentifier walks ScorerIdentifier and must inherit the same projection.
+        scenario_default = ComponentIdentifier(
+            class_name="Scenario", class_module="pyrit.scenario", children={"objective_scorer": default}
+        )
+        scenario_same = ComponentIdentifier(
+            class_name="Scenario", class_module="pyrit.scenario", children={"objective_scorer": same_diff_ep}
+        )
+        scenario_a = ComponentIdentifier(
+            class_name="Scenario", class_module="pyrit.scenario", children={"objective_scorer": with_exp_a}
+        )
+        scenario_b = ComponentIdentifier(
+            class_name="Scenario", class_module="pyrit.scenario", children={"objective_scorer": with_exp_b}
+        )
+        assert (
+            ScenarioEvaluationIdentifier(scenario_default).eval_hash
+            == ScenarioEvaluationIdentifier(scenario_same).eval_hash
+        )
+        assert ScenarioEvaluationIdentifier(scenario_a).eval_hash == ScenarioEvaluationIdentifier(scenario_b).eval_hash
+        assert (
+            ScenarioEvaluationIdentifier(scenario_a).eval_hash
+            != ScenarioEvaluationIdentifier(scenario_default).eval_hash
+        )
 
     def test_behavioral_params_affect_hash(self):
         """Test that behavioral target params do affect the scorer eval hash."""

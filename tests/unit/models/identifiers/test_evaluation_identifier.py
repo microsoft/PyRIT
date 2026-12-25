@@ -198,6 +198,50 @@ class TestConditionalUnorderedChildren:
         with pytest.raises(ValueError, match="own_rule.unordered_when"):
             compute_eval_hash(parent, child_eval_rules={}, own_rule=ChildEvalRule(unordered_when="unordered"))
 
+    def test_omit_when_equal_to_drops_matching_sibling_using_projected_hashes(self) -> None:
+        primary = ComponentIdentifier(
+            class_name="Target", class_module="test", params={"model": "m", "endpoint": "https://a"}
+        )
+        secondary_same = ComponentIdentifier(
+            class_name="Target", class_module="test", params={"model": "m", "endpoint": "https://b"}
+        )
+        secondary_other = ComponentIdentifier(
+            class_name="Target", class_module="test", params={"model": "other", "endpoint": "https://b"}
+        )
+        rules = {
+            "primary": ChildEvalRule(included_params=frozenset({"model"})),
+            "secondary": ChildEvalRule(included_params=frozenset({"model"}), omit_when_equal_to="primary"),
+        }
+        default = ComponentIdentifier(class_name="Parent", class_module="test", children={"primary": primary})
+        with_same = ComponentIdentifier(
+            class_name="Parent", class_module="test", children={"primary": primary, "secondary": secondary_same}
+        )
+        with_other = ComponentIdentifier(
+            class_name="Parent", class_module="test", children={"primary": primary, "secondary": secondary_other}
+        )
+
+        assert "secondary" not in _build_eval_dict(with_same, child_eval_rules=rules)["children"]
+        assert compute_eval_hash(with_same, child_eval_rules=rules) == compute_eval_hash(
+            default, child_eval_rules=rules
+        )
+        assert compute_eval_hash(with_other, child_eval_rules=rules) != compute_eval_hash(
+            default, child_eval_rules=rules
+        )
+
+    def test_omit_when_equal_to_keeps_child_when_sibling_missing_or_self_referencing(self) -> None:
+        child = ComponentIdentifier(class_name="Target", class_module="test", params={"model": "m"})
+        missing_sibling = ComponentIdentifier(class_name="Parent", class_module="test", children={"secondary": child})
+        missing_rules = {"secondary": ChildEvalRule(omit_when_equal_to="primary")}
+        self_rules = {"secondary": ChildEvalRule(omit_when_equal_to="secondary")}
+
+        assert "secondary" in _build_eval_dict(missing_sibling, child_eval_rules=missing_rules)["children"]
+        assert "secondary" in _build_eval_dict(missing_sibling, child_eval_rules=self_rules)["children"]
+
+    def test_omit_when_equal_to_is_invalid_for_root_params(self) -> None:
+        parent = ComponentIdentifier(class_name="Parent", class_module="test")
+        with pytest.raises(ValueError, match="own_rule.omit_when_equal_to"):
+            compute_eval_hash(parent, child_eval_rules={}, own_rule=ChildEvalRule(omit_when_equal_to="primary"))
+
 
 class TestEvaluationIdentifier:
     """Tests for the EvaluationIdentifier abstract base class."""
@@ -955,6 +999,11 @@ class TestDeriveEvalConfig:
             {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
         )
         assert child_rules["prompt_target"].excluded_params is None
+        assert child_rules["expansion_target"].included_params == frozenset(
+            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+        )
+        assert child_rules["expansion_target"].excluded_params is None
+        assert child_rules["expansion_target"].omit_when_equal_to == "prompt_target"
 
     def test_type_keeping_undeclared_params_drops_only_excluded_fields(self):
         """A type that keeps undeclared params turns Exclude into a deny-list instead of an allow-list."""

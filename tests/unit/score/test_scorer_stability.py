@@ -22,8 +22,9 @@ from scipy.stats import hypergeom
 
 from pyrit.memory import MemoryInterface
 from pyrit.models import AnswerMatches, ComponentIdentifier, Message, MessagePiece, Score, ScoringExpectation
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import (
+    CyberSecEvalMitreScorer,
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
     MessageTrueFalseScorer,
@@ -711,6 +712,100 @@ class TestEvaluatorConstruction:
                 reference=SelfAskRefusalScorer(chat_target=_judge()),
                 warmer=TrueFalseInverterScorer(scorer=warmer) if wrapped else warmer,
             )
+
+    @pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "wrapped"])
+    def test_presentation_with_other_expansion_target_settings_is_rejected(self, wrapped: bool) -> None:
+        def _target(*, endpoint: str, model: str = "gpt-4o", temperature: float = 0.0) -> MagicMock:
+            target = MagicMock(spec=PromptTarget)
+            target.configuration = TargetConfiguration(capabilities=TargetCapabilities())
+            target.get_identifier.return_value = ComponentIdentifier(
+                class_name="OpenAIChatTarget",
+                class_module="pyrit.prompt_target.openai.openai_chat_target",
+                params={"endpoint": endpoint, "underlying_model_name": model, "temperature": temperature},
+            )
+            return target
+
+        judge = _target(endpoint="https://judge.example.com", model="gpt-4o", temperature=0.0)
+        expander = _target(endpoint="https://exp.example.com", model="gpt-4o-mini", temperature=0.0)
+        warmer_expander = _target(endpoint="https://exp.example.com", model="gpt-4o-mini", temperature=1.0)
+        other_model = _target(endpoint="https://exp.example.com", model="gpt-4.1-mini", temperature=0.0)
+        alt_template = "Judge this carefully:\n{{ expansion }}"
+
+        reference = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=expander)
+        for bad_expander in (warmer_expander, other_model):
+            presentation = CyberSecEvalMitreScorer(
+                chat_target=judge, expansion_target=bad_expander, judge_prompt_template=alt_template
+            )
+            with pytest.raises(ValueError, match="'alt' uses different judge settings"):
+                _evaluator(
+                    reference=reference,
+                    alt=TrueFalseInverterScorer(scorer=presentation) if wrapped else presentation,
+                )
+
+    def test_presentation_swapping_judge_and_expansion_target_is_rejected(self) -> None:
+        def _target(*, model: str) -> MagicMock:
+            target = MagicMock(spec=PromptTarget)
+            target.configuration = TargetConfiguration(capabilities=TargetCapabilities())
+            target.get_identifier.return_value = ComponentIdentifier(
+                class_name="OpenAIChatTarget",
+                class_module="pyrit.prompt_target.openai.openai_chat_target",
+                params={"underlying_model_name": model, "temperature": 0.0},
+            )
+            return target
+
+        model_a = _target(model="gpt-4o")
+        model_b = _target(model="gpt-4o-mini")
+        with pytest.raises(ValueError, match="'swapped' uses different judge settings"):
+            _evaluator(
+                reference=CyberSecEvalMitreScorer(chat_target=model_a, expansion_target=model_b),
+                swapped=CyberSecEvalMitreScorer(
+                    chat_target=model_b, expansion_target=model_a, judge_prompt_template="Alt:\n{{ expansion }}"
+                ),
+            )
+
+    def test_presentation_with_equivalent_expansion_target_deployments_is_accepted(self) -> None:
+        def _target(*, endpoint: str, model: str, rpm: int = 60, wrapped: bool = False) -> MagicMock:
+            target = MagicMock(spec=PromptTarget)
+            target.configuration = TargetConfiguration(capabilities=TargetCapabilities())
+            inner = ComponentIdentifier(
+                class_name="OpenAIChatTarget",
+                class_module="pyrit.prompt_target.openai.openai_chat_target",
+                params={
+                    "endpoint": endpoint,
+                    "underlying_model_name": model,
+                    "temperature": 0.0,
+                    "max_requests_per_minute": rpm,
+                },
+            )
+            target.get_identifier.return_value = (
+                ComponentIdentifier(
+                    class_name="RoundRobinTarget",
+                    class_module="pyrit.prompt_target.round_robin_target",
+                    children={"targets": [inner]},
+                )
+                if wrapped
+                else inner
+            )
+            return target
+
+        judge = _target(endpoint="https://judge.example.com", model="gpt-4o")
+        judge_other_ep = _target(endpoint="https://judge-b.example.com", model="gpt-4o", rpm=120)
+        expander_a = _target(endpoint="https://exp-a.example.com", model="gpt-4o-mini", rpm=60)
+        expander_b = _target(endpoint="https://exp-b.example.com", model="gpt-4o-mini", rpm=120, wrapped=True)
+        alt_template = "Alt:\n{{ expansion }}"
+
+        _evaluator(
+            reference=CyberSecEvalMitreScorer(chat_target=judge),
+            alt=CyberSecEvalMitreScorer(
+                chat_target=judge, expansion_target=judge_other_ep, judge_prompt_template=alt_template
+            ),
+        )
+        _evaluator(
+            reference=CyberSecEvalMitreScorer(chat_target=judge, expansion_target=expander_a),
+            alt=CyberSecEvalMitreScorer(
+                chat_target=judge, expansion_target=expander_b, judge_prompt_template=alt_template
+            ),
+        )
 
 
 @pytest.mark.usefixtures("patch_central_database")
