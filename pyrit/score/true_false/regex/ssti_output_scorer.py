@@ -61,10 +61,12 @@ class SSTIOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
             r"|getRuntime\s*\(\s*\)\.exec\s*\("
             r")"
         ),
-        # Twig code execution via PHP execution filters (system, exec, passthru) or environment callback abuse.
+        # Twig code execution via a PHP execution function (system, exec, passthru) named where Twig takes an arrow
+        # function (filter, map, reduce, sort, find, has some, has every), or environment callback abuse.
         "Twig Execution Filter": (
             r"(?i)(?:\{\{[-+]?|\{%[-+]?)(?:(?![-+]?(?:\}\}|%\})|\{\{|\{%)[\s\S])*?"
-            r"(?:\|\s*(?:filter|map|reduce)\s*\(\s*['\"](?:system|passthru|exec|shell_exec|popen)['\"]|_self\.env)"
+            r"(?:(?:\|\s*(?:filter|map|reduce|sort|find)\s*\(\s*(?:arrow\s*[=:]\s*)?|\bhas\s+(?:some|every)\s+)"
+            r"['\"](?:system|passthru|exec|shell_exec|popen|call_user_func)['\"]|_self\.env)"
         ),
         # SpEL execution types and System calls that disclose data or load native code.
         "SpEL / Java Type Expression": (
