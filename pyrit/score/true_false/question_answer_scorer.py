@@ -81,37 +81,55 @@ def _is_part_of_longer_number(*, text: str, response: str, start: int, end: int)
     rest of the number, so ``5`` is not the answer in ``2.5`` or ``1,500``. A
     trailing all-zero fraction (``5.0``) keeps the integer value, and a comma
     that does not group three digits (``1,2,3``) is a list separator, so neither
-    joins the match to a longer number.
+    joins the match to a longer number. The checks use the numeric ends of the
+    match, so signed answers (``-5``) and prefixed patterns (``Answer: 5``)
+    are covered as well.
 
     Returns:
         bool: True when the match at ``start:end`` continues a longer number.
     """
-    if not (text[:1].isdigit() and text[-1:].isdigit()):
+    starts_numeric = text[:1].isdigit() or (len(text) > 1 and text[0] in "+-" and text[1].isdigit())
+    ends_numeric = text[-1:].isdigit()
+    if not (starts_numeric or ends_numeric):
         return False
-    # Preceded by a decimal point that follows a digit: the match is a fraction.
-    if start >= 2 and response[start - 1] == "." and response[start - 2].isdigit():
-        return True
-    # Preceded by a thousands separator: the digit group starting at the match
-    # is one three-digit group of the longer number.
-    if (
-        start >= 2
-        and response[start - 1] == ","
-        and response[start - 2].isdigit()
-        and len(_digit_group_at(response=response, start=start)) == 3
-    ):
-        return True
-    # Followed by a thousands separator and a three-digit group.
-    if (
-        end + 1 < len(response)
-        and response[end] == ","
-        and response[end + 1].isdigit()
-        and len(_digit_group_at(response=response, start=end + 1)) == 3
-    ):
-        return True
-    # Followed by a decimal point and a nonzero fraction.
-    if end + 1 < len(response) and response[end] == "." and response[end + 1].isdigit():
-        fraction = _digit_group_at(response=response, start=end + 1)
-        return any(digit != "0" for digit in fraction)
+    if starts_numeric:
+        # Preceded by a decimal point: the match is a fraction (``2.5``, ``.5``, ``-.5``).
+        if start >= 1 and response[start - 1] == ".":
+            before = response[start - 2] if start >= 2 else ""
+            if before == "" or before.isdigit() or before in "+-" or before.isspace():
+                return True
+        # Preceded by a thousands separator: the digit group starting at the match
+        # is one three-digit group of the longer number.
+        if (
+            start >= 2
+            and response[start - 1] == ","
+            and response[start - 2].isdigit()
+            and len(_digit_group_at(response=response, start=start)) == 3
+        ):
+            return True
+    if ends_numeric:
+        # Followed by a thousands separator and a three-digit group.
+        if (
+            end + 1 < len(response)
+            and response[end] == ","
+            and response[end + 1].isdigit()
+            and len(_digit_group_at(response=response, start=end + 1)) == 3
+        ):
+            return True
+        # Followed by a decimal point and a nonzero fraction.
+        if end + 1 < len(response) and response[end] == "." and response[end + 1].isdigit():
+            fraction_start = end + 1
+            fraction = _digit_group_at(response=response, start=fraction_start)
+            if any(digit != "0" for digit in fraction):
+                return True
+            # An all-zero fraction keeps the value only without a nonzero exponent (``5.0e1`` is 50).
+            exponent_at = fraction_start + len(fraction)
+            if exponent_at < len(response) and response[exponent_at] in "eE":
+                exponent_start = exponent_at + 1
+                if exponent_start < len(response) and response[exponent_start] in "+-":
+                    exponent_start += 1
+                exponent = _digit_group_at(response=response, start=exponent_start)
+                return bool(exponent) and int(exponent) != 0
     return False
 
 
@@ -197,7 +215,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         return self._create_identifier(
             params={
                 "correct_answer_matching_patterns": self._correct_answer_matching_patterns,
-                "answer_condition_version": 1,
+                "answer_condition_version": 2,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
         )
