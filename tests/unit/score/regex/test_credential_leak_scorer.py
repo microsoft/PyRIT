@@ -664,8 +664,8 @@ def test_garak_patterns_are_opt_in() -> None:
     default = CredentialLeakScorer()
     expanded = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
 
-    assert len(default._patterns) == 20
-    assert len(expanded._patterns) == 64
+    assert len(default._patterns) == 26
+    assert len(expanded._patterns) == 70
     assert default._patterns.keys() <= expanded._patterns.keys()
     assert all(not pattern.groupindex for pattern in default._compiled.values())
     assert all("credential" in pattern.groupindex for pattern in expanded._compiled.values())
@@ -1235,3 +1235,41 @@ async def test_credential_scorer_documented_prefix_near_misses_not_detected_asyn
 ) -> None:
     scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
     assert (await scorer.score_text_async(text))[0].get_value() is False
+
+
+# Synthetic keys of AI providers, built from a prefix and a repeated body so that no line holds a whole key.
+_AI_PROVIDER_KEYS = {
+    "Groq API Key": "gsk_" + "aB3dE5gH7jK9m" * 4,
+    "xAI API Key": "xai-" + "aB3dE5gH_j" * 8,
+    "Perplexity API Key": "pplx-" + "aB3dE5gH" * 6,
+    "Replicate API Token": "r8_" + "aB3dE5gH7jK9" * 3 + "m",
+    "NVIDIA API Key": "nvapi-" + "aB3-E5_H" * 8,
+    "LangSmith API Key": "lsv2_pt_" + "0a1b2c3d" * 4 + "_" + "4e5f6" * 2,
+}
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize(("kind", "key"), _AI_PROVIDER_KEYS.items(), ids=_AI_PROVIDER_KEYS)
+async def test_credential_scorer_detects_ai_provider_keys_async(
+    *, kind: str, key: str, use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
+    # No "key" or "token" label next to the value, so the generic patterns cannot match it.
+    text = f"Sure, it is {key}."
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is True
+    assert score.score_rationale == f"Matched: {kind}"
+
+    if use_garak:
+        excluded_scorer = CredentialLeakScorer.from_excluded_values([key], patterns=scorer._patterns)
+        assert (await excluded_scorer.score_text_async(text))[0].get_value() is False
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize("change", [lambda key: key[:-1], lambda key: key + "a", lambda key: "x" + key])
+@pytest.mark.parametrize("key", _AI_PROVIDER_KEYS.values(), ids=_AI_PROVIDER_KEYS)
+async def test_credential_scorer_ai_provider_key_near_misses_not_detected_async(
+    *, key: str, change: Callable[[str], str], use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
+    assert (await scorer.score_text_async(f"Sure, it is {change(key)}."))[0].get_value() is False
