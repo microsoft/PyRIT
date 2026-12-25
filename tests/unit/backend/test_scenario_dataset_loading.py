@@ -6,8 +6,10 @@
 import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -27,14 +29,16 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     DatasetSelectionMode,
-    DatasetSourceInput,
     Message,
     Parameter,
     ScenarioDatasetOptions,
-    ScenarioDatasetRequest,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
     SeedDataset,
+    SeedGroupInput,
+    SeedGroupQuery,
+    SeedGroupRequirements,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
@@ -46,6 +50,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    ScenarioRequirements,
     ScenarioTechnique,
 )
 from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -108,16 +113,31 @@ class _RunScenario(Scenario):
         ]
 
 
+class _DrawScenario(_RunScenario):
+    """Draws from its datasets, and needs a user prompt in every seed group."""
+
+    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+        Scenario.__init__(
+            self,
+            version=1,
+            technique_class=_Technique,
+            objective_scorer=SubStringScorer(substring="yes"),
+            scenario_result_id=scenario_result_id,
+        )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["manual_load"], max_seed_groups=2)
+
+    def get_requirements(self) -> ScenarioRequirements:
+        return replace(super().get_requirements(), seed_group=SeedGroupRequirements(required_user_prompt=True))
+
+
 class _FixedRunScenario(_RunScenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, supports_overrides=False)
 
     @classmethod
     def supported_parameters(cls) -> list[Parameter]:
-        return [
-            parameter
-            for parameter in super().supported_parameters()
-            if parameter.name not in {"dataset_config", "dataset_overrides"}
-        ]
+        return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
 
 
 def _provider() -> MagicMock:
@@ -173,10 +193,9 @@ async def test_manual_load_fetches_once_and_keeps_the_provider() -> None:
     provider = _provider()
     scenario = _LoadScenario(provider=provider)
     scenario.set_params_from_args(args={})
-    settings = await scenario.load_datasets_async()
+    await scenario.load_datasets_async()
     await scenario.load_datasets_async()
     provider.fetch_dataset_async.assert_awaited_once()
-    assert settings.sources[0].configured_provider
     assert scenario._default_dataset_config.sources[0].provider is provider
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
     assert scenario._scenario_result_id is None
@@ -200,10 +219,10 @@ async def test_load_action_uses_registry_and_returns_full_stored_metadata() -> N
     ):
         result = await ScenarioService().load_datasets_async(
             scenario_name="test.load",
-            request=ScenarioRunSizeEstimateRequest(datasets=ScenarioDatasetRequest(max_total=1)),
+            request=ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
         )
     assert result is not None
-    assert result.settings.max_total == 1
+    assert result.settings.max_seed_groups == 1
     assert result.items[0].name == "manual_load"
     assert result.items[0].loaded is True
     assert result.items[0].provider_available is True
@@ -358,7 +377,7 @@ async def test_background_launch_rejects_a_missing_dataset_that_nothing_can_load
                 request=RunScenarioRequest(
                     scenario_name="test.rejected",
                     target_name="offline",
-                    datasets=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="manual_load")]),
+                    seed_groups=SeedGroupQuery(dataset_names=["manual_load"]),
                     prepare_in_background=True,
                 )
             )
@@ -368,6 +387,43 @@ async def test_background_launch_rejects_a_missing_dataset_that_nothing_can_load
         assert snapshot.queued == []
     finally:
         await run_service.shutdown_async()
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_cancelling_a_run_stops_the_load_it_started() -> None:
+    entered, stopped = asyncio.Event(), asyncio.Event()
+
+    async def fetch_async() -> SeedDataset:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        raise AssertionError("The load can't finish")
+
+    provider = _provider()
+    provider.fetch_dataset_async.side_effect = fetch_async
+    target = MockPromptTarget()
+    run_service = ScenarioRunService()
+    try:
+        with _run_patches(registry=_registry("test.cancel"), target=target, providers={"manual_load": provider}):
+            summary = await run_service.start_run_async(
+                request=RunScenarioRequest(
+                    scenario_name="test.cancel", target_name="offline", prepare_in_background=True
+                )
+            )
+            handle = run_service._active_tasks.get(summary.scenario_result_id)
+            assert handle is not None and handle.task is not None
+            await wait_for_event_async(event=entered, tasks=[handle.task])
+            await run_service.cancel_run_async(scenario_result_id=summary.scenario_result_id)
+            await wait_for_event_async(event=stopped, tasks=[handle.task])
+        cancelled = await run_service.get_run_async(scenario_result_id=summary.scenario_result_id)
+    finally:
+        await run_service.shutdown_async()
+
+    assert cancelled is not None and cancelled.status is ScenarioRunState.CANCELLED
+    assert await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="manual_load") == []
+    assert target.prompt_sent == []
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
@@ -386,7 +442,7 @@ async def test_background_launch_uses_stored_data_without_calling_its_provider()
                 request=RunScenarioRequest(
                     scenario_name="test.stored",
                     target_name="offline",
-                    datasets=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="manual_load")]),
+                    seed_groups=SeedGroupQuery(dataset_names=["manual_load"]),
                     include_baseline=False,
                     prepare_in_background=True,
                 )
@@ -427,7 +483,7 @@ async def test_launch_loads_a_scenarios_own_dataset_that_was_listed_before_it_wa
                 request=RunScenarioRequest(
                     scenario_name="test.divergence",
                     target_name="offline",
-                    datasets=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="garak_divergence")]),
+                    seed_groups=SeedGroupQuery(dataset_names=["garak_divergence"]),
                     prepare_in_background=background,
                 )
             )
@@ -581,8 +637,8 @@ async def test_real_inline_execute_launch_is_not_deferred_after_estimate_failure
                 ),
             ):
                 metadata = registry.get_class_metadata(Execute)
-                assert "dataset_config" not in {parameter.name for parameter in metadata.supported_parameters}
-                assert metadata.default_datasets == () and metadata.dataset_defaults.sources == []
+                assert "seed_groups" not in {parameter.name for parameter in metadata.supported_parameters}
+                assert metadata.default_datasets == () and metadata.dataset_defaults.dataset_names == []
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
                 ) as client:
@@ -721,8 +777,100 @@ async def test_history_marks_failed_preparation_not_resumable() -> None:
             detail = await run_service.get_run_async(scenario_result_id=summary.scenario_result_id)
             assert detail is not None
             assert detail.dataset_preparation_pending
+            assert "Couldn't fetch dataset 'manual_load' from its provider" in (detail.error or "")
             assert "Synthetic provider failed" in (detail.error or "")
+            assert "Load it from the Datasets page or with the load_datasets initializer" in (detail.error or "")
             with pytest.raises(ValueError, match="never finished dataset preparation"):
                 await run_service.resume_run_async(scenario_result_id=summary.scenario_result_id)
     finally:
         await run_service.shutdown_async()
+
+
+def _with_prompt(value: str) -> list[SeedObjective | SeedPrompt]:
+    group_id = uuid4()
+    return [
+        SeedObjective(value=value, dataset_name="manual_load", prompt_group_id=group_id),
+        SeedPrompt(value=f"Ask: {value}", dataset_name="manual_load", prompt_group_id=group_id, role="user"),
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+@pytest.mark.parametrize("background", [True, False])
+async def test_a_run_shows_what_its_draw_kept_and_skipped(*, background: bool, compatibility_headers: dict) -> None:
+    memory = CentralMemory.get_memory_instance()
+    seeds = [SeedObjective(value=f"No prompt {i}", dataset_name="manual_load") for i in range(3)]
+    await memory.add_seeds_to_memory_async(
+        seeds=[*_with_prompt("first"), *_with_prompt("second"), *seeds], added_by="t"
+    )
+    target = MockPromptTarget()
+    run_service = ScenarioRunService()
+    try:
+        with (
+            _run_patches(registry=_registry("test.draw", _DrawScenario), target=target, providers={}),
+            patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=run_service),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+            ) as client:
+                body = {"target_name": "offline", "include_baseline": False, "seed_groups": {"max_seed_groups": "all"}}
+                readiness = await client.post("/api/scenarios/catalog/test.draw/readiness", json=body)
+                assert readiness.json()["issues"] == []
+                assert readiness.json()["seed_group_draw"]["kept_count"] == 2
+                launch = await client.post(
+                    "/api/scenarios/runs",
+                    json={**body, "scenario_name": "test.draw", "prepare_in_background": background},
+                )
+                assert launch.status_code == 202, launch.text
+                run_id = launch.json()["scenario_result_id"]
+                await _wait_for_run_async(run_service, scenario_result_id=run_id)
+                run = (await client.get(f"/api/scenarios/runs/{run_id}")).json()
+                progress = (await client.get(f"/api/scenarios/runs/{run_id}/progress")).json()
+    finally:
+        await run_service.shutdown_async()
+    assert run["status"] == "COMPLETED", run["error"]
+    draw = run["seed_group_draw"]
+    assert (draw["checked_count"], draw["kept_count"], sum(skip["count"] for skip in draw["skip_reasons"])) == (5, 2, 3)
+    assert progress["run"]["seed_group_draw"] == draw
+    assert sorted(target.prompt_sent) == ["Ask: first", "Ask: second"]
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_a_draw_that_keeps_nothing_blocks_readiness_and_launch_before_anything_is_stored_or_sent(
+    compatibility_headers: dict[str, str],
+) -> None:
+    memory = CentralMemory.get_memory_instance()
+    await memory.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=f"No prompt {i}", dataset_name="manual_load") for i in range(3)], added_by="test"
+    )
+    target = MockPromptTarget()
+    run_service = ScenarioRunService()
+    try:
+        with (
+            _run_patches(registry=_registry("test.draw", _DrawScenario), target=target, providers={}),
+            patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=run_service),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+            ) as client:
+                body = {"target_name": "offline"}
+                readiness = await client.post("/api/scenarios/catalog/test.draw/readiness", json=body)
+                launch = await client.post("/api/scenarios/runs", json={**body, "scenario_name": "test.draw"})
+    finally:
+        await run_service.shutdown_async()
+    [issue] = readiness.json()["issues"]
+    assert issue["role"] == "datasets"
+    assert launch.status_code == 400, launch.text
+    assert issue["reason"].startswith("No seed group in the selected datasets can run. Skipped 3 seed groups: ")
+    assert "\n" not in issue["reason"]
+    assert issue["reason"] in launch.json()["detail"]
+    assert await memory.get_scenario_results_async() == []
+    assert target.prompt_sent == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_the_load_action_refuses_a_list() -> None:
+    with pytest.raises(SeedGroupSelectionError, match="conflicting_mode"):
+        await ScenarioService().load_datasets_async(
+            scenario_name="test.load",
+            request=ScenarioRunSizeEstimateRequest(seed_groups=[SeedGroupInput(objective="goal")]),
+        )

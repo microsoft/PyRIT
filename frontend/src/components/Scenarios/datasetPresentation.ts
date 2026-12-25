@@ -3,18 +3,14 @@ import type {
   DatasetInfo,
   RegisteredScenario,
   ScenarioDatasetOptions,
-  ScenarioDatasetRequest,
   ScenarioDatasetSettings,
-  ScenarioDatasetSourceSettings,
+  SeedGroupQuery,
 } from '@/types'
 
-/** A limit control in the dataset table: Maximum objectives (`total`) or one dataset's objective limit. */
-export type DatasetLimitKey = 'total' | `source:${string}`
-
-/** One dataset setting that can't be used, with the limit control that owns it when a limit is the problem. */
+/** One dataset setting that can't be used, naming the limit control when the limit is the problem. */
 export interface DatasetSettingProblem {
   message: string
-  limitKey: DatasetLimitKey | null
+  datasetControl?: 'limit'
 }
 
 /**
@@ -26,12 +22,11 @@ export interface DatasetSettingProblem {
  */
 export function scenarioDatasetDefaults(scenario: RegisteredScenario): ScenarioDatasetSettings {
   return scenario.dataset_defaults ?? {
-    sources: scenario.default_datasets.map(
-      (name) => ({ name, max_size: 'all', configured_provider: false }),
-    ),
-    max_per_dataset: 'all',
-    max_total: scenario.default_run_size.dataset_limit.value ?? 'all',
-    filters: {},
+    required_datasets: [],
+    dataset_names: scenario.default_datasets,
+    harm_categories: [],
+    data_types: [],
+    max_seed_groups: scenario.default_run_size.dataset_limit.value ?? 'all',
   }
 }
 
@@ -40,7 +35,6 @@ export function scenarioDatasetOptions(scenario: RegisteredScenario): ScenarioDa
   return scenario.dataset_options ?? {
     mode: 'any',
     allowed_names: [],
-    per_dataset_limit: true,
     total_limit: scenario.default_run_size.dataset_limit.state !== 'not_applicable',
     supports_overrides: true,
     filters: true,
@@ -48,17 +42,20 @@ export function scenarioDatasetOptions(scenario: RegisteredScenario): ScenarioDa
 }
 
 export function datasetTotalLimit(
-  request: ScenarioDatasetRequest, defaults: ScenarioDatasetSettings,
-): ScenarioDatasetSettings['max_total'] {
-  return typeof request.max_total === 'number' || request.max_total === 'all'
-    ? request.max_total : defaults.max_total
+  query: SeedGroupQuery, defaults: ScenarioDatasetSettings,
+): ScenarioDatasetSettings['max_seed_groups'] {
+  return query.max_seed_groups ?? defaults.max_seed_groups
 }
 
-/** Whether a dataset that isn't stored can be loaded, from a registered or configured provider. */
-export function datasetHasProvider(
-  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
-): boolean {
-  return Boolean(dataset?.provider_available || settings?.configured_provider)
+/** The datasets a query reads: the scenario's required ones, then the query's, or else the default ones. */
+export function queriedDatasetNames(query: SeedGroupQuery, defaults: ScenarioDatasetSettings): string[] {
+  const chosen = query.dataset_names ?? defaults.dataset_names
+  return [...defaults.required_datasets, ...chosen.filter((name) => !defaults.required_datasets.includes(name))]
+}
+
+/** Whether a dataset that isn't stored can be loaded from a registered provider. */
+export function datasetHasProvider(dataset: DatasetInfo | undefined): boolean {
+  return Boolean(dataset?.provider_available)
 }
 
 /**
@@ -67,13 +64,12 @@ export function datasetHasProvider(
  * listing is loading or has failed, because a dataset it doesn't list yet may still be stored.
  */
 export function datasetsNeedingImport(
-  names: readonly string[], datasets: DatasetInfo[],
-  settingsFor: (name: string) => ScenarioDatasetSourceSettings | undefined, listingReady: boolean,
+  names: readonly string[], datasets: DatasetInfo[], listingReady: boolean,
 ): string[] {
   if (!listingReady) return []
   return names.filter((name) => {
     const dataset = datasets.find((item) => item.name === name)
-    return !dataset?.loaded && !datasetHasProvider(dataset, settingsFor(name))
+    return !dataset?.loaded && !datasetHasProvider(dataset)
   })
 }
 
@@ -83,22 +79,15 @@ export function parseCaseLimit(text: string): number | null {
   return /^\d+$/.test(value) && Number.isSafeInteger(number) && number > 0 ? number : null
 }
 
-export function datasetSize(
-  dataset: DatasetInfo | undefined, limit: ScenarioDatasetSettings['max_total'],
-): string {
-  const count = dataset?.loaded ? dataset.seed_group_count : null
-  if (limit === 'all') return count != null
-    ? counted(count, 'seed group')
-    : dataset?.loaded ? 'Loaded' : 'Not loaded'
-  return count != null
-    ? `Up to ${Math.min(limit, count).toLocaleString()} of ${count.toLocaleString()}`
-    : `Up to ${limit.toLocaleString()}`
+export function datasetSize(dataset: DatasetInfo | undefined): string {
+  if (!dataset?.loaded) return 'Not loaded'
+  return dataset.seed_group_count != null ? counted(dataset.seed_group_count, 'seed group') : 'Loaded'
 }
 
 export function datasetChoices(
-  datasets: DatasetInfo[], defaults: ScenarioDatasetSourceSettings[], options: ScenarioDatasetOptions,
+  datasets: DatasetInfo[], defaults: readonly string[], options: ScenarioDatasetOptions,
 ): string[] {
-  const names = new Set([...datasets.map((item) => item.name), ...defaults.map((item) => item.name)])
+  const names = new Set([...datasets.map((item) => item.name), ...defaults])
   return [...names].filter((name) => options.mode === 'any' || options.allowed_names.includes(name)).sort()
 }
 

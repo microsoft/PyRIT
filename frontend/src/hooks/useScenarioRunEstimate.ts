@@ -97,17 +97,14 @@ export function useScenarioRunEstimate({
           if (isStale()) return
           const error = toApiError(err)
           setRequestState({ status: 'error', requestKey, error: apiErrorMessage(error), httpStatus: error.status })
-          if (request.datasets && (error.status === 400 || error.status === 422)) {
+          if (request.seed_groups && (error.status === 400 || error.status === 422)) {
             const defaultRequest = { ...request }
-            delete defaultRequest.datasets
+            delete defaultRequest.seed_groups
             // Keep invalid edits visible while refreshing parameter-aware allowed sources.
             void scenariosApi.estimateRun(scenarioName, defaultRequest, controller.signal)
               .then((response) => {
                 if (isStale()) return
-                setDatasetProjection((previous) => ({
-                  ...response,
-                  effective_datasets: previous?.effective_datasets ?? response.effective_datasets,
-                }))
+                setDatasetProjection(response)
               })
               .catch(() => { /* The original validation error remains authoritative. */ })
           }

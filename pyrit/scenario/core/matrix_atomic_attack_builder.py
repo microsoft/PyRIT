@@ -536,7 +536,7 @@ def build_matrix_atomic_attacks(
         display_group_fn=display_group_fn,
         technique_converters=(context.technique_converters if technique_converters is None else technique_converters),
         include_baseline=context.include_baseline,
-        dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+        dataset_scorer_requirements=context.scorer_requirements_by_dataset,
     )
 
 

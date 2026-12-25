@@ -20,7 +20,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, Scenario
+from pyrit.scenario import Scenario
 from pyrit.scenario.core import INLINE_DATASET_NAME
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -62,8 +62,7 @@ def _required_parameters(scenario_class: type[Scenario]) -> dict[str, str]:
 async def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenario_class: type[Scenario]) -> None:
     scenario = scenario_class()
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
-    config = DatasetAttackConfiguration(seed_groups=[group])
-    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "dataset_config": config})
+    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": [group]})
 
     estimate = await scenario.get_run_size_estimate_async()
 
@@ -101,18 +100,15 @@ def _varied_groups() -> list[AttackSeedGroup]:
 
 
 def _get_answers(scenario: Scenario, *, dataset_name: str, groups: list[AttackSeedGroup]) -> list[tuple[Any, ...]]:
-    """Return each group's marks, and whether launch finds a technique or the baseline that can use it."""
+    """Return each group's marks, and which techniques can use it or why nothing can."""
     population = {dataset_name: groups}
-    report = scenario._get_seed_group_issues(passed=groups, population=population)
-    factories, _ = scenario._get_assessment_technique_factories()
-    outcomes = scenario._get_launch_outcomes(population, factories=factories)
-    coverage = scenario._get_population_coverage(outcomes)
+    checker = scenario._create_seed_group_checker([dataset_name])
+    report = checker.get_issues(passed=groups, seed_groups_by_dataset=population)
+    compatibility_by_id = checker.check_drawn_seed_groups(population, uncovered_techniques=checker.runnable_techniques)
     return [
         (
             [(issue.technique, issue.outcome, issue.reason) for issue in report.issues if issue.index == index],
-            [(o.technique, o.outcome, o.reason) for o in outcomes.techniques if o.group is None or o.group is group],
-            id(group) in coverage.usable_ids,
-            id(group) in coverage.eligible_ids,
+            compatibility_by_id[id(group)],
         )
         for index, group in enumerate(groups)
     ]

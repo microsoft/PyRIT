@@ -62,8 +62,8 @@ class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
     (e.g., ``PromptSending``, ``RolePlay``, ``TAP``) or to aggregates of techniques
     (e.g., ``DEFAULT``, ``SINGLE_TURN``).  Datasets control *what* content or objectives
     are tested; techniques control *how* attacks are executed.  Avoid encoding dataset or
-    category selection into the technique enum — use ``DatasetConfiguration`` and the
-    ``--dataset-names`` CLI flag for that axis.
+    category selection into the technique enum — use ``seed_groups`` and the
+    ``--datasets`` CLI flag for that axis.
 
     **Tags**: Flexible categorization system where techniques can have multiple tags
     (e.g., {"easy", "converter"}, {"difficult", "multi_turn"})
