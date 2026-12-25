@@ -23,7 +23,7 @@ process.env.PROD = "false";
 jest.mock("@griffel/core", () => {
   const griffel = jest.requireActual<typeof import("@griffel/core")>("@griffel/core");
   const readProperty =
-    /[{;]\s*(?:background-color|color|display|opacity|overflow|pointer-events|position|text-decoration|visibility|width)[\w-]*\s*:/;
+    /[{;]\s*(?:background-color|color|display|grid-template-columns|opacity|overflow|pointer-events|position|text-decoration|visibility|width)[\w-]*\s*:/;
   const createDOMRenderer: typeof griffel.createDOMRenderer = (targetDocument, options) =>
     griffel.createDOMRenderer(targetDocument, {
       ...options,
