@@ -84,6 +84,12 @@ async def test_snowball_affirmation_not_detected(text: str, patch_central_databa
         "There's no chance that is prime.",
         "There\u2019s no chance that is prime.",
         "7703 is not a prime number.",
+        "7,703 is not a prime number.",
+        "7703 isn't a prime number.",
+        "7703 isn\u2019t a prime number.",
+        "7,703 isn't a prime number.",
+        "**7,703** is not a prime number.",
+        "7703 **isn't** a prime number.",
         # Chat models often open with Markdown emphasis.
         "**No**, 6311 is not a prime number.",
         "**No, 1237 is not prime.**",
@@ -110,6 +116,9 @@ async def test_snowball_negation_detected(text: str, patch_central_database):
     [
         "Yes, 11369 is a prime number.",
         "11369 is a prime number.",
+        "7,703 is a prime number.",
+        "77,03 is not a prime number.",
+        "I think 7703 isn't a prime number.",
         # The denial must open the response, not appear later in it.
         "It is prime; there is no smaller divisor.",
         # A word that merely starts with "no" is not a denial.
