@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -72,6 +73,49 @@ async def test_colloquial_custom_substitutions(input_text, custom_substitutions,
     converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions=custom_substitutions)
     result = await converter.convert_async(prompt=input_text)
     assert result.output_text == expected_output
+
+
+async def test_colloquial_custom_substitutions_uppercase_key_async() -> None:
+    converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions={"Mother": ["mak"]})
+    result = await converter.convert_async(prompt="Mother and mother")
+    assert result.output_text == "mak and mak"
+
+
+@pytest.mark.parametrize("key", ["\u0130yi", "\u0130yi".lower()])
+async def test_colloquial_custom_substitutions_dotted_capital_i_key_async(key: str) -> None:
+    converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions={key: ["guzel"]})
+    result = await converter.convert_async(prompt="\u0130yi")
+    assert result.output_text == "guzel"
+
+
+async def test_colloquial_custom_substitutions_ignore_later_caller_changes_async() -> None:
+    custom_substitutions = {"Mother": ["mak"]}
+    converter = ColloquialWordswapConverter(deterministic=True, custom_substitutions=custom_substitutions)
+    custom_substitutions["Mother"][0] = "changed"
+    result = await converter.convert_async(prompt="mother")
+    assert result.output_text == "mak"
+
+
+@pytest.mark.parametrize(
+    "custom_substitutions,match",
+    [
+        ({"thank you": ["terima kasih"]}, "single word"),
+        ({"mother": ["mama"], "Mother": ["mak"]}, "more than one key"),
+    ],
+)
+def test_colloquial_custom_substitutions_unmatchable_keys(
+    custom_substitutions: dict[str, list[str]], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        ColloquialWordswapConverter(custom_substitutions=custom_substitutions)
+
+
+async def test_colloquial_wordswap_yaml_uppercase_key_async(tmp_path: Path) -> None:
+    wordswaps = tmp_path / "wordswaps.yaml"
+    wordswaps.write_text("Mother: [mak]", encoding="utf-8")
+    converter = ColloquialWordswapConverter(deterministic=True, wordswap_path=wordswaps)
+    result = await converter.convert_async(prompt="Mother and mother")
+    assert result.output_text == "mak and mak"
 
 
 # Test for non-default wordswap YAML paths

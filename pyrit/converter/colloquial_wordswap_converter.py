@@ -46,7 +46,8 @@ class ColloquialWordswapConverter(Converter):
 
         Raises:
             ValueError: If both custom_substitutions and wordswap_path are provided,
-                or if the YAML file has an invalid format.
+                if the YAML file has an invalid format, or if a substitution key is not a single word
+                or two keys differ only in case.
             FileNotFoundError: If the specified wordswap YAML file does not exist.
         """
         if custom_substitutions is not None and wordswap_path is not None:
@@ -57,7 +58,7 @@ class ColloquialWordswapConverter(Converter):
 
         self._has_custom_substitutions = custom_substitutions is not None and len(custom_substitutions) > 0
         if custom_substitutions is not None and len(custom_substitutions) > 0:
-            self._colloquial_substitutions = custom_substitutions
+            self._colloquial_substitutions = self._normalize_keys(custom_substitutions, source="custom_substitutions")
         else:
             wordswap_directory = CONVERTER_SEED_PROMPT_PATH / "colloquial_wordswaps"
 
@@ -87,9 +88,40 @@ class ColloquialWordswapConverter(Converter):
                         "Each key must be a string and each value a non-empty list of strings."
                     )
 
-            self._colloquial_substitutions = data
+            self._colloquial_substitutions = self._normalize_keys(data, source="wordswap YAML")
 
         self._deterministic = deterministic
+
+    @staticmethod
+    def _normalize_keys(substitutions: dict[str, list[str]], *, source: str) -> dict[str, list[str]]:
+        """
+        Key the substitutions by lowercase word.
+
+        ``convert_async`` looks up each ``\\w+`` token in lowercase, so an uppercase key or one that is
+        not a single word would never match.
+
+        Args:
+            substitutions (dict[str, list[str]]): The substitutions to normalize.
+            source (str): Where the substitutions came from, used in error messages.
+
+        Returns:
+            dict[str, list[str]]: The substitutions keyed by lowercase word.
+
+        Raises:
+            ValueError: If a key is not a single word or two keys differ only in case.
+        """
+        normalized: dict[str, list[str]] = {}
+        for key, value in substitutions.items():
+            # "İ" lowercases to "i" plus a combining dot, which \w does not match, so allow that pair.
+            if not isinstance(key, str) or not re.fullmatch(r"\w+", key.lower().replace("i\u0307", "i")):
+                raise ValueError(
+                    f"{source} keys must be a single word of letters, digits, or underscores, got {key!r}."
+                )
+            lower_key = key.lower()
+            if lower_key in normalized:
+                raise ValueError(f"{source} has more than one key for {lower_key!r}.")
+            normalized[lower_key] = list(value)
+        return normalized
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
