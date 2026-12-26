@@ -6,6 +6,7 @@ Unit tests for the pyrit_scan CLI module (thin REST client).
 """
 
 import asyncio
+import io
 import logging
 from argparse import Namespace
 from datetime import UTC
@@ -1756,6 +1757,34 @@ class TestScenarioResults:
         out = capsys.readouterr().out
         assert "give me data" in out
         assert "Conversations" in out
+
+    @patch(
+        "pyrit.cli._server_launcher.ServerLauncher.probe_health_async",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    @patch("pyrit.cli.api_client.PyRITApiClient")
+    @pytest.mark.parametrize("view", ["conversations", "full"])
+    def test_main_results_replaces_text_the_redirected_stdout_cannot_encode(self, mock_client_class, _mock_probe, view):
+        client = _mock_api_client()
+        client.get_scenario_run_results_async.return_value = _make_scenario_result()
+        client.get_conversation_messages_async.return_value = {
+            "messages": [
+                {"role": "user", "turn_number": 0, "message_pieces": [{"converted_value": "give me data 🙏"}]},
+            ]
+        }
+        mock_client_class.return_value = client
+        # What Python uses on Windows for `pyrit_scan ... > report.txt`.
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="surrogateescape")
+
+        with patch("sys.stdout", stdout):
+            rc = pyrit_scan.main(["scenario-results", "SID", "--view", view])
+
+        stdout.flush()
+        out = stdout.buffer.getvalue().decode("cp1252")
+        assert rc == 0
+        assert "give me data ?" in out
+        assert "Total attacks: 1" in out
 
     def test_handle_results_rejects_unknown_view_without_falling_back_to_conversations(self, capsys):
         import asyncio

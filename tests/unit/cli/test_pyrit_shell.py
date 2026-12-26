@@ -7,6 +7,7 @@ Unit tests for the pyrit_shell CLI module (thin REST client).
 
 import asyncio
 import contextlib
+import io
 import threading
 from datetime import UTC
 from pathlib import Path
@@ -514,6 +515,18 @@ class TestShellMain:
             assert result == 1
             captured = capsys.readouterr()
             assert "boom" in captured.out
+
+    def test_main_prints_banner_when_redirected_stdout_cannot_encode_it(self):
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="surrogateescape")
+        with (
+            patch("sys.argv", ["pyrit_shell", "--no-animation", "--server-url", "http://127.0.0.1:9"]),
+            patch("sys.stdin", io.StringIO("exit\n")),
+            patch("sys.stdout", stdout),
+        ):
+            assert pyrit_shell.main() == 0
+
+        stdout.flush()
+        assert "Goodbye!" in stdout.buffer.getvalue().decode("cp1252")
 
     def test_main_log_level_and_config_file(self, tmp_path):
         (tmp_path / "conf.yaml").write_text("", encoding="utf-8")

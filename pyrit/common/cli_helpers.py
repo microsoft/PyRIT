@@ -12,7 +12,9 @@ either entry point without dragging in unrelated subsystems.
 from __future__ import annotations
 
 import argparse
+import io
 import logging
+import sys
 from typing import Any
 
 CONFIG_FILE_HELP = (
@@ -20,6 +22,20 @@ CONFIG_FILE_HELP = (
     "initialization scripts, and env files. CLI arguments override config file values. "
     "If not specified, ~/.pyrit/.pyrit_conf is loaded if it exists."
 )
+
+
+def replace_unencodable_stdout() -> None:
+    """
+    Print a placeholder for characters stdout can't encode instead of raising ``UnicodeEncodeError``.
+
+    On Windows, stdout redirected to a file or pipe uses the ANSI code page (such as cp1252), which has
+    no emoji, box-drawing or most non-Latin characters. ``StdoutSink`` already falls back this way; this
+    covers plain ``print`` calls too. An error handler chosen through ``PYTHONIOENCODING`` that can't
+    raise for these characters is kept.
+    """
+    stdout = sys.stdout
+    if isinstance(stdout, io.TextIOWrapper) and stdout.errors in ("strict", "surrogateescape"):
+        stdout.reconfigure(errors="replace")
 
 
 def validate_log_level(*, log_level: str) -> int:
