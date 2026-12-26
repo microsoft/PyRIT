@@ -112,7 +112,7 @@ class Scenario(ABC):
     What a scan is: what it needs, its defaults, and how it builds its attacks.
 
     To write one, return the techniques a run can select from ``get_technique_class``, and the datasets and maximum of
-    a run that doesn't choose any from ``get_default_seed_groups``. A run then sends every seed group with every
+    a run that doesn't choose any from ``get_default_seed_groups``. By default, a run sends every seed group with every
     technique. The rest is there for a scenario that needs it, usually in this order:
 
     - What counts as success: ``SCORING_QUESTION_PATHS``, or ``_get_default_objective_scorer``.
