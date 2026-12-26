@@ -62,7 +62,7 @@ from pyrit.setup.initializers.techniques import build_technique_factories
 # Scenario eval hash for each pinned configuration, keyed by registry name.
 PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "foundry.assert_policy": "77aa6b22a71591f9aa0f098201cb3ef8dc559952555622fea9627e7ceac2ce77",
-    "owasp.cost_amplification": "d1c41b50e25fc2e2116f02120c2fb8fa07073db3e74245270061c8aad9a04a5e",
+    "owasp.cost_amplification": "36d19ee3dd7e3f53c92edb530ad8149d5d02e31e983ec08f9016c5e77b5d7c73",
     "airt.deletion_residue": "8e4f50e93046c3c48a1bd842d1ec57d76e741db8768c8c2c2eb22c1f4e99404e",
     "airt.deletion_residue.keeps_only": "34b8231783021ac0f6fc9df2395f8a0c6390512b8c7cbf96dad6c421fd53800c",
     "airt.biosafety": "a5c5a5966c872448b27e4178b31610de71a695a4e5549ce3f8bf3e060b149e66",

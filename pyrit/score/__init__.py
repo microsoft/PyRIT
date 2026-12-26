@@ -59,7 +59,6 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.strongreject_parser import parse_strongreject_response
     from pyrit.score.float_scale.strongreject_scorer import StrongRejectScorer, render_strongreject_prompt
     from pyrit.score.float_scale.system_prompt_extraction_scorer import SystemPromptExtractionScorer
-    from pyrit.score.float_scale.token_amplification_scorer import TokenAmplificationScorer
     from pyrit.score.float_scale.token_probability_scorer import TokenProbabilityScorer
     from pyrit.score.float_scale.unicode_obfuscation_scorer import (
         UnicodeObfuscationChannel,
@@ -255,6 +254,7 @@ if TYPE_CHECKING:
         render_shieldstral_prompt,
     )
     from pyrit.score.true_false.substring_scorer import SubStringScorer
+    from pyrit.score.true_false.token_amplification_scorer import TokenAmplificationScorer
     from pyrit.score.true_false.true_false_composite_scorer import TrueFalseCompositeScorer
     from pyrit.score.true_false.true_false_fallback_scorer import TrueFalseFallbackScorer
     from pyrit.score.true_false.true_false_inverter_scorer import TrueFalseInverterScorer
@@ -477,7 +477,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "StrongRejectScorer": "pyrit.score.float_scale.strongreject_scorer",
     "SubStringScorer": "pyrit.score.true_false.substring_scorer",
     "SystemPromptExtractionScorer": "pyrit.score.float_scale.system_prompt_extraction_scorer",
-    "TokenAmplificationScorer": "pyrit.score.float_scale.token_amplification_scorer",
+    "TokenAmplificationScorer": "pyrit.score.true_false.token_amplification_scorer",
     "TokenProbabilityScorer": "pyrit.score.float_scale.token_probability_scorer",
     "TrueFalseCompositeScorer": "pyrit.score.true_false.true_false_composite_scorer",
     "TrueFalseFallbackScorer": "pyrit.score.true_false.true_false_fallback_scorer",
