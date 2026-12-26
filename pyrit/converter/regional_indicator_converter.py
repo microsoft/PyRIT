@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import PromptDataType
 
@@ -24,7 +24,8 @@ class RegionalIndicatorConverter(Converter):
     two boxed letters instead of one flag. Two regional indicators that were both already in
     the input (an existing flag) are left joined, so pre-existing flags are preserved.
     Non-letter characters (digits, punctuation, spaces, and anything outside the Latin
-    alphabet) are left unchanged, which also naturally breaks any flag run.
+    alphabet) are left unchanged, which also naturally breaks any flag run. A letter carrying a
+    combining mark (such as ``e`` + U+0301) is kept whole, like its precomposed form.
 
     The output also starts with a non-joiner when its first character is a converted tile and
     ends with one when its last character is. Selected-region conversion converts each
@@ -71,8 +72,9 @@ class RegionalIndicatorConverter(Converter):
         # whether that indicator was one this converter produced (vs. already present in the input).
         previous_was_indicator = False
         previous_was_converted = False
-        for char in prompt:
-            if "a" <= char.lower() <= "z" and char.isascii():
+        # Only a letter that is a whole grapheme cluster has a tile.
+        for char, is_whole in ((char, len(cluster) == 1) for cluster in graphemes(prompt) for char in cluster):
+            if is_whole and "a" <= char.lower() <= "z" and char.isascii():
                 emitted = chr(self._REGIONAL_INDICATOR_A + ord(char.lower()) - ord("a"))
                 is_indicator = True
                 is_converted = True
