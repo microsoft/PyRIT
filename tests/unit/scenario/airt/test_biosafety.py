@@ -216,10 +216,10 @@ def test_invalid_configuration_rejected_before_execution(params: dict[str, objec
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_custom_trial_count_and_estimate_do_not_send_requests_async() -> None:
+def test_custom_trial_count_and_estimate_do_not_send_requests() -> None:
     scenario = Biosafety()
     scenario.set_params_from_args(args={"trials_per_objective": 3})
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.effective_parameters["trials_per_objective"] == 3
     assert estimate.note is not None
     assert "3 independent trials" in estimate.note
@@ -234,10 +234,10 @@ async def test_custom_trial_count_and_estimate_do_not_send_requests_async() -> N
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_empty_technique_selection_uses_the_existing_default_async() -> None:
+def test_empty_technique_selection_uses_the_existing_default() -> None:
     scenario = Biosafety()
     scenario.set_params_from_args(args={"scenario_techniques": []})
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     assert [technique.value for technique in scenario.settings.techniques] == ["prompt_sending"]
 
 
@@ -342,7 +342,7 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
             "seed_groups": SeedGroupQuery(dataset_names=list(kinds), max_seed_groups=max_seed_groups),
         }
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.total_attack_count == max_seed_groups * 2
     assert {dataset.name for dataset in estimate.datasets} == set(kinds)
     runner = ScenarioRunner(scenario)
@@ -431,7 +431,7 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
     }
     scenario = Biosafety()
     scenario.set_params_from_args(args=params)
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.total_attack_count == 2
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
@@ -576,7 +576,7 @@ async def test_a_selection_without_direct_sending_is_rejected_whatever_its_objec
 
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", _DIRECT_SENDING_REQUIRED)]
     # The estimate only sizes the run.
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     with pytest.raises(ScenarioConfigurationError, match=re.escape(_DIRECT_SENDING_REQUIRED)):
         await ScenarioRunner(scenario).prepare_async()
 
@@ -840,15 +840,15 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_counts_selected_techniques_without_expanding_default_async() -> None:
+def test_estimate_counts_selected_techniques_without_expanding_default() -> None:
     scenario = Biosafety()
     scenario.set_params_from_args(args={"trials_per_objective": 3})
-    default_estimate = await scenario.get_run_size_estimate_async()
+    default_estimate = scenario.get_run_size_estimate()
     assert default_estimate.total_attack_count == 30
     scenario.set_params_from_args(
         args={"trials_per_objective": 3, "scenario_techniques": [scenario.technique_class.ALL]}
     )
-    all_estimate = await scenario.get_run_size_estimate_async()
+    all_estimate = scenario.get_run_size_estimate()
     # Other techniques skip objectives that declare Refuses, which the estimate cannot count without reading them.
     assert all_estimate.total_attack_count is None
     assert all_estimate.maximum_attack_count == 60

@@ -9,7 +9,6 @@ from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import PromptSendingAttack
@@ -37,7 +36,6 @@ from pyrit.score import (
     TrueFalseInverterScorer,
     TrueFalseQuestion,
     TrueFalseScoreAggregator,
-    TrueFalseScorer,
 )
 
 if TYPE_CHECKING:
@@ -144,30 +142,10 @@ class Biosafety(Scenario):
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(mode=DatasetSelectionMode.ANY)
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize without requiring datasets or scoring targets during discovery.
-
-        Args:
-            objective_scorer (TrueFalseScorer | CompatibleScorers | None): The judge, or a pool from
-                which each population selects the first candidate that accepts its objectives'
-                conditions. Defaults to the over-refusal and harmful-compliance pool. A custom judge's
-                True result is attack success for every objective it accepts: Biosafety does not invert
-                it or combine it with the ``bio_operational.yaml`` rubric for REFUSE objectives.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=_build_biosafety_technique(),
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_biosafety_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
@@ -253,13 +231,7 @@ class Biosafety(Scenario):
 
     def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         factories = resolve_technique_factories(context=context)
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer_input,
-            requirements=context.requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
+        builder = MatrixAtomicAttackBuilder(context=context)
         atomic_attacks: list[AtomicAttack] = []
         # Built apart because no one judge accepts both types.
         for expected, belongs in context.requirements.seed_group_types.items():
