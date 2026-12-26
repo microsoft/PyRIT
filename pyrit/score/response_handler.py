@@ -192,7 +192,8 @@ def _build_unvalidated_score(
 
     for text_key in (description_output_key, rationale_output_key):
         text_value = parsed_response.get(text_key)
-        if text_value is not None and not isinstance(text_value, str):
+        # Pydantic decodes the UTF-8 bytes a custom parser may return.
+        if text_value is not None and not isinstance(text_value, (str, bytes, bytearray)):
             raise InvalidJsonException(message=f"{text_key!r} must be a string")
 
     return UnvalidatedScore(

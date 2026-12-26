@@ -251,6 +251,23 @@ def test_json_schema_response_handler_accepts_null_text_fields() -> None:
     assert score.score_value_description is None
 
 
+@pytest.mark.parametrize("value", [b"text", bytearray(b"text")])
+def test_callable_response_handler_accepts_utf8_bytes_text_fields(value: bytes | bytearray) -> None:
+    handler = CallableResponseHandler(
+        parser=lambda _: {"score_value": "1", "rationale": value, "description": value},
+    )
+
+    unvalidated_score = handler.parse(
+        response_text="raw",
+        scorer_identifier=SCORER_IDENTIFIER,
+        scored_prompt_id="test-id",
+    )
+    score = unvalidated_score.to_score(score_value="True", score_type="true_false")
+
+    assert score.score_rationale == "text"
+    assert score.score_value_description == "text"
+
+
 def test_json_schema_response_handler_replay_identifier_unchanged_by_default() -> None:
     default = JsonSchemaResponseHandler()._get_replay_identifier()
     rejecting = JsonSchemaResponseHandler(
