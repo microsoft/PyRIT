@@ -49,6 +49,7 @@ export const useConversationPanelStyles = makeStyles({
     overflowWrap: 'anywhere',
   },
   conversationItem: {
+    position: 'relative',
     display: 'flex',
     flexDirection: 'column',
     padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
@@ -91,6 +92,22 @@ export const useConversationPanelStyles = makeStyles({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  },
+  shortId: {
+    color: tokens.colorNeutralForeground3,
+    fontFamily: tokens.fontFamilyMonospace,
+    flexShrink: 0,
+  },
+  visuallyHidden: {
+    position: 'absolute',
+    width: '1px',
+    height: '1px',
+    padding: 0,
+    margin: '-1px',
+    overflow: 'hidden',
+    clipPath: 'inset(50%)',
+    whiteSpace: 'nowrap',
+    border: 0,
   },
   emptyState: {
     display: 'flex',

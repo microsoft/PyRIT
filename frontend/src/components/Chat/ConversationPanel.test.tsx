@@ -32,6 +32,86 @@ describe("ConversationPanel", () => {
     jest.clearAllMocks();
   });
 
+  it.each([
+    {
+      name: "main first",
+      mainConversationId: "main-id",
+      conversations: ["main-id", "branch-a", "branch-b"],
+      labels: ["Main", "Branch 1", "Branch 2"],
+    },
+    {
+      name: "main not first",
+      mainConversationId: "main-id",
+      conversations: ["branch-a", "main-id", "branch-b"],
+      labels: ["Branch 1", "Main", "Branch 2"],
+    },
+  ])("labels conversations when $name", async ({ mainConversationId, conversations, labels }) => {
+    mockedAttacksApi.getConversations.mockResolvedValue({
+      attack_result_id: defaultProps.attackResultId,
+      main_conversation_id: mainConversationId,
+      conversations: conversations.map((conversationId: string) => ({
+        conversation_id: conversationId,
+        message_count: 1,
+      })),
+    });
+
+    render(<TestWrapper><ConversationPanel {...defaultProps} /></TestWrapper>);
+
+    for (const [index, conversationId] of conversations.entries()) {
+      const row = await screen.findByRole("button", { name: `Select conversation ${labels[index]}` });
+      expect(row).toHaveAttribute("data-testid", `conversation-item-${conversationId}`);
+      expect(row).toHaveAccessibleDescription(`Conversation ID ${conversationId}`);
+      expect(within(row).getByText(labels[index])).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "Main conversation" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Promote Branch 1 to main" })).toBeEnabled();
+  });
+
+  it("shows a short conversation ID next to the label", async () => {
+    const conversationId = "3f2a9c1b-7d42-4c1e-9a55-0b6d8e1f2a34";
+    mockedAttacksApi.getConversations.mockResolvedValue({
+      attack_result_id: defaultProps.attackResultId,
+      main_conversation_id: conversationId,
+      conversations: [{ conversation_id: conversationId, message_count: 1 }],
+    });
+
+    render(<TestWrapper><ConversationPanel {...defaultProps} /></TestWrapper>);
+
+    const row = await screen.findByRole("button", { name: "Select conversation Main" });
+    expect(within(row).getByText("3f2a9c1b")).toBeVisible();
+    expect(row).toHaveAccessibleDescription(`Conversation ID ${conversationId}`);
+  });
+
+  it("changes derived labels after promotion", async () => {
+    const user = userEvent.setup();
+    mockedAttacksApi.getConversations
+      .mockResolvedValueOnce({
+        attack_result_id: defaultProps.attackResultId,
+        main_conversation_id: "main-id",
+        conversations: [
+          { conversation_id: "main-id", message_count: 1 },
+          { conversation_id: "branch-id", message_count: 1 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        attack_result_id: defaultProps.attackResultId,
+        main_conversation_id: "branch-id",
+        conversations: [
+          { conversation_id: "main-id", message_count: 1 },
+          { conversation_id: "branch-id", message_count: 1 },
+        ],
+      });
+    const rendered = render(<TestWrapper><ConversationPanel {...defaultProps} refreshKey={0} /></TestWrapper>);
+
+    await user.click(await screen.findByRole("button", { name: "Promote Branch 1 to main" }));
+    rendered.rerender(<TestWrapper><ConversationPanel {...defaultProps} refreshKey={1} /></TestWrapper>);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("conversation-item-branch-id")).toHaveAccessibleName("Select conversation Main");
+    });
+    expect(screen.getByTestId("conversation-item-main-id")).toHaveAccessibleName("Select conversation Branch 1");
+  });
+
   it("preserves unknown recorded-only counts and main identity through the view reader", async () => {
     const readConversations = jest.fn(async () => ({
       attack_result_id: defaultProps.attackResultId, main_conversation_id: null,
@@ -39,9 +119,9 @@ describe("ConversationPanel", () => {
     }));
     render(<TestWrapper><ConversationPanel {...defaultProps} readConversations={readConversations}
       lockedReason="Recorded evidence is read-only." /></TestWrapper>);
-    const row = await screen.findByRole("button", { name: "Select conversation recorded" });
+    const row = await screen.findByRole("button", { name: "Select conversation Conversation 1" });
     expect(within(row).getByText("Not counted")).toBeInTheDocument();
-    expect(within(row).queryByRole("button", { name: "Main conversation recorded" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Main conversation" })).not.toBeInTheDocument();
     expect(mockedAttacksApi.getConversations).not.toHaveBeenCalled();
   });
 
@@ -139,7 +219,7 @@ describe("ConversationPanel", () => {
       expect(loadingButton).toBeDisabled();
       expect(within(screen.getByRole("region", { name: "Saved conversation references" })).getByRole("status")).toHaveFocus();
       await user.click(loadingButton);
-      const loadedRow = screen.getByRole("button", { name: "Select conversation saved-ref-7" });
+      const loadedRow = screen.getByTestId("conversation-item-saved-ref-7");
       loadedRow.focus();
       await user.keyboard(" ");
       expect(onSelectConversation).toHaveBeenCalledWith("saved-ref-7");
@@ -149,11 +229,13 @@ describe("ConversationPanel", () => {
       await act(async () => { finishPage(final); });
       expect(screen.getByRole("region", { name: "Saved conversation references" })).toHaveTextContent("55 of 55 saved conversations loaded. End of saved conversation references.");
       expect(screen.getAllByRole("button", { name: /^Select conversation / })).toHaveLength(55);
-      expect(screen.getByRole("button", { name: "Select conversation saved-ref-7" })).toBe(loadedRow);
+      expect(screen.getByTestId("conversation-item-saved-ref-7")).toBe(loadedRow);
       expect(loadedRow).toHaveFocus();
       expect(screen.queryByRole("button", { name: "Load more conversations" })).not.toBeInTheDocument();
       expect(mockedAttacksApi.getConversations.mock.calls[1]).toEqual(["ar-attack-123", { limit: 50, cursor: "reference-cursor" }]);
-      screen.getByRole("button", { name: "Select conversation saved-ref-54" }).focus();
+      expect(screen.getByTestId("conversation-item-saved-ref-50")).toHaveAccessibleName("Select conversation Branch 50");
+      expect(screen.getByTestId("conversation-item-saved-ref-54")).toHaveAccessibleName("Select conversation Branch 54");
+      screen.getByTestId("conversation-item-saved-ref-54").focus();
       await user.keyboard("{Enter}");
       expect(onSelectConversation).toHaveBeenLastCalledWith("saved-ref-54");
     });
@@ -205,7 +287,7 @@ describe("ConversationPanel", () => {
       const region = screen.getByRole("region", { name: "Saved conversation references" });
       const status = within(region).getByRole("status");
       const focusStatus = jest.spyOn(status, "focus");
-      const loadedRow = screen.getByRole("button", { name: "Select conversation saved-ref-49" });
+      const loadedRow = screen.getByTestId("conversation-item-saved-ref-49");
       button.focus();
       await user.keyboard("{Enter}");
       expect(status).toHaveFocus();
@@ -234,7 +316,7 @@ describe("ConversationPanel", () => {
           name: phase === "restart" ? "Restart conversation references" : "Retry more conversations",
         })).toBeEnabled();
       }
-      expect(screen.getByRole("button", { name: "Select conversation saved-ref-49" })).toBe(loadedRow);
+      expect(screen.getByTestId("conversation-item-saved-ref-49")).toBe(loadedRow);
       expect(loadedRow).toHaveFocus();
       expect(focusStatus).toHaveBeenCalledTimes(1);
       expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
@@ -248,7 +330,7 @@ describe("ConversationPanel", () => {
       render(<TestWrapper><ConversationPanel {...props} /></TestWrapper>);
       await user.click(await screen.findByRole("button", { name: "Load more conversations" }));
       expect(await screen.findByText(/Could not load more conversations: Saved references temporarily unavailable/)).toBeVisible();
-      expect(screen.getByRole("button", { name: "Select conversation saved-ref-49" })).toBeVisible();
+      expect(screen.getByTestId("conversation-item-saved-ref-49")).toBeVisible();
       await user.click(screen.getByRole("button", { name: "Retry more conversations" }));
       expect(await screen.findByText(/55 of 55 saved conversations loaded/)).toBeVisible();
       expect(mockedAttacksApi.getConversations.mock.calls).toEqual([
@@ -267,7 +349,7 @@ describe("ConversationPanel", () => {
       await user.click(await screen.findByRole("button", { name: "Load more conversations" }));
       await user.click(await screen.findByRole("button", { name: "Restart conversation references" }));
       expect(await screen.findByText("Saved references temporarily unavailable", { exact: true })).toBeVisible();
-      expect(screen.getByRole("button", { name: "Select conversation saved-ref-49" })).toBeVisible();
+      expect(screen.getByTestId("conversation-item-saved-ref-49")).toBeVisible();
       expect(screen.queryByRole("button", { name: "Retry more conversations" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Restart conversation references" }));
       expect(await screen.findByRole("button", { name: "Load more conversations" })).toBeEnabled();
@@ -287,12 +369,12 @@ describe("ConversationPanel", () => {
       const rendered = render(<TestWrapper><ConversationPanel {...props} /></TestWrapper>);
       await user.click(await screen.findByRole("button", { name: "Load more conversations" }));
       rendered.rerender(<TestWrapper><ConversationPanel {...props} attackResultId="other" activeConversationId="other-main" /></TestWrapper>);
-      expect(await screen.findByRole("button", { name: "Select conversation other-main" })).toBeVisible();
+      expect(await screen.findByTestId("conversation-item-other-main")).toBeVisible();
       rendered.rerender(<TestWrapper><ConversationPanel {...props} /></TestWrapper>);
       expect(await screen.findByText(/50 of 55 saved conversations loaded/)).toBeVisible();
       await act(async () => { finishOld(final); });
-      expect(screen.queryByRole("button", { name: "Select conversation saved-ref-54" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Select conversation other-main" })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("conversation-item-saved-ref-54")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("conversation-item-other-main")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Load more conversations" })).toBeEnabled();
       expect(mockedAttacksApi.getConversations.mock.calls[2]).toEqual(["other", { limit: 50 }]);
       expect(mockedAttacksApi.getConversations.mock.calls[3]).toEqual(["ar-attack-123", { limit: 50 }]);
@@ -341,8 +423,8 @@ describe("ConversationPanel", () => {
         await user.click(await screen.findByRole("button", { name: "Load more conversations" }));
       }
       expect(await screen.findByRole("button", { name: "Restart conversation references" })).toBeEnabled();
-      expect(screen.getByRole("button", { name: "Select conversation saved-ref-49" })).toBeVisible();
-      expect(screen.queryByRole("button", { name: "Select conversation saved-ref-51" })).not.toBeInTheDocument();
+      expect(screen.getByTestId("conversation-item-saved-ref-49")).toBeVisible();
+      expect(screen.queryByTestId("conversation-item-saved-ref-51")).not.toBeInTheDocument();
       expect(screen.queryByText(/End of saved conversation references/)).not.toBeInTheDocument();
     });
 
@@ -447,8 +529,8 @@ describe("ConversationPanel", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("attack-123")).toBeInTheDocument();
-      expect(screen.getByText("branch-1")).toBeInTheDocument();
+      expect(within(screen.getByTestId("conversation-item-attack-123")).getByText("Main")).toBeInTheDocument();
+      expect(within(screen.getByTestId("conversation-item-branch-1")).getByText("Branch 1")).toBeInTheDocument();
     });
   });
 
@@ -509,7 +591,7 @@ describe("ConversationPanel", () => {
       </TestWrapper>
     );
     await waitFor(() => {
-      expect(screen.getByText("branch-1")).toBeInTheDocument();
+      expect(screen.getByTestId("conversation-item-branch-1")).toBeInTheDocument();
     });
 
     // The old attack's row must not linger while the new attack loads.
@@ -523,7 +605,7 @@ describe("ConversationPanel", () => {
       </TestWrapper>
     );
 
-    expect(screen.queryByText("branch-1")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("conversation-item-branch-1")).not.toBeInTheDocument();
     expect(mockedAttacksApi.getConversations).toHaveBeenCalledWith("ar-attack-456");
 
     await act(async () => {
@@ -581,8 +663,8 @@ describe("ConversationPanel", () => {
       () => new Promise<AttackConversationsResponse>((resolve, reject) => { finishRefresh = resolve; failRefresh = reject; }),
     );
     const rendered = render(<TestWrapper><ConversationPanel {...defaultProps} refreshKey={0} /></TestWrapper>);
-    const row = await screen.findByRole("button", { name: "Select conversation branch-1" });
-    const star = screen.getByRole("button", { name: "Promote conversation branch-1 to main" });
+    const row = await screen.findByTestId("conversation-item-branch-1");
+    const star = screen.getByTestId("star-btn-branch-1");
     screen.getByTestId("close-panel-btn").focus();
     await user.tab();
     await user.tab();
@@ -605,8 +687,8 @@ describe("ConversationPanel", () => {
           ],
         });
       });
-      expect(screen.getByRole("button", { name: "Select conversation branch-1" })).toBe(row);
-      expect(screen.getByRole("button", { name: "Promote conversation branch-1 to main" })).toBe(star);
+      expect(screen.getByTestId("conversation-item-branch-1")).toBe(row);
+      expect(screen.getByTestId("star-btn-branch-1")).toBe(star);
       expect(focused).toHaveFocus();
       expect(screen.getByText(`After refresh ${refreshKey}`)).toBeVisible();
     }
@@ -614,8 +696,8 @@ describe("ConversationPanel", () => {
     expect(focused).toHaveFocus();
     await act(async () => { failRefresh(new Error("Manual refresh unavailable")); });
     expect(screen.getByText("Manual refresh unavailable")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Select conversation branch-1" })).toBe(row);
-    expect(screen.getByRole("button", { name: "Promote conversation branch-1 to main" })).toBe(star);
+    expect(screen.getByTestId("conversation-item-branch-1")).toBe(row);
+    expect(screen.getByTestId("star-btn-branch-1")).toBe(star);
     expect(screen.getByText("After refresh 2")).toBeVisible();
     expect(focused).toHaveFocus();
     expect(mockedAttacksApi.getConversations.mock.calls).toEqual(Array.from({ length: 4 }, () => [defaultProps.attackResultId]));
@@ -630,7 +712,7 @@ describe("ConversationPanel", () => {
       () => new Promise<AttackConversationsResponse>((resolve) => { finishRead = resolve; }),
     );
     const rendered = render(<TestWrapper><ConversationPanel {...defaultProps} refreshKey={0} /></TestWrapper>);
-    const oldRow = await screen.findByRole("button", { name: "Select conversation attack-123" });
+    const oldRow = await screen.findByTestId("conversation-item-attack-123");
     const attackId = identity === "attack" ? "other-attack" : defaultProps.attackResultId;
     rendered.rerender(<TestWrapper><ConversationPanel {...defaultProps} attackResultId={attackId}
       referencePageSize={identity === "mode" ? 50 : undefined} refreshKey={1} /></TestWrapper>);
@@ -642,8 +724,8 @@ describe("ConversationPanel", () => {
         total_count: 1, pagination: { limit: 50, has_more: false, next_cursor: null },
       });
     });
-    expect(screen.getByRole("button", { name: "Select conversation new-conversation" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Select conversation attack-123" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("conversation-item-new-conversation")).toBeVisible();
+    expect(screen.queryByTestId("conversation-item-attack-123")).not.toBeInTheDocument();
     expect(mockedAttacksApi.getConversations.mock.calls).toEqual([
       [defaultProps.attackResultId], identity === "mode" ? [attackId, { limit: 50 }] : [attackId],
     ]);
@@ -783,7 +865,21 @@ describe("ConversationPanel", () => {
   // Preview text
   // -----------------------------------------------------------------------
 
-  it("should show last message preview", async () => {
+  it("should keep the file name of a media preview as it is", async () => {
+    mockedAttacksApi.getConversations.mockResolvedValue({
+      attack_result_id: "ar-attack-123",
+      main_conversation_id: "attack-123",
+      conversations: [
+        { conversation_id: "attack-123", message_count: 1, last_message_preview: "[File: __init__.py]" },
+      ],
+    });
+
+    render(<TestWrapper><ConversationPanel {...defaultProps} /></TestWrapper>);
+
+    expect(await screen.findByText("[File: __init__.py]")).toBeInTheDocument();
+  });
+
+  it("should show a plain-text last message preview", async () => {
     mockedAttacksApi.getConversations.mockResolvedValue({
       attack_result_id: "ar-attack-123",
       main_conversation_id: "attack-123",
@@ -791,7 +887,7 @@ describe("ConversationPanel", () => {
         {
           conversation_id: "attack-123",
           message_count: 3,
-          last_message_preview: "This is a preview of the last...",
+          last_message_preview: "### Preview with **bold** and [docs](https://example.com)",
           created_at: "2026-02-18T10:30:00Z",
         },
       ],
@@ -805,7 +901,7 @@ describe("ConversationPanel", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("This is a preview of the last...")
+        screen.getByText(/Preview with bold and docs/)
       ).toBeInTheDocument();
     });
   });
@@ -885,7 +981,7 @@ describe("ConversationPanel", () => {
     });
     render(<TestWrapper><ConversationPanel {...defaultProps} onChangeMainConversation={onChangeMainConversation}
       onSelectConversation={onSelectConversation} /></TestWrapper>);
-    const star = await screen.findByRole("button", { name: "Promote conversation branch-1 to main" });
+    const star = await screen.findByRole("button", { name: "Promote Branch 1 to main" });
     star.focus();
     await user.keyboard(key);
     expect(onChangeMainConversation).toHaveBeenCalledTimes(1);
