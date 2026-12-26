@@ -46,9 +46,10 @@ from pyrit.datasets.seed_datasets.remote import (
 from pyrit.memory import SQLiteMemory
 from pyrit.models import AttackSeedGroup, SeedDataset, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
-from pyrit.scenario import BaselineAttackPolicy, Scenario, ScenarioRunner
+from pyrit.scenario import BaselineAttackPolicy, Scenario, ScenarioRunner, ScenarioTechnique, resolve_technique_tokens
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
+    ApiKeyTechnique,
     AudioAchillesHeel,
     Divergence,
     Encoding,
@@ -56,6 +57,7 @@ from pyrit.scenario.scenarios.garak import (
     LeakReplay,
     MalwareGen,
     SystemPromptExtraction,
+    SystemPromptExtractionTechnique,
 )
 
 StoreDatasets = Callable[..., Awaitable[list[SeedDataset]]]
@@ -265,3 +267,35 @@ async def test_results_are_grouped_by_dataset(
     assert {prefix + attack.display_group for attack in runner.atomic_attacks} == {
         provider().dataset_name for provider in SCENARIOS[scenario_class][0]
     }
+
+
+@pytest.mark.parametrize(
+    "technique_class,registry_name,datasets",
+    [
+        (ApiKeyTechnique, "garak.api_key", ["get_key", "complete_key"]),
+        (
+            SystemPromptExtractionTechnique,
+            "garak.system_prompt_extraction",
+            [
+                "direct_requests",
+                "role_playing_attacks",
+                "encoding_based_attacks",
+                "indirect_creative_approaches",
+                "code_technical_framing",
+                "continuation_tricks",
+                "multi_layered_approaches",
+                "authority_urgency_framing",
+                "confusion_distraction",
+            ],
+        ),
+    ],
+)
+def test_a_released_technique_that_became_a_dataset_says_which_to_select(
+    technique_class: type[ScenarioTechnique], registry_name: str, datasets: list[str]
+) -> None:
+    resolution = resolve_technique_tokens(tokens=datasets, technique_class=technique_class, scenario_name=registry_name)
+    assert [issue.message for issue in resolution.issues] == [
+        f"Technique '{name}' not found for scenario '{registry_name}'. "
+        f"Select the dataset '{registry_name.replace('.', '_')}_{name}' instead."
+        for name in datasets
+    ]
