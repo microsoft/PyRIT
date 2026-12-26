@@ -753,6 +753,60 @@ def _round(*calls: tuple[str, str]) -> MagicMock:
     return response
 
 
+@pytest.mark.parametrize(
+    ("call_id", "name"),
+    [("call_bad", ""), ("call_bad", " "), (" ", "lookup_async")],
+    ids=["empty-name", "blank-name", "blank-call-id"],
+)
+async def test_a_call_that_cannot_be_sent_back_ends_the_turn_and_keeps_earlier_results_async(
+    *, patch_central_database: None, sqlite_instance: MemoryInterface, call_id: str, name: str
+) -> None:
+    executed: list[str] = []
+
+    async def lookup_async(*, key: str) -> str:
+        executed.append(key)
+        return key
+
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", tools=[FunctionTool(function=lookup_async)]
+    )
+    invalid_round = _round(("call_skipped", "skipped"))
+    invalid_round.output.extend(create_mock_function_call_response(call_id, name, {"key": "bad"}).output)
+    replies = [_round(("call_ok", "ok")), invalid_round, create_mock_text_response("Hello.")]
+
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies) as create:
+        for prompt in ("Go", "Are you there?"):
+            await PromptNormalizer().send_prompt_async(
+                message=Message.from_prompt(prompt=prompt, role="user"), target=target, conversation_id="chat"
+            )
+
+    assert executed == ["ok"]
+    stored = await sqlite_instance.get_conversation_messages_async(conversation_id="chat")
+    assert _call_outputs(list(stored)) == [("call_ok", "ok", True)]
+    stop = stored[4].get_piece()
+    assert stop.response_error == "processing" and "Invalid tool calls" in stop.original_value
+    assert ToolLoopStop.from_metadata(metadata=stop.prompt_metadata) == ToolLoopStop(
+        reason=ToolLoopStopReason.INVALID_TOOL_CALLS
+    )
+    # The next turn goes out without the response that cannot be sent back.
+    assert stored[-1].get_value() == "Hello."
+    sent = create.await_args_list[-1].kwargs["input"]
+    assert [item["call_id"] for item in sent if item["type"] == "function_call"] == ["call_ok"]
+
+
+async def test_a_call_without_a_name_raises_when_missing_functions_fail_async(patch_central_database: None) -> None:
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="k", fail_on_missing_function=True
+    )
+    reply = create_mock_function_call_response("call_bad", "", {})
+
+    with (
+        patch.object(target._async_client.responses, "create", new_callable=AsyncMock, return_value=reply),
+        pytest.raises(ValueError, match="missing 'name' field"),
+    ):
+        await target.send_prompt_async(message=Message.from_prompt(prompt="Go", role="user"))
+
+
 @pytest.mark.parametrize("failing_request", [0, 1], ids=["first", "after-a-tool-round"])
 async def test_a_failed_model_request_raises_for_the_caller_to_retry_async(
     patch_central_database, failing_request: int
