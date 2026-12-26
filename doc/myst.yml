@@ -119,6 +119,7 @@ project:
         - file: contributing/9_exception.md
         - file: contributing/10_release_process.md
         - file: contributing/11_memory_models.md
+        - file: contributing/12_requirements_and_capabilities.md
     - file: gui/0_gui.md
     - file: scanner/0_scanner.md
       children:
@@ -165,6 +166,7 @@ project:
             - file: code/targets/5_openai_tts_target.ipynb
             - file: code/targets/6_custom_targets.ipynb
             - file: code/targets/6_1_target_capabilities.ipynb
+            - file: code/targets/6_2_discover_target_capabilities.ipynb
             - file: code/targets/7_non_open_ai_chat_targets.ipynb
             - file: code/targets/8_non_llm_targets.ipynb
             - file: code/targets/9_rate_limiting.ipynb
@@ -202,6 +204,7 @@ project:
             - file: code/scoring/6_file_write_scorer.ipynb
             - file: code/scoring/7_program_execution_scorer.ipynb
             - file: code/scoring/8_trace_evidence_scoring.ipynb
+            - file: code/scoring/9_scorer_capabilities.ipynb
             - file: code/scoring/float_scale_threshold_metrics.ipynb
             - file: code/scoring/scorer_stability.md
             - file: code/scoring/policy_variant_generation.md
@@ -232,6 +235,8 @@ project:
             - file: code/scenarios/3_adaptive_scenarios.ipynb
             - file: code/scenarios/4_scenario_suites.ipynb
             - file: code/scenarios/5_tool_call_priming.ipynb
+            - file: code/scenarios/6_technique_requirements.ipynb
+            - file: code/scenarios/7_scenario_requirements.ipynb
         - file: code/registry/0_registry.md
           children:
             - file: code/registry/1_class_registry.ipynb

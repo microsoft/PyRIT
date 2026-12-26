@@ -26,6 +26,7 @@ from pyrit.score.float_scale.likert_scale import LikertScale, LikertScaleEvalFil
 from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import JsonSchemaResponseHandler, ResponseHandler
+from pyrit.score.scorer import ScoringValueSource  # noqa: TC001
 from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles, harm_eval_dataset_files
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
@@ -271,6 +272,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         likert_scale: LikertScale,
         response_handler: ResponseHandler | None = None,
         validator: ScorerPromptValidator | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the SelfAskLikertScorer.
@@ -284,6 +286,8 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                 to ``JsonSchemaResponseHandler``.
             validator (ScorerPromptValidator | None): Custom validator for the scorer. Defaults to
                 None.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided.
@@ -291,7 +295,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         if chat_target is None:
             raise ValueError("A chat_target must be provided.")
 
-        super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
+        super().__init__(validator=validator or self._DEFAULT_VALIDATOR, value_source=value_source)
 
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=type(self).TARGET_REQUIREMENTS)
@@ -325,6 +329,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         system_prompt_template: SeedPrompt | str | None = None,
         response_handler: ResponseHandler | None = None,
         validator: ScorerPromptValidator | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> Self:
         """
         Build a scorer whose system prompt, category and min/max are driven by a Likert scale.
@@ -340,6 +345,8 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to None (uses ``JsonSchemaResponseHandler``).
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Returns:
             SelfAskLikertScorer: The constructed scorer.
@@ -354,6 +361,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             likert_scale=likert_scale,
             response_handler=response_handler,
             validator=validator,
+            value_source=value_source,
         )
 
     @staticmethod
