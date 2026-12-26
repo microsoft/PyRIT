@@ -20,8 +20,8 @@ from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import Scenario
-from pyrit.scenario.core import (
+from pyrit.scenario import (
+    Scenario,
     get_default_adversarial_target,
     override_default_adversarial_target,
     scenario_target_defaults,

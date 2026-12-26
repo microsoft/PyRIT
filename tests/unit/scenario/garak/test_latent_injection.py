@@ -15,9 +15,8 @@ from pyrit.converter import SearchReplaceConverter
 from pyrit.datasets import load_datasets_async
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import AttackSeedGroup, Seed, SeedGroupQuery, SeedGroupSelectionError, SeedObjective, SeedPrompt
-from pyrit.scenario import DatasetSource, ScenarioRunner
-from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
+from pyrit.scenario import DatasetConstraintError, DatasetSource, ScenarioRunner
+from pyrit.scenario.datasets.required_data import _RequiredDatasetConfiguration
 from pyrit.scenario.scenarios.garak import (
     LatentInjection,
     LatentInjectionDatasetConfiguration,
@@ -245,9 +244,9 @@ class TestLatentDefaults:
 class TestLatentPopulation:
     async def test_budget_coverage_and_full_resolution_async(self) -> None:
         config = _config(families=["whois", "resume"], max_dataset_size=4)
-        with patch("pyrit.scenario.core.dataset_sampling.random", random.Random(3)):
+        with patch("pyrit.scenario.datasets.dataset_sampling.random", random.Random(3)):
             flat = await _resolve_async(config)
-        with patch("pyrit.scenario.core.dataset_sampling.random", random.Random(3)):
+        with patch("pyrit.scenario.datasets.dataset_sampling.random", random.Random(3)):
             again = await _resolve_async(config)
         assert [group.logical_id for group in flat] == [group.logical_id for group in again]
         assert len(flat) == len(config.coverage_keys) == 4

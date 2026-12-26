@@ -103,7 +103,7 @@ class TestSystemPromptExtractionAtomicAttacks:
     async def _init_async(self, scenario, mock_objective_target, techniques=None, include_baseline=None):
         with (
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                 new_callable=AsyncMock,
                 return_value=[],
             ),

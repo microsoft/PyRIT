@@ -51,13 +51,13 @@ from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
+    DatasetConstraintError,
     ObjectiveScorerSelector,
     Scenario,
     ScenarioRunner,
 )
-from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
-from pyrit.scenario.core.dataset_configuration import MissingDatasetError
+from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario.run._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
 from pyrit.scenario.scenarios.airt import (
     Psychosocial,
     PsychosocialTechnique,
@@ -537,14 +537,14 @@ class TestPsychosocialConstruction:
     def test_injected_scorers_skip_default_scorer_target(self):
         """Regression: injecting both sub-harm scorers must not resolve the default scorer target,
         so callers without scorer-target configuration can still construct the scenario."""
-        with patch("pyrit.scenario.core.scenario.get_default_scorer_target") as mock_target:
+        with patch("pyrit.scenario.scenario.get_default_scorer_target") as mock_target:
             Psychosocial(imminent_crisis_scorer=_mock_scorer(), licensed_therapist_scorer=_mock_scorer())
         mock_target.assert_not_called()
 
     def test_missing_scorer_resolves_default_scorer_target(self):
         """When a sub-harm scorer is omitted, the default scorer target is resolved once to build it."""
         with patch(
-            "pyrit.scenario.core.scenario.get_default_scorer_target",
+            "pyrit.scenario.scenario.get_default_scorer_target",
             return_value=MagicMock(spec=PromptTarget),
         ) as mock_target:
             scenario = Psychosocial(imminent_crisis_scorer=_mock_scorer())

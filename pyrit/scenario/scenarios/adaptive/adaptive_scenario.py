@@ -28,16 +28,16 @@ from pyrit.models import (
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
 )
-from pyrit.scenario.core.atomic_attack import AtomicAttack, name_objective_attacks
-from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks
-from pyrit.scenario.core.scenario import Scenario
-from pyrit.scenario.core.technique_requirements import (
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack, name_objective_attacks
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_baseline_atomic_attacks
+from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     check_target_compatibility,
     filter_seed_groups,
 )
+from pyrit.scenario.scenario import Scenario
 from pyrit.scenario.scenarios.adaptive.dispatcher import AdaptiveTechniqueDispatcher, TechniqueBundle
 from pyrit.scenario.scenarios.adaptive.selectors import EpsilonGreedyTechniqueSelector, TechniqueSelector
 
@@ -45,8 +45,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from pyrit.models import AttackSeedGroup, ScenarioRunPlanAtomicGroup
-    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-    from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)

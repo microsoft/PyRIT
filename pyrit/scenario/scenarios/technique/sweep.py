@@ -26,24 +26,24 @@ from pyrit.models import (
     SeedGroupRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
-from pyrit.scenario.core.atomic_attack import AtomicAttack, name_objective_attacks
-from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.matrix_atomic_attack_builder import (
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack, name_objective_attacks
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     build_matrix_atomic_attacks_async,
     resolve_technique_factories,
 )
-from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
-from pyrit.scenario.core.scenario import Scenario
-from pyrit.scenario.core.technique_requirements import TechniqueRequirements
+from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
+from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
+from pyrit.scenario.scenario import Scenario
 from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.executor.attack import SequentialChildAttack
-    from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.scenario_context import ScenarioContext
     from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)

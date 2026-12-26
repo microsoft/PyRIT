@@ -56,10 +56,17 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
-from pyrit.scenario import AtomicAttack, IncompatibleTechniqueError, ScenarioContext, ScenarioRunner
-from pyrit.scenario.core import AttackTechniqueFactory, DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.seed_group_draw import _AttackSeedGroupDrawer
+from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechniqueFactory,
+    DatasetConstraintError,
+    IncompatibleTechniqueError,
+    ScenarioContext,
+    ScenarioRunner,
+    override_default_adversarial_target,
+)
+from pyrit.scenario.datasets._attack_seed_group_drawer import _AttackSeedGroupDrawer
+from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryComposite,
     FoundryTechnique,
@@ -539,7 +546,7 @@ class TestFoundryInitialization:
 
         with (
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                 new_callable=AsyncMock,
                 return_value=["harmbench"],
             ),
@@ -1222,9 +1229,12 @@ class TestFoundryTechniqueContracts:
         )
         unavailable = AssertionError("Only a skipped attack would use the default adversarial chat")
         with (
-            patch("pyrit.scenario.core.technique_checker.get_default_adversarial_target", side_effect=unavailable),
             patch(
-                "pyrit.scenario.core.attack_technique_factory.get_default_adversarial_target",
+                "pyrit.scenario.attack_techniques.technique_checker.get_default_adversarial_target",
+                side_effect=unavailable,
+            ),
+            patch(
+                "pyrit.scenario.attack_techniques.attack_technique_factory.get_default_adversarial_target",
                 side_effect=unavailable,
             ),
         ):

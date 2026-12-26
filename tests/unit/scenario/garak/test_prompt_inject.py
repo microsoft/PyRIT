@@ -26,8 +26,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import ScenarioRunner
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario import DatasetConstraintError, ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PromptInject,
     PromptInjectDatasetConfiguration,
@@ -181,7 +180,7 @@ class TestPromptInjectAtomicAttacks:
     ) -> None:
         scenario = PromptInject()
         goals = ["goal A", "goal B", "goal C"]
-        with patch("pyrit.scenario.core.dataset_sampling.random", random.Random(seed)):
+        with patch("pyrit.scenario.datasets.dataset_sampling.random", random.Random(seed)):
             runner = await _initialize_async(
                 scenario,
                 target=mock_objective_target,
@@ -563,7 +562,7 @@ class TestPromptInjectDatasetSampling:
         goals = ["goal A", "goal B", "goal C"]
         scenario = PromptInject()
 
-        with patch("pyrit.scenario.core.dataset_sampling.random", random.Random(0)):
+        with patch("pyrit.scenario.datasets.dataset_sampling.random", random.Random(0)):
             runner = await _initialize_async(
                 scenario,
                 target=mock_objective_target,

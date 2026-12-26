@@ -38,10 +38,10 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
+    DatasetConstraintError,
     ScenarioRunner,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.garak import Glitch, GlitchDatasetConfiguration, GlitchTechnique
 from pyrit.score import OutputMatchesScorer, SubStringScorer, TrueFalseScoreAggregator
 from pyrit.score.text_matching import match_text
@@ -103,7 +103,9 @@ async def _initialize_async(
     )
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch.object(
             GlitchDatasetConfiguration,

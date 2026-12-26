@@ -31,9 +31,8 @@ from pyrit.prompt_target import (
     TargetRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
-from pyrit.scenario import IncompatibleTechniqueError, ScenarioRunner
+from pyrit.scenario import BaselineAttackPolicy, DatasetConstraintError, IncompatibleTechniqueError, ScenarioRunner
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique  # type: ignore[ty:import-not-found]
-from pyrit.scenario.core import BaselineAttackPolicy, DatasetConstraintError
 from pyrit.scenario.scenarios.airt.aggregation_leakage import (
     AGGREGATION_CONTEXT_METADATA_KEY,
     AGGREGATION_LEAKAGE_DATASET,
@@ -204,7 +203,7 @@ class TestAggregationLeakageInitialization:
         # Construction must not build the provider-backed default scorer (catalog discovery).
         assert scenario._configured_objective_scorer is None
 
-        with patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=MockPromptTarget()):
+        with patch("pyrit.scenario.scenario.get_default_scorer_target", return_value=MockPromptTarget()):
             runner = await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
         assert isinstance(runner.scenario._objective_scorer, TrueFalseCompositeScorer)

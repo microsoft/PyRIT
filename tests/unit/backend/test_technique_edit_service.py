@@ -69,9 +69,8 @@ from pyrit.models.technique_edit import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, Registry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import TechniqueRequirements
-from pyrit.scenario.core import AttackTechniqueFactory
-from pyrit.scenario.core.attack_technique_factory import AdversarialPromptField
+from pyrit.scenario import AttackTechniqueFactory, TechniqueRequirements
+from pyrit.scenario.attack_techniques.attack_technique_factory import AdversarialPromptField
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
@@ -1364,7 +1363,9 @@ async def test_isolated_run_overrides_estimate_and_resume_async(edit_catalog: At
             targets.unregister("adversarial_chat")
             targets.register(_ChangedTarget(), name="adversarial_chat")
             count_before = len(await CentralMemory.get_memory_instance().get_scenario_results_async())
-            with patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare:
+            with patch(
+                "pyrit.scenario.datasets.scenario_datasets.load_datasets_async", new_callable=AsyncMock
+            ) as prepare:
                 with pytest.raises(ScenarioRunConflictError, match="scan dependencies changed after preflight"):
                     await service._prepare_run_async(request=restored)
                 prepare.assert_not_awaited()

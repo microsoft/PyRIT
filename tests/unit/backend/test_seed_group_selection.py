@@ -63,7 +63,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core._scenario_run_plan import build_run_plan
+from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import (
@@ -637,7 +637,7 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
     scenario = _ExactScenario()
     scenario.set_params_from_args(args=resolved)
     with (
-        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
+        patch("pyrit.scenario.datasets.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
         patch.object(SeedDatasetProvider, "fetch_dataset_async", new_callable=AsyncMock) as fetch_one,
         patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as fetch_many,
         patch.object(MemoryInterface, "add_seeds_to_memory_async", new_callable=AsyncMock) as add_seeds,

@@ -53,8 +53,6 @@ if TYPE_CHECKING:
     from pyrit.scenario import (
         AttackTechniqueFactory,
         ScenarioTechnique,
-    )
-    from pyrit.scenario.core import (
         ScorerOverridePolicy,
     )
 
@@ -478,7 +476,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
                 is empty either way; the flag is accepted for parity with other
                 registries.
         """
-        from pyrit.scenario.core import ScorerOverridePolicy
+        from pyrit.scenario import ScorerOverridePolicy
 
         super().__init__(lazy_discovery=lazy_discovery)
         self.instances = TechniqueInstanceRegistry(instance_type=_attack_technique_factory_type)
@@ -671,7 +669,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             ValueError: If a supplied field is read-only, invalid, or no longer registered.
         """
         from pyrit.registry.resolution import resolve_constructor_args, resolve_reference_value
-        from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
+        from pyrit.scenario.attack_techniques.attack_technique_factory import TechniquePromptError
 
         supplied = changes.model_fields_set - {"params"}
         if unsupported := supplied - self.get_editable_settings(source).keys():

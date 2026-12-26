@@ -20,7 +20,7 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import ScenarioRunner
-from pyrit.scenario.core.dataset_configuration import MissingDatasetError
+from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.scenarios.airt import Cyber
 from pyrit.score import TrueFalseCompositeScorer, TrueFalseInverterScorer, TrueFalseScorer
 from pyrit.setup.initializers.techniques import (
@@ -200,10 +200,10 @@ class TestCyberBasic:
 
         with (
             patch(
-                "pyrit.scenario.core.default_objective_scorer.ScorerRegistry.get_registry_singleton",
+                "pyrit.scenario.default_objective_scorer.ScorerRegistry.get_registry_singleton",
                 return_value=registry,
             ),
-            patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=scorer_target),
+            patch("pyrit.scenario.scenario.get_default_scorer_target", return_value=scorer_target),
         ):
             scorer = Cyber()._get_default_objective_scorer()
 

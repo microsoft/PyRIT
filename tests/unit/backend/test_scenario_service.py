@@ -57,10 +57,11 @@ from pyrit.models.catalog import RegisteredScenario
 from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
-from pyrit.scenario import Scenario, ScenarioRequirements
-from pyrit.scenario.core import (
+from pyrit.scenario import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
+    Scenario,
+    ScenarioRequirements,
     ScenarioTechnique,
     get_default_adversarial_target,
     override_default_adversarial_target,
@@ -928,7 +929,7 @@ class TestScenarioServiceListScenarios:
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
-            patch("pyrit.scenario.core.scenario_datasets.load_datasets_async") as prepare,
+            patch("pyrit.scenario.datasets.scenario_datasets.load_datasets_async") as prepare,
         ):
             service = ScenarioService()
             service._registry = MagicMock()

@@ -27,12 +27,13 @@ from pyrit.models import (
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import (
     AtomicAttack,
+    DatasetConstraintError,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     ScenarioContext,
     ScenarioRunner,
+    override_default_adversarial_target,
 )
-from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.scenarios.owasp import CostAmplification, CostAmplificationTechnique
 from pyrit.scenario.scenarios.owasp.cost_amplification import (
     COST_AMPLIFICATION_PROMPT_PATH,

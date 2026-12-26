@@ -69,8 +69,7 @@ def _register_components(sent: list[str]) -> None:
     )
     from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
     from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-    from pyrit.scenario import AttackTechniqueFactory, Scenario
-    from pyrit.scenario.core import BaselineAttackPolicy, ScenarioTechnique
+    from pyrit.scenario import AttackTechniqueFactory, BaselineAttackPolicy, Scenario, ScenarioTechnique
     from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
     from pyrit.scenario.scenarios.technique import Execute
 

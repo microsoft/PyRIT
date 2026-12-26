@@ -49,13 +49,13 @@ from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
     AttackTechniqueFactory,
+    DatasetConstraintError,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
     ScenarioRunner,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios import technique
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.scenario.scenarios.technique.sweep import _build_sweep_technique
@@ -125,7 +125,9 @@ async def test_missing_population_asks_for_a_dataset_before_preparation_async() 
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
     assert scenario.get_run_size_estimate().note == "Select a dataset."
     with (
-        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared data")),
+        patch(
+            "pyrit.scenario.datasets.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared data")
+        ),
         pytest.raises(ValueError, match=r"^Select a dataset\.$"),
     ):
         await ScenarioRunner(scenario).prepare_async()
@@ -149,7 +151,9 @@ async def test_missing_techniques_are_rejected_before_preparation_async() -> Non
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
     _configure_inline(scenario=scenario, target=target)
     with (
-        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared data")),
+        patch(
+            "pyrit.scenario.datasets.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared data")
+        ),
         pytest.raises(ValueError, match="requires registered attack techniques"),
     ):
         await ScenarioRunner(scenario).prepare_async()

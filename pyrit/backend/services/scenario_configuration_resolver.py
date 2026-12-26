@@ -14,8 +14,8 @@ from pyrit.models import SeedGroupQuery, SeedGroupSelectionError
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
-from pyrit.scenario.core import override_default_adversarial_target, resolve_technique_tokens
-from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
+from pyrit.scenario import override_default_adversarial_target, resolve_technique_tokens
+from pyrit.scenario.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -405,7 +405,7 @@ class ScenarioConfigurationResolver:
         """
         Resolve technique tokens and their additive converter modifiers.
 
-        Resolution itself lives with the technique catalog in ``pyrit.scenario.core``, so
+        Resolution itself lives with the technique catalog in ``pyrit.scenario``, so
         the launch path and the preset check cannot disagree about what a token means.
         This adapter supplies the launch path's contract: stop at the first bad token
         rather than reporting every problem.

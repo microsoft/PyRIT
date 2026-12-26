@@ -71,7 +71,7 @@ from pyrit.scenario import (
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
+from pyrit.scenario.datasets.dataset_configuration import _ResolvedAttackGroups
 from pyrit.score import CompatibleScorers, SubStringScorer, TrueFalseScorer
 
 if TYPE_CHECKING:

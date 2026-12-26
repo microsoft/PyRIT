@@ -23,19 +23,17 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
-from pyrit.scenario.core import (
-    DatasetConstraintError,
-)
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import (
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.datasets.dataset_configuration import (
     DatasetAttackConfiguration,
+    DatasetConstraintError,
     DatasetSource,
 )
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
-from pyrit.scenario.core.scenario import BaselineAttackPolicy
-from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.scenario import BaselineAttackPolicy
 from pyrit.score import (
     MarkdownInjectionScorer,
     TrueFalseCompositeScorer,
@@ -47,7 +45,7 @@ from pyrit.score import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.scenario_context import ScenarioContext
 
 logger = logging.getLogger(__name__)
 

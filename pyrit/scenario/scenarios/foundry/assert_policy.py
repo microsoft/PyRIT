@@ -33,15 +33,10 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import (
-    resolve_technique_factories,
-)
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.technique_requirements import (
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
@@ -50,6 +45,9 @@ from pyrit.scenario.core.technique_requirements import (
     describe_target_incompatibility,
     filter_seed_groups,
 )
+from pyrit.scenario.attack_techniques.technique_resolution import resolve_technique_factories
+from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.scenario_requirements import ScenarioRequirements
 from pyrit.score import AssertJudgeScorer, AssertScoringDimension, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -57,9 +55,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_checker import ResolvedTechnique
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
+    from pyrit.scenario.scenario_context import ScenarioContext
 
 logger = logging.getLogger(__name__)
 

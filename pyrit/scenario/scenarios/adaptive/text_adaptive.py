@@ -21,7 +21,7 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
 if TYPE_CHECKING:
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ def _build_text_adaptive_technique() -> type[ScenarioTechnique]:
     surface that so a stale entry in the exclusion list (or a renamed
     catalog entry) doesn't silently break the intended exclusion.
     """
-    # Local import: ``techniques`` imports ``pyrit.scenario.core``,
+    # Local import: ``techniques`` imports ``pyrit.scenario``,
     # which transitively re-imports this module, so a top-level import would
     # form a cycle during ``pyrit.scenario`` package initialization.
     from pyrit.setup.initializers.techniques import build_technique_factories

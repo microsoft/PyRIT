@@ -40,10 +40,15 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner, TechniqueRequirements
-from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError
-from pyrit.scenario.core._scenario_run_progress import drop_finished_objectives_async
-from pyrit.scenario.core.scenario_identity import _build_scenario_identifier, _require_same_scenario
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    DatasetConstraintError,
+    IncompatibleTechniqueError,
+    ScenarioRunner,
+    TechniqueRequirements,
+)
+from pyrit.scenario.run._scenario_run_progress import drop_finished_objectives_async
+from pyrit.scenario.run.scenario_identity import _build_scenario_identifier, _require_same_scenario
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
@@ -593,7 +598,7 @@ async def test_an_exact_list_without_objectives_for_another_technique_runs_and_l
 
     assert readiness.issues == []
     assert readiness.seed_group_issues == []
-    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.core._attack_seed_group_selector"):
+    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.datasets._attack_seed_group_selector"):
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
     assert _LEFT_OUT in caplog.text
@@ -933,7 +938,7 @@ async def test_another_technique_with_nothing_to_run_follows_the_incompatible_te
     )
     allow_only = {"airt_biosafety": _mixed_groups()["airt_biosafety"][:1]}
     await _store_async(allow_only)
-    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.core._attack_seed_group_selector"):
+    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.datasets._attack_seed_group_selector"):
         if policy == "raise":
             with pytest.raises(IncompatibleTechniqueError, match=re.escape(_RAISED)):
                 runner = ScenarioRunner(scenario)

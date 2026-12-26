@@ -27,7 +27,7 @@ from pyrit.models import (
 )
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import AttackTechniqueFactory
-from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
+from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
 from unit.assert_mocks import make_assert_config, make_assert_result

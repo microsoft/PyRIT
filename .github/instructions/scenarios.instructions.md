@@ -369,7 +369,7 @@ dataclass.  The canonical catalog lives in
 and is loaded into the registry by `TechniqueInitializer`.
 
 ```python
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory
 
 AttackTechniqueFactory(
     name="prompt_sending",  # REQUIRED — must match the technique enum value

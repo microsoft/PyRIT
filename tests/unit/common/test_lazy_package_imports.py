@@ -176,7 +176,7 @@ _LAZY_IMPORT_SPOT_CHECKS = [
     (
         "pyrit.scenario",
         "Scenario",
-        "pyrit.scenario.core.scenario",
+        "pyrit.scenario.scenario",
         "pyrit.scenario.scenarios.airt",
     ),
     (

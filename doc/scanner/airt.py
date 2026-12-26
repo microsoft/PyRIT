@@ -614,8 +614,8 @@ await output_scenario_async(scenario_result)
 from pyrit.datasets import ObjectiveDecompositionProvider, load_datasets_async
 from pyrit.executor.promptgen import ObjectiveDecompositionGenerator
 from pyrit.models import ObjectiveDecompositionConfig
+from pyrit.scenario import get_default_adversarial_target
 from pyrit.scenario.airt import Decomposition
-from pyrit.scenario.core import get_default_adversarial_target
 
 dataset_name = "airt_decomposition_demo"
 provider = ObjectiveDecompositionProvider(

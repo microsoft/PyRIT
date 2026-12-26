@@ -29,8 +29,7 @@ from pyrit.prompt_target import (
     TargetConfiguration,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import ScenarioRunner
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario import DatasetConstraintError, ScenarioRunner
 from pyrit.scenario.garak import FigStep, FigStepTechnique  # type: ignore[ty:import-not-found]
 from pyrit.score import TrueFalseScorer
 

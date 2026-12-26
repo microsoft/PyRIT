@@ -41,15 +41,16 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
+    DatasetConstraintError,
     DatasetSource,
     IncompatibleTechniquePolicy,
     ScenarioRunner,
     ScenarioTechnique,
     TechniqueRequirements,
+    override_default_adversarial_target,
 )
-from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.core._scenario_run_plan import build_run_plan
+from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.adaptive import (
     AdaptiveScenario,
     AdaptiveTechniqueDispatcher,
@@ -351,7 +352,7 @@ class TestTextAdaptiveBasics:
         assert strat is not None
         assert strat.value == "default"
 
-    @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
+    @patch("pyrit.scenario.scenario.Scenario._get_default_objective_scorer")
     def test_init_stores_adaptive_params(self, mock_get_scorer, mock_objective_scorer):
         mock_get_scorer.return_value = mock_objective_scorer
         scenario = TextAdaptive()

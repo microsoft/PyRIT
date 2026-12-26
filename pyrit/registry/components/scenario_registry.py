@@ -39,8 +39,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from pyrit.models import ComponentIdentifier, Parameter
-    from pyrit.scenario import ScenarioRunner, ScenarioTechnique
-    from pyrit.scenario.core import Scenario
+    from pyrit.scenario import Scenario, ScenarioRunner, ScenarioTechnique
 
 
 @dataclass(frozen=True)
@@ -157,7 +156,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
 
     def _base_type(self) -> type[Scenario]:
         """Return the ``Scenario`` base class, imported lazily."""
-        from pyrit.scenario.core import Scenario
+        from pyrit.scenario import Scenario
 
         return Scenario
 

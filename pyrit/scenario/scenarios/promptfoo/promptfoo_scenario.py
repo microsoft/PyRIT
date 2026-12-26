@@ -18,12 +18,12 @@ from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.models import BoundedDatasetSize, Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import get_default_adversarial_target
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.scenario import BaselineAttackPolicy
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.datasets.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.scenario import BaselineAttackPolicy
+from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.scenario_target_defaults import get_default_adversarial_target
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.models import ScenarioDatasetSizeEstimate
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
 

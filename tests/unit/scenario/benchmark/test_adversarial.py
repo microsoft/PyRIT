@@ -85,18 +85,20 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, ObjectiveScorerSelector, ScenarioRunner
-from pyrit.scenario.core import (
+from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
+    AttackTechniqueFactory,
     BaselineAttackPolicy,
     IncompatibleTechniqueError,
+    ObjectiveScorerSelector,
+    ScenarioRunner,
     TechniqueRequirements,
 )
-from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.core._scenario_run_plan import build_run_plan
-from pyrit.scenario.core._scenario_run_progress import copy_cached_results_async
-from pyrit.scenario.core.scenario_settings import ScenarioSettings
+from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.run._scenario_run_plan import build_run_plan
+from pyrit.scenario.run._scenario_run_progress import copy_cached_results_async
+from pyrit.scenario.scenario_settings import ScenarioSettings
 from pyrit.scenario.scenarios.benchmark import (
     AdversarialBenchmark,
 )
@@ -390,10 +392,10 @@ class TestAdversarialBenchmarkMetadata:
 
         with (
             patch(
-                "pyrit.scenario.core.default_objective_scorer.ScorerRegistry.get_registry_singleton",
+                "pyrit.scenario.default_objective_scorer.ScorerRegistry.get_registry_singleton",
                 return_value=registry,
             ),
-            patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=scorer_target),
+            patch("pyrit.scenario.scenario.get_default_scorer_target", return_value=scorer_target),
         ):
             scorer = bench._objective_scorer
 
@@ -680,7 +682,7 @@ class TestAdversarialBenchmarkInit:
 
         with (
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                 new_callable=AsyncMock,
                 return_value=[],
             ),
@@ -1979,7 +1981,7 @@ class TestRunAsyncCachePersistence:
 
         with (
             patch(
-                "pyrit.scenario.core.scenario_runner.copy_cached_results_async",
+                "pyrit.scenario.run.scenario_runner.copy_cached_results_async",
                 side_effect=RuntimeError("disk error"),
             ),
             patch.object(runner, "_mark_failed_async", new=AsyncMock()) as mark_failed,
@@ -2001,7 +2003,7 @@ class TestRunAsyncCachePersistence:
             ScenarioRunner._active_runs.add(runner.scenario_result_id)
 
         try:
-            with patch("pyrit.scenario.core.scenario_runner.copy_cached_results_async") as save_cached:
+            with patch("pyrit.scenario.run.scenario_runner.copy_cached_results_async") as save_cached:
                 with pytest.raises(ScenarioRunInProgressException) as exc_info:
                     await runner.run_async()
                 assert exc_info.value.status_code == 409

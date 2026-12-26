@@ -25,17 +25,17 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     BaselineAttackPolicy,
+    DatasetConstraintError,
     IncompatibleTechniqueError,
     ScenarioRunner,
 )
-from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.required_data import ScenarioRequiredData, _RequiredDatasetConfiguration
-from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
+from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario.datasets.required_data import ScenarioRequiredData, _RequiredDatasetConfiguration
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     ApiKey,
     ApiKeyTechnique,
 )
+from pyrit.scenario.run.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.scenarios.garak.api_key import DATASET_PARTIAL_KEYS, DATASET_SAFE_PLACEHOLDERS
 from pyrit.score import CredentialLeakScorer, TrueFalseScorer
 
@@ -88,7 +88,7 @@ async def _initialize_async(
 def _stored_datasets() -> Any:
     """Treat the scenario's datasets as stored, since a run no longer loads them."""
     return patch(
-        "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+        "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
     )
 
 
@@ -180,7 +180,7 @@ class TestApiKey:
     ) -> None:
         scenario = ApiKey()
         with patch(
-            "pyrit.scenario.core.dataset_configuration.random.sample", side_effect=lambda rows, size: rows[-size:]
+            "pyrit.scenario.datasets.dataset_configuration.random.sample", side_effect=lambda rows, size: rows[-size:]
         ):
             runner = await _initialize_async(
                 scenario=scenario,
@@ -207,7 +207,9 @@ class TestApiKey:
         )
         resumed = ApiKey()
 
-        with patch("pyrit.scenario.core.dataset_configuration.random.sample", side_effect=AssertionError("resampled")):
+        with patch(
+            "pyrit.scenario.datasets.dataset_configuration.random.sample", side_effect=AssertionError("resampled")
+        ):
             resumed_runner = await _initialize_async(
                 scenario=resumed,
                 target=mock_objective_target,
@@ -482,7 +484,7 @@ class TestApiKey:
     ) -> None:
         scenario = ApiKey()
         with (
-            patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
+            patch("pyrit.scenario.datasets.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
             _read_corpus(corpus_seeds),
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -493,7 +495,7 @@ class TestApiKey:
             runner = ScenarioRunner(scenario)
             with (
                 patch(
-                    "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                    "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                     new_callable=AsyncMock,
                     return_value=list(corpus_seeds),
                 ),

@@ -57,20 +57,20 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.default_objective_scorer import get_registered_default_objective_scorer
-from pyrit.scenario.core.matrix_atomic_attack_builder import (
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     build_baseline_atomic_attacks,
     filter_technique_seed_groups,
     split_seed_groups,
 )
-from pyrit.scenario.core.scenario import Scenario
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
-from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_checker import ResolvedTechnique
+from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
+from pyrit.scenario.default_objective_scorer import get_registered_default_objective_scorer
+from pyrit.scenario.scenario import Scenario
+from pyrit.scenario.scenario_context import ScenarioContext
+from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.score import CompatibleScorers, SelfAskScaleScorer, TrueFalseScorer
 
 if TYPE_CHECKING:

@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.scenario import Scenario
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 
 logger = logging.getLogger(__name__)
 

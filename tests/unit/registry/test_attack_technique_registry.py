@@ -26,8 +26,7 @@ from pyrit.registry.instance_registry import (
     SavedEntryReplacementError,
     record_saved_entry_refusals,
 )
-from pyrit.scenario import AttackTechniqueFactory, ScenarioTechnique
-from pyrit.scenario.core import ScorerOverridePolicy
+from pyrit.scenario import AttackTechniqueFactory, ScenarioTechnique, ScorerOverridePolicy
 from pyrit.setup.initializers.techniques import build_technique_factories
 from unit.mocks import MockPromptTarget
 

@@ -24,23 +24,23 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import (
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     build_baseline_atomic_attacks,
     resolve_technique_factories,
 )
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.technique_requirements import (
+from pyrit.scenario.attack_techniques.technique_requirements import (
     TechniqueRequirements,
     check_target_compatibility,
 )
+from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
 
 if TYPE_CHECKING:
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
-    from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_checker import ResolvedTechnique
+    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
+    from pyrit.scenario.scenario_context import ScenarioContext
 
 # Metadata key under which the resolved jailbreak templates are persisted, so a resumed run
 # replays the exact same set even when a random sample was drawn.

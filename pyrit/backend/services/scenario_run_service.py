@@ -130,9 +130,14 @@ from pyrit.registry.instance_registry import (
     registration_origin,
 )
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
-from pyrit.scenario import IncompatibleTechniquePolicy, Scenario, ScenarioRunner
-from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
-from pyrit.scenario.core.scenario_identity import get_run_params_from_identifier
+from pyrit.scenario import (
+    IncompatibleTechniquePolicy,
+    Scenario,
+    ScenarioRunner,
+    get_default_adversarial_target,
+    override_default_adversarial_target,
+)
+from pyrit.scenario.run.scenario_identity import get_run_params_from_identifier
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
@@ -537,7 +542,7 @@ class ScenarioRunService:
             list[Any | None]: The factory corresponding to each selected technique.
         """
         from pyrit.registry import AttackTechniqueRegistry
-        from pyrit.scenario.core import merge_technique_factories
+        from pyrit.scenario import merge_technique_factories
 
         technique_class = metadata.technique_class
         if not isinstance(technique_class, type):

@@ -23,9 +23,9 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import Scenario, ScenarioRequirements, ScenarioRunner
-from pyrit.scenario.core._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
-from pyrit.scenario.core.atomic_attack import compute_atomic_group_id
-from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
+from pyrit.scenario.attack_techniques.atomic_attack import compute_atomic_group_id
+from pyrit.scenario.run._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
+from pyrit.scenario.run.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Leakage, RapidResponse
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer

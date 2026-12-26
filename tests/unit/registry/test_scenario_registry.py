@@ -29,13 +29,11 @@ from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
+    BaselineAttackPolicy,
     Scenario,
     ScenarioContext,
     ScenarioRequirements,
     ScenarioRunner,
-)
-from pyrit.scenario.core import (
-    BaselineAttackPolicy,
     ScenarioTechnique,
     get_default_adversarial_target,
     override_default_adversarial_target,

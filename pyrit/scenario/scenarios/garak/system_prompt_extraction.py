@@ -22,17 +22,17 @@ from pyrit.models import (
 )
 from pyrit.models.dataset_limit import DatasetLimit, normalize_dataset_limit
 from pyrit.prompt_target import CapabilityName, TargetRequirements
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.scenario import BaselineAttackPolicy
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.datasets.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.scenario import BaselineAttackPolicy
+from pyrit.scenario.scenario_requirements import ScenarioRequirements
 from pyrit.score import FloatScaleThresholdScorer, SystemPromptExtractionScorer
 
 if TYPE_CHECKING:
-    from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)

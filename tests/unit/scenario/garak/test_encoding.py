@@ -120,7 +120,9 @@ def mock_population(mock_attack_seed_groups):
     """Serve a known population instead of reading the scenario's own datasets."""
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch.object(
             Encoding,
@@ -196,14 +198,16 @@ class TestEncodingInitialization:
         """Test that initialization raises DatasetConstraintError when datasets are unavailable."""
         from unittest.mock import patch
 
-        from pyrit.scenario.core import DatasetConstraintError
+        from pyrit.scenario import DatasetConstraintError
 
         # Don't mock _build_seed_groups_async; let it try to load from empty memory.
         # Disable the provider fallback so memory stays empty and the scenario raises.
         scenario = Encoding(objective_scorer=mock_objective_scorer)
 
         with patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ):
             # Error should occur during initialize_async when _get_atomic_attacks_async resolves seed prompts
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1250,7 +1254,7 @@ class TestEncodingDatasetConfigurationBuildAttackGroups:
 
     async def test_get_attack_seed_groups_async_raises_when_empty(self):
         """Test that get_attack_seed_groups_async raises DatasetConstraintError when nothing resolves."""
-        from pyrit.scenario.core import DatasetConstraintError
+        from pyrit.scenario import DatasetConstraintError
 
         config = EncodingDatasetConfiguration(sources=[DatasetSource(name="empty_dataset")])
 
@@ -1289,7 +1293,7 @@ class TestEncodingBaselineUniformity:
         ]
         with (
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                 new_callable=AsyncMock,
                 return_value=[],
             ),

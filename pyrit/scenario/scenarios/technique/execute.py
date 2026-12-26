@@ -29,31 +29,28 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import (
-    AtomicAttack,
-    AttackTechnique,
-    AttackTechniqueFactory,
-    BaselineAttackPolicy,
-    Scenario,
-)
-from pyrit.scenario.core.matrix_atomic_attack_builder import (
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     build_baseline_atomic_attack,
     resolve_technique_factories,
 )
-from pyrit.scenario.core.technique_requirements import (
+from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     check_target_compatibility,
     filter_seed_groups,
     prepare_seed_group,
 )
+from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_checker import ResolvedTechnique
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
+    from pyrit.scenario.scenario_context import ScenarioContext
 
 
 #: What the run's one seed group is saved under. It comes from no dataset.

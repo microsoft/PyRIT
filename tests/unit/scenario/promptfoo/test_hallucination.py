@@ -29,10 +29,11 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
-from pyrit.scenario.core import (
+from pyrit.scenario import (
     AttackTechniqueFactory,
+    BaselineAttackPolicy,
     DatasetConstraintError,
+    ScenarioRunner,
     TechniqueRequirements,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination

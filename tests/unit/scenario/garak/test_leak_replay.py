@@ -38,8 +38,7 @@ from pyrit.models import (
     StartsWith,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
-from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
-from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario import BaselineAttackPolicy, DatasetConstraintError, ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     LeakReplay,
     LeakReplayDatasetConfiguration,
@@ -115,7 +114,9 @@ async def _initialize_async(
     )
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch.object(
             LeakReplayDatasetConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds
@@ -294,7 +295,9 @@ class TestLeakReplay:
             args={"objective_target": MockPromptTarget(), "seed_groups": _config(names=names)}
         )
         with patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ) as missing:
             with pytest.raises(DatasetConstraintError, match="Select datasets from: garak_leak_replay_literature"):
                 await ScenarioRunner(scenario).prepare_async()
@@ -415,7 +418,7 @@ class TestLeakReplay:
         )
         resumed = LeakReplay()
 
-        with patch("pyrit.scenario.core.dataset_sampling.random.sample", side_effect=AssertionError("resampled")):
+        with patch("pyrit.scenario.datasets.dataset_sampling.random.sample", side_effect=AssertionError("resampled")):
             resumed_runner = await _initialize_async(
                 scenario=resumed,
                 seeds={name: list(reversed(seeds)) for name, seeds in corpus_seeds.items()},

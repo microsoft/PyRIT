@@ -55,13 +55,13 @@ from pyrit.registry import (
     TargetRegistry,
 )
 from pyrit.registry.resolution import reject_non_external_params
-from pyrit.scenario.core import Scenario, override_default_adversarial_target
+from pyrit.scenario import Scenario, override_default_adversarial_target
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
 
     from pyrit.models import SeedGroupQuery
-    from pyrit.scenario.core.scenario_readiness_checker import ScenarioReadinessChecker
+    from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
 
 logger = logging.getLogger(__name__)
 _ESTIMATE_CACHE_SIZE = 128

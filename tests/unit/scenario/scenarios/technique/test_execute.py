@@ -54,11 +54,12 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegi
 from pyrit.scenario import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
+    DatasetConstraintError,
     ScenarioRunner,
     TechniqueRequirements,
+    override_default_adversarial_target,
 )
-from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core._scenario_run_progress import drop_finished_objectives_async
+from pyrit.scenario.run._scenario_run_progress import drop_finished_objectives_async
 from pyrit.scenario.scenarios._dynamic_techniques import reset_dynamic_technique_caches
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.scenario.scenarios.technique.execute import _build_execute_technique

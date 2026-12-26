@@ -94,11 +94,9 @@ from pyrit.scenario import (
     Scenario,
     ScenarioRunner,
     ScenarioTechnique,
-)
-from pyrit.scenario.core import (
     get_default_adversarial_target,
 )
-from pyrit.scenario.core.scenario_readiness_checker import ScenarioReadinessChecker
+from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
 from pyrit.scenario.scenarios.airt import Jailbreak, Scam
 from pyrit.setup.finding_fields import get_active_finding_fields
 from pyrit.setup.initializers import ConverterInitializer, FindingsInitializer, ToolsInitializer

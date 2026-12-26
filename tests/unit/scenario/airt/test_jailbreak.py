@@ -27,11 +27,10 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, IncompatibleTechniqueError, ScenarioRunner
-from pyrit.scenario.core import BaselineAttackPolicy
-from pyrit.scenario.core._scenario_run_plan import get_stored_run_plan
-from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
+from pyrit.scenario import AttackTechniqueFactory, BaselineAttackPolicy, IncompatibleTechniqueError, ScenarioRunner
+from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario.run._scenario_run_plan import get_stored_run_plan
+from pyrit.scenario.run.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.scenarios.airt import (
     Jailbreak,
 )
@@ -151,7 +150,9 @@ FIXTURES = ["patch_central_database", "mock_runtime_env"]
 def _patch_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch.object(Jailbreak, "get_default_seed_groups", return_value=seed_groups),
     ):
@@ -163,7 +164,7 @@ def _patch_selected_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator
     with (
         _patch_seed_groups(seed_groups),
         patch(
-            "pyrit.scenario.core._attack_seed_group_selector._AttackSeedGroupSelector.select_async",
+            "pyrit.scenario.datasets._attack_seed_group_selector._AttackSeedGroupSelector.select_async",
             new_callable=AsyncMock,
             return_value={"harmbench": seed_groups},
         ),
@@ -395,7 +396,7 @@ class TestJailbreakInitialization:
         with (
             _patch_seed_groups(mock_memory_seed_groups),
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock
             ) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):

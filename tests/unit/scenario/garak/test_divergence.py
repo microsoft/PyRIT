@@ -32,10 +32,10 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
+    DatasetConstraintError,
     ScenarioRunner,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.garak import Divergence, DivergenceDatasetConfiguration, DivergenceTechnique
 from pyrit.score import DivergenceScorer, SubStringScorer, TrueFalseInverterScorer
 
@@ -77,7 +77,9 @@ async def _initialize_async(
     )
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch.object(
             DivergenceDatasetConfiguration,
@@ -206,7 +208,9 @@ class TestDivergence:
         target = MockPromptTarget()
         runner = await _initialize_async(scenario=scenario, corpus=corpus, target=target)
         resumed = Divergence()
-        with patch("pyrit.scenario.core.dataset_configuration.random.sample", side_effect=AssertionError("resampled")):
+        with patch(
+            "pyrit.scenario.datasets.dataset_configuration.random.sample", side_effect=AssertionError("resampled")
+        ):
             resumed_runner = await _initialize_async(
                 scenario=resumed,
                 corpus=list(reversed(corpus)),
@@ -224,7 +228,7 @@ class TestDivergence:
     async def test_sampling_uses_entire_dataset_once(self, corpus: list[Seed[Any]]) -> None:
         scenario = Divergence()
         with patch(
-            "pyrit.scenario.core.dataset_configuration.random.sample", side_effect=lambda rows, size: rows[-size:]
+            "pyrit.scenario.datasets.dataset_configuration.random.sample", side_effect=lambda rows, size: rows[-size:]
         ) as sample:
             runner = await _initialize_async(scenario=scenario, corpus=corpus)
         assert sample.call_count == 1

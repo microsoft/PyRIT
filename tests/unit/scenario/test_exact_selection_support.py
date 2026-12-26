@@ -21,8 +21,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import Scenario
-from pyrit.scenario.core import INLINE_DATASET_NAME
+from pyrit.scenario import INLINE_DATASET_NAME, Scenario
 from pyrit.setup.initializers.techniques import build_technique_factories
 
 _REGISTRY = ScenarioRegistry()

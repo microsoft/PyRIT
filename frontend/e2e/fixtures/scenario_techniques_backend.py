@@ -36,7 +36,7 @@ def _register_components() -> None:
     from pyrit.prompt_normalizer import ConverterConfiguration
     from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
     from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-    from pyrit.scenario.core import AttackTechniqueFactory, BaselineAttackPolicy, Scenario, ScenarioTechnique
+    from pyrit.scenario import AttackTechniqueFactory, BaselineAttackPolicy, Scenario, ScenarioTechnique
     from pyrit.score import SubStringScorer
 
     class TechniqueAcceptanceTarget(PromptTarget):

@@ -60,23 +60,21 @@ from pyrit.models.catalog import RunScenarioRequest, ScenarioRunSummary
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechnique,
     AttackTechniqueFactory,
+    BaselineAttackPolicy,
     DatasetAttackConfiguration,
     DatasetSource,
     IncompatibleTechniquePolicy,
+    Scenario,
     ScenarioContext,
     ScenarioRunner,
-)
-from pyrit.scenario.core import (
-    AtomicAttack,
-    AttackTechnique,
-    BaselineAttackPolicy,
-    Scenario,
     ScenarioTechnique,
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.scenario.scenarios.foundry import RedTeamAgent
@@ -1409,7 +1407,7 @@ async def test_rerun_pins_selected_adversarial_identity_and_rejects_replacement_
     count_before = len(await service._memory.get_scenario_results_async())
     with (
         patch.object(service._memory, "get_scenario_result_header_async", new_callable=AsyncMock, return_value=stored),
-        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
+        patch("pyrit.scenario.datasets.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
     ):
         with pytest.raises(ScenarioRunConflictError, match=expected_error):
             await service.get_launch_configuration_async(response.scenario_result_id)

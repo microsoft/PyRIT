@@ -63,8 +63,7 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
-from pyrit.scenario import Scenario, ScenarioRunner, ScenarioTechnique
-from pyrit.scenario.core import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, Scenario, ScenarioRunner, ScenarioTechnique
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Leakage, RapidResponse
 from pyrit.score import SubStringScorer

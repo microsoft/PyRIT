@@ -40,10 +40,11 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegi
 from pyrit.scenario import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
+    DatasetConstraintError,
     Scenario,
     ScenarioRunner,
+    override_default_adversarial_target,
 )
-from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
 from pyrit.scenario.scenarios.airt import (
     AggregationLeakage,
@@ -181,7 +182,8 @@ async def test_readiness_and_launch_reject_an_objective_target_the_scenario_requ
     launch.set_params_from_args(args={"objective_target": _target(capabilities)})
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared datasets")
+            "pyrit.scenario.datasets.scenario_datasets.load_datasets_async",
+            side_effect=AssertionError("Prepared datasets"),
         ),
         pytest.raises(ScenarioConfigurationError),
     ):
@@ -205,7 +207,8 @@ async def test_leak_replay_rejects_a_target_that_cannot_answer_in_text_async() -
     launch.set_params_from_args(args={"objective_target": _target(image_only)})
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared datasets")
+            "pyrit.scenario.datasets.scenario_datasets.load_datasets_async",
+            side_effect=AssertionError("Prepared datasets"),
         ),
         pytest.raises(ScenarioConfigurationError),
     ):
@@ -235,7 +238,9 @@ def system_prompt_extraction_seeds() -> Iterator[None]:
     }
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch.object(
             DatasetAttackConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds

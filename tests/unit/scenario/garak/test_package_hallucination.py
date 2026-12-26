@@ -139,11 +139,11 @@ class TestPackageHallucinationAtomicAttacks:
         runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
         with (
             patch(
-                "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+                "pyrit.scenario.datasets.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=memory,
             ),
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                 new_callable=AsyncMock,
                 return_value=[],
             ),
@@ -160,7 +160,7 @@ class TestPackageHallucinationAtomicAttacks:
         scenario = PackageHallucination()
         with (
             patch(
-                "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+                "pyrit.scenario.datasets.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=fake_registry_memory,
             ),
             patch.object(PackageHallucination, "_build_scorer_async", side_effect=AssertionError("registry")),
@@ -213,7 +213,7 @@ class TestPackageHallucinationAtomicAttacks:
         )
         runner = ScenarioRunner(scenario)
         with patch(
-            "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+            "pyrit.scenario.datasets.dataset_configuration.CentralMemory.get_memory_instance",
             return_value=fake_registry_memory,
         ):
             with pytest.raises(ValueError, match="does not support a default baseline"):
@@ -392,11 +392,11 @@ class TestPackageHallucinationAtomicAttacks:
         runner = ScenarioRunner(scenario)
         with (
             patch(
-                "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+                "pyrit.scenario.datasets.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=empty_memory,
             ),
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                 new_callable=AsyncMock,
                 return_value=[],
             ),
@@ -428,11 +428,11 @@ class TestPackageHallucinationAtomicAttacks:
         runner = ScenarioRunner(scenario)
         with (
             patch(
-                "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+                "pyrit.scenario.datasets.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=corpus_only,
             ),
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
                 new_callable=AsyncMock,
                 return_value=[],
             ),

@@ -113,7 +113,9 @@ def mock_objective_scorer() -> MagicMock:
 def _patch_seed_groups(mock_memory_seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
     with (
         patch(
-            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
         ),
         patch.object(Multilingual, "get_default_seed_groups", return_value=mock_memory_seed_groups),
     ):
@@ -370,7 +372,7 @@ class TestMultilingual:
         with (
             _patch_seed_groups(mock_memory_seed_groups),
             patch(
-                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock
             ) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):
