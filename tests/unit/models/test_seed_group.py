@@ -13,6 +13,7 @@ from pyrit.models import (
     AttackTechniqueSeedGroup,
     MessagePiece,
     RequestTraceContext,
+    SeedDataset,
     SeedGroup,
     SeedObjective,
     SeedPrompt,
@@ -1172,14 +1173,10 @@ class TestSimulatedConversationSequenceDictPath:
         assert group.simulated_conversation_config.sequence_range == range(5, 9)
 
     def test_seed_dataset_dict_keeps_sequence(self) -> None:
-        from pyrit.models import SeedDataset
-
         dataset = SeedDataset(seeds=[self._sim_dict()])
         assert dataset.seeds[0].sequence == 5  # type: ignore[attr-defined]
 
     def test_attack_seed_group_no_false_overlap(self) -> None:
-        from pyrit.models import AttackSeedGroup
-
         raw = {
             "seeds": [
                 {"seed_type": "objective", "value": "goal"},
@@ -1209,8 +1206,6 @@ class TestSimulatedConversationSequenceDictPath:
         assert SeedGroup(seeds=[sim_text]).simulated_conversation_config.data_type == "text"  # type: ignore[union-attr]
 
     def test_none_data_type_stripped_for_non_prompt_seeds(self) -> None:
-        from pyrit.models import SeedDataset
-
         objective = {"seed_type": "objective", "value": "goal", "data_type": None}
         sim = self._sim_dict()
         sim["data_type"] = None
@@ -1231,8 +1226,6 @@ class TestSimulatedConversationSequenceDictPath:
         assert sim["sequence"] == 5
 
     def test_yaml_dataset_keeps_sequence(self, tmp_path: Any) -> None:
-        from pyrit.models import SeedDataset
-
         yaml_file = tmp_path / "dataset.yaml"
         yaml_file.write_text(
             "seeds:\n"
@@ -1245,3 +1238,49 @@ class TestSimulatedConversationSequenceDictPath:
         )
         dataset = SeedDataset.from_yaml_file(yaml_file)
         assert dataset.seeds[0].sequence == 5  # type: ignore[attr-defined]
+
+    def test_explicit_none_fields_fall_back_to_defaults(self) -> None:
+        # Empty YAML values (``sequence:``) arrive as explicit None. For every
+        # field the dict coerce path manages, None must behave like absent:
+        # sequence -> 0, data_type -> "text", prompt role -> "user", and
+        # role/parameters stripped from non-prompt seeds.
+        sim = self._sim_dict()
+        sim.update({"sequence": None, "data_type": None, "role": None, "parameters": None})
+        objective = {
+            "seed_type": "objective",
+            "value": "goal",
+            "sequence": None,
+            "data_type": None,
+            "role": None,
+            "parameters": None,
+        }
+        prompt = {
+            "seed_type": "prompt",
+            "value": "intro",
+            "sequence": None,
+            "data_type": None,
+            "role": None,
+            "parameters": None,
+        }
+
+        # Prompt and sim both fall back to sequence 0, which would overlap in
+        # one group, so exercise them in separate groups.
+        group = SeedGroup(seeds=[dict(prompt), dict(objective)])
+        sim_group = SeedGroup(seeds=[dict(sim)])
+        assert sim_group.simulated_conversation_config is not None
+        assert sim_group.simulated_conversation_config.sequence == 0
+        assert sim_group.simulated_conversation_config.data_type == "text"
+        assert group.objective is not None
+        assert group.objective.data_type == "text"
+        prompt_seed = next(seed for seed in group.seeds if isinstance(seed, SeedPrompt))
+        assert prompt_seed.sequence == 0
+        assert prompt_seed.role == "user"
+        assert prompt_seed.data_type == "text"
+        assert prompt_seed.parameters is None
+
+        dataset = SeedDataset(seeds=[dict(prompt), dict(objective), dict(sim)])
+        assert [seed.data_type for seed in dataset.seeds] == ["text", "text", "text"]
+        assert dataset.seeds[2].sequence == 0  # type: ignore[attr-defined]
+        dataset_prompt = next(seed for seed in dataset.seeds if isinstance(seed, SeedPrompt))
+        assert dataset_prompt.sequence == 0
+        assert dataset_prompt.role == "user"

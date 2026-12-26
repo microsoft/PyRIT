@@ -162,7 +162,10 @@ class SeedDataset(BaseModel):
             if seed_type == "prompt":
                 if not p.get("data_type"):
                     p["data_type"] = default_data_type
-                p.setdefault("role", "user")
+                if p.get("sequence") is None:
+                    p.pop("sequence", None)
+                if not p.get("role"):
+                    p["role"] = "user"
             else:
                 strip_prompt_only_keys(p)
 

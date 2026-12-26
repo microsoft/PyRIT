@@ -43,7 +43,8 @@ SeedUnion = Annotated[
 # Fields that only exist on prompt-type seeds, stripped from non-prompt seed dicts so
 # dataset/group-level defaults don't bleed in and trip ``extra="forbid"``. ``sequence``
 # is not prompt-only: SeedSimulatedConversation defines it, so it is kept there and
-# stripped only for objectives. ``data_type`` exists on both non-prompt classes narrowed
+# stripped only for objectives (an explicit None, e.g. an empty ``sequence:`` in YAML,
+# is stripped too so the 0 default applies). ``data_type`` exists on both non-prompt classes narrowed
 # to Literal["text"], so any non-"text" value (including an explicit None from a
 # dict/YAML round-trip) is stripped and the "text" default applies; explicit "text" kept.
 PROMPT_ONLY_SEED_KEYS = ("role", "parameters")
@@ -53,7 +54,7 @@ def strip_prompt_only_keys(seed: dict[str, Any]) -> None:
     """Drop prompt-only/default-bleed keys from a non-prompt seed dict in place."""
     for prompt_only in PROMPT_ONLY_SEED_KEYS:
         seed.pop(prompt_only, None)
-    if seed.get("seed_type") != "simulated_conversation":
+    if seed.get("seed_type") != "simulated_conversation" or seed.get("sequence") is None:
         seed.pop("sequence", None)
     if seed.get("data_type") != "text":
         seed.pop("data_type", None)
@@ -114,7 +115,10 @@ class SeedGroup(BaseModel):
             seed.setdefault("seed_type", "prompt")
             seed["is_jinja_template"] = is_jinja_template
             if seed["seed_type"] == "prompt":
-                seed.setdefault("role", "user")
+                if seed.get("sequence") is None:
+                    seed.pop("sequence", None)
+                if not seed.get("role"):
+                    seed["role"] = "user"
             else:
                 strip_prompt_only_keys(seed)
             normalized.append(seed)
