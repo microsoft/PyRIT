@@ -7,12 +7,12 @@ import { scorersApi } from '@/services/api'
 import { listRegisteredScorers } from '@/services/scorerRegistry'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import { makeTarget } from '@/test-utils/targetFixtures'
-import type { ScorerInstance, ScorerTypeEntry } from '@/types'
+import type { SaveabilityResponse, ScorerInstance, ScorerTypeEntry } from '@/types'
 
 import CreateScorerDialog from './CreateScorerDialog'
 import ScorerRegistry from './ScorerRegistry'
 
-jest.mock('@/services/api', () => ({ scorersApi: { listTypes: jest.fn(), createScorer: jest.fn() } }))
+jest.mock('@/services/api', () => ({ scorersApi: { listTypes: jest.fn(), createScorer: jest.fn(), checkSaveability: jest.fn() } }))
 jest.mock('@/services/scorerRegistry', () => ({ listRegisteredScorers: jest.fn() }))
 jest.mock('@/services/targetRegistry', () => ({ listRegisteredTargets: jest.fn() }))
 
@@ -49,6 +49,15 @@ const hasYes: ScorerInstance = {
   identifier: { class_name: 'SubStringScorer', class_module: 'pyrit.score', hash: 'has-yes-hash' },
 }
 
+/** The button that saves the scorer; it says Checking... until the backend has said the values can be saved. */
+async function saveButton(): Promise<HTMLElement> {
+  return screen.findByRole('button', { name: 'Save Scorer' })
+}
+
+function axiosError(status: number, data: Record<string, unknown>): Error {
+  return Object.assign(new Error('Request failed'), { isAxiosError: true, response: { status, data } })
+}
+
 describe('CreateScorerDialog', () => {
   const onClose = jest.fn()
   const onCreated = jest.fn()
@@ -57,10 +66,11 @@ describe('CreateScorerDialog', () => {
     jest.mocked(listRegisteredTargets).mockResolvedValue([judgeTarget])
     jest.mocked(listRegisteredScorers).mockResolvedValue([hasYes])
     jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local] })
+    jest.mocked(scorersApi.checkSaveability).mockResolvedValue({ not_saveable_reason: null })
     jest.mocked(scorersApi.createScorer).mockResolvedValue({ scorer_registry_name: 'local', identifier: { class_name: 'SubStringScorer', class_module: 'pyrit.score', hash: 'local-hash' } })
   })
 
-  it('creates a local scorer from an empty registry and refreshes the list', async () => {
+  it('saves a local scorer from an empty registry and refreshes the list', async () => {
     const user = userEvent.setup()
     render(<TestWrapper><UserPreferencesProvider accountKey="alice">
       <ScorerRegistry scorers={[]} loading={false} error={null} onRefresh={onCreated} />
@@ -74,9 +84,12 @@ describe('CreateScorerDialog', () => {
     expect(screen.queryByRole('textbox', { name: /validator/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: /empty list/i })).not.toBeInTheDocument()
     await user.type(screen.getByRole('textbox', { name: /categories/i }), 'harm, risk')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
-    expect(scorersApi.createScorer).toHaveBeenCalledWith({ type: 'SubStringScorer', name: 'sub_string_scorer', params: { substring: 'unsafe', categories: ['harm', 'risk'] }, register: true, persist: false })
+    expect(scorersApi.createScorer).toHaveBeenCalledWith({ type: 'SubStringScorer', name: 'sub_string_scorer', params: { substring: 'unsafe', categories: ['harm', 'risk'] }, register: true, persist: true })
+    // The check gets what the save sends.
+    expect(scorersApi.checkSaveability).toHaveBeenLastCalledWith(
+      { type: 'SubStringScorer', params: { substring: 'unsafe', categories: ['harm', 'risk'] } }, expect.anything())
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'New Scorer' })).toHaveFocus()
   })
@@ -87,7 +100,7 @@ describe('CreateScorerDialog', () => {
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
     await user.type(screen.getByRole('textbox', { name: /registry name/i }), 'local')
     await user.type(screen.getByRole('textbox', { name: /substring/i }), ' no ')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: { substring: ' no ' } })))
   })
 
@@ -111,14 +124,14 @@ describe('CreateScorerDialog', () => {
     jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local, strictJudge] })
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'StrongRejectScorer')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(await screen.findByText('Required')).toBeVisible()
     expect(scorersApi.createScorer).not.toHaveBeenCalled()
     await user.selectOptions(screen.getByRole('combobox', { name: /chat_target/i }), 'judge (gpt-4o)')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(scorersApi.createScorer).toHaveBeenCalledWith({
-      type: 'StrongRejectScorer', name: 'strong_reject_scorer', params: { chat_target: 'judge' }, register: true, persist: false,
+      type: 'StrongRejectScorer', name: 'strong_reject_scorer', params: { chat_target: 'judge' }, register: true, persist: true,
     })
   })
 
@@ -129,12 +142,12 @@ describe('CreateScorerDialog', () => {
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SelfAskRefusalScorer')
     expect(screen.queryByRole('combobox', { name: /trace_source/i })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(await screen.findByText('A chat_target must be provided.')).toBeVisible()
     expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: {} }))
     expect(screen.queryByText('Required')).not.toBeInTheDocument()
     await user.selectOptions(screen.getByRole('combobox', { name: /chat_target/i }), 'judge (gpt-4o)')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(scorersApi.createScorer).toHaveBeenLastCalledWith(expect.objectContaining({ params: { chat_target: 'judge' } }))
   })
@@ -144,14 +157,14 @@ describe('CreateScorerDialog', () => {
     jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local, inverter] })
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'TrueFalseInverterScorer')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(await screen.findByText('Required')).toBeVisible()
     expect(scorersApi.createScorer).not.toHaveBeenCalled()
     await user.selectOptions(screen.getByRole('combobox', { name: /^scorer(?! type)/i }), 'has_yes (SubStringScorer)')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(scorersApi.createScorer).toHaveBeenCalledWith({
-      type: 'TrueFalseInverterScorer', name: 'true_false_inverter_scorer', params: { scorer: 'has_yes' }, register: true, persist: false,
+      type: 'TrueFalseInverterScorer', name: 'true_false_inverter_scorer', params: { scorer: 'has_yes' }, register: true, persist: true,
     })
   })
 
@@ -188,20 +201,20 @@ describe('CreateScorerDialog', () => {
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
     await user.type(screen.getByRole('textbox', { name: /registry name/i }), 'local')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(await screen.findByText('Required')).toBeVisible()
     expect(screen.getByRole('textbox', { name: /substring/i })).toHaveAttribute('aria-invalid', 'true')
     expect(scorersApi.createScorer).not.toHaveBeenCalled()
     await user.type(screen.getByRole('textbox', { name: /substring/i }), ' ')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(scorersApi.createScorer).not.toHaveBeenCalled()
     await user.clear(screen.getByRole('textbox', { name: /substring/i }))
     await user.type(screen.getByRole('textbox', { name: /substring/i }), 'unsafe')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(await screen.findByText('Name already registered')).toBeVisible()
     expect(screen.getByRole('textbox', { name: /substring/i })).toHaveValue('unsafe')
     expect(onClose).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(scorersApi.createScorer).toHaveBeenLastCalledWith(expect.objectContaining({ params: { substring: 'unsafe' } }))
   })
@@ -224,7 +237,7 @@ describe('CreateScorerDialog', () => {
     await user.type(screen.getByRole('spinbutton', { name: /threshold/i }), '0')
     await user.type(screen.getByRole('textbox', { name: /words/i }), 'yes, no')
     await user.selectOptions(screen.getByRole('combobox', { name: /strict/i }), 'false')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: { threshold: 0, words: ['yes', 'no'], strict: false } })))
   })
 
@@ -242,7 +255,7 @@ describe('CreateScorerDialog', () => {
     jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [] })
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
     expect(await screen.findByText('No scorer types can be configured here.')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled()
+    expect(await saveButton()).toHaveAttribute('aria-disabled', 'true')
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
@@ -255,7 +268,7 @@ describe('CreateScorerDialog', () => {
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
     await user.type(screen.getByRole('textbox', { name: /registry name/i }), 'local')
     await user.type(screen.getByRole('textbox', { name: /substring/i }), 'unsafe')
-    await user.dblClick(screen.getByRole('button', { name: 'Create' }))
+    await user.dblClick(await saveButton())
     expect(scorersApi.createScorer).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
     view.unmount()
@@ -264,25 +277,124 @@ describe('CreateScorerDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('prefills an unused name from the type, shows field errors and leaves the name rule to the server', async () => {
+  it('prefills an unused name from the type and refuses a name a saved scorer cannot have', async () => {
     const user = userEvent.setup()
     jest.mocked(listRegisteredScorers).mockResolvedValue([hasYes, { ...hasYes, scorer_registry_name: 'sub_string_scorer' }])
-    jest.mocked(scorersApi.createScorer).mockRejectedValueOnce(new Error('Invalid registry name'))
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
-    await user.click(await screen.findByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(screen.getByText('Choose a scorer type')).toBeVisible()
     await user.selectOptions(screen.getByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
     const name = screen.getByRole('textbox', { name: /registry name/i })
     expect(name).toHaveValue('sub_string_scorer_2')
     await user.clear(name)
     await user.type(screen.getByRole('textbox', { name: /substring/i }), 'unsafe')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     expect(screen.getByText('Enter a registry name')).toBeVisible()
     expect(scorersApi.createScorer).not.toHaveBeenCalled()
     await user.type(name, 'bad name')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
-    expect(await screen.findByText('Invalid registry name')).toBeVisible()
-    expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ name: 'bad name' }))
+    expect(screen.getByText(/^Use lowercase letters, digits and underscores/)).toBeVisible()
+    await user.click(await saveButton())
+    expect(name).toHaveFocus()
+    expect(scorersApi.createScorer).not.toHaveBeenCalled()
+    await user.clear(name)
+    await user.type(name, 'good_name')
+    await user.click(await saveButton())
+    await waitFor(() => expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ name: 'good_name' })))
+  })
+
+  it('creates a Temporary scorer with the reason when it cannot be saved, leaving its name to the server', async () => {
+    const user = userEvent.setup()
+    const reason = "Uses temporary target 'judge', which won't exist after a restart."
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [strictJudge] })
+    jest.mocked(scorersApi.checkSaveability).mockResolvedValue({ not_saveable_reason: reason })
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'StrongRejectScorer')
+    const name = screen.getByRole('textbox', { name: /registry name/i })
+    await user.clear(name)
+    await user.type(name, 'My-Judge')
+    expect(screen.getByText(/^Use lowercase letters/)).toBeVisible()
+    await user.selectOptions(screen.getByRole('combobox', { name: /chat_target/i }), 'judge (gpt-4o)')
+
+    const create = await screen.findByRole('button', { name: 'Create as Temporary' })
+    const warning = screen.getByText("This scorer can't be saved").closest('[role="status"]')
+    expect(warning).toHaveTextContent(reason)
+    expect(warning).toHaveTextContent('A Temporary scorer is gone after the backend restarts or is reinitialized.')
+    // Only a saved name has to follow the saved-name rule.
+    expect(screen.queryByText(/^Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(create)
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(scorersApi.createScorer).toHaveBeenCalledWith({
+      type: 'StrongRejectScorer', name: 'My-Judge', params: { chat_target: 'judge' }, register: true, persist: false,
+    })
+  })
+
+  it("doesn't send a typed secret until the scorer is created", async () => {
+    const user = userEvent.setup()
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [{
+      scorer_type: 'SecretDisclosureScorer', is_llm_based: false, supports_objective_scoring: false,
+      parameters: [{ name: 'secret', type_name: 'str | None', required: false, sensitive: true }],
+    }] })
+    jest.mocked(scorersApi.checkSaveability).mockResolvedValue({ not_saveable_reason: "Saved entries can't hold credentials ('secret')." })
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SecretDisclosureScorer')
+    await user.type(screen.getByLabelText('secret'), 'RECOVERY9731')
+
+    await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(scorersApi.checkSaveability).toHaveBeenCalled()
+    for (const [request] of jest.mocked(scorersApi.checkSaveability).mock.calls) {
+      expect([{}, { secret: '***' }]).toContainEqual(request.params)
+    }
+    expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: { secret: 'RECOVERY9731' }, persist: false }))
+  })
+
+  it('creates nothing while the backend checks the values', async () => {
+    const user = userEvent.setup()
+    let answer!: (value: SaveabilityResponse) => void
+    jest.mocked(scorersApi.checkSaveability).mockReturnValue(new Promise((done) => { answer = done }))
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
+    await user.type(screen.getByRole('textbox', { name: /substring/i }), 'unsafe{Enter}')
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
+    await waitFor(() => expect(scorersApi.checkSaveability).toHaveBeenCalled())
+    await user.click(screen.getByRole('button', { name: 'Checking...' }))
+    expect(scorersApi.createScorer).not.toHaveBeenCalled()
+    await act(async () => { answer({ not_saveable_reason: null }) })
+    await user.click(await saveButton())
+    await waitFor(() => expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ persist: true })))
+  })
+
+  it('offers a save the backend refuses as Temporary, and creates it only on another click', async () => {
+    const user = userEvent.setup()
+    const reason = "Saved entries can't hold credentials ('secret')."
+    jest.mocked(scorersApi.createScorer).mockRejectedValueOnce(axiosError(400, {
+      type: '/errors/not-saveable', detail: `${reason} It can still be created without saving it.`, not_saveable_reason: reason,
+    }))
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
+    await user.type(screen.getByRole('textbox', { name: /substring/i }), 'unsafe')
+    await user.click(await saveButton())
+    const create = await screen.findByRole('button', { name: 'Create as Temporary' })
+    expect(screen.getByRole('status')).toHaveTextContent(reason)
+    expect(scorersApi.createScorer).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+    await user.click(create)
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(scorersApi.createScorer).toHaveBeenLastCalledWith(expect.objectContaining({ params: { substring: 'unsafe' }, persist: false }))
+  })
+
+  it('shows a conflict from the backend and keeps the form', async () => {
+    const user = userEvent.setup()
+    const detail = "Target 'judge' was deleted while this was being saved, so it can't be saved now."
+    jest.mocked(scorersApi.createScorer).mockRejectedValueOnce(axiosError(409, { detail }))
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
+    await user.type(screen.getByRole('textbox', { name: /substring/i }), 'unsafe')
+    await user.click(await saveButton())
+    expect(await screen.findByText(detail)).toBeVisible()
+    expect(await saveButton()).toBeEnabled()
+    expect(screen.getByRole('textbox', { name: /substring/i })).toHaveValue('unsafe')
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('supports enum choices and omits unsupported optional defaults', async () => {
@@ -296,7 +408,7 @@ describe('CreateScorerDialog', () => {
     expect(screen.getByText('Match selected text')).toBeVisible()
     await user.type(screen.getByRole('textbox', { name: /registry name/i }), 'local')
     await user.selectOptions(screen.getByRole('combobox', { name: /match/i }), 'exact')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: { match: 'exact' } })))
   })
 
@@ -310,7 +422,7 @@ describe('CreateScorerDialog', () => {
     const audioScorer = screen.getByRole('combobox', { name: /audio_scorer/i })
     expect(audioScorer).not.toBeRequired()
     expect(within(audioScorer).getByRole('option', { name: 'has_yes (SubStringScorer)' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: {} })))
   })
 
@@ -320,7 +432,7 @@ describe('CreateScorerDialog', () => {
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
     await user.type(screen.getByRole('textbox', { name: /registry name/i }), 'local')
-    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await user.click(await saveButton())
     await waitFor(() => expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: {} })))
   })
 

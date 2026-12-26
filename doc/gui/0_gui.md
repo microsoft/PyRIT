@@ -253,13 +253,12 @@ expanded details.
 ## Registry
 
 Registry prepares reusable components; it does not execute attacks. Create
-targets to connect to model endpoints, converters to transform content, and
-named techniques that configure existing attacks. Browse configured scorers
-and select a default chat scorer; scorer setup uses initializers, not an editor
-on this page. An explicit scan choice takes precedence. Otherwise, the current
-adversarial-target order is a saved Registry default, the registered
-`adversarial_chat` target, then last use. Objective targets do not have a Registry
-default. Existing chats and runs keep their settings.
+targets to connect to model endpoints, converters to transform content, scorers
+to evaluate responses, and named techniques that configure existing attacks. The
+Scorers tab also selects a default chat scorer. An explicit scan choice takes
+precedence. Otherwise, the current adversarial-target order is a saved Registry
+default, the registered `adversarial_chat` target, then last use. Objective targets
+do not have a Registry default. Existing chats and runs keep their settings.
 
 Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
@@ -359,9 +358,14 @@ dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
 edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
 converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters and Scorers tables
-show where each entry comes from the same way, such as `saved_converter` or
-`from_configuration`; scorers can be saved through the API.
+**Temporary** instead, and the dialog says why. The Converters table shows where
+each converter comes from the same way, such as `saved_converter` or
+`from_configuration`.
+
+**New Scorer** saves the scorer the same way. One given a key or a secret to look
+for, or one that uses a Temporary target or scorer, is created as **Temporary**
+instead, and the dialog says why. The Scorers tables show where each scorer comes
+from the same way, such as `saved_scorer`.
 
 **New technique** saves the technique the same way. Give it a registry name of
 lowercase letters, digits, and underscores that starts with a letter. A technique
@@ -371,7 +375,7 @@ in Scanner stay with that run. The Techniques table shows where each technique
 comes from the same way, such as `saved_technique`. To remove a saved technique,
 select the delete icon at the end of its row.
 
-Temporary converters and techniques added only to the live registry must be
+Temporary converters, scorers, and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 

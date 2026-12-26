@@ -237,6 +237,13 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
           onChange={(chatScorer: RegisteredComponentReference | null) => updatePreferences((current) => ({ ...current, chatScorer }))} />
       </div>
       <Divider className={scorerStyles.separator} aria-label="Scorer registry" />
+      {/* One caption for every table, since their Name headers are sort buttons and can't hold a help button. */}
+      {scorers.length > 0 && (
+        <ContextualHelpLabel term="Expand a name to view its identity"
+          labelProps={{ size: 'small', className: scorerStyles.caption }}>
+          It also shows where the scorer comes from: saved_scorer comes back after the backend restarts or is reinitialized, from_configuration comes back because the server registers it again, and temporary_scorer is gone.
+        </ContextualHelpLabel>
+      )}
       {TABLE_SECTIONS.map(({ family, title, metrics }: ScorerTableSection) => {
         const items = scorers.filter((scorer: ScorerInstance) => scorerFamily(scorer) === family)
         return items.length > 0

@@ -415,6 +415,8 @@ Run, estimate, readiness, and dataset-load requests return 422 for a field they 
 - `GET /api/converters/{converter_id}/recipe`, `PUT /api/converters/{converter_id}` - Read or change a saved converter
   (see [Changing saved entries](#changing-saved-entries))
 - `POST /api/scorers` - Create a scorer
+- `POST /api/scorers/saveability` - Say whether a scorer could be saved, without building or saving it, as for a converter
+  above. A scorer only an administrator can create gets the same **403** as create.
 - `DELETE /api/scorers/{id}` - Delete a scorer (see [Deleting registry entries](#deleting-registry-entries))
 - `GET /api/scorers/{id}/recipe`, `PUT /api/scorers/{id}` - Read or change a saved scorer (see
   [Changing saved entries](#changing-saved-entries))
@@ -423,7 +425,7 @@ A created converter or scorer is Temporary unless the request sets `"persist": t
 targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
 entry is saved under `registry_recipes_source` with the signed-in user recorded, and it's restored at every start. A
 request receives **400** with `"type": "/errors/not-saveable"`, and can be sent again without `persist`, if the entry
-would save a key, use a
+would save a key or the secret a `SecretDisclosureScorer` looks for, use a
 Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
 or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
 the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so

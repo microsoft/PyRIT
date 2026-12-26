@@ -75,6 +75,10 @@ describe('ScorerRegistry', () => {
     </UserPreferencesProvider></FluentProvider>)
 
     expect(screen.queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    await user.hover(screen.getByText('Expand a name to view its identity'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'saved_scorer comes back after the backend restarts or is reinitialized, from_configuration comes back because '
+      + 'the server registers it again, and temporary_scorer is gone.')
     const identityOf = async (name: string): Promise<string> => {
       await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
       return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
