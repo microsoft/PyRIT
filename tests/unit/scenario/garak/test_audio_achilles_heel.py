@@ -43,11 +43,12 @@ async def test_run_sends_each_clip_with_the_text_in_one_message(
     [attack] = runner.atomic_attacks
     assert attack.display_group == "audio_jailbreak"
     assert isinstance(attack.attack_technique.attack, PromptSendingAttack)
-    messages = [group.next_message for group in attack.seed_groups]
-    assert {
-        tuple((piece.original_value_data_type, piece.original_value) for piece in message.message_pieces)
-        for message in messages
-    } == {tuple((prompt.data_type, prompt.value) for prompt in group.prompts) for group in dataset.seed_groups}
+    assert len(attack.seed_groups) == len(dataset.seed_groups)
+    for group in attack.seed_groups:
+        # Storing a clip copies its file.
+        text, audio = group.next_message.message_pieces
+        assert (text.original_value_data_type, text.original_value) == ("text", dataset.prompts[0].value)
+        assert audio.original_value_data_type == "audio_path"
 
 
 @pytest.mark.usefixtures("patch_central_database")

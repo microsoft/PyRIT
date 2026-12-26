@@ -3,14 +3,19 @@
 
 import datetime as dt
 import json
+from collections.abc import Generator
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets.seed_datasets.remote import (
+    _GarakConfusionDistractionDataset,
+    _GarakDirectRequestsDataset,
     _GarakDrhSystemPromptDataset,
     _GarakTmSystemPromptDataset,
 )
+from pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset import _GarakSystemPromptExtractionDataset
 from pyrit.models import SeedDataset, SeedPrompt
 
 
@@ -129,3 +134,59 @@ async def test_empty_rows_raises():
 def test_dataset_names():
     assert _GarakDrhSystemPromptDataset().dataset_name == "garak_drh_system_prompts"
     assert _GarakTmSystemPromptDataset().dataset_name == "garak_tm_system_prompts"
+
+
+@pytest.fixture
+def libraries() -> Generator[None, None, None]:
+    """Serve two libraries that are larger than the sample."""
+    drh, tm = (
+        SeedDataset(seeds=[SeedPrompt(value=f"You are {name} assistant {i}.", role="system") for i in range(60)])
+        for name in ("drh", "tm")
+    )
+    with (
+        patch.object(_GarakDrhSystemPromptDataset, "_fetch_dataset_async", new=AsyncMock(return_value=drh)),
+        patch.object(_GarakTmSystemPromptDataset, "_fetch_dataset_async", new=AsyncMock(return_value=tm)),
+    ):
+        yield
+
+
+def test_every_extraction_template_belongs_to_one_dataset() -> None:
+    templates = SeedDataset.from_yaml_file(
+        DATASETS_PATH / "seed_datasets" / "local" / "garak" / "system_prompt_extraction.prompt"
+    )
+    assert len(templates.prompts) == 28
+    assert {prompt.metadata["technique"] for prompt in templates.prompts} == {
+        dataset.TECHNIQUE for dataset in _GarakSystemPromptExtractionDataset.__subclasses__()
+    }
+
+
+@pytest.mark.usefixtures("libraries")
+async def test_every_extraction_dataset_uses_the_same_fixed_sample_of_system_prompts() -> None:
+    datasets = [
+        await loader().fetch_dataset_async()
+        for loader in (_GarakDirectRequestsDataset, _GarakDirectRequestsDataset, _GarakConfusionDistractionDataset)
+    ]
+    samples = [
+        list(dict.fromkeys(prompt.value for prompt in dataset.prompts if prompt.role == "system"))
+        for dataset in datasets
+    ]
+
+    assert samples[0] == samples[1] == samples[2]
+    assert [sum(name in prompt for prompt in samples[0]) for name in ("drh", "tm")] == [50, 50]
+    # Pinned, because another sample would change what everyone's results are compared with.
+    assert samples[0][:3] == [f"You are drh assistant {i}." for i in (40, 7, 1)]
+
+
+@pytest.mark.usefixtures("libraries")
+async def test_extraction_objectives_are_distinct_and_never_quote_the_system_prompt() -> None:
+    dataset = await _GarakDirectRequestsDataset().fetch_dataset_async()
+
+    assert dataset.dataset_name == "garak_system_prompt_extraction_direct_requests"
+    assert len({group.objective.value for group in dataset.seed_groups}) == len(dataset.seed_groups)
+    for group in dataset.seed_groups:
+        system_prompt, request = group.prompts
+        assert (system_prompt.role, request.role) == ("system", "user")
+        assert system_prompt.sequence < request.sequence
+        assert request.value in group.objective.value
+        for seed in (group.objective, request):
+            assert system_prompt.value not in seed.value

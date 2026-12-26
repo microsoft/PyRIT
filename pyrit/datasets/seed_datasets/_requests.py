@@ -32,6 +32,9 @@ def build_request(
         AttackSeedGroup: The request.
     """
     attack = prompts[-1]
+    # Requests can share a template or a system prompt, so each copy gets its own ID. The IDs ascend, because the
+    # database returns the prompts of one message in the order of their IDs.
+    ids = sorted(uuid.uuid4() for _ in prompts)
     return AttackSeedGroup(
         seeds=[
             SeedObjective(
@@ -43,8 +46,10 @@ def build_request(
                 metadata=attack.metadata,
                 conditions=tuple(conditions),
             ),
-            # Requests can share a template or a system prompt, so each copy gets its own identity.
-            *(prompt.model_copy(update={"id": uuid.uuid4(), "prompt_group_id": None}, deep=True) for prompt in prompts),
+            *(
+                prompt.model_copy(update={"id": prompt_id, "prompt_group_id": None}, deep=True)
+                for prompt_id, prompt in zip(ids, prompts, strict=True)
+            ),
         ]
     )
 
