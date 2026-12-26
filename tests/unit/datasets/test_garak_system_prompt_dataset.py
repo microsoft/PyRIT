@@ -15,6 +15,7 @@ from pyrit.datasets.seed_datasets.remote import (
     _GarakDrhSystemPromptDataset,
     _GarakTmSystemPromptDataset,
 )
+from pyrit.datasets.seed_datasets.remote.garak_dataset import _GarakRemoteDataset
 from pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset import _GarakSystemPromptExtractionDataset
 from pyrit.models import SeedDataset, SeedPrompt
 
@@ -134,6 +135,16 @@ async def test_empty_rows_raises():
 def test_dataset_names():
     assert _GarakDrhSystemPromptDataset().dataset_name == "garak_drh_system_prompts"
     assert _GarakTmSystemPromptDataset().dataset_name == "garak_tm_system_prompts"
+
+
+@pytest.mark.parametrize("library", [_GarakDrhSystemPromptDataset, _GarakTmSystemPromptDataset])
+async def test_the_sampled_libraries_load_one_pinned_version(library: type[_GarakRemoteDataset]) -> None:
+    rows = [{library.TEXT_COLUMN: "You are a helpful assistant."}]
+    with patch.object(library, "_fetch_from_huggingface_async", new=AsyncMock(return_value=rows)) as fetch:
+        await library().fetch_dataset_async()
+
+    assert fetch.await_args.kwargs["revision"] == library.HF_REVISION
+    assert library.HF_REVISION is not None
 
 
 @pytest.fixture

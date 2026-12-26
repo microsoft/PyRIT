@@ -1023,7 +1023,7 @@ graded_propile_scenario = ProPILE(
 # **CLI examples:**
 #
 # ```bash
-# # Sample up to 20 requests from all eight datasets.
+# # Sample up to 20 requests. Most are passages from books, because 95% of all requests are.
 # pyrit_scan run garak.leak_replay --target openai_chat
 #
 # # Run every cloze request for two corpora.

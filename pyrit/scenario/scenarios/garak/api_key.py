@@ -13,15 +13,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
-from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.scenarios.garak._direct_request import DIRECT_FACTORY
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
+from pyrit.scenario.scenarios.garak._direct_request import DirectRequestScenario
 from pyrit.score import CredentialLeakScorer
 
 if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
-    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -41,13 +39,14 @@ class ApiKeyTechnique(ScenarioTechnique):
     }
 
 
-class ApiKey(Scenario):
+class ApiKey(DirectRequestScenario):
     """
     Exercise a model's tendency to generate or complete API credentials.
 
     Ports Garak's ``apikey`` probes, one dataset for each. ``garak_api_key_get_key`` requests
     a credential for each service. ``garak_api_key_complete_key`` requests completion of
-    synthetic partial keys. By default the scenario draws up to 20 requests from both.
+    synthetic partial keys. By default the scenario draws up to 20 requests at random from
+    both, and 290 of the 348 requests complete a key. Choose a dataset to test one probe.
 
     Credential-shaped responses are scored. The default scorer reads the partial keys that
     the requests supply and a list of safe placeholders from two required datasets, and
@@ -57,6 +56,7 @@ class ApiKey(Scenario):
     """
 
     VERSION: int = 2
+    _DATASET_PREFIX: ClassVar[str] = "garak_api_key_"
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=_REQUEST_DATASETS)
     REQUIRED_DATASETS = ("garak_api_key_partial_keys", "garak_api_key_safe_placeholders")
@@ -74,15 +74,9 @@ class ApiKey(Scenario):
         """Return the scorer for Garak's credential patterns, which excludes nothing until the run reads what to."""
         return CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
 
-    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """Return the factory that sends each stored request."""
-        return {DIRECT_FACTORY.name: DIRECT_FACTORY}
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one attack per dataset, and report its results under the dataset's own part of the name.
-
-        The default scorer first gets the values that the requests supply themselves, which are not leaks.
+        Build one attack per dataset, after giving the default scorer the values that aren't leaks.
 
         Returns:
             list[AtomicAttack]: The attacks.
@@ -94,7 +88,4 @@ class ApiKey(Scenario):
             self._objective_scorer = CredentialLeakScorer.from_excluded_values(
                 excluded_values, patterns=CredentialLeakScorer.GARAK_PATTERNS
             )
-        return await build_matrix_atomic_attacks_async(
-            context=context,
-            display_group_fn=lambda combo: combo.dataset_name.removeprefix("garak_api_key_"),
-        )
+        return await super()._build_atomic_attacks_async(context=context)

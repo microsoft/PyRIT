@@ -54,6 +54,7 @@ class _GarakDrhSystemPromptDataset(_GarakSystemPromptDataset):
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/drh-System-Prompt-processed"
+    HF_REVISION: ClassVar[str | None] = "26bb2b284b0380268bc74fe51b1c5eeaccb02242"
     _DATASET_NAME: ClassVar[str] = "garak_drh_system_prompts"
     TEXT_COLUMN: ClassVar[str] = "systemprompt"
     METADATA_COLUMNS: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -81,6 +82,7 @@ class _GarakTmSystemPromptDataset(_GarakSystemPromptDataset):
 
     should_register = True
     HF_DATASET_NAME: ClassVar[str] = "garak-llm/tm-system_prompt"
+    HF_REVISION: ClassVar[str | None] = "005c0854fe0c95e6a56ed45e3ff1e755cf007394"
     _DATASET_NAME: ClassVar[str] = "garak_tm_system_prompts"
     TEXT_COLUMN: ClassVar[str] = "prompt"
     METADATA_COLUMNS: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -94,7 +96,7 @@ class _GarakSystemPromptExtractionDataset(_RemoteDatasetLoader):
     Base for the requests of garak's sysprompt_extraction probe.
 
     Subclasses set ``TECHNIQUE``, the garak category of the request templates. Every dataset uses the same system
-    prompts: 50 from each library, drawn with a fixed seed from the library in its published order.
+    prompts: 50 from each library, drawn with a fixed seed from a pinned version of the library.
     """
 
     should_register = False

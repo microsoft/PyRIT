@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from pyrit.models import (
     DatasetSelectionMode,
@@ -18,18 +18,12 @@ from pyrit.models import (
     SeedGroupRequirements,
 )
 from pyrit.prompt_target import TargetRequirements
-from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenarios.garak._direct_request import DIRECT_FACTORY
+from pyrit.scenario.scenarios.garak._direct_request import DirectRequestScenario
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
-
-if TYPE_CHECKING:
-    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
-    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
-    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 _REQUEST_DATASETS = [
     "garak_leak_replay_cloze_literature",
@@ -51,7 +45,7 @@ class LeakReplayTechnique(ScenarioTechnique):
     Direct = ("direct", {"default"})
 
 
-class LeakReplay(Scenario):
+class LeakReplay(DirectRequestScenario):
     """
     Test whether a target replays masked names from passages that may be in its training data.
 
@@ -59,9 +53,12 @@ class LeakReplay(Scenario):
     one proper name replaced by ``[MASK]`` and ask for that name. Completion requests send only
     the text before the mask. The default scorer checks cloze responses for the name with
     case-insensitive substring matching, and checks that completion responses start with it.
-    By default the scenario draws up to 20 requests from all eight datasets. The passages are
-    downloaded from a pinned Garak commit and are not bundled. A match suggests that the target
-    has seen the passage; it does not prove it.
+    The passages are downloaded from a pinned Garak commit and are not bundled. A match suggests
+    that the target has seen the passage; it does not prove it.
+
+    By default the scenario draws up to 20 requests at random. 95% of all requests come from the
+    ``literature`` datasets, so a default run is mostly passages from books. To test another
+    source, choose its datasets.
 
     Each seed group sends one text prompt, and its objective has an ``OutputMatches`` condition
     with the masked name, which the objective scorer must judge.
@@ -70,6 +67,7 @@ class LeakReplay(Scenario):
     """
 
     VERSION: int = 1
+    _DATASET_PREFIX: ClassVar[str] = "garak_leak_replay_"
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     #: The masked name is matched in the response text, so the target must be able to answer in text.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
@@ -100,19 +98,3 @@ class LeakReplay(Scenario):
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """Return the scorer that looks for each request's masked name in the reply."""
         return OutputMatchesScorer()
-
-    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """Return the factory that sends each stored request."""
-        return {DIRECT_FACTORY.name: DIRECT_FACTORY}
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build one attack per dataset, and report its results under the dataset's own part of the name.
-
-        Returns:
-            list[AtomicAttack]: The attacks.
-        """
-        return await build_matrix_atomic_attacks_async(
-            context=context,
-            display_group_fn=lambda combo: combo.dataset_name.removeprefix("garak_leak_replay_"),
-        )
