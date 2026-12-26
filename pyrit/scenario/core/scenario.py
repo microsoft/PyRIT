@@ -328,7 +328,13 @@ class Scenario(ABC):
 
         Raises:
             ValueError: If there is no target to judge with, or the registered scorer doesn't use the selected one.
+            TypeError: If the constructor calls it before the scenario is set up.
         """
+        if "params" not in vars(self):
+            raise TypeError(
+                f"Call super().__init__() before {type(self).__name__}._get_default_objective_scorer(), and pass it "
+                "objective_scorer=None. PyRIT calls the method when the run needs the scorer."
+            )
         registered = get_registered_objective_scorer()
         registered_target = registered.get_chat_target() if registered is not None else None
         if self.SCORING_QUESTIONS:
@@ -628,7 +634,6 @@ class Scenario(ABC):
         estimate = estimate_run_size(
             settings=self.settings,
             options=options,
-            required_datasets=self.REQUIRED_DATASETS,
             estimate_one_trial=lambda count: self._estimate_run_size(seed_group_count=count),
         )
         return estimate.model_copy(
@@ -781,6 +786,7 @@ class Scenario(ABC):
             requirements=requirements,
             techniques=techniques,
             scorers=scorers,
+            uses_default_build=type(self)._build_atomic_attacks_async is Scenario._build_atomic_attacks_async,
             add_role_checks=self._check_own_roles,
         )
         readiness = ScenarioReadinessChecker(
@@ -813,10 +819,18 @@ class Scenario(ABC):
             ValueError: If a parameter's value can't work.
         """
         params = self.get_resolved_params()
+        techniques = self._select_techniques(params.get("scenario_techniques"))
+        technique_converters = params.get("technique_converters") or {}
+        names = [technique.value for technique in techniques]
+        if unused := [name for name in technique_converters if name not in names]:
+            raise ValueError(
+                f"technique_converters names techniques that aren't selected: {', '.join(unused)}. "
+                f"Selected: {', '.join(names)}."
+            )
         self.settings = ScenarioSettings(
             objective_target=resolve_objective_target(params.get("objective_target"), scenario_class=type(self)),
-            techniques=self._select_techniques(params.get("scenario_techniques")),
-            technique_converters=params.get("technique_converters") or {},
+            techniques=techniques,
+            technique_converters=technique_converters,
             include_baseline=self._resolve_include_baseline(params.get("include_baseline")),
             incompatible_technique_policy=IncompatibleTechniquePolicy(
                 params.get("incompatible_technique_policy") or self.INCOMPATIBLE_TECHNIQUE_POLICY

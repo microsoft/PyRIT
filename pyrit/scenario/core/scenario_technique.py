@@ -295,7 +295,8 @@ class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
             names = [getattr(item, "value", repr(item)) for item in unknown]
             supported = [technique.value for technique in cls]
             raise ValueError(
-                f"{cls.__name__} received unsupported techniques {names}. Supported values are {supported}."
+                f"{cls.__name__} received unsupported techniques {names}. Pass its members, such as "
+                f"{cls.__name__}({supported[-1]!r}). Supported values are {supported}."
             )
 
         result: list[Self] = []

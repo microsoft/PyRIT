@@ -6,6 +6,7 @@
 import asyncio
 import gc
 import random
+import re
 import uuid
 from typing import Any, ClassVar
 from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
@@ -46,6 +47,7 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, RegistryMetadata
 from pyrit.scenario import (
@@ -390,13 +392,13 @@ def test_context_passes_on_the_converters_it_was_given() -> None:
     scenario = ConcreteScenario()
     converter = Base64Converter()
     scenario.set_params_from_args(
-        args={"objective_target": MockPromptTarget(), "technique_converters": {"technique": [converter]}}
+        args={"objective_target": MockPromptTarget(), "technique_converters": {"test": [converter]}}
     )
     runner = ScenarioRunner(scenario)
     runner._components = scenario._create_components()
     context = runner._create_context({}, scenario_result_id="run")
-    assert context.technique_converters == {"technique": [converter]}
-    assert context.technique_converters["technique"][0] is converter
+    assert context.technique_converters == {"test": [converter]}
+    assert context.technique_converters["test"][0] is converter
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -569,6 +571,52 @@ async def test_a_scenario_sends_every_seed_group_with_every_technique_and_the_ba
         await runner.run_async()
     assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["baseline", "test_inline"]
     assert sorted(target.prompt_sent) == ["first", "first", "second", "second"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_technique_that_nothing_builds_is_refused_before_the_run_async() -> None:
+    scenario = _SmallestScenario(objective_scorer=SubStringScorer(substring="default"))
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+    with patch.object(AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={}):
+        [issue] = scenario.readiness.check_roles().issues
+        with pytest.raises(ScenarioConfigurationError, match="Nothing builds the technique 'test'"):
+            await ScenarioRunner(scenario).prepare_async()
+    assert (issue.role, issue.component) == ("configuration", "test")
+    assert "_get_technique_factories" in (issue.remediation or "")
+    assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_may_build_a_technique_that_has_no_factory_async() -> None:
+    class _OwnBuild(_SmallestScenario):
+        async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+            return []
+
+    scenario = _OwnBuild(objective_scorer=SubStringScorer(substring="default"))
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+    with patch.object(AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={}):
+        assert scenario.readiness.check_roles().ready
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_converters_for_a_technique_that_is_not_selected_are_refused() -> None:
+    scenario = _SmallestScenario(objective_scorer=SubStringScorer(substring="default"))
+    scenario.set_params_from_args(
+        args={"objective_target": MockPromptTarget(), "technique_converters": {"test": [], "other": []}}
+    )
+    message = "technique_converters names techniques that aren't selected: other. Selected: test."
+    with pytest.raises(ValueError, match=re.escape(message)):
+        scenario.readiness.check_roles()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_a_constructor_cannot_ask_for_the_default_scorer_before_the_scenario_is_set_up() -> None:
+    class _TooEarly(_SmallestScenario):
+        def __init__(self, *, objective_scorer: TrueFalseScorer | None = None) -> None:
+            super().__init__(objective_scorer=objective_scorer or self._get_default_objective_scorer())
+
+    with pytest.raises(TypeError, match=r"Call super\(\).__init__\(\) before _TooEarly._get_default_objective_scorer"):
+        _TooEarly()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -2644,7 +2692,7 @@ class TestScenarioResumption:
         resumed.set_params_from_args(args=args)
         resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
         if replacement_substrings != ["b", "a"]:
-            with pytest.raises(ValueError, match="does not match the current"):
+            with pytest.raises(ValueError, match="saved scenario dependencies changed: objective_scorer"):
                 await resumed_runner.prepare_async()
             return
 

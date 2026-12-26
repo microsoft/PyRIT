@@ -1483,7 +1483,7 @@ async def test_resume_rejects_target_drift_without_changing_saved_results_async(
     changed_identifier = target.get_identifier().model_copy(update={"class_name": "ChangedMockTarget"})
     target.prompt_sent.clear()
     with patch.object(target, "get_identifier", return_value=changed_identifier):
-        with pytest.raises(ValueError, match="does not match the current"):
+        with pytest.raises(ValueError, match="saved scenario dependencies changed: objective_target"):
             await service.resume_run_async(scenario_result_id=run_id)
     after = await CentralMemory.get_memory_instance().get_scenario_results_async(scenario_result_ids=[run_id])
     assert after[0].model_dump() == stored.model_dump()

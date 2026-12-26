@@ -4,6 +4,7 @@
 """What a run's seed groups do in Python and REST, without going online."""
 
 import ast
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -358,6 +359,22 @@ async def test_a_default_without_datasets_asks_for_one_async() -> None:
     with pytest.raises(DatasetConstraintError, match=r"^Select a dataset\.$"):
         await ScenarioRunner(scenario).prepare_async()
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_that_fixes_its_datasets_has_to_name_one_async() -> None:
+    class _NamesNone(_DrawingScenario):
+        DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
+
+        def get_default_seed_groups(self) -> SeedGroupQuery:
+            return SeedGroupQuery()
+
+    scenario = _NamesNone()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+    problem = "The scenario names no dataset to attack. Its get_default_seed_groups has to name one."
+    assert scenario.get_run_size_estimate().note == problem
+    with pytest.raises(DatasetConstraintError, match=re.escape(problem)):
+        await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")

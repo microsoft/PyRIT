@@ -779,7 +779,11 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
     assert caught.value.code == "stale"
     assert "SECRET_REPLACEMENT_2757" not in str(caught.value)
     # Resuming the saved run doesn't resolve the edited row again; the scenario runs its stored groups.
+    planned = AttackSeedGroup(seeds=[SeedObjective(value="planned")])
     with (
+        patch.object(
+            service._memory, "get_planned_seed_groups_async", new=AsyncMock(return_value={DATASET: [planned]})
+        ) as get_planned,
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
         patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
@@ -790,7 +794,8 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
                 scenario_name="test.exact", target_name="target", scenario_result_id=str(stored.id)
             )
         )
-    assert registry.create_runner_async.call_args.kwargs["seed_groups"] == []
+    get_planned.assert_awaited_once_with(scenario_result_id=str(stored.id))
+    assert registry.create_runner_async.call_args.kwargs["seed_groups"] == [planned]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -956,9 +961,15 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
     assert stale.value.code == "stale"
     assert stale.value.problems[0].group_id == group
     # Resume runs the seed groups stored with the run, so it doesn't resolve the selection again.
-    with patch(
-        "pyrit.backend.services.scenario_configuration_resolver.resolve_seed_group_list_async",
-        new=AsyncMock(side_effect=AssertionError("resume must not re-resolve the selection")),
+    planned = AttackSeedGroup(seeds=[SeedObjective(value="planned")])
+    with (
+        patch(
+            "pyrit.backend.services.scenario_configuration_resolver.resolve_seed_group_list_async",
+            new=AsyncMock(side_effect=AssertionError("resume must not re-resolve the selection")),
+        ),
+        patch.object(
+            sqlite_instance, "get_planned_seed_groups_async", new=AsyncMock(return_value={DATASET: [planned]})
+        ) as get_planned,
     ):
         resumed_kwargs = await ScenarioConfigurationResolver.resolve_configuration_async(
             scenario_name="test.exact",
@@ -967,7 +978,8 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
             memory=sqlite_instance,
             scenario_result_id=result_id,
         )
-    assert resumed_kwargs["seed_groups"] == []
+    get_planned.assert_awaited_once_with(scenario_result_id=result_id)
+    assert resumed_kwargs["seed_groups"] == [planned]
 
 
 def _plan(runner: ScenarioRunner) -> ScenarioRunPlan:

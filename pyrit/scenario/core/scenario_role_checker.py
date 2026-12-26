@@ -47,6 +47,7 @@ class _ScenarioRoleChecker:
         requirements: ScenarioRequirements,
         techniques: _ScenarioTechniqueSelector,
         scorers: ObjectiveScorerSelector,
+        uses_default_build: bool,
         add_role_checks: _AddRoleChecks,
     ) -> None:
         """
@@ -58,6 +59,7 @@ class _ScenarioRoleChecker:
             requirements (ScenarioRequirements): What the scenario needs from each role.
             techniques (_ScenarioTechniqueSelector): The selected techniques.
             scorers (ObjectiveScorerSelector): The run's objective scorers.
+            uses_default_build (bool): Whether ``Scenario`` builds the attacks. It needs a factory for each technique.
             add_role_checks (_AddRoleChecks): Checks the roles
                 only this scenario has, given the techniques the run is built with.
         """
@@ -66,6 +68,7 @@ class _ScenarioRoleChecker:
         self._requirements = requirements
         self._techniques = techniques
         self._scorers = scorers
+        self._uses_default_build = uses_default_build
         self._dataset_names = settings.judged_dataset_names
         self._add_role_checks = add_role_checks
 
@@ -113,6 +116,17 @@ class _ScenarioRoleChecker:
                 component=self._scenario_name,
                 reason=reason,
                 remediation="Select every technique this scenario requires.",
+            )
+        for name in self._techniques.without_factory if self._uses_default_build else ():
+            readiness.add_issue(
+                role="configuration",
+                component=name,
+                reason=f"Nothing builds the technique '{name}': no registered technique has that name.",
+                remediation=(
+                    "Correct the name, or register the technique. PyRIT's own need await TechniqueInitializer()"
+                    ".initialize_async() from pyrit.setup.initializers.techniques, and a scenario returns its own from "
+                    "_get_technique_factories."
+                ),
             )
         for name in self._settings.technique_names:
             for index, converter in enumerate(self._settings.technique_converters.get(name, ())):

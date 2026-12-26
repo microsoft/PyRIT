@@ -307,6 +307,12 @@ class _ConfiguredDatasets(ScenarioDatasets):
         # The stored facts describe a dataset before such a configuration makes other seed groups of it.
         self._makes_seed_groups = type(config) is not DatasetAttackConfiguration
 
+    def _get_selection_problem(self) -> str | None:
+        # The scenario can build every seed group from the datasets it always reads.
+        if self._required and not self._options.min_selected:
+            return None
+        return super()._get_selection_problem()
+
     def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
         # Without a draw, one seed group that doesn't meet the requirements refuses the run.
         return self._makes_seed_groups or all(may_meet(self._requirements, profile=profile) for profile in profiles)

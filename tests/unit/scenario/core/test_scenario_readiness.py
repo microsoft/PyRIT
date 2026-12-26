@@ -282,7 +282,7 @@ class TestScenarioReadiness:
         resumed.set_params_from_args(args=scenario.params)
         memory = CentralMemory.get_memory_instance()
         with patch.object(memory, "get_planned_seed_groups_async", new_callable=AsyncMock) as resolve:
-            with pytest.raises(ValueError, match="saved scenario dependencies changed"):
+            with pytest.raises(ValueError, match=r"saved scenario dependencies changed: objective_scorer\."):
                 await ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id).prepare_async()
         resolve.assert_not_awaited()
 
@@ -520,7 +520,10 @@ class TestScenarioReadiness:
         ]
         memory = CentralMemory.get_memory_instance()
         with patch.object(memory, "get_planned_seed_groups_async", new_callable=AsyncMock) as prepare:
-            with pytest.raises(ValueError, match="saved scenario dependencies changed"):
+            with pytest.raises(
+                ValueError,
+                match="saved scenario dependencies changed: converter:prompt_sending:0, converter:prompt_sending:1",
+            ):
                 await ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id).prepare_async()
         prepare.assert_not_awaited()
 
@@ -783,7 +786,7 @@ class TestScenarioReadiness:
         )
         return scenario
 
-    async def test_a_list_judges_its_techniques_in_the_datasets_its_seed_groups_come_from_async(self) -> None:
+    def test_a_lists_techniques_are_checked_in_the_datasets_its_seed_groups_come_from(self) -> None:
         # Which techniques can run depends on the list's own datasets, not on a placeholder name.
         scenario = self._tap_judged_only_on_malware(policy="skip")
         group = AttackSeedGroup(seeds=[SeedObjective(value="listed", dataset_name="airt_imminent_crisis")])

@@ -1019,7 +1019,7 @@ async def test_resume_rejects_changed_judge_or_run_settings_async(
     first, args = build(original)
     first_runner = await harness.initialize_async(first, **args)
     resumed, changed_args = build(changed)
-    with pytest.raises(ValueError, match="matching configuration|does not match the current configuration"):
+    with pytest.raises(ValueError, match="matching configuration|saved scenario dependencies changed"):
         await harness.initialize_async(resumed, scenario_result_id=first_runner.scenario_result_id, **changed_args)
 
 
@@ -1326,7 +1326,7 @@ async def test_assert_package_resumes_and_differs_from_red_teaming_async(harness
         attack.atomic_attack_name for attack in package.atomic_attacks
     ]
     changed = harness.scenario()
-    with pytest.raises(ValueError, match="does not match the current configuration"):
+    with pytest.raises(ValueError, match="saved scenario dependencies changed"):
         await harness.initialize_async(
             changed,
             scenario_result_id=package.scenario_result_id,
@@ -1526,7 +1526,7 @@ async def test_supplied_scorer_identity_is_preserved_when_resuming_async(harness
         objective_scorer=SubStringScorer(substring="different"),
         adversarial_chat=harness.adversarial,
     )
-    with pytest.raises(ValueError, match="does not match the current configuration|matching configuration"):
+    with pytest.raises(ValueError, match="saved scenario dependencies changed: objective_scorer"):
         await harness.initialize_async(changed, scenario_result_id=runner.scenario_result_id, **args)
 
 

@@ -42,7 +42,10 @@ _REPLACED_MEMBERS: dict[str, str] = {
     "_resolve_objective_target": "REQUIREMENTS with objective_target",
     "_resolve_runtime_configuration": "_validate_runtime_configuration",
     "_resolve_scenario_techniques": "resolve on the scenario's technique class",
-    "_resolve_seed_groups_by_dataset_async": "get_default_seed_groups, and _prepare_seed_groups_async to change them",
+    "_resolve_seed_groups_by_dataset_async": (
+        "get_default_seed_groups to name the datasets, and _prepare_seed_groups_async to change the chosen seed "
+        "groups, which can await self._read_required_seeds_async(name),"
+    ),
     "_validate_stored_scenario": "_add_role_checks: a resumed run must have the same bindings",
     "default_dataset_config": "get_default_seed_groups",
     "initialize_async": "_prepare_seed_groups_async or _build_atomic_attacks_async",

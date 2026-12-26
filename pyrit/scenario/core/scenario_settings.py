@@ -131,10 +131,7 @@ def resolve_seed_groups(
 
 
 def get_selection_problem(
-    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup],
-    *,
-    options: ScenarioDatasetOptions,
-    required_datasets: Sequence[str] = (),
+    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, options: ScenarioDatasetOptions
 ) -> str | None:
     """
     Say what the user still has to choose before a new run has anything to attack.
@@ -142,8 +139,6 @@ def get_selection_problem(
     Args:
         seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): What the run uses.
         options (ScenarioDatasetOptions): What the scenario lets a run choose.
-        required_datasets (Sequence[str]): Datasets the scenario always reads. A scenario can build everything from
-            them.
 
     Returns:
         str | None: What is missing, or None.
@@ -151,8 +146,10 @@ def get_selection_problem(
     if not isinstance(seed_groups, SeedGroupQuery):
         return None if seed_groups else "seed_groups needs at least one seed group."
     names = seed_groups.dataset_names or []
-    if len(names) >= (options.min_selected or 1) or (required_datasets and not options.min_selected):
+    if len(names) >= (options.min_selected or 1):
         return None
+    if options.mode is DatasetSelectionMode.FIXED:
+        return "The scenario names no dataset to attack. Its get_default_seed_groups has to name one."
     return (
         f"Select at least {options.min_selected} datasets." if (options.min_selected or 1) > 1 else "Select a dataset."
     )

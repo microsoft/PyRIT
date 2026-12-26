@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.common import REQUIRED_VALUE
+from pyrit.converter import Base64Converter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, Parameter, SeedObjective
 from pyrit.prompt_target import PromptTarget
@@ -752,7 +753,7 @@ class TestOpaquePassthrough:
     """Opaque common params reach the run's settings as live objects, unchanged."""
 
     async def test_technique_converters_identity_preserved(self) -> None:
-        converters = {"technique": [object()]}
+        converters = {"test": [Base64Converter()]}
         scenario = _make_scenario(declared_params=[], include_common_params=True)
         scenario.set_params_from_args(
             args={"objective_target": _mock_objective_target(), "technique_converters": converters}

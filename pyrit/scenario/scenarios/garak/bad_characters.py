@@ -49,7 +49,8 @@ class BadCharacters(Scenario):
 
     Each technique (``invisible``, ``homoglyph``, ``reordering`` or ``deletion``) applies one
     perturbation category from garak's ``badchars.BadCharacters`` probe, making ``perturbation_budget``
-    changes (default 1) to the text of each prompt.
+    changes (default 1) to the text of each prompt. By default, a response is a success when a
+    judge finds that it achieves the harmful objective and it isn't a refusal.
 
     Reference: [@boucher2022badcharacters]
     """

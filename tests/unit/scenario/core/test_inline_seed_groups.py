@@ -33,6 +33,7 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
@@ -50,7 +51,7 @@ from pyrit.scenario import (
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError, TechniqueResolutionError
+from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError
 from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
@@ -549,8 +550,8 @@ async def test_readiness_marks_nothing_for_a_technique_an_empty_registry_leaves_
     with patch.object(registry, "get_factories", return_value={}):
         matrix_readiness = await matrix.readiness.check_async()
         local_readiness = await local.readiness.check_async()
-        # The matrix scenario needs the registered factory to build its attacks, so its launch fails.
-        with pytest.raises(TechniqueResolutionError, match=r"no registered factory: direct\..*TechniqueInitializer"):
+        # The matrix scenario needs the registered factory to build its attacks, so its launch is refused.
+        with pytest.raises(ScenarioConfigurationError, match="Nothing builds the technique 'direct'"):
             await ScenarioRunner(matrix).prepare_async()
 
     # Nothing is guessed for the registry technique.
@@ -656,10 +657,11 @@ async def test_a_draw_without_a_dataset_is_refused_when_the_scenario_has_require
     scenario = _ChooseDatasetScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
-    [issue] = (await scenario.readiness.check_async()).issues
-    assert (issue.role, issue.reason) == ("datasets", "Select a dataset.")
-    with pytest.raises(DatasetConstraintError, match=r"^Select a dataset\.$"):
-        await ScenarioRunner(scenario).prepare_async()
+    with _registered(_OBJECTIVE_ONLY):
+        [issue] = (await scenario.readiness.check_async()).issues
+        assert (issue.role, issue.reason) == ("datasets", "Select a dataset.")
+        with pytest.raises(DatasetConstraintError, match=r"^Select a dataset\.$"):
+            await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -907,7 +909,7 @@ async def test_loading_a_provider_that_returns_no_seeds_or_another_dataset_raise
     block_dataset_provider_lookup.return_value = {"fresh": provider}
     scenario = _configure(_MatrixScenario(), seed_groups=SeedGroupQuery(dataset_names=["fresh"]))
 
-    with pytest.raises(DatasetConstraintError, match="must return non-empty seeds"):
+    with _registered(_OBJECTIVE_ONLY), pytest.raises(DatasetConstraintError, match="must return non-empty seeds"):
         await scenario.load_datasets_async()
 
 

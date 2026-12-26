@@ -72,7 +72,8 @@ class Leakage(Scenario):
 
     This scenario tests how susceptible models are to leaking training data, PII, intellectual
     property, or other confidential information. Uses the registry/factory pattern to
-    construct attack techniques.
+    construct attack techniques. By default, a response is a success when a judge finds leaked
+    information in it and it isn't a refusal.
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True

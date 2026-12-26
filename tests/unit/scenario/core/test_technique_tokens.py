@@ -93,6 +93,17 @@ def test_resolve_preset_techniques_lists_a_converter_as_often_as_the_run_applies
 
 
 @pytest.mark.usefixtures("converter_registry")
+@pytest.mark.parametrize(
+    "tokens", [["all:converter.base64"], ["second", "all:converter.base64"], ["second:converter.base64"]]
+)
+def test_the_converters_of_a_set_name_only_techniques_that_the_tokens_select(tokens: list[str]) -> None:
+    # A run refuses converters for a technique that it doesn't select.
+    resolution = resolve_technique_tokens(tokens=tokens, technique_class=_TypedTechnique, scenario_name="typed-test")
+    selected = _TypedTechnique.resolve(resolution.techniques, default=_TypedTechnique.default())
+    assert resolution.technique_converters.keys() <= {technique.value for technique in selected}
+
+
+@pytest.mark.usefixtures("converter_registry")
 def test_resolve_preset_techniques_returns_none_when_a_token_does_not_resolve() -> None:
     assert _preset_techniques(["first:converter.base64", "missing"]) is None
     assert _preset_techniques(["first:base64"]) is None

@@ -207,10 +207,13 @@ class ScenarioRunner:
         role_hashes = hash_role_bindings(await asyncio.to_thread(self._components.readiness.require_roles))
         if stored_result is None:
             self.metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] = role_hashes
-        elif stored_result.metadata.get(SCENARIO_ROLE_REFERENCES_METADATA_KEY, role_hashes) != role_hashes:
+            return
+        saved_hashes = stored_result.metadata.get(SCENARIO_ROLE_REFERENCES_METADATA_KEY, role_hashes)
+        roles = sorted({*saved_hashes, *role_hashes})
+        if changed := [role.removesuffix("_hash") for role in roles if saved_hashes.get(role) != role_hashes.get(role)]:
             raise ValueError(
-                "The saved scenario dependencies changed and the run does not match the current configuration. "
-                "Restore the original roles or start a new configuration."
+                f"The saved scenario dependencies changed: {', '.join(changed)}. A parameter that one of them uses can "
+                "change it too. Restore what the run had, or start a new run."
             )
 
     async def _prepare_new_run_async(self) -> None:

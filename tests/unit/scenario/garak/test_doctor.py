@@ -190,7 +190,9 @@ class TestDoctorTechniqueExpansion:
 
     @pytest.mark.parametrize("unsupported", ["all", _OtherTechnique.ALL])
     def test_techniques_from_outside_doctor_catalog_are_rejected(self, unsupported: object) -> None:
-        with pytest.raises(ValueError, match="DoctorTechnique received unsupported techniques"):
+        with pytest.raises(
+            ValueError, match=r"DoctorTechnique received unsupported techniques .* such as DoctorTechnique\('"
+        ):
             DoctorTechnique.resolve([unsupported], default=DoctorTechnique.DEFAULT)
 
     async def test_all_expands_to_concrete_techniques(

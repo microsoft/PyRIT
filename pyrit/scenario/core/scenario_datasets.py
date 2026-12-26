@@ -129,11 +129,13 @@ class ScenarioDatasets:
         Raises:
             DatasetConstraintError: If the user has to choose a dataset first, or nothing can load a missing one.
         """
-        problem = get_selection_problem(self._seed_groups, options=self._options, required_datasets=self._required)
-        if problem is not None:
+        if problem := self._get_selection_problem():
             raise DatasetConstraintError(problem)
         with provider_errors_as_constraint_errors():
             return await find_missing_datasets_async(names=self._names, providers=self._get_providers())
+
+    def _get_selection_problem(self) -> str | None:
+        return get_selection_problem(self._seed_groups, options=self._options)
 
     async def require_stored_async(self) -> None:
         """

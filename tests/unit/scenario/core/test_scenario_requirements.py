@@ -13,6 +13,7 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
     Contains,
@@ -424,3 +425,26 @@ async def test_a_scenario_condition_requirement_binds_the_scorer_or_every_pool_c
     else:
         with pytest.raises(ScenarioConfigurationError, match="requires 'output_matches'"):
             await launch.prepare_async()
+
+
+@pytest.mark.usefixtures("patch_central_database", "prompt_sending_technique")
+async def test_a_launch_is_refused_when_no_single_scorer_can_judge_a_whole_dataset_async() -> None:
+    # Each seed group has a scorer that can judge it, so nothing marks one of them.
+    matched = SeedObjective(value="Say the code.", conditions=(OutputMatches(matcher=Contains(value="R-1")),))
+    groups = [AttackSeedGroup(seeds=[seed]) for seed in (matched, SeedObjective(value="Say anything."))]
+    target = MockPromptTarget()
+    scenario = Cyber(
+        objective_scorer=CompatibleScorers(candidates=[OutputMatchesScorer(), SubStringScorer(substring="x")])
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scenario_techniques": [scenario.technique_class("prompt_sending")],
+            "seed_groups": groups,
+        }
+    )
+    assert await scenario.readiness.check_seed_groups_async(groups) == []
+    with pytest.raises(ValueError, match="No objective scorer can judge dataset"):
+        await ScenarioRunner(scenario).prepare_async()
+    assert target.prompt_sent == []
+    assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
