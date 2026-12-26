@@ -84,6 +84,8 @@
 #    - `SCORING_QUESTIONS`: The true/false questions the default scorer asks. A reply is a success when every answer is yes
 #      and it isn't a refusal. Without it, a run uses the registered scorer, else one that counts every reply that isn't a
 #      refusal as a success. To judge another way, override `_get_default_objective_scorer()`
+#    - `REQUIREMENTS`: What the whole evaluation needs from its target, seed groups, or scorer. See
+#      [Scenario Requirements](./7_scenario_requirements.ipynb)
 #    - `VERSION`: 1 by default. Raise it when a change means that saved runs can't resume
 #    - `_build_atomic_attacks_async(context)`: Builds the attacks, when they aren't every seed group with every technique
 #    - `REQUIRED_DATASETS`: Datasets that every run reads in full, such as a list of suffixes. Read one with

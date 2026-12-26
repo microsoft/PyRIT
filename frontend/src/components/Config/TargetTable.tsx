@@ -511,7 +511,7 @@ export default function TargetTable({
                   />
                 </TableHeaderCell>
               )}
-              <TableHeaderCell style={{ width: '180px' }}>
+              <TableHeaderCell style={{ width: '280px' }}>
                 <Tooltip content={COLUMN_TOOLTIPS.registryName} relationship="description">
                   <span className={styles.helpHeader}>Registry Name</span>
                 </Tooltip>
@@ -529,7 +529,7 @@ export default function TargetTable({
                   <span className={styles.helpHeader}>Model</span>
                 </Tooltip>
               </TableHeaderCell>
-              <TableHeaderCell style={{ width: '450px' }}>
+              <TableHeaderCell style={{ width: '280px' }}>
                 <Tooltip content={COLUMN_TOOLTIPS.endpoint} relationship="description">
                   <span className={styles.helpHeader}>Endpoint</span>
                 </Tooltip>

@@ -2354,6 +2354,10 @@ export default function ChatWindow({
           sendDisabled={sendDisabledReasons.length > 0}
           sendDisabledReasons={sendDisabledReasons}
           repeatDisabledReason={repeatDisabledReason}
+          hasUnappliedPipeline={converters.inputs.some((piece: ConverterInputPiece) => (
+            Boolean(piece.value || piece.file) && !activePieceConversions[piece.id]
+            && (converters.pipelines[piece.pieceType]?.length ?? 0) > 0
+          ))}
           conversionRevisionKey={conversionRevisionKey}
           disabledReasons={inputDisabledReasons}
           targetErrorReason={hasProcessingError ? TARGET_ERROR_LOCK_REASON : undefined}

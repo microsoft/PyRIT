@@ -307,6 +307,8 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # launch, on stored datasets that it never loads or downloads.
 # Other construction errors are not skipped. The policy covers selected techniques only: an optional
 # baseline skips groups it can't use under either policy.
+#
+# [Technique Requirements](./6_technique_requirements.ipynb) lists what each technique needs.
 
 # %% [markdown]
 # ## Trials Per Objective
