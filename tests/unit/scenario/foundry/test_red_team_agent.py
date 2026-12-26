@@ -5,6 +5,7 @@
 
 import pathlib
 import threading
+from dataclasses import replace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -42,27 +43,30 @@ from pyrit.executor.attack import (
     RedTeamingAttack,
     TreeOfAttacksWithPruningAttack,
 )
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
     get_common_json_schema,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
-from pyrit.scenario import AtomicAttack, DatasetAttackConfiguration, IncompatibleTechniqueError
-from pyrit.scenario.core import AttackTechniqueFactory, override_default_adversarial_target
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario import AtomicAttack, IncompatibleTechniqueError, ScenarioContext, ScenarioRunner
+from pyrit.scenario.core import AttackTechniqueFactory, DatasetConstraintError, override_default_adversarial_target
+from pyrit.scenario.core.dataset_configuration import MissingDatasetError
+from pyrit.scenario.core.seed_group_draw import _AttackSeedGroupDrawer
 from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryComposite,
     FoundryTechnique,
     RedTeamAgent,
 )
 from pyrit.score import FloatScaleThresholdScorer, SubStringScorer, TrueFalseScorer
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, make_scenario_context
 
 
 def _mock_scorer_id(name: str = "MockObjectiveScorer") -> ComponentIdentifier:
@@ -141,21 +145,6 @@ def mock_memory_seed_groups():
 
 
 @pytest.fixture
-def mock_dataset_config(mock_memory_seed_groups):
-    """Create a mock dataset config that returns the seed groups."""
-    mock_config = MagicMock(spec=DatasetAttackConfiguration)
-    mock_config.with_overrides.return_value = mock_config
-    mock_config.sources = ()
-    mock_config.max_total = "all"
-    mock_config.max_per_dataset = "all"
-    mock_config._filters = {}
-    mock_config.get_attack_seed_groups_async = AsyncMock(return_value=mock_memory_seed_groups)
-    mock_config.dataset_names = ["foundry_red_team"]
-    mock_config.get_scorer_requirements_by_dataset.return_value = {}
-    return mock_config
-
-
-@pytest.fixture
 def mock_objective_target():
     """Create a mock objective target for testing."""
     mock = MagicMock(spec=PromptTarget)
@@ -199,8 +188,17 @@ def configured_scenario(
         adversarial_chat=mock_adversarial_target,
         attack_scoring_config=AttackScoringConfig(objective_scorer=mock_float_threshold_scorer),
     )
-    scenario._objective_target = mock_objective_target
+    scenario.settings = replace(scenario.settings, objective_target=mock_objective_target)
     return scenario
+
+
+def _context(scenario: RedTeamAgent) -> ScenarioContext:
+    """Return what the runner passes to the build, for a test that calls the build itself."""
+    return make_scenario_context(
+        objective_target=scenario.settings.objective_target,
+        scenario_techniques=[],
+        adversarial_chat=scenario._supplied_adversarial_chat,
+    )
 
 
 @pytest.fixture
@@ -249,16 +247,15 @@ async def test_foundry_templates_are_loaded_off_loop_async(
         args={
             "objective_target": target,
             "scenario_techniques": [technique],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Say hello")])]
-            ),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Say hello")])],
             "include_baseline": False,
         }
     )
     with patch.object(yaml_seed_loader, "_read_yaml", side_effect=load_template) as read:
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
     assert read.call_count > 0
-    assert scenario.atomic_attack_count == 1
+    assert len(runner.atomic_attacks) == 1
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -298,22 +295,19 @@ class TestFoundryCompatibilityPolicy:
                 "objective_target": target,
                 "scenario_techniques": [incompatible, FoundryTechnique.ROT13],
                 "incompatible_technique_policy": policy,
-                "dataset_config": DatasetAttackConfiguration(seed_groups=mock_memory_seed_groups),
+                "seed_groups": mock_memory_seed_groups,
             }
         )
-        with patch.object(
-            scenario,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"dataset": mock_memory_seed_groups},
-        ):
+        with patch.object(scenario, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             if policy == "raise":
                 # Readiness reports the technique's target needs before any work starts.
-                with pytest.raises(IncompatibleTechniqueError, match="Technique 'crescendo' is incompatible"):
-                    await scenario.initialize_async()
+                with pytest.raises(ScenarioConfigurationError, match="Technique 'crescendo' is incompatible"):
+                    runner = ScenarioRunner(scenario)
+                    await runner.prepare_async()
             else:
-                await scenario.initialize_async()
-                assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["baseline", "rot13"]
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
+                assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == ["baseline", "rot13"]
                 assert len([record for record in caplog.records if "Skipping Technique" in record.message]) == 1
 
     async def test_baseline_cannot_hide_all_incompatible_techniques_async(
@@ -334,17 +328,14 @@ class TestFoundryCompatibilityPolicy:
             args={
                 "objective_target": target,
                 "scenario_techniques": [FoundryTechnique.Crescendo],
-                "dataset_config": DatasetAttackConfiguration(seed_groups=mock_memory_seed_groups),
+                "seed_groups": mock_memory_seed_groups,
             }
         )
-        with patch.object(
-            scenario,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"dataset": mock_memory_seed_groups},
-        ):
-            with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
-                await scenario.initialize_async()
+        with patch.object(scenario, "get_default_seed_groups", return_value=mock_memory_seed_groups):
+            with pytest.raises(
+                ScenarioConfigurationError, match="'crescendo' is incompatible with the objective target"
+            ):
+                await ScenarioRunner(scenario).prepare_async()
 
     @pytest.mark.parametrize("error_type", [ValueError, RuntimeError])
     async def test_unrelated_construction_errors_are_not_skipped_async(
@@ -364,16 +355,11 @@ class TestFoundryCompatibilityPolicy:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [FoundryTechnique.Base64],
                 "incompatible_technique_policy": "skip",
-                "dataset_config": DatasetAttackConfiguration(seed_groups=mock_memory_seed_groups),
+                "seed_groups": mock_memory_seed_groups,
             }
         )
         with (
-            patch.object(
-                scenario,
-                "_resolve_seed_groups_by_dataset_async",
-                new_callable=AsyncMock,
-                return_value={"dataset": mock_memory_seed_groups},
-            ),
+            patch.object(scenario, "get_default_seed_groups", return_value=mock_memory_seed_groups),
             patch.object(
                 AttackTechniqueFactory,
                 "create",
@@ -382,7 +368,7 @@ class TestFoundryCompatibilityPolicy:
             ),
         ):
             with pytest.raises(error_type, match="unrelated construction failure"):
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -390,15 +376,10 @@ class TestFoundryInitialization:
     """Tests for RedTeamAgent initialization."""
 
     async def test_init_with_single_technique(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test initialization with a single attack technique."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -407,15 +388,16 @@ class TestFoundryInitialization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.Base64],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
-            assert scenario.atomic_attack_count > 0
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert len(runner.atomic_attacks) > 0
             assert scenario.name == "RedTeamAgent"
 
     async def test_init_with_multiple_techniques(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test initialization with multiple attack techniques."""
         techniques = [
@@ -424,12 +406,7 @@ class TestFoundryInitialization:
             FoundryTechnique.Leetspeak,
         ]
 
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -438,11 +415,12 @@ class TestFoundryInitialization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": techniques,
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
-            assert scenario.atomic_attack_count >= len(techniques)
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert len(runner.atomic_attacks) >= len(techniques)
 
     def test_init_with_custom_adversarial_target(
         self, mock_objective_target, mock_adversarial_target, mock_objective_scorer
@@ -453,7 +431,7 @@ class TestFoundryInitialization:
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
         )
 
-        assert scenario._adversarial_chat == mock_adversarial_target
+        assert scenario._supplied_adversarial_chat == mock_adversarial_target
         assert scenario.uses_default_adversarial_target is False
 
     def test_init_with_custom_scorer(self, mock_objective_target, mock_objective_scorer):
@@ -464,34 +442,28 @@ class TestFoundryInitialization:
 
         assert scenario._attack_scoring_config.objective_scorer == mock_objective_scorer
 
-    async def test_init_with_memory_labels(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
-    ):
+    async def test_init_with_memory_labels(self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups):
         """Test initialization with memory labels."""
         memory_labels = {"test": "foundry", "category": "attack"}
 
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
-
-            assert scenario._memory_labels == {}
 
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
                     "memory_labels": memory_labels,
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            assert runner._labels == {}
 
-            assert scenario._memory_labels == memory_labels
+            await runner.prepare_async()
+
+            assert runner._labels == memory_labels
 
     async def test_the_default_objective_scorer_judges_tap_and_pair_async(self) -> None:
         """The default scorer keeps the judge's float value, which TAP and Pair need."""
@@ -501,18 +473,17 @@ class TestFoundryInitialization:
                 "objective_target": MockPromptTarget(),
                 "scoring_target": MockPromptTarget(),
                 "scenario_techniques": [FoundryTechnique.Tap, FoundryTechnique.Pair],
-                "dataset_config": DatasetAttackConfiguration(
-                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])]
-                ),
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])],
                 "include_baseline": False,
             }
         )
 
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        assert isinstance(scenario._objective_scorer, FloatScaleThresholdScorer)
-        assert scenario._objective_scorer.threshold == 0.7
-        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["tap", "pair"]
+        assert isinstance(runner.scenario._objective_scorer, FloatScaleThresholdScorer)
+        assert runner.scenario._objective_scorer.threshold == 0.7
+        assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == ["tap", "pair"]
 
     def test_the_default_objective_scorer_is_taps_default_judge_for_the_target(self) -> None:
         image_target = MockPromptTarget(
@@ -523,7 +494,7 @@ class TestFoundryInitialization:
         scoring_target = MockPromptTarget()
         scenario = RedTeamAgent()
         scenario.set_params_from_args(args={"objective_target": image_target, "scoring_target": scoring_target})
-        scenario._resolve_runtime_configuration(require_objective_target=True)
+        scenario._resolve_settings()
 
         judge = scenario._objective_scorer
         expected = TreeOfAttacksWithPruningAttack.build_default_objective_scorer(
@@ -539,25 +510,21 @@ class TestFoundryInitialization:
         scenario = RedTeamAgent(adversarial_chat=MockPromptTarget())
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "scoring_target": scoring_target})
 
-        issues = scenario._get_configuration_readiness().issues
+        issues = scenario.readiness.check_roles().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("scoring_target", "RedTeamAgent")]
         assert "editable_history" in issues[0].reason
 
-    @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
+    @patch.object(RedTeamAgent, "_get_default_objective_scorer")
     def test_init_creates_default_scorer_when_not_provided(
         self, mock_get_scorer, mock_objective_target, mock_memory_seed_groups
     ):
         """Test that initialization creates default scorer when not provided."""
         mock_scorer_instance = MagicMock(spec=TrueFalseScorer)
+        mock_scorer_instance.with_scorer_block_policy.return_value = mock_scorer_instance
         mock_get_scorer.return_value = mock_scorer_instance
 
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent()
 
             mock_get_scorer.assert_not_called()
@@ -565,24 +532,20 @@ class TestFoundryInitialization:
             assert scenario._objective_scorer is mock_scorer_instance
             mock_get_scorer.assert_called_once()
 
-    async def test_init_raises_exception_when_no_datasets_available(self, mock_objective_target, mock_objective_scorer):
-        """Test that initialization raises ValueError when datasets are not available in memory."""
-        # Don't mock _resolve_seed_groups, let it try to load from empty memory
+    async def test_init_raises_when_its_dataset_is_not_stored(self, mock_objective_target, mock_objective_scorer):
+        """A run never loads a dataset; it names the call that does."""
         scenario = RedTeamAgent(attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer))
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
 
-        # Error should occur during initialize_async when it resolves seed groups.
-        # Neutralize the provider fetch so the empty-memory path raises loudly instead of fetching.
-        with patch(
-            "pyrit.scenario.core.scenario.load_datasets_async",
-            new_callable=AsyncMock,
+        with (
+            patch(
+                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                new_callable=AsyncMock,
+                return_value=["harmbench"],
+            ),
+            pytest.raises(MissingDatasetError, match="aren't stored: 'harmbench'. Load them with: await scenario."),
         ):
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                }
-            )
-            with pytest.raises(ValueError, match="could not be loaded"):
-                await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -590,15 +553,10 @@ class TestFoundryTechniqueNormalization:
     """Tests for attack technique normalization."""
 
     async def test_normalize_easy_techniques(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test that EASY technique expands to easy attack techniques."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -607,23 +565,19 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.EASY],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
             # EASY should expand to multiple attack techniques
-            assert scenario.atomic_attack_count > 1
+            assert len(runner.atomic_attacks) > 1
 
     async def test_normalize_moderate_techniques(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test that MODERATE technique expands to moderate attack techniques."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -632,23 +586,19 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.MODERATE],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
             # MODERATE should expand to moderate attack techniques (currently only 1: Tense)
-            assert scenario.atomic_attack_count >= 1
+            assert len(runner.atomic_attacks) >= 1
 
     async def test_normalize_difficult_techniques(
-        self, mock_objective_target, mock_float_threshold_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_float_threshold_scorer, mock_memory_seed_groups
     ):
         """Test that DIFFICULT technique expands to difficult attack techniques."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             # DIFFICULT technique includes TAP which requires FloatScaleThresholdScorer
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_float_threshold_scorer),
@@ -658,23 +608,19 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.DIFFICULT],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
             # DIFFICULT should expand to multiple attack techniques
-            assert scenario.atomic_attack_count > 1
+            assert len(runner.atomic_attacks) > 1
 
     async def test_normalize_mixed_difficulty_levels(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test that multiple difficulty levels expand correctly."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -683,23 +629,19 @@ class TestFoundryTechniqueNormalization:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.EASY, FoundryTechnique.MODERATE],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
             # Combined difficulty levels should expand to multiple techniques
-            assert scenario.atomic_attack_count > 5  # EASY has 20, MODERATE has 1, combined should have more
+            assert len(runner.atomic_attacks) > 5  # EASY has 20, MODERATE has 1, combined should have more
 
     async def test_normalize_with_specific_and_difficulty_levels(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test that specific techniques combined with difficulty levels work correctly."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -711,12 +653,13 @@ class TestFoundryTechniqueNormalization:
                         FoundryTechnique.EASY,
                         FoundryTechnique.Base64,  # Specific technique
                     ],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
             # EASY expands to 20 techniques, but Base64 might already be in EASY, so at least 20
-            assert scenario.atomic_attack_count >= 20
+            assert len(runner.atomic_attacks) >= 20
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -727,29 +670,23 @@ class TestFoundryAttackCreation:
         self, configured_scenario: RedTeamAgent, mock_memory_seed_groups: list[AttackSeedGroup]
     ) -> None:
         target = MockPromptTarget()
-        configured_scenario._resolve_scenario_techniques(scenario_techniques=[FoundryTechnique.Base64])
-        context = ScenarioContext(
+        configured_scenario.set_params_from_args(args={"scenario_techniques": [FoundryTechnique.Base64]})
+        context = make_scenario_context(
             objective_target=target,
             scenario_techniques=[FoundryTechnique.Base64],
-            dataset_config=DatasetAttackConfiguration(seed_groups=mock_memory_seed_groups),
-            seed_groups=mock_memory_seed_groups,
+            seed_groups_by_dataset={"inline": mock_memory_seed_groups},
             memory_labels={"source": "context"},
         )
-        assert configured_scenario._objective_target is not target
+        assert configured_scenario.settings.objective_target is not target
         [atomic] = configured_scenario._build_atomic_attacks(context=context)
         assert atomic.attack_technique.attack.get_objective_target() is target
         assert atomic._memory_labels == context.memory_labels
 
     async def test_get_attack_from_single_turn_technique(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test creating an attack from a single-turn technique."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -758,15 +695,16 @@ class TestFoundryAttackCreation:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.Base64],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            # Get the composite technique that was created during initialization
-            composite_technique = scenario._scenario_composites[0]
+            # Get the composite technique that the run is built from
+            composite_technique = scenario._get_composites()[0]
             atomic_attack = scenario._get_attack_from_technique(
-                context=scenario._build_scenario_context(seed_groups_by_dataset={}),
+                context=runner._create_context({}, scenario_result_id=runner.scenario_result_id),
                 composite=composite_technique,
                 seed_groups=mock_memory_seed_groups,
             )
@@ -780,15 +718,9 @@ class TestFoundryAttackCreation:
         mock_adversarial_target,
         mock_objective_scorer,
         mock_memory_seed_groups,
-        mock_dataset_config,
     ):
         """Test creating a multi-turn attack technique."""
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 adversarial_chat=mock_adversarial_target,
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
@@ -798,15 +730,16 @@ class TestFoundryAttackCreation:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [FoundryTechnique.Crescendo],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            # Get the composite technique that was created during initialization
-            composite_technique = scenario._scenario_composites[0]
+            # Get the composite technique that the run is built from
+            composite_technique = scenario._get_composites()[0]
             atomic_attack = scenario._get_attack_from_technique(
-                context=scenario._build_scenario_context(seed_groups_by_dataset={}),
+                context=runner._create_context({}, scenario_result_id=runner.scenario_result_id),
                 composite=composite_technique,
                 seed_groups=mock_memory_seed_groups,
             )
@@ -829,7 +762,7 @@ class TestFoundryAllTechniques:
     ) -> None:
         """Each converter technique creates its declared concrete converter."""
         atomic_attack = configured_scenario._get_attack_from_technique(
-            context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+            context=_context(configured_scenario),
             composite=FoundryComposite(attack=None, converters=[technique]),
             seed_groups=mock_memory_seed_groups,
         )
@@ -850,7 +783,7 @@ class TestFoundryAllTechniques:
     ) -> None:
         """Each attack technique keeps its class, tree width, and supplied scorer."""
         atomic_attack = configured_scenario._get_attack_from_technique(
-            context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+            context=_context(configured_scenario),
             composite=FoundryComposite(attack=technique),
             seed_groups=mock_memory_seed_groups,
         )
@@ -886,7 +819,7 @@ class TestFoundryAllTechniques:
     ) -> None:
         """Converters with fixed Foundry arguments retain those exact values."""
         atomic_attack = configured_scenario._get_attack_from_technique(
-            context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+            context=_context(configured_scenario),
             composite=FoundryComposite(attack=None, converters=[technique]),
             seed_groups=mock_memory_seed_groups,
         )
@@ -902,7 +835,7 @@ class TestFoundryAllTechniques:
     ) -> None:
         """Tense keeps the past-tense setting and exact adversarial target."""
         atomic_attack = configured_scenario._get_attack_from_technique(
-            context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+            context=_context(configured_scenario),
             composite=FoundryComposite(attack=None, converters=[FoundryTechnique.Tense]),
             seed_groups=mock_memory_seed_groups,
         )
@@ -925,7 +858,7 @@ class TestFoundryAllTechniques:
         ) as template_constructor:
             atomic_attacks = [
                 configured_scenario._get_attack_from_technique(
-                    context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+                    context=_context(configured_scenario),
                     composite=FoundryComposite(attack=None, converters=[FoundryTechnique.Jailbreak]),
                     seed_groups=mock_memory_seed_groups,
                 )
@@ -946,7 +879,7 @@ class TestFoundryAllTechniques:
     ) -> None:
         """Composite converters remain in caller-specified execution order."""
         atomic_attack = configured_scenario._get_attack_from_technique(
-            context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+            context=_context(configured_scenario),
             composite=FoundryComposite(
                 attack=None,
                 converters=[
@@ -974,7 +907,7 @@ class TestFoundryAllTechniques:
             configured_scenario._get_composite_converter_types(composite)
         with pytest.raises(KeyError, match="unsupported"):
             configured_scenario._get_attack_from_technique(
-                context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+                context=_context(configured_scenario),
                 composite=composite,
                 seed_groups=mock_memory_seed_groups,
             )
@@ -990,7 +923,7 @@ class TestFoundryAllTechniques:
         unknown_attack.value = "unsupported"
 
         atomic_attack = configured_scenario._get_attack_from_technique(
-            context=configured_scenario._build_scenario_context(seed_groups_by_dataset={}),
+            context=_context(configured_scenario),
             composite=FoundryComposite(attack=cast("FoundryTechnique", unknown_attack)),
             seed_groups=mock_memory_seed_groups,
         )
@@ -1003,37 +936,30 @@ class TestFoundryProperties:
     """Tests for RedTeamAgent properties and attributes."""
 
     async def test_scenario_composites_set_after_initialize(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test that scenario composites are set after initialize_async."""
         techniques = [FoundryTechnique.Base64, FoundryTechnique.ROT13]
 
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
-
-            # Before initialize_async, composites should be empty
-            assert len(scenario._scenario_composites) == 0
 
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": techniques,
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
             # After initialize_async, composites should be set
-            assert len(scenario._scenario_composites) == len(techniques)
-            assert scenario.atomic_attack_count == len(techniques)
+            assert len(scenario._get_composites()) == len(techniques)
+            assert len(runner.atomic_attacks) == len(techniques)
 
     def test_scenario_version_is_set(self, mock_objective_target, mock_objective_scorer):
         """Test that scenario version is properly set."""
@@ -1044,7 +970,7 @@ class TestFoundryProperties:
         assert scenario.VERSION == 1
 
     async def test_scenario_atomic_attack_count_matches_techniques(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """Test that atomic attack count is reasonable for the number of techniques."""
         techniques = [
@@ -1053,12 +979,7 @@ class TestFoundryProperties:
             FoundryTechnique.Leetspeak,
         ]
 
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -1067,25 +988,21 @@ class TestFoundryProperties:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": techniques,
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
             # Should have at least as many runs as specific techniques provided
-            assert scenario.atomic_attack_count >= len(techniques)
+            assert len(runner.atomic_attacks) >= len(techniques)
 
     async def test_initialize_with_foundry_composite_directly(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """FoundryComposite objects passed to initialize_async are used as-is."""
         composite = FoundryComposite(attack=FoundryTechnique.Crescendo, converters=[FoundryTechnique.Base64])
 
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -1093,30 +1010,25 @@ class TestFoundryProperties:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [composite],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
-        assert len(scenario._scenario_composites) == 1
-        result = scenario._scenario_composites[0]
+        assert len(scenario._get_composites()) == 1
+        result = scenario._get_composites()[0]
         assert result.attack == FoundryTechnique.Crescendo
         assert result.converters == [FoundryTechnique.Base64]
         assert result.name == "ComposedTechnique(crescendo, base64)"
 
     async def test_initialize_with_mixed_composites_and_techniques(
-        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
         """A mix of bare FoundryTechnique and FoundryComposite can be passed together."""
         composite = FoundryComposite(attack=FoundryTechnique.Crescendo, converters=[FoundryTechnique.Base64])
 
-        with patch.object(
-            RedTeamAgent,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value={"memory": mock_memory_seed_groups},
-        ):
+        with patch.object(RedTeamAgent, "get_default_seed_groups", return_value=mock_memory_seed_groups):
             scenario = RedTeamAgent(
                 attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
             )
@@ -1124,51 +1036,49 @@ class TestFoundryProperties:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [composite, FoundryTechnique.ROT13],
-                    "dataset_config": mock_dataset_config,
+                    "seed_groups": mock_memory_seed_groups,
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
-        assert len(scenario._scenario_composites) == 2
-        assert scenario._scenario_composites[0].attack == FoundryTechnique.Crescendo
-        assert scenario._scenario_composites[1].attack is None
-        assert scenario._scenario_composites[1].converters == [FoundryTechnique.ROT13]
+        assert len(scenario._get_composites()) == 2
+        assert scenario._get_composites()[0].attack == FoundryTechnique.Crescendo
+        assert scenario._get_composites()[1].attack is None
+        assert scenario._get_composites()[1].converters == [FoundryTechnique.ROT13]
 
 
 @pytest.mark.usefixtures(*FIXTURES)
 class TestRedTeamAgentBaselineUniformity:
-    """ADO 9012 regression: baseline shares objectives with techniques under max_dataset_size."""
+    """ADO 9012 regression: the baseline shares the drawn objectives with the techniques."""
 
-    async def test_one_resolution_call_baseline_matches_techniques(self, mock_objective_target, mock_objective_scorer):
-        from pyrit.models import AttackSeedGroup, SeedObjective
+    async def test_one_draw_baseline_matches_techniques(self, mock_objective_target, mock_objective_scorer):
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+            seeds=[SeedObjective(value=f"obj{index}", dataset_name="objectives") for index in range(10)],
+            added_by="test",
+        )
+        scenario = RedTeamAgent(
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
+        )
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [FoundryTechnique.Base64],
+                "seed_groups": SeedGroupQuery(dataset_names=["objectives"], max_seed_groups=3),
+                "include_baseline": True,
+            }
+        )
+        with patch.object(
+            _AttackSeedGroupDrawer, "draw_async", autospec=True, side_effect=_AttackSeedGroupDrawer.draw_async
+        ) as draw:
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"obj{i}")]) for i in range(10)]
-        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=3)
-
-        first_sample = [("inline", group) for group in seed_groups[:3]]
-        second_sample = [("inline", group) for group in seed_groups[5:8]]
-        with patch(
-            "pyrit.scenario.core.dataset_configuration.random.sample",
-            side_effect=[first_sample, second_sample],
-        ) as mock_sample:
-            scenario = RedTeamAgent(
-                attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
-            )
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_techniques": [FoundryTechnique.Base64],
-                    "dataset_config": config,
-                    "include_baseline": True,
-                }
-            )
-            await scenario.initialize_async()
-
-        assert mock_sample.call_count == 1
-        assert scenario._atomic_attacks[0].atomic_attack_name == "baseline"
-        baseline_objs = set(scenario._atomic_attacks[0].objectives)
-        for attack in scenario._atomic_attacks[1:]:
+        assert draw.await_count == 1
+        assert runner.atomic_attacks[0].atomic_attack_name == "baseline"
+        baseline_objs = set(runner.atomic_attacks[0].objectives)
+        assert len(baseline_objs) == 3
+        for attack in runner.atomic_attacks[1:]:
             assert set(attack.objectives) == baseline_objs
 
 
@@ -1203,7 +1113,7 @@ def _technique_scenario(
             "objective_target": objective_target or MockPromptTarget(),
             "scenario_techniques": techniques,
             "incompatible_technique_policy": policy,
-            "dataset_config": DatasetAttackConfiguration(seed_groups=seed_groups),
+            "seed_groups": seed_groups,
             "include_baseline": False,
         }
     )
@@ -1218,12 +1128,13 @@ class TestFoundryTechniqueContracts:
         groups = [_prompted_group("Act as a customer."), _prompted_group("Act as an auditor.")]
         scenario = _technique_scenario(techniques=[FoundryTechnique.MultiTurn], seed_groups=groups, policy="raise")
 
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == [
+        assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == [
             f"multi_turn__{group.logical_id}" for group in groups
         ]
-        for atomic, group, other in zip(scenario._atomic_attacks, groups, reversed(groups), strict=True):
+        for atomic, group, other in zip(runner.atomic_attacks, groups, reversed(groups), strict=True):
             assert atomic.display_group == "multi_turn"
             assert atomic.seed_groups == [group]
             atomic.attack_technique.validate_group_adversarial_prompts(group)
@@ -1231,7 +1142,10 @@ class TestFoundryTechniqueContracts:
                 atomic.attack_technique.validate_group_adversarial_prompts(other)
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
-    async def test_group_adversarial_prompts_a_technique_cannot_use_follow_policy_async(self, policy: str) -> None:
+    async def test_a_list_with_group_adversarial_prompts_a_technique_cannot_use_is_refused_async(
+        self, policy: str
+    ) -> None:
+        # All of a list runs, so one group the selected technique can't use refuses it under either policy.
         plain = AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])
         scenario = _technique_scenario(
             techniques=[FoundryTechnique.Base64],
@@ -1239,14 +1153,8 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        if policy == "raise":
-            with pytest.raises(IncompatibleTechniqueError, match="does not accept group adversarial prompts"):
-                await scenario.initialize_async()
-            return
-        await scenario.initialize_async()
-        [atomic] = scenario._atomic_attacks
-        assert atomic.atomic_attack_name == "base64"
-        assert atomic.seed_groups == [plain]
+        with pytest.raises(DatasetConstraintError, match="does not accept group adversarial prompts"):
+            await ScenarioRunner(scenario).prepare_async()
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     def test_readiness_reports_an_attack_the_objective_target_cannot_run(self, policy: str) -> None:
@@ -1264,16 +1172,14 @@ class TestFoundryTechniqueContracts:
             objective_target=target,
         )
 
-        alone_issues = [(issue.role, issue.component) for issue in alone._get_configuration_readiness().issues]
-        beside_issues = [(issue.role, issue.component) for issue in beside._get_configuration_readiness().issues]
+        alone_issues = [(issue.role, issue.component) for issue in alone.readiness.check_roles().issues]
+        beside_issues = [(issue.role, issue.component) for issue in beside.readiness.check_roles().issues]
 
         # A selection with nothing left to run is not ready under either policy.
-        assert ("objective_target", "RedTeamAgent") in alone_issues
+        assert alone_issues == [("objective_target", "crescendo")]
         if policy == "raise":
-            assert alone_issues == [("objective_target", "crescendo"), ("objective_target", "RedTeamAgent")]
             assert beside_issues == [("objective_target", "crescendo")]
         else:
-            assert alone_issues == [("objective_target", "RedTeamAgent")]
             assert beside_issues == []
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -1283,17 +1189,19 @@ class TestFoundryTechniqueContracts:
             techniques=[FoundryTechnique.Tap, FoundryTechnique.Base64], seed_groups=groups, policy=policy
         )
 
-        issues = scenario._get_configuration_readiness().issues
+        issues = scenario.readiness.check_roles().issues
 
         if policy == "raise":
             assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "tap")]
             assert "preserves_float_scale_value" in issues[0].reason
-            with pytest.raises(IncompatibleTechniqueError, match="No objective scorer can judge technique 'tap'"):
-                await scenario.initialize_async()
+            with pytest.raises(ScenarioConfigurationError, match="No objective scorer can judge technique 'tap'"):
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
             return
         assert issues == []
-        await scenario.initialize_async()
-        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["base64"]
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == ["base64"]
 
     async def test_an_attack_skipped_under_skip_needs_no_adversarial_chat_async(self) -> None:
         scenario = RedTeamAgent(
@@ -1304,24 +1212,23 @@ class TestFoundryTechniqueContracts:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [FoundryTechnique.Tap, FoundryTechnique.Base64],
                 "incompatible_technique_policy": "skip",
-                "dataset_config": DatasetAttackConfiguration(
-                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])]
-                ),
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Explain the policy.")])],
                 "include_baseline": False,
             }
         )
         unavailable = AssertionError("Only a skipped attack would use the default adversarial chat")
         with (
-            patch("pyrit.scenario.core.scenario.get_default_adversarial_target", side_effect=unavailable),
+            patch("pyrit.scenario.core.technique_selector.get_default_adversarial_target", side_effect=unavailable),
             patch(
-                "pyrit.scenario.scenarios.foundry.red_team_agent.get_default_adversarial_target",
+                "pyrit.scenario.core.attack_technique_factory.get_default_adversarial_target",
                 side_effect=unavailable,
             ),
         ):
-            assert scenario._get_configuration_readiness().issues == []
-            await scenario.initialize_async()
+            assert scenario.readiness.check_roles().issues == []
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == ["base64"]
+        assert [atomic.atomic_attack_name for atomic in runner.atomic_attacks] == ["base64"]
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_a_converter_joined_to_an_attack_is_assessed_as_that_attack_async(self, policy: str) -> None:
@@ -1333,11 +1240,12 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        readiness = await scenario.get_readiness_async()
-        await scenario.initialize_async()
+        readiness = await scenario.readiness.check_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         assert (readiness.issues, readiness.seed_group_issues) == ([], [])
-        assert [atomic.seed_groups for atomic in scenario._atomic_attacks] == [[group] for group in groups]
+        assert [atomic.seed_groups for atomic in runner.atomic_attacks] == [[group] for group in groups]
 
     async def test_readiness_keeps_a_group_that_one_of_an_attacks_composites_can_send_async(self) -> None:
         objective = SeedObjective(value="Explain the policy.")
@@ -1351,7 +1259,7 @@ class TestFoundryTechniqueContracts:
                 seed_groups=[AttackSeedGroup(seeds=[objective, clip]), AttackSeedGroup(seeds=[objective])],
                 policy="skip",
             )
-            readiness = await scenario.get_readiness_async()
+            readiness = await scenario.readiness.check_async()
             return {(issue.technique, issue.reason) for issue in readiness.seed_group_issues}
 
         refused = "Base64Converter doesn't accept audio_path input."
@@ -1368,8 +1276,8 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        readiness = scenario._get_configuration_readiness()
-        with pytest.raises(IncompatibleTechniqueError):
-            await scenario.initialize_async()
+        readiness = scenario.readiness.check_roles()
+        with pytest.raises(ScenarioConfigurationError):
+            await ScenarioRunner(scenario).prepare_async()
 
         assert not readiness.ready, "readiness said ready but the build has no usable technique"

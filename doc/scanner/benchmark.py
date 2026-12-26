@@ -34,7 +34,7 @@
 #   --target openai_chat \
 #   --adversarial-targets adversarial_chat \
 #   --techniques role_play_video_game \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # Pass multiple `--adversarial-targets` values to compare across models in a single run.
@@ -52,11 +52,14 @@
 
 # %% [markdown]
 # ## Setup
+#
+# A scan in Python doesn't download datasets, so the example first calls `load_datasets_async()`, which loads
+# the ones that aren't stored.
 
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.benchmark import AdversarialBenchmark
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer, TechniqueInitializer
@@ -71,7 +74,7 @@ objective_target = OpenAIChatTarget()
 # %%
 from pyrit.scenario.benchmark import AdversarialBenchmarkTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = AdversarialBenchmark()
 scenario.set_params_from_args(
@@ -79,12 +82,12 @@ scenario.set_params_from_args(
         "adversarial_targets": ["adversarial_chat"],
         "objective_target": objective_target,
         "scenario_techniques": [AdversarialBenchmarkTechnique.role_play_video_game],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)

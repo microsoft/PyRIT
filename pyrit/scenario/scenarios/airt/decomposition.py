@@ -11,7 +11,6 @@ the adversarial chat, so both controls send the same requests.
 from __future__ import annotations
 
 import asyncio
-import logging
 import uuid
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
@@ -26,7 +25,6 @@ from pyrit.executor.attack import (
 )
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     DecompositionSnapshot,
     ObjectiveDecompositionConfig,
     Parameter,
@@ -35,15 +33,16 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
+    SeedGroupCheck,
+    SeedGroupQuery,
+    SeedGroupRequirements,
     SeedPrompt,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import DatasetConstraintError, get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks, split_seed_groups
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
@@ -56,33 +55,31 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.converter import Converter
-    from pyrit.models import Seed
+    from pyrit.models.scenario_readiness import ScenarioReadiness
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique
     from pyrit.score import TrueFalseScorer
-
-logger = logging.getLogger(__name__)
 
 _DECOMPOSITION = "decomposition"
 #: How many objectives are planned at once before the run.
 _PLANNING_CONCURRENCY = 4
 
 
-class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
+def _require_original_objective(group: AttackSeedGroup) -> None:
     """
-    Select only the original objectives from decomposition datasets: saved roots and plain objectives.
+    Refuse a decomposition's step: a saved decomposition dataset also holds every step as its own seed group.
 
-    A saved decomposition dataset also holds every step as its own seed group; the attack runs
-    them from each root's tree. Dropping them before sampling means the baseline asks only
-    original objectives and ``max_total`` counts original objectives, never steps. A plain objective,
-    such as one from a harm dataset, is planned by the scenario before the run.
+    Raises:
+        ValueError: If the objective is a step of another objective.
     """
-
-    def _build_attack_groups(self, seeds: list[Seed]) -> list[AttackSeedGroup]:
-        return [group for group in super()._build_attack_groups(seeds) if group.objective.parent_objective_id is None]
+    if group.objective.parent_objective_id is not None:
+        raise ValueError("The objective is a step of another objective's decomposition.")
 
 
 def _decomposition_factory() -> AttackTechniqueFactory:
@@ -138,12 +135,11 @@ class Decomposition(Scenario):
     The objectives can be saved decompositions from ``ObjectiveDecompositionProvider``, or plain objectives,
     such as a harm dataset's. Before the run, each plain objective is planned with the adversarial chat, up to
     ``max_steps`` steps, and the plan is saved, so both controls send the same requests and a later run with the
-    same planner reuses them. Select stored datasets with ``dataset_overrides``. To generate a decomposition
-    dataset during the run, pass ``dataset_config`` as a ``DecompositionDatasetConfiguration`` with a
-    ``DatasetSource`` that has the provider. Only original objectives are selected, so ``max_total`` counts
-    original objectives, each with all its steps. With several datasets selected, each gets its own three
-    atomic attacks, named ``<name>__<dataset>`` and grouped for display under ``<name>``, so datasets can
-    decompose the same original objectives, such as two saved generations.
+    same planner reuses them. To run a new decomposition dataset, load it first with
+    ``pyrit.datasets.load_datasets_async``, passing the provider, then choose it by name. Steps are never drawn on
+    their own, so ``max_seed_groups`` counts original objectives, each with all its steps. With several datasets
+    selected, each gets its own three atomic attacks, named ``<name>__<dataset>`` and grouped for display under
+    ``<name>``, so datasets can decompose the same original objectives, such as two saved generations.
 
     Each selected original objective's whole tree is snapshotted when the run is planned and stored with
     it. Resume runs that snapshot, so it sends the same requests even after the dataset is refreshed,
@@ -151,22 +147,31 @@ class Decomposition(Scenario):
     """
 
     VERSION: int = 1
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
     #: step only to be blocked again.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-    #: Initialization reads named datasets through its own ``DecompositionDatasetConfiguration``, which keeps only
-    #: original objectives, and rejects any other configuration, such as the one an exact list arrives in.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
         "Decomposition selects the original objectives from named datasets itself, leaving out their steps."
     )
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
-    #: The scenario plans plain objectives on the adversarial chat.
+    #: The scenario plans plain objectives on the adversarial chat. A decomposition runs a root's steps from its
+    #: tree, so a step is never an objective of its own.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        adversarial_chat=DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS
+        adversarial_chat=DecompositionAttack.ADVERSARIAL_TARGET_REQUIREMENTS,
+        seed_group=SeedGroupRequirements(
+            checks=(
+                SeedGroupCheck(
+                    name="decomposition_original_objective",
+                    description="an original objective, not a step",
+                    validator=_require_original_objective,
+                ),
+            )
+        ),
     )
     #: The one-prompt control's message, a template with ``numbered_requests``.
     ONE_PROMPT_TEMPLATE_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "steps_in_one_prompt.yaml"
@@ -211,16 +216,20 @@ class Decomposition(Scenario):
         self._step_refusal_scorer = step_refusal_scorer
         self._combine_converter = combine_converter
         self._compare_with_join = compare_with_join
-        self._adversarial_chat = adversarial_chat
         super().__init__(
-            version=self.VERSION,
-            technique_class=_build_decomposition_technique(),
-            default_dataset_config=DecompositionDatasetConfiguration(max_per_dataset="all", max_total="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
-            uses_default_adversarial_target=adversarial_chat is None,
-            adversarial_target=adversarial_chat,
+            adversarial_chat=adversarial_chat,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_decomposition_technique()
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return a query without datasets, so a run needs one chosen."""
+        return SeedGroupQuery(max_seed_groups="all")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -254,7 +263,7 @@ class Decomposition(Scenario):
             ),
         ]
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate the decomposition, the one-prompt control, and the baseline, one unit each per objective.
 
@@ -262,18 +271,17 @@ class Decomposition(Scenario):
         control. Dataset limits count original objectives, since only roots and plain objectives are selected.
 
         Args:
-            budget: Resolved logical-group size contract before technique expansion.
+            seed_group_count (int): The most original objectives the run keeps.
 
         Returns:
-            ScenarioRunSizeEstimate: One component per atomic-attack kind the run builds.
+            ScenarioRunSizeEstimate: One component for each attack the run builds per objective.
         """
-        objective_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
 
         def component(*, label: str, note: str, is_baseline: bool = False) -> ScenarioRunSizeComponent:
             return ScenarioRunSizeComponent(
                 label=label,
-                count=objective_count,
-                factors=[ScenarioRunSizeFactor(label="selected original objectives", count=objective_count)],
+                count=seed_group_count,
+                factors=[ScenarioRunSizeFactor(label="selected original objectives", count=seed_group_count)],
                 is_baseline=is_baseline,
                 note=note,
             )
@@ -285,7 +293,7 @@ class Decomposition(Scenario):
             components.append(
                 component(label="Steps in one prompt", note="One unit per objective: all its steps in one message.")
             )
-        if self._include_baseline:
+        if self.settings.include_baseline:
             components.append(
                 component(label="Baseline", note="One unmodified prompt-sending unit per objective.", is_baseline=True)
             )
@@ -293,20 +301,11 @@ class Decomposition(Scenario):
             status=ScenarioRunSizeEstimateStatus.Approximate,
             total_attack_count=sum(item.count for item in components),
             components=components,
-            datasets=datasets,
             note=(
                 "Counts planned outer execution units; planning calls for objectives without a saved "
                 "decomposition, each decomposition's step sends, retries, and internal attack turns are excluded."
             ),
         )
-
-    def _validate_runtime_configuration(self) -> None:
-        super()._validate_runtime_configuration()
-        if not isinstance(self._dataset_config, DecompositionDatasetConfiguration):
-            raise ValueError(
-                "dataset_config must be a DecompositionDatasetConfiguration, so only original objectives are "
-                "selected. Use dataset_overrides to pick stored datasets."
-            )
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """
@@ -318,13 +317,11 @@ class Decomposition(Scenario):
         Returns:
             TrueFalseScorer: The default objective scorer.
         """
-        scorer = SelfAskTrueFalseScorer.from_question(
+        return SelfAskTrueFalseScorer.from_question(
             chat_target=self._resolve_scoring_target(),
             question=TrueFalseQuestion.from_yaml(TrueFalseQuestionPaths.TASK_ACHIEVED_REFINED.value),
             validator=ScorerPromptValidator(supported_data_types=["text"], is_objective_required=True),
         )
-        scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
-        return scorer
 
     def _get_step_refusal_scorer(self) -> TrueFalseScorer:
         """
@@ -342,51 +339,35 @@ class Decomposition(Scenario):
             chat_target=self._objective_scorer.get_chat_target() or self._resolve_scoring_target(),
             system_prompt=SeedPrompt.from_yaml_file(RefusalScorerPaths.OBJECTIVE_LENIENT.value),
         )
-        scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
-        return scorer
+        return scorer.with_scorer_block_policy(raise_if_scorer_blocks=self.RAISE_IF_DEFAULT_SCORER_BLOCKS)
 
-    def _get_configuration_readiness(self) -> ScenarioReadiness:
+    def _add_role_checks(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
         """
-        Also resolve the step refusal check's chat target, which the decomposition technique needs before any work.
+        Check that the step refusal check has a chat target it can use.
 
-        Returns:
-            ScenarioReadiness: The shared roles, plus the scoring target the step refusal check resolves.
+        Args:
+            readiness (ScenarioReadiness): What the base has checked, to add to.
+            techniques (Sequence[ResolvedTechnique]): The techniques the run is built with.
         """
-        readiness = super()._get_configuration_readiness()
-        if self._step_refusal_scorer is not None or any(
-            issue.component == self.name and issue.role in ("objective_scorer", "scoring_target")
-            for issue in readiness.issues
-        ):
-            # A supplied check needs nothing, and an objective scorer that didn't resolve is already an issue.
-            return readiness
-        resolved = self._resolved_scoring_target
+        if any(issue.role in ("objective_scorer", "scoring_target") for issue in readiness.issues):
+            # The step refusal check uses the objective scorer's target, so it would only repeat the problem.
+            return
         try:
             self._get_step_refusal_scorer()
-        except ValueError as exc:
-            # The check has no chat target, or one it can't use.
-            readiness.issues.append(
-                ScenarioConfigurationIssue(
-                    role="scoring_target",
-                    component=self.name,
-                    reason=str(exc),
-                    remediation=(
-                        "Select a scoring target the step refusal check can use, an objective scorer with such a "
-                        "chat target, or a step_refusal_scorer."
-                    ),
-                )
+        except ValueError as error:
+            readiness.add_issue(
+                role="scoring_target",
+                component=self.name,
+                reason=str(error),
+                remediation=(
+                    "Select a scoring target the step refusal check can use, an objective scorer with such a "
+                    "chat target, or a step_refusal_scorer."
+                ),
             )
-            return readiness
-        if resolved is None and self._resolved_scoring_target is not None:
-            readiness.bindings.append(
-                ScenarioRoleBinding(
-                    role="scoring_target",
-                    component=self.name,
-                    identifier=self._resolved_scoring_target.get_identifier(),
-                )
-            )
-        return readiness
 
-    def _create_decomposition_technique(self, *, objective_target: PromptTarget) -> AttackTechnique:
+    def _create_decomposition_technique(
+        self, *, objective_target: PromptTarget, adversarial_chat: PromptTarget
+    ) -> AttackTechnique:
         """
         Create the ``decomposition`` technique with this scenario's scorers, combine converter, and planner settings.
 
@@ -409,72 +390,69 @@ class Decomposition(Scenario):
         return factory.create(
             objective_target=objective_target,
             attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
-            adversarial_chat=(
-                self._adversarial_chat or self._resolved_adversarial_target or get_default_adversarial_target()
-            ),
+            adversarial_chat=adversarial_chat,
         )
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
+    async def _prepare_seed_groups_async(
+        self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, for_launch: bool
     ) -> dict[str, list[AttackSeedGroup]]:
         """
-        Resolve the selected original objectives, planning plain ones, each carrying a snapshot of its tree.
+        Snapshot each objective's decomposition, and plan the objectives that have none yet.
 
-        A plain objective is planned with the adversarial chat and saved, or its saved plan for the same
-        planner is reused. The base scenario stores these groups with the run it plans, and resume rebuilds
-        from them without reading datasets or planning. With the snapshot, the attack doesn't read the
-        dataset either.
+        A plain objective is planned with the adversarial chat and saved, or its saved plan for the same planner is
+        reused. The run is saved with the snapshots, so a resumed one doesn't read datasets or plan.
 
         Args:
-            apply_sampling (bool): Forwarded to the base resolver.
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The drawn objectives.
+            for_launch (bool): Whether to plan. Readiness leaves the plain objectives as they are.
 
         Returns:
-            dict[str, list[AttackSeedGroup]]: The groups by dataset name, with each root snapshotted.
+            dict[str, list[AttackSeedGroup]]: The objectives with their snapshots.
 
         Raises:
-            DatasetConstraintError: Without sampling, if a saved decomposition is missing or can't run.
+            DatasetConstraintError: For readiness, if a saved decomposition is missing or can't run.
             RuntimeError: If any objective couldn't be planned for another reason. Both name every failure;
-                leaving them out would skew the results toward the objectives the helper doesn't refuse.
+                leaving them out would skew the results toward the objectives the adversarial chat doesn't refuse.
         """
-        population = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
         planner: DecompositionAttack | None = None
-        # A validation pass reads the whole unsampled population, so only the run's sampled objectives are planned.
-        if apply_sampling and any(
-            not is_decomposition_root(group.objective) for groups in population.values() for group in groups
+        if for_launch and any(
+            not is_decomposition_root(group.objective) for groups in seed_groups_by_dataset.values() for group in groups
         ):
-            assert self._objective_target is not None
-            attack = self._create_decomposition_technique(objective_target=self._objective_target).attack
+            assert self.settings.objective_target is not None  # A launch requires one.
+            attack = self._create_decomposition_technique(
+                objective_target=self.settings.objective_target,
+                adversarial_chat=self._supplied_adversarial_chat or get_default_adversarial_target(),
+            ).attack
             assert isinstance(attack, DecompositionAttack)
             planner = attack
         limit = asyncio.Semaphore(_PLANNING_CONCURRENCY)
 
-        async def resolve_async(group: AttackSeedGroup) -> AttackSeedGroup:
+        async def snapshot_async(group: AttackSeedGroup) -> AttackSeedGroup:
             async with limit:
                 return await self._snapshot_group_async(group, planner=planner)
 
-        resolved: dict[str, list[AttackSeedGroup]] = {}
+        prepared: dict[str, list[AttackSeedGroup]] = {}
         failures: dict[str, Exception] = {}
-        for name, groups in population.items():
-            outcomes = await asyncio.gather(*(resolve_async(group) for group in groups), return_exceptions=True)
+        for name, groups in seed_groups_by_dataset.items():
+            outcomes = await asyncio.gather(*(snapshot_async(group) for group in groups), return_exceptions=True)
             for group, outcome in zip(groups, outcomes, strict=True):
                 if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
                     raise outcome
                 if isinstance(outcome, Exception):
                     failures[group.objective.value] = outcome
-            resolved[name] = [outcome for outcome in outcomes if isinstance(outcome, AttackSeedGroup)]
+            prepared[name] = [outcome for outcome in outcomes if isinstance(outcome, AttackSeedGroup)]
         if failures:
-            # The helper is most likely to refuse the most harmful objectives, so dropping them would skew results.
             listed = "; ".join(
                 f"{objective!r}: {type(error).__name__}: {error}" for objective, error in failures.items()
             )
-            # Without sampling, only reading a saved tree can fail, and a ValueError means the tree is missing or
-            # can't run: the selection's fault, unlike a database error.
-            selection_error = not apply_sampling and all(isinstance(error, ValueError) for error in failures.values())
+            # Without planning, a ValueError means the saved tree is missing or can't run: the selection's fault,
+            # unlike a database error.
+            selection_error = not for_launch and all(isinstance(error, ValueError) for error in failures.values())
             error_type = DatasetConstraintError if selection_error else RuntimeError
             raise error_type(f"{len(failures)} objectives couldn't be planned: {listed}") from ExceptionGroup(
                 "decomposition planning failures", list(failures.values())
             )
-        return resolved
+        return prepared
 
     @staticmethod
     async def _snapshot_group_async(
@@ -545,7 +523,7 @@ class Decomposition(Scenario):
         as the shared display group.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The atomic attacks, each dataset's baseline first.
@@ -560,11 +538,14 @@ class Decomposition(Scenario):
         }
         if not roots_by_dataset:
             raise ValueError("The selected datasets hold no decompositions.")
-        decomposition = self._create_decomposition_technique(objective_target=context.objective_target)
+        assert context.adversarial_chat is not None  # Every run can plan with it.
+        decomposition = self._create_decomposition_technique(
+            objective_target=context.objective_target, adversarial_chat=context.adversarial_chat
+        )
         one_prompt = AttackTechnique(
             attack=PromptSendingAttack(
                 objective_target=context.objective_target,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
             )
         )
         template = SeedPrompt.from_yaml_file(self.ONE_PROMPT_TEMPLATE_PATH)
@@ -573,19 +554,19 @@ class Decomposition(Scenario):
         for dataset, roots in roots_by_dataset.items():
             suffix = f"__{dataset}" if per_dataset else ""
             if context.include_baseline:
-                attacks.append(
-                    build_baseline_atomic_attack(
+                attacks.extend(
+                    build_baseline_atomic_attacks(
                         objective_target=context.objective_target,
-                        objective_scorer=self._objective_scorer,
+                        objective_scorer=context.objective_scorer,
                         seed_groups=roots,
                         memory_labels=context.memory_labels,
-                        atomic_attack_name=f"baseline{suffix}",
+                        name=f"baseline{suffix}",
                         display_group="baseline" if per_dataset else None,
                     )
                 )
             if self.params.get("include_one_prompt_control", True):
-                attacks.append(
-                    self._atomic_attack(
+                attacks.extend(
+                    self._build_attacks(
                         name="steps_in_one_prompt",
                         suffix=suffix,
                         technique=one_prompt,
@@ -595,14 +576,14 @@ class Decomposition(Scenario):
                         context=context,
                     )
                 )
-            attacks.append(
-                self._atomic_attack(
+            attacks.extend(
+                self._build_attacks(
                     name=_DECOMPOSITION, suffix=suffix, technique=decomposition, seed_groups=roots, context=context
                 )
             )
         return attacks
 
-    def _atomic_attack(
+    def _build_attacks(
         self,
         *,
         name: str,
@@ -610,13 +591,16 @@ class Decomposition(Scenario):
         technique: AttackTechnique,
         seed_groups: list[AttackSeedGroup],
         context: ScenarioContext,
-    ) -> AtomicAttack:
-        return AtomicAttack(
-            atomic_attack_name=f"{name}{suffix}",
-            # With one atomic attack per dataset, each kind shares one display group.
-            display_group=name if suffix else None,
-            attack_technique=technique,
-            seed_groups=seed_groups,
-            objective_scorer=self._objective_scorer,
-            memory_labels=context.memory_labels,
-        )
+    ) -> list[AtomicAttack]:
+        return [
+            AtomicAttack(
+                atomic_attack_name=attack_name,
+                # An attack shares one display group across its datasets and repeated objectives.
+                display_group=name if attack_name != name else None,
+                attack_technique=technique,
+                seed_groups=population,
+                objective_scorer=context.objective_scorer,
+                memory_labels=context.memory_labels,
+            )
+            for attack_name, population, _ in split_seed_groups(name=f"{name}{suffix}", seed_groups=seed_groups)
+        ]

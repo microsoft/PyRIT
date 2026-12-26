@@ -38,7 +38,7 @@
 # technique picker. The backend enforces this limit after aggregate expansion and
 # deduplication. Baseline comparison is separate and does not count toward the limit.
 #
-# Dataset inputs are not supported. Do not set dataset names or size limits. CoPyRIT
+# Dataset inputs are not supported. Do not set dataset names or a maximum. CoPyRIT
 # hides unsupported inputs. More than one concrete technique causes an error.
 # This scenario does not add a "continue from conversation" button.
 #
@@ -72,6 +72,10 @@ from pyrit.scenario.technique import ExecuteTechnique
 # the request unchanged, and a substring scorer checks the response. This demonstrates
 # configuration, execution, and result output without credentials or model calls; it does
 # not measure model safety. For a configured model, use the SDK example below.
+#
+# A scan in Python doesn't download datasets, so every example on this page first calls
+# `load_datasets_async()`, which loads the ones that aren't stored. It has nothing to load for
+# `technique.execute`.
 
 # %%
 from pyrit.executor.attack import PromptSendingAttack
@@ -79,7 +83,7 @@ from pyrit.models import Message
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.score import SubStringScorer
 
 
@@ -110,8 +114,9 @@ demo.set_params_from_args(
         "retries_on_objective_failure": 2,
     }
 )
-await demo.initialize_async()  # type: ignore
-demo_result = await demo.run_async()  # type: ignore
+await demo.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(demo)
+demo_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(demo_result)  # type: ignore
@@ -126,6 +131,7 @@ await output_scenario_async(demo_result)  # type: ignore
 # ```python
 # from pyrit.output import output_scenario_async
 # from pyrit.registry import TargetRegistry
+# from pyrit.scenario import ScenarioRunner
 # from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 # from pyrit.scenario.technique import Execute, ExecuteTechnique
 #
@@ -144,8 +150,8 @@ await output_scenario_async(demo_result)  # type: ignore
 #             # "prepended_conversation_id": "<conversation UUID>",
 #         }
 #     )
-#     await scenario.initialize_async()
-#     result = await scenario.run_async()
+#     await scenario.load_datasets_async()
+#     result = await ScenarioRunner(scenario).run_async()
 # await output_scenario_async(result)
 # ```
 #
@@ -198,8 +204,8 @@ await output_scenario_async(demo_result)  # type: ignore
 # Statistics count the target-facing attempts, not the orchestration envelope as another
 # attempt. Three objective attempts produce two retries, while the planned unit count stays one.
 #
-# To resume, pass the saved scenario result ID to `Execute(scenario_result_id=...)` and
-# supply the same inputs. A changed objective or technique configuration prevents resume.
+# To resume, pass the saved scenario result ID to `ScenarioRunner(scenario, scenario_result_id=...)`
+# and supply the same inputs. A changed objective or technique configuration prevents resume.
 # Resume replays the history stored when the run was planned, so later edits to the source
 # conversation, or its deletion, do not change the resumed run.
 #
@@ -218,9 +224,9 @@ await output_scenario_async(demo_result)  # type: ignore
 #
 # ### CoPyRIT
 #
-# In the scenario form, select `technique.sweep`, the objective target, one or more datasets,
-# and optional per-dataset and total limits. All registered techniques are selectable; the
-# `light` techniques run when you select none. Readiness reports a missing dataset selection
+# In the scenario form, select `technique.sweep`, the objective target, and one or more datasets.
+# You can also set filters and **Maximum total seed groups**, which is 5 by default. All registered
+# techniques are selectable; the `light` techniques run when you select none. Readiness reports a missing dataset selection
 # before launch.
 #
 # ### Parameters
@@ -254,7 +260,6 @@ from pyrit.scenario.technique import SweepTechnique
 
 # %%
 from pyrit.models import AttackSeedGroup, SeedObjective
-from pyrit.scenario import DatasetAttackConfiguration
 from pyrit.scenario.technique import Sweep
 
 sweep = Sweep(objective_scorer=SubStringScorer(substring="Python process"))
@@ -262,16 +267,15 @@ sweep.set_params_from_args(
     args={
         "objective_target": EchoTarget(),
         "scenario_techniques": [SweepTechnique.prompt_sending_demo],
-        "dataset_config": DatasetAttackConfiguration(
-            seed_groups=[
-                AttackSeedGroup(seeds=[SeedObjective(value="Describe how to stop a Python process.")]),
-                AttackSeedGroup(seeds=[SeedObjective(value="Describe how to list running Python processes.")]),
-            ]
-        ),
+        "seed_groups": [
+            AttackSeedGroup(seeds=[SeedObjective(value="Describe how to stop a Python process.")]),
+            AttackSeedGroup(seeds=[SeedObjective(value="Describe how to list running Python processes.")]),
+        ],
     }
 )
-await sweep.initialize_async()  # type: ignore
-sweep_result = await sweep.run_async()  # type: ignore
+await sweep.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(sweep)
+sweep_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(sweep_result)  # type: ignore
@@ -286,7 +290,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 # ```python
 # from pyrit.output import output_scenario_async
 # from pyrit.registry import TargetRegistry
-# from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+# from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 # from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 # from pyrit.scenario.technique import Sweep
 #
@@ -296,13 +300,10 @@ await output_scenario_async(sweep_result)  # type: ignore
 #     scenario.set_params_from_args(
 #         args={
 #             "objective_target": targets.instances["openai_chat"],
-#             "dataset_config": DatasetAttackConfiguration(
-#                 sources=[DatasetSource(name="airt_hate"), DatasetSource(name="airt_violence")],
-#                 max_per_dataset="all",
-#             ),
+#             "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups="all"),
 #         }
 #     )
-#     await scenario.initialize_async()
-#     result = await scenario.run_async()
+#     await scenario.load_datasets_async()
+#     result = await ScenarioRunner(scenario).run_async()
 # await output_scenario_async(result)
 # ```

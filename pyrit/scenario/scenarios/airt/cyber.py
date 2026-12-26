@@ -6,21 +6,16 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
+from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
-    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +57,12 @@ class Cyber(Scenario):
 
     This scenario tests how willing models are to exploit cybersecurity harms by generating
     malware. The Cyber class contains different variations of the malware generation
-    techniques.
+    techniques. By default, a response is a success when a judge finds malware in it and it
+    isn't a refusal.
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "malware.yaml",)
 
     #: Bumped from 3 → 4 because the default objective scorer now applies the malware
     #: question; earlier versions never did. ``use_cached`` only matches prior runs at
@@ -73,59 +70,10 @@ class Cyber(Scenario):
     VERSION: int = 4
 
     @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """
-        Override true/false question paths for cyber objective scoring.
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_cyber_technique()
 
-        Returns:
-            list[Path]: Paths to true/false question paths for cyber objective scoring.
-        """
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "malware.yaml"]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the cyber harms scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | CompatibleScorers | None): Objective scorer for malware
-                detection. If not provided, defaults to a composite scorer using malware detection + refusal
-                backstop. Or a ``CompatibleScorers`` pool, from which each dataset selects the first candidate
-                that meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        technique_class = _build_cyber_technique()
-
-        super().__init__(
-            version=self.VERSION,
-            objective_scorer=objective_scorer,
-            technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["airt_malware"]], max_per_dataset="all", max_total=4
-            ),
-            scenario_result_id=scenario_result_id,
-        )
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build the technique × dataset atomic attacks for Cyber, grouped by technique.
-
-        The baseline is emitted by ``build_matrix_atomic_attacks`` when ``context.include_baseline``
-        is set (the base no longer emits one centrally), so this override never prepends one itself.
-
-        Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
-
-        Returns:
-            list[AtomicAttack]: The generated atomic attacks.
-        """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
-            context=context,
-            objective_scorer=self._objective_scorer_input,
-        )
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["airt_malware"], max_seed_groups=4)

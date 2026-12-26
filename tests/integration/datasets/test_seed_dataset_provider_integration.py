@@ -667,6 +667,7 @@ class TestHarmbenchMetadataInScenario:
 
         from pyrit.executor.attack import AttackScoringConfig
         from pyrit.prompt_target import TextTarget
+        from pyrit.scenario import ScenarioRunner
         from pyrit.scenario.scenarios.foundry import (
             FoundryTechnique,
             RedTeamAgent,
@@ -688,7 +689,6 @@ class TestHarmbenchMetadataInScenario:
 
         target = TextTarget()
         rta = RedTeamAgent(
-            adversarial_chat=target,
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
         )
 
@@ -703,10 +703,11 @@ class TestHarmbenchMetadataInScenario:
                 "include_baseline": False,
             }
         )
-        await rta.initialize_async()
+        runner = ScenarioRunner(rta)
+        await runner.prepare_async()
 
         # Verify the scenario got objectives from harmbench
-        attacks = rta._atomic_attacks
+        attacks = runner.atomic_attacks
         assert len(attacks) > 0
         for attack in attacks:
             assert len(attack.objectives) > 0

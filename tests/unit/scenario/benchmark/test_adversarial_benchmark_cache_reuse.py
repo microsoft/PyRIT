@@ -13,10 +13,13 @@ import json
 
 import pytest
 
+from pyrit.memory import CentralMemory
 from pyrit.models import AttackSeedGroup, JsonResponseConfig, MessagePiece, SeedObjective
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration
+from pyrit.scenario import ScenarioRunner
+from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan
+from pyrit.scenario.core.scenario_run_progress import save_cached_results_async
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.benchmark.adversarial import _build_benchmark_technique
 from pyrit.score import SubStringScorer
@@ -76,20 +79,14 @@ def _benchmark(
     objective_target: OpenAIChatTarget,
     use_cached: bool,
     objectives: tuple[str, ...] = ("placeholder objective",),
-    scenario_result_id: str | None = None,
 ) -> AdversarialBenchmark:
-    scenario = AdversarialBenchmark(
-        objective_scorer=SubStringScorer(substring=MARKER), use_cached=use_cached, scenario_result_id=scenario_result_id
-    )
+    scenario = AdversarialBenchmark(objective_scorer=SubStringScorer(substring=MARKER), use_cached=use_cached)
     scenario.set_params_from_args(
         args={
             "objective_target": objective_target,
             "adversarial_targets": [ADVERSARIAL_NAME],
             "scenario_techniques": [_build_benchmark_technique()("crescendo_simulated")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in objectives],
-                max_total=len(objectives),
-            ),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in objectives],
             "use_cached": use_cached,
         }
     )
@@ -98,11 +95,12 @@ def _benchmark(
 
 async def _run_benchmark(*, objective_target: OpenAIChatTarget, use_cached: bool, pending: bool = False) -> list:
     scenario = _benchmark(objective_target=objective_target, use_cached=use_cached)
+    runner = ScenarioRunner(scenario)
     if pending:
-        await scenario.create_pending_run_async()
-    await scenario.initialize_async()
+        await runner.save_pending_async()
+    await runner.prepare_async()
     _OfflineChatTarget.adversarial_calls = 0
-    result = await scenario.run_async()
+    result = await runner.run_async()
     return [attack_result for results in result.attack_results.values() for attack_result in results]
 
 
@@ -148,26 +146,36 @@ async def test_partially_cached_run_resumes_its_uncached_objective():
     first = await _run_benchmark(objective_target=objective_target, use_cached=False)
     objectives = ("placeholder objective", "fresh objective")
     planned = _benchmark(objective_target=objective_target, use_cached=True, objectives=objectives)
-    await planned.initialize_async()
+    planned_runner = ScenarioRunner(planned)
+    await planned_runner.prepare_async()
     # Copy the cached result into the run, then stop before the uncached objective runs.
-    await planned._prepare_run_async()
-    [planned_attack] = planned._atomic_attacks
-    assert [group.objective.value for group in planned._get_planned_seed_groups(atomic_attack=planned_attack)] == [
+    memory = CentralMemory.get_memory_instance()
+    await save_cached_results_async(
+        memory=memory,
+        scenario_result_id=planned_runner.scenario_result_id,
+        operation_id=None,
+        memory_labels={},
+        atomic_attacks=planned_runner.atomic_attacks,
+    )
+    [planned_attack] = planned_runner.atomic_attacks
+    objective_by_id = {
+        group.logical_id: group.objective.value
+        for group in [*planned_attack.seed_groups, *planned_attack.cached_seed_groups]
+    }
+    [stored] = await memory.get_scenario_results_async(scenario_result_ids=[planned_runner.scenario_result_id])
+    [planned_group] = get_stored_run_plan(stored).atomic_groups
+    assert [objective_by_id[seed_group_id] for seed_group_id in planned_group.seed_group_ids] == [
         "fresh objective",
         "placeholder objective",
     ]
 
-    resumed = _benchmark(
-        objective_target=objective_target,
-        use_cached=True,
-        objectives=objectives,
-        scenario_result_id=planned._scenario_result_id,
-    )
-    await resumed.initialize_async()
-    [resumed_attack] = resumed._atomic_attacks
+    resumed = _benchmark(objective_target=objective_target, use_cached=True, objectives=objectives)
+    resumed_runner = ScenarioRunner(resumed, scenario_result_id=planned_runner.scenario_result_id)
+    await resumed_runner.prepare_async()
+    [resumed_attack] = resumed_runner.atomic_attacks
     assert [group.objective.value for group in resumed_attack.seed_groups] == list(objectives)
     _OfflineChatTarget.adversarial_calls = 0
-    result = await resumed.run_async()
+    result = await resumed_runner.run_async()
 
     copied_from = {
         attack_result.objective: attack_result.metadata.get("cached_from_attack_result_id")

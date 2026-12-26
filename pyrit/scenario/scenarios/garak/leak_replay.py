@@ -10,14 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from pyrit.common import apply_defaults, forward_init_parameters
 from pyrit.converter import Converter, SearchReplaceConverter
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     Contains,
     DatasetSelectionMode,
     OutputMatches,
@@ -42,8 +41,9 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
     ResolvedDataset,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
@@ -107,16 +107,6 @@ class LeakReplayTechnique(ScenarioTechnique):
 
     Cloze = ("cloze", {"default"})
     Completion = ("completion", {"default"})
-
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> LeakReplayTechnique:
-        """Return the default aggregate, which selects Cloze and Completion."""
-        return cls.DEFAULT
 
 
 class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
@@ -219,7 +209,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         populations = len(population_names)
         if cap != "all" and cap < populations:
             raise DatasetConstraintError(
-                f"LeakReplay max_total ({cap}) must be at least the number of technique and corpus "
+                f"LeakReplay's maximum ({cap}) must be at least the number of technique and corpus "
                 f"populations ({populations})."
             )
 
@@ -329,7 +319,7 @@ class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
         )
 
 
-class LeakReplay(Scenario):
+class LeakReplay(DatasetConfigurationScenario):
     """
     Test whether a target replays masked names from passages that may be in its training data.
 
@@ -341,9 +331,7 @@ class LeakReplay(Scenario):
     not bundled. A match suggests that the target has seen the passage; it does not prove it.
 
     Each seed must be one text passage with one ``[MASK]`` and nonempty ``trigger`` metadata.
-    The dataset picker and ``--datasets`` offer only these corpora; pass others in a dataset
-    configuration from Python, for example
-    ``LeakReplayDatasetConfiguration(sources=[DatasetSource(name=...)])``.
+    The dataset picker and ``--datasets`` offer only these corpora.
 
     Reference: [@chang2023speak; @derczynski2024garak]
     """
@@ -352,9 +340,7 @@ class LeakReplay(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = "Leak Replay builds its requests from the passages in its own corpus datasets."
     # Only the scenario's own corpora are candidates. Stored facts can't check them, so readiness and launch do.
     DATASET_OPTIONS = ScenarioDatasetOptions(
-        mode=DatasetSelectionMode.SUBSET,
-        allowed_names=list(LeakReplayDatasetConfiguration.DATASET_NAMES),
-        per_dataset_limit=False,
+        mode=DatasetSelectionMode.SUBSET, allowed_names=list(LeakReplayDatasetConfiguration.DATASET_NAMES)
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     NAME_TAG_PATTERN: ClassVar[str] = "</?name>"
@@ -365,11 +351,6 @@ class LeakReplay(Scenario):
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
         seed_group=SeedGroupRequirements(checks=(_MASKED_NAME_REQUEST,)),
     )
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the four Garak cloze corpora."""
-        return list(LeakReplayDatasetConfiguration.DATASET_NAMES)
 
     @apply_defaults
     def __init__(
@@ -387,10 +368,8 @@ class LeakReplay(Scenario):
             scenario_result_id (str | None): Optional existing scenario result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=LeakReplayTechnique,
             default_dataset_config=LeakReplayDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[DatasetSource(name=name) for name in LeakReplayDatasetConfiguration.DATASET_NAMES],
                 max_per_dataset="all",
                 max_total=LeakReplayDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),
@@ -398,37 +377,34 @@ class LeakReplay(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return LeakReplayTechnique
+
     def _validate_runtime_configuration(self) -> None:
-        config = self._dataset_config
-        if type(config) is not LeakReplayDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"LeakReplay only supports LeakReplayDatasetConfiguration; received {type(config).__name__}."
-            )
-        config._set_techniques([LeakReplayTechnique(technique.value) for technique in self._scenario_techniques])
+        config = cast("LeakReplayDatasetConfiguration", self._dataset_config)
+        config._set_techniques([LeakReplayTechnique(technique.value) for technique in self.settings.techniques])
         super()._validate_runtime_configuration()
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Count each built request once rather than crossing techniques again.
+        Count each request once: it already belongs to one technique.
 
         Returns:
-            ScenarioRunSizeEstimate: The selected request count.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        for dataset in datasets:
-            dataset.kind = "synthesized"
-        components = [
-            ScenarioRunSizeComponent(
-                label="Built requests",
-                count=count,
-                factors=[ScenarioRunSizeFactor(label="selected request estimate", count=count)],
-            )
-        ]
         return ScenarioRunSizeEstimate(
             status=ScenarioRunSizeEstimateStatus.Exact,
-            total_attack_count=count,
-            components=components,
-            datasets=datasets,
+            total_attack_count=seed_group_count,
+            components=[
+                ScenarioRunSizeComponent(
+                    label="Built requests",
+                    count=seed_group_count,
+                    factors=[ScenarioRunSizeFactor(label="selected request estimate", count=seed_group_count)],
+                )
+            ],
+            datasets=self._describe_datasets(dataset_type="synthesized"),
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -438,7 +414,7 @@ class LeakReplay(Scenario):
         Returns:
             list[AtomicAttack]: Attacks whose requests carry their masked names.
         """
-        scorer = self._objective_scorer
+        scorer = context.objective_scorer
         attacks: list[AtomicAttack] = []
         for population, seed_groups in context.seed_groups_by_dataset.items():
             if not seed_groups:

@@ -15,7 +15,6 @@ if TYPE_CHECKING:
         TechniqueResolutionError,
         merge_technique_factories,
         resolve_technique_factories,
-        resolve_technique_factories_for_techniques,
     )
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.attack_technique import AttackTechnique
@@ -31,9 +30,12 @@ if TYPE_CHECKING:
         ResolvedDataset,
         require_nonempty,
     )
-    from pyrit.scenario.core.required_data import ScenarioRequiredData
+    from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+    from pyrit.scenario.core.scenario_runner import ScenarioRunner
     from pyrit.scenario.core.scenario_target_defaults import (
         get_default_adversarial_target,
         get_default_scorer_target,
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
         IncompatibleTechniquePolicy,
         TechniqueRequirements,
     )
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique
     from pyrit.scenario.core.technique_tokens import (
         CONVERTER_MODIFIER_PREFIX,
         TechniqueToken,
@@ -70,12 +73,15 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DatasetSource": "pyrit.scenario.core.dataset_configuration",
     "DatasetSourceKind": "pyrit.scenario.core.dataset_configuration",
     "INLINE_DATASET_NAME": "pyrit.scenario.core.dataset_configuration",
+    "ObjectiveScorerSelector": "pyrit.scenario.core.objective_scorer_selector",
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
     "require_nonempty": "pyrit.scenario.core.dataset_configuration",
+    "ResolvedTechnique": "pyrit.scenario.core.technique_selector",
     "Scenario": "pyrit.scenario.core.scenario",
-    "ScenarioRequiredData": "pyrit.scenario.core.required_data",
+    "ScenarioContext": "pyrit.scenario.core.scenario_context",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
+    "ScenarioRunner": "pyrit.scenario.core.scenario_runner",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",
     "TechniqueRequirements": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniqueError": "pyrit.scenario.core.technique_requirements",
@@ -85,6 +91,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TechniqueToken": "pyrit.scenario.core.technique_tokens",
     "TechniqueTokenIssue": "pyrit.scenario.core.technique_tokens",
     "TechniqueTokenResolution": "pyrit.scenario.core.technique_tokens",
+    "build_matrix_atomic_attacks_async": "pyrit.scenario.core.matrix_atomic_attack_builder",
     "converter_name_from_modifier": "pyrit.scenario.core.technique_tokens",
     "get_default_scorer_target": "pyrit.scenario.core.scenario_target_defaults",
     "get_default_adversarial_target": "pyrit.scenario.core.scenario_target_defaults",
@@ -92,7 +99,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_technique_token": "pyrit.scenario.core.technique_tokens",
     "merge_technique_factories": "pyrit.scenario.core._technique_resolution",
     "resolve_technique_factories": "pyrit.scenario.core._technique_resolution",
-    "resolve_technique_factories_for_techniques": "pyrit.scenario.core._technique_resolution",
     "resolve_preset_techniques": "pyrit.scenario.core.technique_tokens",
     "resolve_technique_tokens": "pyrit.scenario.core.technique_tokens",
 }

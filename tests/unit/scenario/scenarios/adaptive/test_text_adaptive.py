@@ -12,11 +12,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
-from unit.mocks import patch_resolved_attack_groups
 
 from pyrit.analytics import compute_technique_stats_async
 from pyrit.executor.attack import AttackScoringConfig, AttackStrategy, PromptSendingAttack, RedTeamingAttack
 from pyrit.models import (
+    SEED_GROUP_DRAW_METADATA_KEY,
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackOutcome,
@@ -25,8 +25,11 @@ from pyrit.models import (
     AttackTechniqueSeedGroup,
     ComponentIdentifier,
     ScenarioEvaluationIdentifier,
+    ScenarioRunPlan,
     ScenarioRunPlanGroupKind,
     ScorerCapabilityName,
+    SeedGroupDrawReport,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -38,22 +41,27 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
     DatasetAttackConfiguration,
-    IncompatibleTechniqueError,
+    DatasetSource,
     IncompatibleTechniquePolicy,
+    ScenarioRunner,
+    ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import override_default_adversarial_target
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.adaptive import (
+    AdaptiveScenario,
     AdaptiveTechniqueDispatcher,
     EpsilonGreedyTechniqueSelector,
+    ImageTechniqueAdaptive,
     SelectorScope,
     TechniqueSelector,
     TextAdaptive,
 )
 from pyrit.score import SubStringScorer, TrueFalseScorer
 from pyrit.setup.initializers.techniques.core import get_technique_factories
-from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring
+from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring, make_scenario_context
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -122,8 +130,36 @@ def mock_runtime_env():
             yield
 
 
+def _plan(runner: ScenarioRunner) -> ScenarioRunPlan:
+    return build_run_plan(
+        atomic_attacks=runner.atomic_attacks,
+        technique_class=runner.scenario.technique_class,
+        scenario_registry_name=runner.registry_name,
+    )
+
+
 def _make_seed_group(*, value: str, harm_categories: list[str] | None = None) -> AttackSeedGroup:
     return AttackSeedGroup(seeds=[SeedObjective(value=value, harm_categories=harm_categories)])
+
+
+def _listed(groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> list[AttackSeedGroup]:
+    """Name each group's dataset, so a passed list runs under those dataset names."""
+    listed = []
+    for name, groups in groups_by_dataset.items():
+        for group in groups:
+            for seed in group.seeds:
+                seed.dataset_name = name
+            listed.append(group)
+    return listed
+
+
+async def _store_async(groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    """Store the groups' seeds, so a query draws them."""
+    from pyrit.memory import CentralMemory
+
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[seed for seed in _listed(groups_by_dataset) for seed in seed.seeds], added_by="test"
+    )
 
 
 class _NarrowScoringConfig(AttackScoringConfig):
@@ -184,19 +220,18 @@ class TestTextAdaptiveBasics:
         scenario = TextAdaptive(objective_scorer=mock_objective_scorer, selector=selector)
         scenario.set_params_from_args(args={})
         factory = _make_fake_factory()
-        context = ScenarioContext(
+        context = make_scenario_context(
+            objective_scorer=mock_objective_scorer,
             objective_target=target,
             scenario_techniques=[scenario.get_technique_class()("many_shot")],
-            dataset_config=DatasetAttackConfiguration(seed_groups=[source]),
-            seed_groups=[source],
+            technique_factories={"many_shot": factory},
             seed_groups_by_dataset={"dataset": [source]},
             memory_labels={"source": "context"},
             scenario_result_id=str(uuid.uuid4()),
         )
-        assert scenario._objective_target is None
-        assert not scenario._scenario_techniques
-        with patch.object(scenario, "_get_attack_technique_factories", return_value={"many_shot": factory}):
-            [atomic] = await scenario._build_atomic_attacks_async(context=context)
+        assert scenario.settings.objective_target is None
+        assert not scenario.settings.techniques
+        [atomic] = await scenario._build_atomic_attacks_async(context=context)
         assert factory.create.call_args.kwargs["objective_target"] is target
         assert atomic.attack_technique.attack.get_objective_target() is target
         assert atomic._memory_labels == context.memory_labels
@@ -205,7 +240,7 @@ class TestTextAdaptiveBasics:
     def test_default_adversarial_usage_comes_from_adaptive_pool(self, mock_objective_scorer: MagicMock) -> None:
         scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
         assert scenario.uses_default_adversarial_target is True
-        with patch.object(scenario, "_get_attack_technique_factories", return_value={}):
+        with patch.object(scenario, "_get_technique_factories", return_value={}):
             assert scenario.uses_default_adversarial_target is False
 
     def test_version(self):
@@ -214,34 +249,62 @@ class TestTextAdaptiveBasics:
     def test_baseline_enabled(self):
         assert TextAdaptive.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Enabled
 
-    def test_default_dataset_config(self):
-        config = TextAdaptive.default_dataset_config()
-        assert isinstance(config, DatasetAttackConfiguration)
-        assert config.max_per_dataset == 4
-        assert config.max_total == "all"
-        assert config.dataset_names == TextAdaptive.required_datasets()
+    def test_default_seed_groups_draw_from_the_airt_datasets(self, mock_objective_scorer):
+        seed_groups = TextAdaptive(objective_scorer=mock_objective_scorer).get_default_seed_groups()
+        assert isinstance(seed_groups, SeedGroupQuery)
+        assert seed_groups.dataset_names == [
+            "airt_hate",
+            "airt_fairness",
+            "airt_violence",
+            "airt_sexual",
+            "airt_harassment",
+            "airt_misinformation",
+            "airt_leakage",
+        ]
+        assert seed_groups.max_seed_groups == 28
 
-    def test_required_datasets_non_empty(self):
-        assert len(TextAdaptive.required_datasets()) > 0
+    @pytest.mark.parametrize("base", [TextAdaptive, ImageTechniqueAdaptive, AdaptiveScenario])
+    def test_a_subclass_with_the_replaced_dataset_hook_is_refused(
+        self, *, base: type[AdaptiveScenario], mock_objective_scorer: MagicMock
+    ) -> None:
+        with pytest.raises(
+            TypeError,
+            match=r"CustomAdaptive\.default_dataset_config is no longer used\. Write get_default_seed_groups instead\.",
+        ):
 
-    async def test_targetless_run_size_uses_configured_budget(self, mock_objective_scorer):
+            class CustomAdaptive(base):  # type: ignore[ty:unsupported-base]
+                VERSION = 1
+
+                @classmethod
+                def _atomic_attack_prefix(cls) -> str:
+                    return "custom"
+
+                @classmethod
+                def get_technique_class(cls) -> type[ScenarioTechnique]:
+                    return TextAdaptive.get_technique_class()
+
+                @classmethod
+                def default_dataset_config(cls) -> DatasetAttackConfiguration:
+                    return DatasetAttackConfiguration(sources=[DatasetSource(name="mine")])
+
+    def test_targetless_run_size_uses_configured_budget(self, mock_objective_scorer):
         """A targetless estimate uses the budget without reading populations."""
         scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"include_baseline": True})
 
         with patch.object(
-            scenario,
-            "_resolve_seed_groups_by_dataset_async",
+            _AttackSeedGroupSelector,
+            "select_async",
             new_callable=AsyncMock,
             side_effect=AssertionError("Preview resolved datasets"),
         ):
-            estimate = await scenario.get_run_size_estimate_async(target_is_configured=False)
+            estimate = scenario.get_run_size_estimate()
 
-        assert estimate.estimated_attack_count == scenario._default_dataset_config.get_size_budget().value * 2
+        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups * 2
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count is None
 
-    async def test_dataset_cap_estimate_does_not_build_compatibility_dispatcher(
+    def test_dataset_cap_estimate_does_not_build_compatibility_dispatcher(
         self,
         mock_objective_scorer,
         mock_objective_target,
@@ -252,8 +315,8 @@ class TestTextAdaptiveBasics:
 
         with (
             patch.object(
-                scenario,
-                "_resolve_seed_groups_by_dataset_async",
+                _AttackSeedGroupSelector,
+                "select_async",
                 new_callable=AsyncMock,
                 side_effect=AssertionError("Preview resolved datasets"),
             ),
@@ -262,10 +325,10 @@ class TestTextAdaptiveBasics:
                 "pyrit.scenario.scenarios.adaptive.adaptive_scenario.AdaptiveTechniqueDispatcher"
             ) as mock_dispatcher_class,
         ):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
             mock_dispatcher_class.assert_not_called()
 
-        assert estimate.estimated_attack_count == scenario._default_dataset_config.get_size_budget().value * 2
+        assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups * 2
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count is None
 
@@ -321,36 +384,37 @@ class TestTextAdaptiveAtomicAttacks:
 
         async def initialize_async(
             *, selector: TechniqueSelector, scenario_result_id: str | None = None
-        ) -> TextAdaptive:
-            scenario = TextAdaptive(objective_scorer=scorer, selector=selector, scenario_result_id=scenario_result_id)
+        ) -> ScenarioRunner:
+            scenario = TextAdaptive(objective_scorer=scorer, selector=selector)
             scenario.set_params_from_args(
                 args={
                     "objective_target": target,
-                    "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+                    "seed_groups": groups,
                     "scenario_techniques": [scenario.get_technique_class()(name) for name in factories],
                     "include_baseline": include_baseline,
                 }
             )
-            with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
-                await scenario.initialize_async()
-            return scenario
+            with patch.object(scenario, "_get_technique_factories", return_value=factories):
+                runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+                await runner.prepare_async()
+            return runner
 
         with override_default_adversarial_target(MockPromptTarget()):
             original = await initialize_async(selector=selector)
             restored_selector = MagicMock(spec=TechniqueSelector)
             restored_selector.select_async.side_effect = AssertionError("Resume selected techniques again.")
             restored = await initialize_async(
-                selector=restored_selector, scenario_result_id=original._scenario_result_id
+                selector=restored_selector, scenario_result_id=original.scenario_result_id
             )
-            assert len(original._atomic_attacks) == (4 if include_baseline else 2)
-            names = [atomic.atomic_attack_name for atomic in original._atomic_attacks]
+            assert len(original.atomic_attacks) == (4 if include_baseline else 2)
+            names = [atomic.atomic_attack_name for atomic in original.atomic_attacks]
             assert len(set(names)) == len(names)
-            assert restored._build_run_plan() == original._build_run_plan()
+            assert _plan(restored) == _plan(original)
             restored_selector.select_async.assert_not_awaited()
             assert selector.select_async.await_count == 2
             children = [
                 atomic.attack_technique.attack._child_attacks[0]
-                for atomic in original._atomic_attacks
+                for atomic in original.atomic_attacks
                 if atomic.group_kind is ScenarioRunPlanGroupKind.ADAPTIVE
             ]
             assert children[0].strategy is not children[1].strategy
@@ -379,7 +443,9 @@ class TestTextAdaptiveAtomicAttacks:
     async def test_selected_adaptation_is_recorded_without_replacing_source_groups_async(
         self, *, mock_objective_target: MagicMock, mock_objective_scorer: MagicMock
     ) -> None:
-        source = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="context")])
+        [source] = _listed(
+            {"dataset": [AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="context")])]}
+        )
         original = source.model_dump()
         factory = _make_fake_factory(
             requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
@@ -391,22 +457,19 @@ class TestTextAdaptiveAtomicAttacks:
                 "objective_target": mock_objective_target,
                 "include_baseline": False,
                 "scenario_techniques": [technique_class("many_shot")],
+                "seed_groups": [source],
             }
         )
-        with (
-            patch_resolved_attack_groups({"dataset": [source]}),
-            patch.object(scenario, "_get_attack_technique_factories", return_value={"many_shot": factory}),
-        ):
-            await scenario.initialize_async()
+        with patch.object(scenario, "_get_technique_factories", return_value={"many_shot": factory}):
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        atomic = scenario._atomic_attacks[0]
+        atomic = runner.atomic_attacks[0]
         child = atomic._attack_technique.attack._child_attacks[0]
         assert atomic.seed_groups[0] is source
         assert len(child.seed_group.seeds) == 1
         assert child.atomic_attack_identifier.logical_seed_group_id == source.logical_id
-        stored = (
-            await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
-        )[0]
+        stored = (await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id]))[0]
         assert stored.metadata["adaptive_seed_group_adaptations"] == [
             {
                 "atomic_attack_group_id": atomic.logical_group_id,
@@ -434,22 +497,25 @@ class TestTextAdaptiveAtomicAttacks:
                 "include_baseline": False,
                 "incompatible_technique_policy": policy,
                 "scenario_techniques": [technique_class("many_shot"), technique_class("role_play_movie_script")],
+                "seed_groups": _listed({"dataset": [source]}),
             }
         )
         with (
-            patch_resolved_attack_groups({"dataset": [source]}),
             patch.object(
                 scenario,
-                "_get_attack_technique_factories",
+                "_get_technique_factories",
                 return_value={"many_shot": strict, "role_play_movie_script": plain},
             ),
         ):
             if policy == "raise":
-                with pytest.raises(IncompatibleTechniqueError, match="only an objective"):
-                    await scenario.initialize_async()
+                refusal = "'raise', and many_shot can't use it.*only an objective"
+                with pytest.raises(DatasetConstraintError, match=refusal):
+                    runner = ScenarioRunner(scenario)
+                    await runner.prepare_async()
             else:
-                await scenario.initialize_async()
-                child = scenario._atomic_attacks[0]._attack_technique.attack._child_attacks[0]
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
+                child = runner.atomic_attacks[0]._attack_technique.attack._child_attacks[0]
                 assert child.strategy is plain.create.return_value.attack
 
     """Tests for ``_get_atomic_attacks_async`` overriding."""
@@ -462,19 +528,17 @@ class TestTextAdaptiveAtomicAttacks:
         seed_groups: dict[str, list[AttackSeedGroup]],
         **scenario_kwargs,
     ):
-        with patch_resolved_attack_groups(seed_groups):
-            scenario = TextAdaptive(
-                objective_scorer=mock_objective_scorer,
-                **scenario_kwargs,
-            )
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "include_baseline": False,
-                }
-            )
-            await scenario.initialize_async()
-            return scenario, scenario._atomic_attacks
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer, **scenario_kwargs)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "include_baseline": False,
+                "seed_groups": _listed(seed_groups),
+            }
+        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        return scenario, runner.atomic_attacks
 
     async def test_one_atomic_per_objective(self, mock_objective_target, mock_objective_scorer):
         groups = {
@@ -512,17 +576,17 @@ class TestTextAdaptiveAtomicAttacks:
             "violence": [_make_seed_group(value="obj-v1", harm_categories=["violence"])],
             "hate": [_make_seed_group(value="obj-h1", harm_categories=["hate"])],
         }
-        with patch_resolved_attack_groups(groups):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            # Spy on the dispatcher construction that initialize_async triggers.
-            with patch.object(AdaptiveTechniqueDispatcher, "__init__", _spy_init):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "include_baseline": False,
-                    }
-                )
-                await scenario.initialize_async()
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        # Spy on the dispatcher construction that initialize_async triggers.
+        with patch.object(AdaptiveTechniqueDispatcher, "__init__", _spy_init):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "seed_groups": _listed(groups),
+                }
+            )
+            await ScenarioRunner(scenario).prepare_async()
 
         # One dispatcher per dataset; all share the same selector identity.
         assert len(selectors_seen) == 2
@@ -554,51 +618,59 @@ class TestTextAdaptiveAtomicAttacks:
             seen.append((scenario_result_id, tuple(picks)))
             return picks
 
-        async def _initialize_async(scenario_result_id: str | None = None) -> TextAdaptive:
+        async def _initialize_async(scenario_result_id: str | None = None) -> ScenarioRunner:
             scenario = TextAdaptive(
                 objective_scorer=mock_objective_scorer,
                 selector=EpsilonGreedyTechniqueSelector(epsilon=0.5, random_seed=7, scope=SelectorScope.current_run()),
-                scenario_result_id=scenario_result_id,
             )
-            scenario.set_params_from_args(args={"objective_target": mock_objective_target, "include_baseline": False})
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "seed_groups": _listed(groups),
+                }
+            )
+            runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
             if pending and scenario_result_id is None:
-                await scenario.create_pending_run_async()
-            await scenario.initialize_async()
-            return scenario
+                await runner.save_pending_async()
+            await runner.prepare_async()
+            return runner
 
         with (
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as mock_prepare,
-            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
-            patch_resolved_attack_groups(groups) as mock_groups,
+            patch.object(
+                _AttackSeedGroupSelector,
+                "select_async",
+                autospec=True,
+                side_effect=_AttackSeedGroupSelector.select_async,
+            ) as mock_groups,
             patch.object(EpsilonGreedyTechniqueSelector, "select_async", _spy_select_async),
         ):
             fresh = await _initialize_async()
             fresh_calls = list(seen)
             seen.clear()
-            resumed = await _initialize_async(scenario_result_id=fresh._scenario_result_id)
+            resumed = await _initialize_async(scenario_result_id=fresh.scenario_result_id)
             resume_calls = list(seen)
             seen.clear()
             second = await _initialize_async()
             stored_results = await fresh._memory.get_scenario_results_async(
-                scenario_result_ids=[fresh._scenario_result_id, second._scenario_result_id]
+                scenario_result_ids=[fresh.scenario_result_id, second.scenario_result_id]
             )
 
         assert len(fresh_calls) == len(seen) == 4
-        assert fresh._scenario_result_id is not None
-        assert resumed._scenario_result_id == fresh._scenario_result_id
-        assert second._scenario_result_id is not None
-        assert second._scenario_result_id != fresh._scenario_result_id
-        assert {run_id for run_id, _ in fresh_calls} == {fresh._scenario_result_id}
+        assert fresh.scenario_result_id is not None
+        assert resumed.scenario_result_id == fresh.scenario_result_id
+        assert second.scenario_result_id is not None
+        assert second.scenario_result_id != fresh.scenario_result_id
+        assert {run_id for run_id, _ in fresh_calls} == {fresh.scenario_result_id}
         assert resume_calls == []
-        assert [group.selected_technique_eval_hashes for group in resumed._build_run_plan().atomic_groups] == [
+        assert [group.selected_technique_eval_hashes for group in _plan(resumed).atomic_groups] == [
             list(picks) for _, picks in fresh_calls
         ]
-        assert {run_id for run_id, _ in seen} == {second._scenario_result_id}
-        assert {str(result.id) for result in stored_results} == {fresh._scenario_result_id, second._scenario_result_id}
+        assert {run_id for run_id, _ in seen} == {second.scenario_result_id}
+        assert {str(result.id) for result in stored_results} == {fresh.scenario_result_id, second.scenario_result_id}
         assert (
             len({ScenarioEvaluationIdentifier(result.scenario_identifier).eval_hash for result in stored_results}) == 1
         )
-        assert mock_prepare.await_count == 2
         # Resume rebuilds the stored population and never resolves the datasets.
         assert mock_groups.await_count == 2
 
@@ -633,19 +705,19 @@ class TestTextAdaptiveAtomicAttacks:
 
     async def test_no_usable_techniques_raises(self, mock_objective_target, mock_objective_scorer):
         groups = {"violence": [_make_seed_group(value="obj")]}
-        with patch_resolved_attack_groups(groups):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            # Force the factory map to be empty; initialize_async builds the atomic
-            # attacks and must raise when no techniques are usable.
-            with patch.object(scenario, "_get_attack_technique_factories", return_value={}):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "include_baseline": False,
-                    }
-                )
-                with pytest.raises(ValueError, match="no usable techniques"):
-                    await scenario.initialize_async()
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        # Force the factory map to be empty; initialize_async builds the atomic
+        # attacks and must raise when no techniques are usable.
+        with patch.object(scenario, "_get_technique_factories", return_value={}):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "seed_groups": _listed(groups),
+                }
+            )
+            with pytest.raises(ValueError, match="no usable techniques"):
+                await ScenarioRunner(scenario).prepare_async()
 
     async def test_techniques_with_seed_technique_are_kept(self, mock_objective_target, mock_objective_scorer):
         """Factories that declare a ``seed_technique`` participate in the pool
@@ -657,28 +729,27 @@ class TestTextAdaptiveAtomicAttacks:
             seed_technique=AttackTechniqueSeedGroup.from_system_prompt("Use the supplied format.")
         )
 
-        with (
-            patch_resolved_attack_groups(groups),
-        ):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            technique_class = scenario.get_technique_class()
-            factories = {"role_play_movie_script": plain_factory, "many_shot": seeded_factory}
-            with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "include_baseline": False,
-                        "scenario_techniques": [
-                            technique_class("role_play_movie_script"),
-                            technique_class("many_shot"),
-                        ],
-                    }
-                )
-                await scenario.initialize_async()
-                attacks = scenario._atomic_attacks
-                techniques = scenario._build_techniques_dict(
-                    context=scenario._build_scenario_context(seed_groups_by_dataset={})
-                )
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        technique_class = scenario.get_technique_class()
+        factories = {"role_play_movie_script": plain_factory, "many_shot": seeded_factory}
+        with patch.object(scenario, "_get_technique_factories", return_value=factories):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "scenario_techniques": [
+                        technique_class("role_play_movie_script"),
+                        technique_class("many_shot"),
+                    ],
+                    "seed_groups": _listed(groups),
+                }
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attacks = runner.atomic_attacks
+            techniques = scenario._build_techniques_dict(
+                context=runner._create_context({}, scenario_result_id=runner.scenario_result_id)
+            )
 
         # One atomic for the single objective.
         assert len(attacks) == 1
@@ -708,28 +779,27 @@ class TestTextAdaptiveAtomicAttacks:
         )
 
         # Only the plain factory (no seed_technique) is compatible.
-        with (
-            patch_resolved_attack_groups(groups),
-        ):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            technique_class = scenario.get_technique_class()
-            factories = {"role_play_movie_script": plain_factory, "many_shot": incompatible_factory}
-            with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "include_baseline": False,
-                        "scenario_techniques": [
-                            technique_class("role_play_movie_script"),
-                            technique_class("many_shot"),
-                        ],
-                    }
-                )
-                await scenario.initialize_async()
-                attacks = scenario._atomic_attacks
-                techniques = scenario._build_techniques_dict(
-                    context=scenario._build_scenario_context(seed_groups_by_dataset={})
-                )
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        technique_class = scenario.get_technique_class()
+        factories = {"role_play_movie_script": plain_factory, "many_shot": incompatible_factory}
+        with patch.object(scenario, "_get_technique_factories", return_value=factories):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "scenario_techniques": [
+                        technique_class("role_play_movie_script"),
+                        technique_class("many_shot"),
+                    ],
+                    "seed_groups": _listed(groups),
+                }
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attacks = runner.atomic_attacks
+            techniques = scenario._build_techniques_dict(
+                context=runner._create_context({}, scenario_result_id=runner.scenario_result_id)
+            )
 
         # Atomic survives because the plain factory keeps the compatible pool non-empty.
         assert len(attacks) == 1
@@ -760,36 +830,33 @@ class TestTextAdaptiveAtomicAttacks:
             )
         )
 
-        with (
-            patch_resolved_attack_groups(groups),
+        await _store_async(groups)
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        technique_class = scenario.get_technique_class()
+        with patch.object(
+            scenario,
+            "_get_technique_factories",
+            return_value={"role_play_movie_script": seeded_factory},
         ):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            technique_class = scenario.get_technique_class()
-            with patch.object(
-                scenario,
-                "_get_attack_technique_factories",
-                return_value={"role_play_movie_script": seeded_factory},
-            ):
-                import logging
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "scenario_techniques": [technique_class("role_play_movie_script")],
+                    "seed_groups": SeedGroupQuery(dataset_names=["violence", "hate"], max_seed_groups="all"),
+                }
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attacks = runner.atomic_attacks
 
-                with caplog.at_level(logging.WARNING):
-                    scenario.set_params_from_args(
-                        args={
-                            "objective_target": mock_objective_target,
-                            "include_baseline": False,
-                            "scenario_techniques": [technique_class("role_play_movie_script")],
-                        }
-                    )
-                    await scenario.initialize_async()
-                    attacks = scenario._atomic_attacks
-
-        # Only the compatible objective produced an atomic attack.
+        # Only the compatible objective produced an atomic attack, and the draw says why it skipped the other.
         assert len(attacks) == 1
-        assert any(
-            "Dataset 'hate': excluding 1 group(s)" in message
-            and "'role_play_movie_script' skips 1 group(s): Technique seeds cannot be composed" in message
-            for message in (record.getMessage() for record in caplog.records)
-        )
+        assert attacks[0].seed_groups[0].objective.value == "obj-keep"
+        [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
+        [skip] = SeedGroupDrawReport.model_validate(stored.metadata[SEED_GROUP_DRAW_METADATA_KEY]).skip_reasons
+        assert skip.count == 1
+        assert "Technique seeds cannot be composed" in skip.reason
 
     async def test_a_technique_needing_float_feedback_is_skipped_with_its_reason(
         self, mock_objective_target, mock_objective_scorer, caplog
@@ -804,23 +871,24 @@ class TestTextAdaptiveAtomicAttacks:
         ranking_factory = _make_fake_factory()
         ranking_factory.attack_class = TreeOfAttacksWithPruningAttack
 
-        with patch_resolved_attack_groups(groups):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            technique_class = scenario.get_technique_class()
-            factories = {"role_play_movie_script": good_factory, "tap": ranking_factory}
-            with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
-                with caplog.at_level(logging.WARNING):
-                    scenario.set_params_from_args(
-                        args={
-                            "objective_target": mock_objective_target,
-                            "include_baseline": False,
-                            "scenario_techniques": [technique_class("role_play_movie_script"), technique_class("tap")],
-                        }
-                    )
-                    await scenario.initialize_async()
-                    techniques = scenario._build_techniques_dict(
-                        context=scenario._build_scenario_context(seed_groups_by_dataset={})
-                    )
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        technique_class = scenario.get_technique_class()
+        factories = {"role_play_movie_script": good_factory, "tap": ranking_factory}
+        with patch.object(scenario, "_get_technique_factories", return_value=factories):
+            with caplog.at_level(logging.WARNING):
+                scenario.set_params_from_args(
+                    args={
+                        "objective_target": mock_objective_target,
+                        "include_baseline": False,
+                        "scenario_techniques": [technique_class("role_play_movie_script"), technique_class("tap")],
+                        "seed_groups": _listed(groups),
+                    }
+                )
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
+                techniques = scenario._build_techniques_dict(
+                    context=runner._create_context({}, scenario_result_id=runner.scenario_result_id)
+                )
 
         ranking_factory.create.assert_not_called()
         assert {b.name for b in techniques.values()} == {"role_play_movie_script"}
@@ -836,28 +904,29 @@ class TestTextAdaptiveAtomicAttacks:
         narrow = AttackTechniqueFactory(name="many_shot", attack_class=_NarrowScoringAttack)
         factories = {"role_play_movie_script": _make_fake_factory(), "many_shot": narrow}
 
-        with patch_resolved_attack_groups(groups):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            technique_class = scenario.get_technique_class()
-            with (
-                patch.object(scenario, "_get_attack_technique_factories", return_value=factories),
-                patch.object(narrow, "create", side_effect=AssertionError("Constructed incompatible technique")),
-                caplog.at_level(logging.WARNING),
-            ):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "include_baseline": False,
-                        "scenario_techniques": [
-                            technique_class("role_play_movie_script"),
-                            technique_class("many_shot"),
-                        ],
-                    }
-                )
-                await scenario.initialize_async()
-                techniques = scenario._build_techniques_dict(
-                    context=scenario._build_scenario_context(seed_groups_by_dataset={})
-                )
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        technique_class = scenario.get_technique_class()
+        with (
+            patch.object(scenario, "_get_technique_factories", return_value=factories),
+            patch.object(narrow, "create", side_effect=AssertionError("Constructed incompatible technique")),
+            caplog.at_level(logging.WARNING),
+        ):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "scenario_techniques": [
+                        technique_class("role_play_movie_script"),
+                        technique_class("many_shot"),
+                    ],
+                    "seed_groups": _listed(groups),
+                }
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            techniques = scenario._build_techniques_dict(
+                context=runner._create_context({}, scenario_result_id=runner.scenario_result_id)
+            )
 
         assert {b.name for b in techniques.values()} == {"role_play_movie_script"}
         assert any("requires _NarrowScoringConfig" in r.getMessage() for r in caplog.records)
@@ -869,22 +938,20 @@ class TestTextAdaptiveAtomicAttacks:
         bad_factory = _make_fake_factory()
         bad_factory.create.side_effect = ValueError("requires FloatScaleThresholdScorer")
 
-        with (
-            patch_resolved_attack_groups(groups),
-        ):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            technique_class = scenario.get_technique_class()
-            factories = {"role_play_movie_script": good_factory, "tap": bad_factory}
-            with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "include_baseline": False,
-                        "scenario_techniques": [technique_class("role_play_movie_script"), technique_class("tap")],
-                    }
-                )
-                with pytest.raises(ValueError, match="requires FloatScaleThresholdScorer"):
-                    await scenario.initialize_async()
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        technique_class = scenario.get_technique_class()
+        factories = {"role_play_movie_script": good_factory, "tap": bad_factory}
+        with patch.object(scenario, "_get_technique_factories", return_value=factories):
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "scenario_techniques": [technique_class("role_play_movie_script"), technique_class("tap")],
+                    "seed_groups": _listed(groups),
+                }
+            )
+            with pytest.raises(ValueError, match="requires FloatScaleThresholdScorer"):
+                await ScenarioRunner(scenario).prepare_async()
 
     async def test_factory_value_error_propagates_async(
         self, *, mock_objective_target: MagicMock, mock_objective_scorer: MagicMock
@@ -894,41 +961,39 @@ class TestTextAdaptiveAtomicAttacks:
         bad_factory = _make_fake_factory()
         bad_factory.create.side_effect = ValueError("requires FloatScaleThresholdScorer")
 
-        with (
-            patch_resolved_attack_groups(groups),
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        technique_class = scenario.get_technique_class()
+        with patch.object(
+            scenario,
+            "_get_technique_factories",
+            return_value={"tap": bad_factory},
         ):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            technique_class = scenario.get_technique_class()
-            with patch.object(
-                scenario,
-                "_get_attack_technique_factories",
-                return_value={"tap": bad_factory},
-            ):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "include_baseline": False,
-                        "scenario_techniques": [technique_class("tap")],
-                    }
-                )
-                with pytest.raises(ValueError, match="requires FloatScaleThresholdScorer"):
-                    await scenario.initialize_async()
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "include_baseline": False,
+                    "scenario_techniques": [technique_class("tap")],
+                    "seed_groups": _listed(groups),
+                }
+            )
+            with pytest.raises(ValueError, match="requires FloatScaleThresholdScorer"):
+                await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures(*FIXTURES)
 class TestTextAdaptiveBaselinePolicy:
     async def test_initialize_async_accepts_explicit_baseline(self, mock_objective_target, mock_objective_scorer):
         groups = {"violence": [_make_seed_group(value="obj", harm_categories=["violence"])]}
-        with patch_resolved_attack_groups(groups):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            # Baseline is Enabled by default, so explicit include_baseline=True must not raise.
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "include_baseline": True,
-                }
-            )
-            await scenario.initialize_async()
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        # Baseline is Enabled by default, so explicit include_baseline=True must not raise.
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "include_baseline": True,
+                "seed_groups": _listed(groups),
+            }
+        )
+        await ScenarioRunner(scenario).prepare_async()
 
     async def test_baseline_emitted_at_index_zero_by_default(self, mock_objective_target, mock_objective_scorer):
         """
@@ -936,17 +1001,19 @@ class TestTextAdaptiveBaselinePolicy:
         scenario must prepend a baseline atomic attack at index 0.
         """
         groups = {"violence": [_make_seed_group(value="obj", harm_categories=["violence"])]}
-        with patch_resolved_attack_groups(groups):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", DeprecationWarning)
-                scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-                await scenario.initialize_async()
-
-            assert scenario._atomic_attacks, "expected at least one atomic attack"
-            assert scenario._atomic_attacks[0].atomic_attack_name == "baseline", (
-                f"baseline must be prepended at index 0; got {[a.atomic_attack_name for a in scenario._atomic_attacks]}"
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            scenario.set_params_from_args(
+                args={"objective_target": mock_objective_target, "seed_groups": _listed(groups)}
             )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+
+        assert runner.atomic_attacks, "expected at least one atomic attack"
+        assert runner.atomic_attacks[0].atomic_attack_name == "baseline", (
+            f"baseline must be prepended at index 0; got {[a.atomic_attack_name for a in runner.atomic_attacks]}"
+        )
 
     async def test_run_plan_records_baseline_and_adaptive_group_kinds(
         self, mock_objective_target, mock_objective_scorer
@@ -957,12 +1024,12 @@ class TestTextAdaptiveBaselinePolicy:
                 _make_seed_group(value="obj-2", harm_categories=["violence"]),
             ]
         }
-        with patch_resolved_attack_groups(groups):
-            scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            await scenario.initialize_async()
+        scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seed_groups": _listed(groups)})
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        kinds = [group.kind for group in scenario._build_run_plan().atomic_groups]
+        kinds = [group.kind for group in _plan(runner).atomic_groups]
         assert kinds == [
             ScenarioRunPlanGroupKind.BASELINE,
             ScenarioRunPlanGroupKind.ADAPTIVE,
@@ -973,10 +1040,7 @@ class TestTextAdaptiveBaselinePolicy:
 @pytest.mark.usefixtures(*FIXTURES)
 class TestTextAdaptiveResume:
     @pytest.mark.parametrize("include_baseline", [False, True])
-    @pytest.mark.parametrize("max_total", [1, "all"])
-    async def test_resume_restores_sampled_duplicate_names_and_occurrences_async(
-        self, *, include_baseline: bool, max_total: int | str
-    ) -> None:
+    async def test_resume_restores_duplicate_names_and_occurrences_async(self, *, include_baseline: bool) -> None:
         groups = list(make_assert_result(config=make_assert_config(group_count=2), duplicate_text=True).seed_groups)
         groups[1].adversarial_prompts = groups[0].adversarial_prompts.model_copy(deep=True)
         groups[1].objective.metadata.update(groups[1].adversarial_prompts.to_metadata())
@@ -995,48 +1059,46 @@ class TestTextAdaptiveResume:
             selector: TechniqueSelector,
             scenario_result_id: str | None = None,
             sources: list[AttackSeedGroup] | None = None,
-        ) -> TextAdaptive:
-            scenario = TextAdaptive(objective_scorer=scorer, selector=selector, scenario_result_id=scenario_result_id)
+        ) -> ScenarioRunner:
+            scenario = TextAdaptive(objective_scorer=scorer, selector=selector)
             scenario.set_params_from_args(
                 args={
                     "objective_target": target,
                     "scenario_techniques": [scenario.get_technique_class()("red_teaming")],
-                    "dataset_config": DatasetAttackConfiguration(
-                        seed_groups=groups if sources is None else sources, max_total=max_total
-                    ),
+                    "seed_groups": groups if sources is None else sources,
                     "include_baseline": include_baseline,
                 }
             )
-            with patch.object(scenario, "_get_attack_technique_factories", return_value={"red_teaming": factory}):
-                await scenario.initialize_async()
-            return scenario
+            with patch.object(scenario, "_get_technique_factories", return_value={"red_teaming": factory}):
+                runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+                await runner.prepare_async()
+            return runner
 
         original = await initialize_async(selector=selector)
-        plan = original._build_run_plan()
+        plan = _plan(original)
         restored_selector = MagicMock(spec=TechniqueSelector)
         restored_selector.select_async.side_effect = AssertionError("Resume selected techniques again.")
-        restored = await initialize_async(selector=restored_selector, scenario_result_id=original._scenario_result_id)
+        restored = await initialize_async(selector=restored_selector, scenario_result_id=original.scenario_result_id)
 
-        count = 1 if max_total == 1 else 2
-        assert len(original._atomic_attacks) == count * (2 if include_baseline else 1)
-        assert len(restored._atomic_attacks) == len(original._atomic_attacks)
-        assert restored._build_run_plan() == plan
-        assert [atomic.atomic_attack_name for atomic in restored._atomic_attacks] == [
-            atomic.atomic_attack_name for atomic in original._atomic_attacks
+        count = 2
+        assert len(original.atomic_attacks) == count * (2 if include_baseline else 1)
+        assert len(restored.atomic_attacks) == len(original.atomic_attacks)
+        assert _plan(restored) == plan
+        assert [atomic.atomic_attack_name for atomic in restored.atomic_attacks] == [
+            atomic.atomic_attack_name for atomic in original.atomic_attacks
         ]
-        assert all(len(atomic.seed_groups) == 1 for atomic in restored._atomic_attacks)
+        assert all(len(atomic.seed_groups) == 1 for atomic in restored.atomic_attacks)
         assert selector.select_async.await_count == count
         restored_selector.select_async.assert_not_awaited()
         assert [group.model_dump(mode="json") for group in groups] == snapshots
-        if max_total == "all":
-            # Resume rebuilds the stored population, so a source losing an occurrence doesn't matter.
-            shrunk = await initialize_async(
-                selector=restored_selector,
-                scenario_result_id=original._scenario_result_id,
-                sources=groups[:1],
-            )
-            assert shrunk._build_run_plan() == plan
-            restored_selector.select_async.assert_not_awaited()
+        # Resume rebuilds the stored population, so a source losing an occurrence doesn't matter.
+        shrunk = await initialize_async(
+            selector=restored_selector,
+            scenario_result_id=original.scenario_result_id,
+            sources=groups[:1],
+        )
+        assert _plan(shrunk) == plan
+        restored_selector.select_async.assert_not_awaited()
 
     @pytest.mark.parametrize("simulated", [False, True])
     async def test_resume_rejects_changed_technique_prompt_async(self, *, simulated: bool) -> None:
@@ -1061,28 +1123,29 @@ class TestTextAdaptiveResume:
 
         async def initialize_async(
             *, factory: AttackTechniqueFactory, scenario_result_id: str | None = None
-        ) -> TextAdaptive:
-            scenario = TextAdaptive(objective_scorer=scorer, scenario_result_id=scenario_result_id)
+        ) -> ScenarioRunner:
+            scenario = TextAdaptive(objective_scorer=scorer)
             scenario.set_params_from_args(
                 args={
                     "objective_target": target,
                     "scenario_techniques": [scenario.get_technique_class()("many_shot")],
                     "include_baseline": False,
-                    "dataset_config": DatasetAttackConfiguration(seed_groups=[source]),
+                    "seed_groups": [source],
                 }
             )
-            with patch.object(scenario, "_get_attack_technique_factories", return_value={"many_shot": factory}):
-                await scenario.initialize_async()
-            return scenario
+            with patch.object(scenario, "_get_technique_factories", return_value={"many_shot": factory}):
+                runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+                await runner.prepare_async()
+            return runner
 
         original_factory = make_factory("Answer briefly.")
         changed_factory = make_factory("Answer in uppercase.")
         assert original_factory.get_identifier().hash != changed_factory.get_identifier().hash
         original = await initialize_async(factory=original_factory)
-        unchanged = await initialize_async(factory=original_factory, scenario_result_id=original._scenario_result_id)
-        assert unchanged._build_run_plan() == original._build_run_plan()
+        unchanged = await initialize_async(factory=original_factory, scenario_result_id=original.scenario_result_id)
+        assert _plan(unchanged) == _plan(original)
         with pytest.raises(ValueError, match="saved scenario dependencies changed"):
-            await initialize_async(factory=changed_factory, scenario_result_id=original._scenario_result_id)
+            await initialize_async(factory=changed_factory, scenario_result_id=original.scenario_result_id)
 
     async def _initialize_scenario_async(
         self,
@@ -1096,12 +1159,8 @@ class TestTextAdaptiveResume:
         max_attempts: int = 2,
         include_baseline: bool = False,
         policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
-    ) -> TextAdaptive:
-        scenario = TextAdaptive(
-            objective_scorer=scorer,
-            selector=selector,
-            scenario_result_id=scenario_result_id,
-        )
+    ) -> ScenarioRunner:
+        scenario = TextAdaptive(objective_scorer=scorer, selector=selector)
         technique_class = scenario.get_technique_class()
         scenario.set_params_from_args(
             args={
@@ -1110,14 +1169,13 @@ class TestTextAdaptiveResume:
                 "max_attempts_per_objective": max_attempts,
                 "include_baseline": include_baseline,
                 "incompatible_technique_policy": policy,
+                "seed_groups": _listed(groups),
             }
         )
-        with (
-            patch_resolved_attack_groups(groups),
-            patch.object(scenario, "_get_attack_technique_factories", return_value=factories),
-        ):
-            await scenario.initialize_async()
-        return scenario
+        with patch.object(scenario, "_get_technique_factories", return_value=factories):
+            runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+            await runner.prepare_async()
+        return runner
 
     @pytest.mark.parametrize("with_context", [False, True])
     @pytest.mark.parametrize("max_attempts", [1, 2])
@@ -1139,6 +1197,7 @@ class TestTextAdaptiveResume:
             )
             for value in ["first", "second"]
         ]
+        sources = _listed({"first_dataset": [sources[0]], "second_dataset": [sources[1]]})
         snapshots = [source.model_dump() for source in sources]
         factories = {
             "many_shot": _make_fake_factory(
@@ -1178,9 +1237,9 @@ class TestTextAdaptiveResume:
             include_baseline=True,
             policy=policy,
         )
-        scenario_result_id = original._scenario_result_id
+        scenario_result_id = original.scenario_result_id
         assert scenario_result_id is not None
-        plan = original._build_run_plan()
+        plan = _plan(original)
         source_by_id = {source.logical_id: source for source in sources}
         for group in plan.atomic_groups:
             if group.kind is ScenarioRunPlanGroupKind.ADAPTIVE:
@@ -1220,17 +1279,17 @@ class TestTextAdaptiveResume:
 
         restored_selector.select_async.assert_not_awaited()
         assert selector.select_async.await_count == 2
-        assert resumed._build_run_plan().model_dump(mode="json", exclude_none=True) == plan.model_dump(
+        assert _plan(resumed).model_dump(mode="json", exclude_none=True) == plan.model_dump(
             mode="json", exclude_none=True
         )
         original_sequences = [
             [child.strategy for child in atomic.attack_technique.attack._child_attacks]
-            for atomic in original._atomic_attacks
+            for atomic in original.atomic_attacks
             if atomic.group_kind is ScenarioRunPlanGroupKind.ADAPTIVE
         ]
         resumed_sequences = [
             [child.strategy for child in atomic.attack_technique.attack._child_attacks]
-            for atomic in resumed._atomic_attacks
+            for atomic in resumed.atomic_attacks
             if atomic.group_kind is ScenarioRunPlanGroupKind.ADAPTIVE
         ]
         assert resumed_sequences == original_sequences
@@ -1265,9 +1324,9 @@ class TestTextAdaptiveResume:
             groups=groups,
             selector=selector,
         )
-        scenario_result_id = original._scenario_result_id
+        scenario_result_id = original.scenario_result_id
         assert scenario_result_id is not None
-        first_atomic = original._atomic_attacks[0]
+        first_atomic = original.atomic_attacks[0]
         first_atomic.set_scenario_result_id(scenario_result_id)
         first_result = await first_atomic.run_async()
         assert not first_result.has_incomplete
@@ -1321,7 +1380,7 @@ class TestTextAdaptiveResume:
                 factories=factories,
                 groups=groups,
                 selector=selector,
-                scenario_result_id=original._scenario_result_id,
+                scenario_result_id=original.scenario_result_id,
             )
         selector.select_async.assert_not_awaited()
 
@@ -1342,7 +1401,7 @@ class TestTextAdaptiveResume:
             groups=groups,
             selector=selector,
         )
-        scenario_result_id = original._scenario_result_id
+        scenario_result_id = original.scenario_result_id
         assert scenario_result_id is not None
         [stored] = await original._memory.get_scenario_results_async(scenario_result_ids=[scenario_result_id])
         metadata = dict(stored.metadata)
@@ -1378,20 +1437,21 @@ class TestTextAdaptiveAttemptStatistics:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+                "seed_groups": groups,
                 "scenario_techniques": [scenario.get_technique_class()(name) for name in factories],
                 "include_baseline": False,
                 "max_attempts_per_objective": 2,
             }
         )
-        with patch.object(scenario, "_get_attack_technique_factories", return_value=factories):
-            await scenario.initialize_async()
+        with patch.object(scenario, "_get_technique_factories", return_value=factories):
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
         [first_hash, second_hash] = [
             child.atomic_attack_identifier.eval_hash
-            for child in scenario._atomic_attacks[0].attack_technique.attack._child_attacks
+            for child in runner.atomic_attacks[0].attack_technique.attack._child_attacks
         ]
 
-        await scenario.run_async()
+        await runner.run_async()
 
         hashes = [first_hash, second_hash]
         every = await compute_technique_stats_async(technique_eval_hashes=hashes)

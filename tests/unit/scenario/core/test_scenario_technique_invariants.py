@@ -45,6 +45,22 @@ def test_technique_methods_preserve_concrete_member_types() -> None:
     assert expanded == resolved == concrete
 
 
+def test_a_group_is_a_member_whose_only_tag_is_its_value() -> None:
+    class Grouped(ScenarioTechnique):
+        ALL = ("all", {"all"})
+        DEFAULT = ("default", {"default"})
+        EASY = ("easy", {"easy"})
+        First = ("first", {"easy", "default"})
+        Second = ("second", {"easy", "second"})
+        Third = "third"
+
+    assert Grouped.get_aggregate_tags() == {"all", "default", "easy"}
+    assert Grouped.default() is Grouped.DEFAULT
+    assert Grouped.get_all_techniques() == [Grouped.First, Grouped.Second, Grouped.Third]
+    assert Grouped.expand({Grouped.EASY}) == [Grouped.First, Grouped.Second]
+    assert Grouped.expand({Grouped.DEFAULT}) == [Grouped.First]
+
+
 # ---------------------------------------------------------------------------
 # Synthetic many-shot examples — prevents reading the real JSON during tests
 # ---------------------------------------------------------------------------

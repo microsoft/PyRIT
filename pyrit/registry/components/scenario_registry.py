@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.models import (
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from pyrit.models import ComponentIdentifier, Parameter
-    from pyrit.scenario import ScenarioTechnique
+    from pyrit.scenario import ScenarioRunner, ScenarioTechnique
     from pyrit.scenario.core import Scenario
 
 
@@ -250,8 +250,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
 
         Instantiates the scenario with no arguments and reads the technique/dataset
         configuration off the instance. Every registered scenario MUST be no-arg
-        instantiable (defer required-input validation to ``initialize_async`` or
-        ``_build_atomic_attacks_async``); otherwise this raises ``TypeError``.
+        instantiable (defer required-input validation to ``ScenarioRunner.prepare_async``
+        or ``_build_atomic_attacks_async``); otherwise this raises ``TypeError``.
 
         Args:
             name: The registry name of the scenario.
@@ -276,13 +276,14 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
                 f"{name!r}) must be instantiable with no arguments so the registry can introspect "
                 f"its techniques and default dataset config. Make all constructor parameters "
                 f"optional (defaulting to None) and defer required-input validation to "
-                f"initialize_async() or _build_atomic_attacks_async(). Original error: {exc}"
+                f"ScenarioRunner.prepare_async() or _build_atomic_attacks_async(). Original error: {exc}"
             ) from exc
+        # Overrides read ``self.params``, so the catalog asks with the default ones.
+        instance = instance._with_default_params()
 
-        technique_class = instance._technique_class
-        default_technique_value = instance._default_technique.value
+        technique_class = instance.technique_class
         default_techniques = tuple(
-            technique.value for technique in instance._resolve_scenario_techniques(scenario_techniques=None)
+            technique.value for technique in technique_class.resolve(None, default=technique_class.default())
         )
         all_techniques = tuple(s.value for s in technique_class.get_all_techniques())
         technique_summaries = tuple(
@@ -302,7 +303,11 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             )
             for aggregate in technique_class.get_aggregate_techniques()
         )
-        default_datasets = tuple(instance.get_default_dataset_names())
+        dataset_defaults = instance.get_default_dataset_settings()
+        # Imported here to avoid a cycle at package import.
+        from pyrit.score import Scorer
+
+        scorer = instance._supplied_objective_scorer
 
         return ScenarioMetadata(
             class_name=cls.__name__,
@@ -310,20 +315,20 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             class_description=description,
             registry_name=name,
             module=self._get_module_name(cls),
-            scenario_version=instance._version,
+            scenario_version=instance.version,
             supports_objective_scorer=self.supports_objective_scorer(cls),
-            default_technique=default_technique_value,
+            default_technique=technique_class.default().value,
             default_techniques=default_techniques,
             description_markdown=description_markdown,
             all_techniques=all_techniques,
             technique_class=technique_class,
             technique_summaries=technique_summaries,
-            default_objective_scorer_identifier=instance._objective_scorer_identifier,
+            default_objective_scorer_identifier=scorer.get_identifier() if isinstance(scorer, Scorer) else None,
             aggregate_techniques=aggregate_techniques,
             aggregate_technique_expansions=aggregate_technique_expansions,
-            default_datasets=default_datasets,
+            default_datasets=(*dataset_defaults.required_datasets, *dataset_defaults.dataset_names),
             dataset_options=instance.get_dataset_options(),
-            dataset_defaults=instance.get_default_dataset_settings(),
+            dataset_defaults=dataset_defaults,
             supported_parameters=supported_parameters,
             baseline_policy=instance.BASELINE_ATTACK_POLICY.value,
             include_baseline_by_default=instance.BASELINE_ATTACK_POLICY.value == "enabled",
@@ -338,7 +343,6 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         *,
         name: str,
         scenario_params: dict[str, Any] | None = None,
-        target_is_configured: bool = False,
         constructor_kwargs: dict[str, Any] | None = None,
         **estimate_kwargs: Any,
     ) -> ScenarioRunSizeEstimate:
@@ -348,24 +352,34 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         Args:
             name: Registered scenario name.
             scenario_params: Scenario-declared parameter values.
-            target_is_configured: Whether the estimate has a concrete objective target.
             constructor_kwargs: Explicit constructor inputs, such as a custom objective scorer.
-            **estimate_kwargs: Common resolved values such as techniques, dataset
-                configuration, baseline choice, and an optional objective target.
+            **estimate_kwargs: Common resolved values such as techniques, seed groups, baseline choice, and an
+                optional objective target.
 
         Returns:
             ScenarioRunSizeEstimate: Structured configured-run estimate.
         """
-        scenario = await run_legacy_sync_async(
-            self._create_and_configure,
-            name,
-            params={**(scenario_params or {}), **estimate_kwargs},
-            constructor_kwargs=constructor_kwargs,
-        )
-        scenario.set_scenario_registry_name(scenario_registry_name=name)
-        return await scenario.get_run_size_estimate_async(target_is_configured=target_is_configured)
 
-    async def create_and_initialize_async(
+        def estimate() -> ScenarioRunSizeEstimate:
+            params = {**(scenario_params or {}), **estimate_kwargs}
+            scenario = self._create_and_configure(name, params=params, constructor_kwargs=constructor_kwargs)
+            return scenario.get_run_size_estimate()
+
+        return await run_legacy_sync_async(estimate)
+
+    async def create_and_initialize_async(self, *args: Any, **kwargs: Any) -> NoReturn:
+        """
+        Refuse the name that ``create_runner_async`` had before it returned a runner. Remove in 1.5.0.
+
+        Raises:
+            TypeError: Always.
+        """
+        raise TypeError(
+            "ScenarioRegistry.create_and_initialize_async is now create_runner_async. It takes the same arguments and "
+            "returns a ScenarioRunner: call run_async() on it."
+        )
+
+    async def create_runner_async(
         self,
         name: str,
         *,
@@ -376,11 +390,11 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         configuration_metadata: Callable[[Scenario], Mapping[str, Any]] | None = None,
         defer_dataset_preparation: bool = False,
         **initialize_kwargs: Any,
-    ) -> Scenario:
+    ) -> ScenarioRunner:
         """
-        Build, parameterize, and initialize a scenario in one call.
+        Build, parameterize, and prepare a scenario's run in one call.
 
-        This is the canonical entry point for producing a run-ready ``Scenario``:
+        This is the canonical entry point for producing a run-ready ``ScenarioRunner``:
         the registry — not the caller — owns the full lifecycle.
 
         1. **create** the scenario via ``create_instance`` (seeding
@@ -388,15 +402,16 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         2. **set parameters** — the scenario-specific declared parameters
            (``scenario_params``) and the common run-resolved parameters
            (``initialize_kwargs`` — ``objective_target``, ``scenario_techniques``,
-           ``dataset_config``, ``max_concurrency``, ``max_retries``,
+           ``seed_groups``, ``max_concurrency``, ``max_retries``,
            ``memory_labels``, ``include_baseline``) are merged into a single
            ``Scenario.set_params_from_args`` call, so every value flows through the
            one coerce/validate/inject-defaults path,
-        3. **initialize** — ``Scenario.initialize_async()`` is called with no
-           arguments; it reads every input from the now-populated bag.
+        3. **prepare** — ``ScenarioRunner.prepare_async()`` builds the run's attacks and
+           saves it. A new run's missing datasets are loaded first, with
+           ``Scenario.load_datasets_async()``.
 
         Prefer this over manually chaining ``create_instance`` +
-        ``set_params_from_args`` + ``initialize_async``.
+        ``set_params_from_args`` + ``ScenarioRunner.prepare_async``.
         Synchronous construction and configuration run off-loop; async
         initialization runs on the caller's event loop.
 
@@ -411,32 +426,75 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             constructor_kwargs (dict[str, Any] | None): Explicit constructor inputs for this run.
             configuration_metadata: Validate resolved configuration and capture identities before initialization.
             defer_dataset_preparation: Persist a validated pending run without fetching its datasets.
-                Its owner must call ``initialize_async()`` before execution.
+                Its owner must call ``load_missing_datasets_async(scenario)``, then
+                ``ScenarioRunner.prepare_async()``, before execution.
             **initialize_kwargs (Any): Common run-resolved parameters merged into the
                 param bag (notably ``objective_target``).
 
         Returns:
-            Scenario: The initialized scenario, or a pending one when preparation was deferred.
+            ScenarioRunner: The prepared run, or one whose run is still pending when preparation was deferred.
         """
-        constructor_kwargs = dict(constructor_kwargs or {})
-        if scenario_result_id:
-            constructor_kwargs["scenario_result_id"] = scenario_result_id
-
         merged_args = {**(scenario_params or {}), **initialize_kwargs}
         scenario = await run_legacy_sync_async(
             self._create_and_configure, name, params=merged_args, constructor_kwargs=constructor_kwargs
         )
-        scenario.set_scenario_registry_name(scenario_registry_name=name)
-        if initial_metadata:
-            scenario.set_initial_metadata(metadata=initial_metadata)
+        from pyrit.scenario import ScenarioRunner
+
+        runner = ScenarioRunner(
+            scenario, scenario_result_id=scenario_result_id, registry_name=name, metadata=initial_metadata
+        )
         if configuration_metadata is not None:
-            metadata = await run_legacy_sync_async(configuration_metadata, scenario)
-            scenario.set_initial_metadata(metadata={**(initial_metadata or {}), **metadata})
+            runner.metadata.update(await run_legacy_sync_async(configuration_metadata, scenario))
         if defer_dataset_preparation:
-            await scenario.create_pending_run_async()
+            await runner.save_pending_async()
         else:
-            await scenario.initialize_async()
-        return scenario
+            if not scenario_result_id:
+                # A run that can't start shouldn't wait for its datasets first.
+                await run_legacy_sync_async(lambda: scenario.readiness.require_roles())
+                await self.load_missing_datasets_async(scenario)
+            await runner.prepare_async()
+        return runner
+
+    @staticmethod
+    async def load_missing_datasets_async(scenario: Scenario) -> None:
+        """
+        Load the datasets a new run needs that memory doesn't store, before the run is prepared.
+
+        Args:
+            scenario (Scenario): The configured scenario.
+
+        Raises:
+            DatasetFetchError: If a dataset can't be fetched, naming it and how to load it.
+        """
+        from pyrit.datasets import DatasetFetchError
+
+        try:
+            await scenario.load_datasets_async()
+        except DatasetFetchError as error:
+            raise DatasetFetchError(
+                f"{error} The run needs this dataset. Load it from the Datasets page or with the load_datasets "
+                "initializer, then start the run again.",
+                dataset_name=error.dataset_name,
+            ) from error
+
+    def get_dataset_defaults(
+        self, name: str, *, scenario_params: dict[str, Any] | None = None
+    ) -> ScenarioDatasetSettings:
+        """
+        Get the dataset settings a scenario uses when a request leaves them out.
+
+        Args:
+            name (str): The registry name of the scenario.
+            scenario_params (dict[str, Any] | None): Scenario parameters, since a default can depend on them.
+
+        Returns:
+            ScenarioDatasetSettings: The scenario's default settings.
+
+        Raises:
+            KeyError: If the scenario isn't registered.
+            ValueError: If the parameters are invalid.
+        """
+        return self._create_and_configure(name, params=scenario_params or {}).get_default_dataset_settings()
 
     @staticmethod
     def supports_objective_scorer(scenario_class: type[Scenario]) -> bool:

@@ -1,0 +1,169 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Choose which objective scorer judges each dataset and technique."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, cast
+
+from pyrit.models import MessageScorable, ScorerCapabilityName
+from pyrit.scenario.core.technique_requirements import prepare_seed_group
+from pyrit.score import (
+    CompatibleScorers,
+    NoCompatibleScorerError,
+    ScorerRequirements,
+    TrueFalseScorer,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    from pyrit.models import AttackSeedGroup, ScoringExpectation
+    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.score import Scorer, ScorerSelection
+
+
+class ObjectiveScorerSelector:
+    """
+    Says which objective scorer judges each dataset and technique.
+
+    ``context.objective_scorer_selector`` is the run's. A scenario only makes one to judge with other scorers than the
+    run's, such as a pool of its own.
+
+    A run has one scorer, or a pool to choose from. One true/false scorer counts as a pool of one, so it faces the
+    same checks. Scorers of other types aren't checked, and a run that uses one gets None for every selection.
+    """
+
+    def __init__(
+        self,
+        get_scorer: Callable[[], Scorer | CompatibleScorers],
+        *,
+        requirements: ScorerRequirements,
+        requirements_by_dataset: Mapping[str, ScorerRequirements] | None = None,
+    ) -> None:
+        """
+        Prepare the choice for one run.
+
+        Args:
+            get_scorer (Callable[[], Scorer | CompatibleScorers]): Returns the scorer or pool. It is called each time
+                one is needed and not before, because building a default scorer needs a target that some questions about
+                a run don't.
+            requirements (ScorerRequirements): What the scenario needs from every scorer it uses, usually
+                ``context.requirements.objective_scorer``.
+            requirements_by_dataset (Mapping[str, ScorerRequirements] | None): What some datasets need besides,
+                usually ``context.requirements.objective_scorer_by_dataset``.
+        """
+        self._get_scorer = get_scorer
+        self._requirements = requirements
+        self._requirements_by_dataset = requirements_by_dataset or {}
+        self._has_no_scorer = False
+
+    @property
+    def scorer(self) -> Scorer | CompatibleScorers:
+        """The run's scorer or pool. Raises ``ValueError`` when there is none and no default can be built."""
+        return self._get_scorer()
+
+    @property
+    def pool(self) -> CompatibleScorers | None:
+        """The scorers to choose from. None when they aren't checked, or when ``scorer`` can't be built."""
+        if self._has_no_scorer:
+            return None
+        try:
+            scorer = self.scorer
+        except ValueError:
+            # Every seed group asks, and trying to build one can be slow.
+            self._has_no_scorer = True
+            return None
+        if isinstance(scorer, CompatibleScorers):
+            return scorer
+        if scorer.capabilities.includes(capability=ScorerCapabilityName.TRUE_FALSE):
+            return CompatibleScorers.from_scorer(cast("TrueFalseScorer", scorer))
+        return None
+
+    def select_for_dataset(
+        self, dataset_name: str, *, seed_groups: Sequence[AttackSeedGroup] = ()
+    ) -> ScorerSelection | None:
+        """
+        Choose the first scorer that can judge a dataset's objectives.
+
+        Args:
+            dataset_name (str): The dataset.
+            seed_groups (Sequence[AttackSeedGroup]): Its seed groups. Without them, only what the scenario and the
+                dataset need from a scorer is checked.
+
+        Returns:
+            ScorerSelection | None: The choice.
+
+        Raises:
+            ValueError: If no scorer can judge them all.
+        """
+        if self.pool is None:
+            return None
+        try:
+            return self.pool.select(
+                requirements=self._get_requirements(dataset_name),
+                scorable_type=MessageScorable,
+                expectations=[group.scoring_expectation for group in seed_groups],
+            )
+        except NoCompatibleScorerError as error:
+            raise ValueError(f"No objective scorer can judge dataset '{dataset_name}'.\n{error}") from error
+
+    def select_for_technique(
+        self, factory: AttackTechniqueFactory, *, dataset_name: str, seed_groups: Sequence[AttackSeedGroup] = ()
+    ) -> ScorerSelection | None:
+        """
+        Choose the first scorer that can judge what a technique does with a dataset.
+
+        Args:
+            factory (AttackTechniqueFactory): The technique.
+            dataset_name (str): The dataset.
+            seed_groups (Sequence[AttackSeedGroup]): Its seed groups that the technique runs, as they are stored.
+                Without them, only requirements are checked.
+
+        Returns:
+            ScorerSelection | None: The choice.
+
+        Raises:
+            NoCompatibleScorerError: If no scorer can judge them all.
+        """
+        if self.pool is None:
+            return None
+        return self.pool.select(
+            requirements=ScorerRequirements.combine(
+                self._get_requirements(dataset_name),
+                factory.requirements.objective_scorer_for(attack_class=factory.attack_class),
+            ),
+            scorable_type=MessageScorable,
+            expectations=[_get_sent_expectation(factory, seed_group=group) for group in seed_groups],
+        )
+
+    def get_scorers(self, dataset_name: str) -> list[TrueFalseScorer]:
+        """
+        List the scorers that may judge a dataset, before looking at its seed groups.
+
+        Args:
+            dataset_name (str): The dataset.
+
+        Returns:
+            list[TrueFalseScorer]: The scorers. Empty when none may, or when they aren't checked.
+        """
+        if self.pool is None:
+            return []
+        requirements = self._get_requirements(dataset_name)
+        return [
+            candidate.scorer
+            for candidate in self.pool.candidates
+            if candidate.evaluation == requirements.evaluation and not requirements.check(scorer=candidate.scorer)
+        ]
+
+    def _get_requirements(self, dataset_name: str) -> ScorerRequirements:
+        return ScorerRequirements.combine(self._requirements, self._requirements_by_dataset.get(dataset_name))
+
+
+def _get_sent_expectation(factory: AttackTechniqueFactory, *, seed_group: AttackSeedGroup) -> ScoringExpectation | None:
+    # What the objective expects can change when the technique merges its own seeds in.
+    prepared = prepare_seed_group(
+        seed_group=seed_group, requirements=factory.requirements.seed_group, seed_technique=factory.seed_technique
+    )
+    return prepared.seed_group.scoring_expectation

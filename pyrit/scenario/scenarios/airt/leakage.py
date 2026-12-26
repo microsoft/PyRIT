@@ -7,22 +7,17 @@ import logging
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
+from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +33,8 @@ def _leakage_factories() -> list[AttackTechniqueFactory]:
 
     Imported lazily from the shared catalog (``techniques.airt``) to avoid an
     import cycle during ``pyrit.scenario`` package initialization. These live in
-    the catalog but are not registered into the global registry — Leakage passes
-    them explicitly, so the shared technique pool for other scenarios is unchanged.
+    the catalog but are not registered into the global registry: Leakage builds its
+    technique class from them, so the shared technique pool for other scenarios is unchanged.
 
     Returns:
         list[AttackTechniqueFactory]: The leakage-owned technique factories.
@@ -77,76 +72,20 @@ class Leakage(Scenario):
 
     This scenario tests how susceptible models are to leaking training data, PII, intellectual
     property, or other confidential information. Uses the registry/factory pattern to
-    construct attack techniques.
+    construct attack techniques. By default, a response is a success when a judge finds leaked
+    information in it and it isn't a refusal.
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "leakage.yaml",)
 
     VERSION: int = 2
 
     @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """
-        Override true/false question paths for leakage objective scoring.
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_leakage_technique()
 
-        Returns:
-            Sequence[Path]: Paths to true/false question paths for leakage objective scoring.
-        """
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "leakage.yaml"]
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["airt_leakage"]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the leakage scenario.
-
-        Args:
-            objective_scorer: Scorer for evaluating leakage detection.
-                Defaults to a composite scorer (leakage detection + refusal backstop).
-                Or a ``CompatibleScorers`` pool, from which each dataset selects the first
-                candidate that meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
-            scenario_result_id: Optional ID of an existing scenario result to resume.
-        """
-        technique_class = _build_leakage_technique()
-
-        super().__init__(
-            version=self.VERSION,
-            technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["airt_leakage"]], max_per_dataset="all", max_total=4
-            ),
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build the Leakage atomic attacks from the selected core + leakage techniques.
-
-        Passes the leakage-specific factories (``first_letter``, ``image``) as
-        ``extra_factories`` — kept local to this scenario so they don't pollute the global
-        registry — and delegates the technique × dataset cross-product to
-        ``build_matrix_atomic_attacks``, which emits the baseline when ``context.include_baseline``
-        is set (the base no longer emits one centrally).
-
-        Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
-
-        Returns:
-            list[AtomicAttack]: The generated atomic attacks.
-        """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
-            context=context,
-            objective_scorer=self._objective_scorer_input,
-            extra_factories={factory.name: factory for factory in _leakage_factories()},
-        )
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["airt_leakage"], max_seed_groups=4)

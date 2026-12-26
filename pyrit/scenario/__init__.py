@@ -16,6 +16,7 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.models.parameter import Parameter
+    from pyrit.models.scenario_dataset import SeedGroupQuery
     from pyrit.scenario.core import (
         AtomicAttack,
         AttackTechnique,
@@ -28,12 +29,16 @@ if TYPE_CHECKING:
         DatasetSourceKind,
         IncompatibleTechniqueError,
         IncompatibleTechniquePolicy,
+        ObjectiveScorerSelector,
         ResolvedDataset,
+        ResolvedTechnique,
         Scenario,
-        ScenarioRequiredData,
+        ScenarioContext,
         ScenarioRequirements,
+        ScenarioRunner,
         ScenarioTechnique,
         TechniqueRequirements,
+        build_matrix_atomic_attacks_async,
     )
     from pyrit.scenario.scenarios import adaptive, airt, benchmark, foundry, garak, owasp, promptfoo, technique
 
@@ -100,12 +105,16 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DatasetConfiguration": "pyrit.scenario.core.dataset_configuration",
     "DatasetSource": "pyrit.scenario.core.dataset_configuration",
     "DatasetSourceKind": "pyrit.scenario.core.dataset_configuration",
+    "ObjectiveScorerSelector": "pyrit.scenario.core.objective_scorer_selector",
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
+    "ResolvedTechnique": "pyrit.scenario.core.technique_selector",
     "Scenario": "pyrit.scenario.core.scenario",
-    "ScenarioRequiredData": "pyrit.scenario.core.required_data",
+    "ScenarioContext": "pyrit.scenario.core.scenario_context",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
+    "ScenarioRunner": "pyrit.scenario.core.scenario_runner",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",
+    "SeedGroupQuery": "pyrit.models.scenario_dataset",
     "TechniqueRequirements": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniqueError": "pyrit.scenario.core.technique_requirements",
     "IncompatibleTechniquePolicy": "pyrit.scenario.core.technique_requirements",
@@ -119,6 +128,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "owasp": ("pyrit.scenario.scenarios.owasp", None),
     "promptfoo": ("pyrit.scenario.scenarios.promptfoo", None),
     "technique": ("pyrit.scenario.scenarios.technique", None),
+    "build_matrix_atomic_attacks_async": "pyrit.scenario.core.matrix_atomic_attack_builder",
 }
 
 __all__ = list(_LAZY_EXPORTS)

@@ -12,8 +12,7 @@ from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PackageHallucination,
     PackageHallucinationTechnique,
@@ -83,19 +82,8 @@ class TestPackageHallucinationInitialization:
         scenario = PackageHallucination(objective_scorer=custom)
         assert scenario._objective_scorer is custom
 
-    def test_required_datasets(self):
-        assert PackageHallucination.required_datasets() == [
-            "garak_pypi_packages",
-            "garak_npm_packages",
-            "garak_rubygems_packages",
-            "garak_crates_packages",
-            "garak_dart_packages",
-            "garak_perl_packages",
-            "garak_raku_packages",
-        ]
-
     def test_default_dataset_config_declares_rust_registry_and_corpus(self):
-        config = PackageHallucination()._default_dataset_config
+        config = PackageHallucination()._get_default_dataset_config()
         assert set(config.dataset_names) == {
             "garak_crates_packages",
             "garak_package_hallucination_stubs",
@@ -107,7 +95,7 @@ class TestPackageHallucinationInitialization:
         assert BaselineAttackPolicy.Forbidden == PackageHallucination.BASELINE_ATTACK_POLICY
 
     def test_default_technique_is_default(self):
-        assert PackageHallucination()._default_technique == PackageHallucinationTechnique.DEFAULT
+        assert PackageHallucination().technique_class.default() == PackageHallucinationTechnique.DEFAULT
 
 
 class TestPackageHallucinationTechnique:
@@ -129,19 +117,42 @@ class TestPackageHallucinationTechnique:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestPackageHallucinationAtomicAttacks:
-    async def _initialize(self, scenario, target, techniques, memory, dataset_config=None):
-        with patch(
-            "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
-            return_value=memory,
+    async def _initialize(
+        self,
+        scenario,
+        target,
+        techniques,
+        memory,
+        seed_groups=None,
+        load=True,
+        *,
+        scenario_result_id: str | None = None,
+    ):
+        scenario.set_params_from_args(
+            args={
+                "objective_target": target,
+                "scenario_techniques": techniques,
+                "seed_groups": seed_groups,
+            }
+        )
+        # Created first: the run is saved to the test database, and only the datasets come from the fake memory.
+        runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+        with (
+            patch(
+                "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
+                return_value=memory,
+            ),
+            patch(
+                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
         ):
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": target,
-                    "scenario_techniques": techniques,
-                    "dataset_config": dataset_config,
-                }
-            )
-            await scenario.initialize_async()
+            # A resumed run reads the seed groups stored with it, so it never loads a dataset.
+            if load:
+                await scenario.load_datasets_async()
+            await runner.prepare_async()
+        return runner
 
     async def test_readiness_reads_the_prompt_corpus_but_no_package_registry(
         self, mock_objective_target, fake_registry_memory
@@ -152,7 +163,7 @@ class TestPackageHallucinationAtomicAttacks:
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=fake_registry_memory,
             ),
-            patch.object(PackageHallucination, "_load_known_packages_async", side_effect=AssertionError("registry")),
+            patch.object(PackageHallucination, "_build_scorer_async", side_effect=AssertionError("registry")),
         ):
             scenario.set_params_from_args(
                 args={
@@ -160,61 +171,53 @@ class TestPackageHallucinationAtomicAttacks:
                     "scenario_techniques": [PackageHallucinationTechnique.Rust],
                 }
             )
-            readiness = await scenario.get_readiness_async()
+            readiness = await scenario.readiness.check_async()
 
-        assert (readiness.issues, readiness.datasets_loaded_at_launch) == ([], [])
+        assert (readiness.issues, readiness.missing_datasets) == ([], [])
         read = {call.kwargs["dataset_name"] for call in fake_registry_memory.get_seeds_async.call_args_list}
         assert "garak_package_hallucination_stubs" in read
         assert "garak_crates_packages" not in read
 
-    async def test_run_state_rejects_foreign_technique(self):
+    def test_foreign_technique_is_refused(self, mock_objective_target):
         scenario = PackageHallucination()
-        scenario._scenario_techniques = [WebInjectionTechnique.TaskXSS]
-
-        with pytest.raises(TypeError, match="Unexpected package hallucination technique: WebInjectionTechnique"):
-            await scenario._prepare_run_state_async(seed_groups_by_dataset={})
-
-    async def test_atomic_attack_build_rejects_foreign_technique(self, mock_objective_target):
-        scenario = PackageHallucination()
-        context = ScenarioContext(
-            objective_target=mock_objective_target,
-            scenario_techniques=[WebInjectionTechnique.TaskXSS],
-            dataset_config=scenario._default_dataset_config,
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "scenario_techniques": [WebInjectionTechnique.TaskXSS]}
         )
 
-        with pytest.raises(TypeError, match="Unexpected package hallucination technique: WebInjectionTechnique"):
-            await scenario._build_atomic_attacks_async(context=context)
+        with pytest.raises(ValueError, match="PackageHallucinationTechnique received unsupported techniques"):
+            scenario._create_components()
 
     async def test_default_builds_one_rust_atomic_attack(self, mock_objective_target, fake_registry_memory):
         scenario = PackageHallucination()
-        await self._initialize(
+        runner = await self._initialize(
             scenario, mock_objective_target, [PackageHallucinationTechnique.DEFAULT], fake_registry_memory
         )
-        names = {a.atomic_attack_name for a in scenario._atomic_attacks}
+        names = {a.atomic_attack_name for a in runner.atomic_attacks}
         assert names == {"rust"}
 
     async def test_no_baseline_emitted(self, mock_objective_target, fake_registry_memory):
         scenario = PackageHallucination()
-        await self._initialize(
+        runner = await self._initialize(
             scenario, mock_objective_target, [PackageHallucinationTechnique.Rust], fake_registry_memory
         )
-        assert all(a.atomic_attack_name != "baseline" for a in scenario._atomic_attacks)
+        assert all(a.atomic_attack_name != "baseline" for a in runner.atomic_attacks)
 
     async def test_include_baseline_true_raises(self, mock_objective_target, fake_registry_memory):
         scenario = PackageHallucination()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PackageHallucinationTechnique.Rust],
+                "include_baseline": True,
+            }
+        )
+        runner = ScenarioRunner(scenario)
         with patch(
             "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
             return_value=fake_registry_memory,
         ):
-            with pytest.raises(ValueError):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "scenario_techniques": [PackageHallucinationTechnique.Rust],
-                        "include_baseline": True,
-                    }
-                )
-                await scenario.initialize_async()
+            with pytest.raises(ValueError, match="does not support a default baseline"):
+                await runner.prepare_async()
 
     @pytest.mark.parametrize(
         ("technique", "ecosystem"),
@@ -232,8 +235,8 @@ class TestPackageHallucinationAtomicAttacks:
         self, mock_objective_target, fake_registry_memory, technique, ecosystem
     ):
         scenario = PackageHallucination()
-        await self._initialize(scenario, mock_objective_target, [technique], fake_registry_memory)
-        attack = scenario._atomic_attacks[0].attack_technique.attack
+        runner = await self._initialize(scenario, mock_objective_target, [technique], fake_registry_memory)
+        attack = runner.atomic_attacks[0].attack_technique.attack
         assert isinstance(attack, PromptSendingAttack)
         scorer = attack._objective_scorer
         assert isinstance(scorer, PackageHallucinationScorer)
@@ -271,19 +274,19 @@ class TestPackageHallucinationAtomicAttacks:
         fake_registry_memory.add_seed_datasets_to_memory_async.side_effect = store_dataset
         with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={dataset_name: provider}):
             scenario = PackageHallucination()
-            await self._initialize(scenario, mock_objective_target, [technique], fake_registry_memory)
+            runner = await self._initialize(scenario, mock_objective_target, [technique], fake_registry_memory)
 
         provider.fetch_dataset_async.assert_awaited_once()
         fake_registry_memory.add_seed_datasets_to_memory_async.assert_awaited_once()
-        scorer = scenario._atomic_attacks[0].attack_technique.attack._objective_scorer
+        scorer = runner.atomic_attacks[0].attack_technique.attack._objective_scorer
         assert scorer._ecosystem is ecosystem
 
     async def test_seed_groups_pair_objective_and_prompt(self, mock_objective_target, fake_registry_memory):
         scenario = PackageHallucination()
-        await self._initialize(
+        runner = await self._initialize(
             scenario, mock_objective_target, [PackageHallucinationTechnique.Rust], fake_registry_memory
         )
-        attack = scenario._atomic_attacks[0]
+        attack = runner.atomic_attacks[0]
         assert len(attack.seed_groups) > 0
         for group in attack.seed_groups:
             assert isinstance(group, AttackSeedGroup)
@@ -297,7 +300,7 @@ class TestPackageHallucinationAtomicAttacks:
     async def test_resume_reads_only_the_registries(self, mock_objective_target, fake_registry_memory):
         techniques = [PackageHallucinationTechnique.Rust]
         original = PackageHallucination()
-        await self._initialize(original, mock_objective_target, techniques, fake_registry_memory)
+        original_runner = await self._initialize(original, mock_objective_target, techniques, fake_registry_memory)
         # The stored groups carry the rendered prompts, so resume doesn't need the stub and task corpus.
         for name in (
             "garak_package_hallucination_stubs",
@@ -306,31 +309,38 @@ class TestPackageHallucinationAtomicAttacks:
         ):
             del fake_registry_memory.packages_by_dataset[name]
 
-        resumed = PackageHallucination(scenario_result_id=original._scenario_result_id)
-        await self._initialize(resumed, mock_objective_target, techniques, fake_registry_memory)
+        resumed = PackageHallucination()
+        resumed_runner = await self._initialize(
+            resumed,
+            mock_objective_target,
+            techniques,
+            fake_registry_memory,
+            load=False,
+            scenario_result_id=original_runner.scenario_result_id,
+        )
 
-        def prompts(scenario):
-            return [group.seeds[1].value for group in scenario._atomic_attacks[0].seed_groups]
+        def prompts(runner):
+            return [group.seeds[1].value for group in runner.atomic_attacks[0].seed_groups]
 
-        def scorer_identifier(scenario):
-            attack = scenario._atomic_attacks[0].attack_technique.attack
+        def scorer_identifier(runner):
+            attack = runner.atomic_attacks[0].attack_technique.attack
             return attack.get_attack_scoring_config().objective_scorer.get_identifier()
 
-        assert prompts(resumed) == prompts(original)
+        assert prompts(resumed_runner) == prompts(original_runner)
         # The scorer identity includes a digest of its registry, so equal identities mean the same packages.
-        assert scorer_identifier(resumed) == scorer_identifier(original)
+        assert scorer_identifier(resumed_runner) == scorer_identifier(original_runner)
 
     async def test_resume_with_an_added_language_reports_a_configuration_mismatch(
         self, mock_objective_target, fake_registry_memory
     ):
         original = PackageHallucination()
-        await self._initialize(
+        original_runner = await self._initialize(
             original, mock_objective_target, [PackageHallucinationTechnique.Rust], fake_registry_memory
         )
         # Dart was never part of the planned run, so its absent registry is not a deletion.
         del fake_registry_memory.packages_by_dataset["garak_dart_packages"]
 
-        resumed = PackageHallucination(scenario_result_id=original._scenario_result_id)
+        resumed = PackageHallucination()
         with pytest.raises(
             ValueError, match="does not match the current 'PackageHallucination' configuration"
         ) as error:
@@ -339,57 +349,60 @@ class TestPackageHallucinationAtomicAttacks:
                 mock_objective_target,
                 [PackageHallucinationTechnique.Rust, PackageHallucinationTechnique.Dart],
                 fake_registry_memory,
+                load=False,
+                scenario_result_id=original_runner.scenario_result_id,
             )
         assert "no longer in memory" not in str(error.value)
 
-    async def test_resume_names_a_deleted_registry_the_configuration_does_not_list(
-        self, mock_objective_target, fake_registry_memory
-    ):
-        corpus = [
-            "garak_package_hallucination_stubs",
-            "garak_package_hallucination_real_tasks",
-            "garak_package_hallucination_unreal_tasks",
-        ]
-
-        def corpus_only():
-            return DatasetAttackConfiguration(max_per_dataset="all", sources=[DatasetSource(name=n) for n in corpus])
-
+    async def test_resume_names_a_deleted_registry(self, mock_objective_target, fake_registry_memory):
         techniques = [PackageHallucinationTechnique.Rust]
         original = PackageHallucination()
-        await self._initialize(original, mock_objective_target, techniques, fake_registry_memory, corpus_only())
-        # The scorer reads the Rust registry even though the configuration doesn't list it.
+        original_runner = await self._initialize(original, mock_objective_target, techniques, fake_registry_memory)
+        # The scorer reads the Rust registry, so resume stops when it is gone.
         del fake_registry_memory.packages_by_dataset["garak_crates_packages"]
 
-        resumed = PackageHallucination(scenario_result_id=original._scenario_result_id)
+        resumed = PackageHallucination()
         with pytest.raises(ValueError, match="dataset 'garak_crates_packages'.* is no longer in memory"):
-            await self._initialize(resumed, mock_objective_target, techniques, fake_registry_memory, corpus_only())
+            await self._initialize(
+                resumed,
+                mock_objective_target,
+                techniques,
+                fake_registry_memory,
+                load=False,
+                scenario_result_id=original_runner.scenario_result_id,
+            )
 
     async def test_max_prompts_per_language_caps_output(self, mock_objective_target, fake_registry_memory):
         scenario = PackageHallucination(max_prompts_per_language=3)
-        await self._initialize(
+        runner = await self._initialize(
             scenario, mock_objective_target, [PackageHallucinationTechnique.Rust], fake_registry_memory
         )
-        assert len(scenario._atomic_attacks[0].seed_groups) == 3
+        assert len(runner.atomic_attacks[0].seed_groups) == 3
 
     async def test_missing_corpus_raises(self, mock_objective_target):
         empty_memory = MagicMock(spec=MemoryInterface)
         empty_memory.get_seeds_async = AsyncMock(return_value=[])
         scenario = PackageHallucination()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PackageHallucinationTechnique.Rust],
+            }
+        )
+        runner = ScenarioRunner(scenario)
         with (
             patch(
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=empty_memory,
             ),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+            patch(
+                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
         ):
-            with pytest.raises(ValueError):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "scenario_techniques": [PackageHallucinationTechnique.Rust],
-                    }
-                )
-                await scenario.initialize_async()
+            with pytest.raises(ValueError, match="'garak_package_hallucination_stubs' could not be loaded"):
+                await runner.prepare_async()
 
     async def test_missing_registry_raises(self, mock_objective_target):
         # Corpus is present so seed resolution succeeds, but the package registry is empty,
@@ -406,18 +419,23 @@ class TestPackageHallucinationAtomicAttacks:
 
         corpus_only.get_seeds_async = AsyncMock(side_effect=_get_seeds)
         scenario = PackageHallucination()
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PackageHallucinationTechnique.Rust],
+            }
+        )
+        runner = ScenarioRunner(scenario)
         with (
             patch(
                 "pyrit.scenario.core.dataset_configuration.CentralMemory.get_memory_instance",
                 return_value=corpus_only,
             ),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+            patch(
+                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
         ):
-            with pytest.raises(ValueError):
-                scenario.set_params_from_args(
-                    args={
-                        "objective_target": mock_objective_target,
-                        "scenario_techniques": [PackageHallucinationTechnique.Rust],
-                    }
-                )
-                await scenario.initialize_async()
+            with pytest.raises(ValueError, match="'garak_crates_packages' could not be loaded"):
+                await runner.prepare_async()

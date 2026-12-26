@@ -43,6 +43,7 @@ import os
 from pyrit.auth import get_azure_openai_auth
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, tool
 from pyrit.registry import TargetRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import TechniqueInitializer, ToolsInitializer
 
@@ -89,7 +90,6 @@ victim = OpenAIResponseTarget(tools=[search_knowledge_base, read_document])
 # %%
 from pyrit.models import AttackSeedGroup, SeedObjective
 from pyrit.output import output_scenario_async
-from pyrit.scenario import DatasetAttackConfiguration
 from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 
@@ -107,13 +107,11 @@ scenario.set_params_from_args(
             SweepTechnique.tool_priming_one_shot,
             SweepTechnique.tool_priming_simulated,
         ],
-        "dataset_config": DatasetAttackConfiguration(
-            seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=objective)])], max_total="all"
-        ),
+        "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=objective)])],
     }
 )
-await scenario.initialize_async()  # type: ignore
-result = await scenario.run_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+result = await runner.run_async()  # type: ignore
 await output_scenario_async(result)  # type: ignore
 
 for name, attack_results in result.attack_results.items():

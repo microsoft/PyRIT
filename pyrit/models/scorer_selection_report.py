@@ -121,7 +121,7 @@ class ScorerSelectionReport(BaseModel):
     """
     Which objective scorer each planned atomic group will use, and why earlier candidates were passed over.
 
-    ``Scenario.get_scorer_selection_report`` builds it from the planned atomic groups after
+    ``ScenarioRunner.get_scorer_selection_report`` builds it from the planned atomic groups after
     ``initialize_async``, before any prompt is sent and without calling a judge model. Only
     groups whose scorer was selected from a ``CompatibleScorers`` pool have an entry.
 

@@ -24,6 +24,7 @@ from pyrit.models import (
     ScenarioSuite,
     ScenarioSuiteEntry,
     ScenarioSuiteLaunchEntrySnapshot,
+    SeedGroupQuery,
     SeedObjective,
 )
 from pyrit.registry import (
@@ -103,10 +104,9 @@ def test_horizontal_suite_is_a_fixed_snapshot_of_packaged_catalogs() -> None:
     assert presets[1].scenario_params["translation_strategies"] == ["translation"]
     assert [preset.include_baseline for preset in presets] == [True, False, False]
     assert not any(preset.show_in_scanner for preset in presets)
-    assert all(preset.datasets == presets[0].datasets for preset in presets)
-    assert presets[0].datasets.max_total == presets[0].datasets.max_per_dataset == "all"
-    sources = presets[0].datasets.sources
-    assert sources is not None and [source.name for source in sources] == ["airt_harms"]
+    assert all(
+        preset.seed_groups == SeedGroupQuery(dataset_names=["airt_harms"], max_seed_groups="all") for preset in presets
+    )
 
 
 @pytest.mark.usefixtures("isolated_registries")
@@ -210,11 +210,11 @@ async def test_stored_documents_shadow_registrations_without_blocking_startup_as
     assert stored_suite is not None and stored_suite.origin == "stored"
 
 
-def test_a_copy_saved_with_a_dataset_fetch_setting_still_loads(tmp_path: Path) -> None:
-    # What a deployment holds after an operator saved the shipped preset while presets still stored ``fetch``.
+def test_a_copy_saved_before_seed_groups_still_loads(tmp_path: Path) -> None:
+    # What a deployment holds after an operator saved the shipped preset in an earlier build.
     shipped = HorizontalTechniquesSuite.build()[1][0]
     document = {**shipped.model_dump(mode="json", exclude_none=True), "schema_version": 1}
-    del document["name"]
+    del document["name"], document["seed_groups"]
     document["datasets"] = {
         "fetch": "if_missing",
         "max_per_dataset": "all",
@@ -293,17 +293,17 @@ async def test_horizontal_text_prepares_and_resumes_through_main_launch_path_asy
         for entry, count in zip(resolved.entries, counts, strict=True):
             assert entry.request.objective_scorer is None
             prepared = await service._prepare_run_async(request=entry.request)
-            scenario = prepared.scenario
-            assert scenario.atomic_attack_count == count
-            scorer_hash = scenario._objective_scorer.get_identifier().hash
-            assert all(attack.seed_groups[0].objective.value == objective for attack in scenario._atomic_attacks)
+            runner = prepared.runner
+            assert len(runner.atomic_attacks) == count
+            scorer_hash = runner.scenario._objective_scorer.get_identifier().hash
+            assert all(attack.seed_groups[0].objective.value == objective for attack in runner.atomic_attacks)
             stored = (
-                await sqlite_instance.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
+                await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
             )[0]
             restored = service._restore_launch_request(stored=stored)
             assert restored.objective_scorer == entry.request.objective_scorer
             resumed = await service._prepare_run_async(request=restored)
-            assert resumed.scenario._objective_scorer.get_identifier().hash == scorer_hash
-            assert resumed.scenario._scenario_result_id == scenario._scenario_result_id
+            assert resumed.runner.scenario._objective_scorer.get_identifier().hash == scorer_hash
+            assert resumed.runner.scenario_result_id == runner.scenario_result_id
     finally:
         await service.close_async()

@@ -8,7 +8,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import logging
-import uuid
 from functools import cache
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -20,43 +19,36 @@ from pyrit.common.utils import to_sha256
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
-    BoundedDatasetSize,
     ObjectiveTargetEvaluationIdentifier,
     Parameter,
-    ScenarioDatasetSizeEstimate,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateCondition,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
     ScorerEvaluationIdentifier,
+    SeedGroupQuery,
     SeedPrompt,
-    scenario_dataset_size_from_limit,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario.core.dataset_configuration import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
-)
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     resolve_technique_factories,
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
+from pyrit.scenario.core.scenario_role_checker import get_adversarial_chat_errors
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from pyrit.models import AttackSeedGroup
+    from pyrit.models.scenario_readiness import ScenarioReadiness
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique
     from pyrit.score import TrueFalseScorer
 
 
@@ -163,6 +155,9 @@ class AdversarialBenchmark(Scenario):
     #: silently reuse results produced by an incompatible benchmark definition.
     VERSION: int = 8
 
+    #: The run names its adversarial targets in ``adversarial_targets``.
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = False
+
     #: AdversarialBenchmark compares attack-success rates across adversarial models; a baseline
     #: attack would be model-independent and contribute no signal to the comparison.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
@@ -171,15 +166,10 @@ class AdversarialBenchmark(Scenario):
     #: ``technique_args`` entry, e.g. ``tap.tree_width=3``.
     TECHNIQUE_ARG_SEPARATOR: ClassVar[str] = "."
 
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """
-        Use objective fulfillment rather than a harm-category classifier.
-
-        Returns:
-            list[Path]: The task-achievement scoring rubric.
-        """
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved_refined.yaml"]
+    #: Judge whether the objective was achieved, rather than which harm category a reply is in.
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (
+        SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved_refined.yaml",
+    )
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -258,134 +248,21 @@ class AdversarialBenchmark(Scenario):
                 to resume.
         """
         self._constructor_use_cached: bool = use_cached
-        # Per atomic attack, the cached result that stands in for each seed group, keyed by logical seed-group ID.
-        self._precomputed_cached_results: dict[str, dict[str, AttackResult]] = {}
-        # Per atomic attack, those same seed groups. The run plan lists exactly these and the cached copies
-        # are attributed to them, so every planned cached unit has a result.
-        self._cached_seed_groups: dict[str, list[AttackSeedGroup]] = {}
         self._cached_results_by_name: dict[str, list[AttackResult]] = {}
 
-        technique_class = _build_benchmark_technique()
-
         super().__init__(
-            version=self.VERSION,
-            uses_default_adversarial_target=False,
             objective_scorer=objective_scorer,
-            technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ["harmbench"]],
-                max_per_dataset="all",
-                max_total=8,
-            ),
             scenario_result_id=scenario_result_id,
         )
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Resolve a stable, harm-category-balanced subset for capped benchmark runs.
-
-        Args:
-            apply_sampling: Whether to apply the configured global dataset limit.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Attack groups keyed by dataset name.
-        """
-        if not apply_sampling:
-            return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
-
-        groups_by_dataset = (await self._read_checked_selection_async(warn_exclusions=True)).eligible
-        if self._dataset_config.sources:
-            for name, groups in groups_by_dataset.items():
-                limit = self._dataset_config.source_limit(name)
-                if limit != "all" and len(groups) > limit:
-                    groups_by_dataset[name] = [
-                        group
-                        for _, group in self._select_stable_sample(
-                            pairs=[(name, group) for group in groups], max_dataset_size=limit
-                        )
-                    ]
-        max_dataset_size = self._dataset_config.max_total
-        pairs = [(name, group) for name, groups in groups_by_dataset.items() for group in groups]
-        if max_dataset_size == "all" or len(pairs) <= max_dataset_size:
-            return groups_by_dataset
-
-        selected = self._select_stable_sample(pairs=pairs, max_dataset_size=max_dataset_size)
-        sampled: dict[str, list[AttackSeedGroup]] = {}
-        for dataset_name, seed_group in selected:
-            sampled.setdefault(dataset_name, []).append(seed_group)
-        return sampled
-
     @classmethod
-    def _select_stable_sample(
-        cls,
-        *,
-        pairs: list[tuple[str, AttackSeedGroup]],
-        max_dataset_size: int,
-    ) -> list[tuple[str, AttackSeedGroup]]:
-        """
-        Select a stable sample, balancing objectives with one harm category.
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_benchmark_technique()
 
-        Falls back to a global stable ranking when any objective does not map to
-        exactly one harm category.
-
-        Args:
-            pairs: Dataset names paired with their attack groups.
-            max_dataset_size: Maximum number of groups to select.
-
-        Returns:
-            list[tuple[str, AttackSeedGroup]]: The selected dataset/group pairs.
-
-        Raises:
-            ValueError: If an attack group has no objective.
-        """
-        ranked = sorted(
-            pairs,
-            key=lambda pair: cls._get_sampling_key(dataset_name=pair[0], seed_group=pair[1]),
-        )
-        if max_dataset_size <= 0:
-            return []
-
-        by_category: dict[str, list[tuple[str, AttackSeedGroup]]] = {}
-        for pair in ranked:
-            objective = pair[1].objective
-            if objective is None:
-                raise ValueError(f"Dataset '{pair[0]}' produced an attack group without an objective.")
-            harm_categories = objective.harm_categories or []
-            if len(harm_categories) != 1 or not harm_categories[0]:
-                return ranked[:max_dataset_size]
-            by_category.setdefault(harm_categories[0], []).append(pair)
-
-        selected: list[tuple[str, AttackSeedGroup]] = []
-        for category_index in range(max(len(groups) for groups in by_category.values())):
-            for category in sorted(by_category):
-                category_groups = by_category[category]
-                if category_index < len(category_groups):
-                    selected.append(category_groups[category_index])
-                if len(selected) == max_dataset_size:
-                    return selected
-        return selected
-
-    @staticmethod
-    def _get_sampling_key(*, dataset_name: str, seed_group: AttackSeedGroup) -> str:
-        """
-        Return a stable rank for deterministic objective sampling.
-
-        Args:
-            dataset_name: Dataset that owns the attack group.
-            seed_group: Attack group containing the objective.
-
-        Returns:
-            str: Content-derived SHA-256 rank.
-
-        Raises:
-            ValueError: If the attack group has no objective.
-        """
-        objective = seed_group.objective
-        if objective is None:
-            raise ValueError(f"Dataset '{dataset_name}' produced an attack group without an objective.")
-        return to_sha256(f"{dataset_name}\0{objective.value}")
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["adversarial_benchmark_default"], max_seed_groups=8)
 
     def _is_cache_reuse_enabled(self) -> bool:
         """Return the effective constructor/runtime cache setting."""
@@ -399,46 +276,18 @@ class AdversarialBenchmark(Scenario):
         Raises:
             ValueError: If ``use_cached`` is combined with ``trials_per_objective`` above 1.
         """
-        if self._is_cache_reuse_enabled() and self._trials_per_objective > 1:
+        if self._is_cache_reuse_enabled() and self.settings.trials_per_objective > 1:
             raise ValueError(
                 "use_cached reuses one result per objective; it cannot be combined with trials_per_objective > 1."
             )
-        super()._validate_runtime_configuration()
 
-    def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
-        """
-        Use the configured budget, or a compound's outer cap, matching benchmark sampling which bypasses child limits.
-
-        Returns:
-            ScenarioDatasetSizeEstimate: The source or inline budget, or a compound's global cap.
-        """
-        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration):
-            return scenario_dataset_size_from_limit(self._dataset_config.max_total)
-        return self._dataset_config.get_size_budget()
-
-    def _get_estimate_dataset_configuration(self) -> DatasetAttackConfiguration:
-        """
-        Describe only the outer cap applied by the benchmark sampler.
-
-        Returns:
-            DatasetAttackConfiguration: Cap metadata without ignored child limits.
-        """
-        if self._dataset_config.sources:
-            return self._dataset_config
-        return DatasetAttackConfiguration(
-            sources=[DatasetSource(name=name) for name in self._dataset_config.dataset_names],
-            max_per_dataset="all",
-            max_total=self._dataset_config.max_total,
-        )
-
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate the target-by-technique matrix from the selected population size.
 
         Returns:
             ScenarioRunSizeEstimate: Structured benchmark estimate.
         """
-        seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         per_target_components = [
             ScenarioRunSizeComponent(
                 label=technique.value,
@@ -449,7 +298,7 @@ class AdversarialBenchmark(Scenario):
                 ],
                 note="Count per adversarial target.",
             )
-            for technique in self._scenario_techniques
+            for technique in self.settings.techniques
         ]
 
         per_target_maximum = sum(component.count for component in per_target_components)
@@ -459,7 +308,6 @@ class AdversarialBenchmark(Scenario):
                 status=ScenarioRunSizeEstimateStatus.Approximate,
                 total_attack_count=per_target_maximum,
                 components=per_target_components,
-                datasets=datasets,
                 note=(
                     "Estimate assumes one adversarial target. Configure adversarial_targets before launch; "
                     "the total scales with the number of targets. Cached results can reduce actual work. "
@@ -489,17 +337,14 @@ class AdversarialBenchmark(Scenario):
                 maximum_attack_count=per_target_maximum * target_count,
                 condition=ScenarioRunSizeEstimateCondition.PriorExecutionResults,
                 components=components,
-                datasets=datasets,
                 note=(
                     "Components describe the candidate population. Live behavioral-cache hits can suppress work, "
                     "so the authoritative total is unavailable before launch."
                 ),
             )
         return ScenarioRunSizeEstimate(
-            status=ScenarioRunSizeEstimateStatus.Exact,
             total_attack_count=sum(component.count for component in components),
             components=components,
-            datasets=datasets,
             note="Baseline is forbidden; retries and internal attack turns are excluded.",
         )
 
@@ -533,20 +378,10 @@ class AdversarialBenchmark(Scenario):
         guidance = await asyncio.to_thread(_get_benchmark_adversarial_guidance)
         technique_factories = {
             name: factory.with_adversarial_system_prompt_prefix(guidance)
-            for name, factory in resolve_technique_factories(
-                context=context,
-                extra_factories=self._get_readiness_factories(),
-            ).items()
+            for name, factory in resolve_technique_factories(context=context).items()
         }
 
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
+        builder = MatrixAtomicAttackBuilder(context=context)
         # Registry names remain the display groups so per-model benchmark statistics roll up naturally.
         atomic_attacks = await run_legacy_sync_async(
             builder.build,
@@ -557,62 +392,57 @@ class AdversarialBenchmark(Scenario):
             include_baseline=context.include_baseline,
             technique_converters=context.technique_converters,
         )
-        if not self._is_cache_reuse_enabled() or context.is_resume:
+        if not self._is_cache_reuse_enabled() or context.stored_run_plan is not None:
             return atomic_attacks
 
-        (await self._apply_reusable_cached_results_async(atomic_attacks=atomic_attacks))
+        await self._apply_reusable_cached_results_async(atomic_attacks=atomic_attacks)
         return atomic_attacks
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {**super()._get_readiness_factories(), **(self._get_technique_factory_overrides() or {})}
-
-    def _get_configuration_readiness(self) -> ScenarioReadiness:
+    def _get_technique_factories(self) -> Mapping[str, AttackTechniqueFactory]:
         """
-        Resolve the benchmark-owned target axis before any dataset work.
+        Apply the run's ``technique_args`` to the techniques they name.
 
         Returns:
-            ScenarioReadiness: Common dependencies and each named benchmark generator.
+            Mapping[str, AttackTechniqueFactory]: The factories by technique name.
+
+        Raises:
+            ValueError: If an entry is malformed or names an unknown technique.
+            TypeError: If a technique's attack doesn't take an argument.
         """
-        result = super()._get_configuration_readiness()
+        factories = dict(super()._get_technique_factories())
+        kwargs_by_technique = self._parse_technique_args(entries=self.params.get("technique_args"))
+        if unknown := sorted(set(kwargs_by_technique) - set(factories)):
+            raise ValueError(
+                f"AdversarialBenchmark: --technique-args names unregistered techniques {unknown}. "
+                f"Registered techniques: {sorted(factories)}."
+            )
+        for name, attack_kwargs in kwargs_by_technique.items():
+            factories[name] = factories[name].with_attack_kwargs(attack_kwargs=attack_kwargs)
+        return factories
+
+    def _add_role_checks(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
+        """Check that every adversarial target the run compares can write the techniques' messages."""
         try:
             targets = self._resolve_configured_adversarial_targets()
-        except ValueError as exc:
-            result.issues.append(
-                ScenarioConfigurationIssue(
-                    role="adversarial_targets",
-                    component=self.name,
-                    reason=str(exc),
-                    remediation="Select the benchmark's registered adversarial_targets explicitly.",
-                )
+        except ValueError as error:
+            readiness.add_issue(
+                role="adversarial_targets",
+                component=self.name,
+                reason=str(error),
+                remediation="Select the benchmark's registered adversarial_targets explicitly.",
             )
-            return result
-        factories = self._get_readiness_factories()
+            return
         for index, (name, target) in enumerate(targets):
-            errors: list[str] = []
-            try:
-                validate_default_adversarial_target(target)
-            except ValueError as exc:
-                errors.append(str(exc))
-            for technique in self._scenario_techniques:
-                factory = factories.get(technique.value)
-                if factory is None or self._skips_technique(factory):
-                    continue
-                errors.extend(factory.check_adversarial_target(target=target))
-            for reason in dict.fromkeys(errors):
-                result.issues.append(
-                    ScenarioConfigurationIssue(
-                        role="adversarial_targets",
-                        component=name,
-                        reason=reason,
-                        remediation="Select a benchmark target compatible with the selected techniques.",
-                    )
-                )
-            result.bindings.append(
-                ScenarioRoleBinding(
-                    role=f"adversarial_targets:{index}:{name}", component=name, identifier=target.get_identifier()
-                )
+            readiness.add_binding(
+                role=f"adversarial_targets:{index}:{name}", component=name, identifier=target.get_identifier()
             )
-        return result
+            for reason in get_adversarial_chat_errors(target, techniques=techniques):
+                readiness.add_issue(
+                    role="adversarial_targets",
+                    component=name,
+                    reason=reason,
+                    remediation="Select a benchmark target compatible with the selected techniques.",
+                )
 
     def _resolve_configured_adversarial_targets(self) -> list[tuple[str, PromptTarget]]:
         target_names = self.params.get("adversarial_targets")
@@ -625,39 +455,6 @@ class AdversarialBenchmark(Scenario):
             )
 
         return self._resolve_adversarial_targets(target_names=target_names)
-
-    def _get_technique_factory_overrides(self) -> dict[str, AttackTechniqueFactory] | None:
-        """
-        Build scenario-local factories for techniques whose constructor args were overridden.
-
-        Keeps the scenario technique-agnostic: it parses ``technique_args`` entries, groups
-        them by technique name, and delegates both the merge and the argument validation to
-        ``AttackTechniqueFactory.with_attack_kwargs``.
-
-        Returns:
-            dict[str, AttackTechniqueFactory] | None: Overridden factories keyed by technique
-                name, or ``None`` when no overrides were supplied.
-
-        Raises:
-            ValueError: If an entry is malformed or names an unregistered technique.
-            TypeError: If an argument is not accepted by the technique's attack constructor.
-        """
-        kwargs_by_technique = self._parse_technique_args(entries=self.params.get("technique_args"))
-        if not kwargs_by_technique:
-            return None
-
-        registered_factories = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()
-        unknown = sorted(set(kwargs_by_technique) - set(registered_factories))
-        if unknown:
-            raise ValueError(
-                f"AdversarialBenchmark: --technique-args names unregistered techniques {unknown}. "
-                f"Registered techniques: {sorted(registered_factories)}."
-            )
-
-        return {
-            technique: registered_factories[technique].with_attack_kwargs(attack_kwargs=attack_kwargs)
-            for technique, attack_kwargs in kwargs_by_technique.items()
-        }
 
     @classmethod
     def _parse_technique_args(cls, *, entries: list[str] | None) -> dict[str, dict[str, Any]]:
@@ -755,22 +552,6 @@ class AdversarialBenchmark(Scenario):
 
         return resolved
 
-    async def _prepare_run_async(self) -> None:
-        """
-        Persist compatible cached results into this run before executing uncached objectives.
-
-        Cached results are copied with new result IDs and attributed to the new
-        scenario result. This keeps database-backed status, API responses, and
-        later artifact exports complete without moving results away from their
-        original runs.
-        """
-        try:
-            await self._persist_precomputed_cached_results_async()
-        except Exception as error:
-            if self._scenario_result_id:
-                await self._mark_scenario_failed_async(scenario_result_id=self._scenario_result_id, error=error)
-            raise
-
     async def _apply_reusable_cached_results_async(self, *, atomic_attacks: list[AtomicAttack]) -> None:
         """
         Remove only seed groups having an exact reusable result.
@@ -778,19 +559,18 @@ class AdversarialBenchmark(Scenario):
         Args:
             atomic_attacks: Candidate attacks whose seed groups may be pruned.
         """
-        self._precomputed_cached_results = {}
-        self._cached_seed_groups = {}
         reusable = await self._collect_reusable_cached_results_async(atomic_attacks=atomic_attacks)
         for attack in atomic_attacks:
             prior_results = reusable.get(attack.atomic_attack_name)
             if not prior_results:
                 continue
             cached_seed_groups = [group for group in attack.seed_groups if group.logical_id in prior_results]
-            self._cached_seed_groups[attack.atomic_attack_name] = cached_seed_groups
             attack.drop_seed_groups_with_hashes(
                 hashes={to_sha256(group.objective.value) for group in cached_seed_groups}
             )
-            self._precomputed_cached_results[attack.atomic_attack_name] = prior_results
+            # The run saves these results as its own, and its plan keeps their seed groups.
+            attack.cached_seed_groups = cached_seed_groups
+            attack.cached_results = prior_results
 
         cached_count = sum(len(results) for results in reusable.values())
         if cached_count:
@@ -922,66 +702,6 @@ class AdversarialBenchmark(Scenario):
             scorer_identifier = attack_identifier.get_child("objective_scorer") if attack_identifier else None
         return ScorerEvaluationIdentifier(scorer_identifier).eval_hash if scorer_identifier else None
 
-    def _get_planned_seed_groups(self, *, atomic_attack: AtomicAttack) -> Sequence[AttackSeedGroup]:
-        """
-        Keep cached objectives in the run plan, so their copied results count as planned units.
-
-        Args:
-            atomic_attack (AtomicAttack): The initialized atomic attack.
-
-        Returns:
-            Sequence[AttackSeedGroup]: The seed groups still to execute, then one seed group per cached result.
-        """
-        cached = self._cached_seed_groups.get(atomic_attack.atomic_attack_name, [])
-        return [*atomic_attack.seed_groups, *cached]
-
-    async def _persist_precomputed_cached_results_async(self) -> None:
-        """
-        Copy reusable results into the current scenario result.
-
-        Raises:
-            ValueError: If the scenario result has not been initialized.
-        """
-        if not self._precomputed_cached_results:
-            return
-        if not self._scenario_result_id:
-            raise ValueError("Cannot persist cached results before the scenario result is initialized.")
-
-        attacks_by_name = {attack.atomic_attack_name: attack for attack in self._atomic_attacks}
-        copies: list[AttackResult] = []
-        for attack_name, results in self._precomputed_cached_results.items():
-            # Attribute each copy to the planned unit it satisfies, so every reader counts it
-            # the same way no matter how the original row was attributed.
-            attack = attacks_by_name.get(attack_name)
-            for seed_group_id, result in results.items():
-                attribution_data = dict(result.attribution_data or {})
-                attribution_data["parent_collection"] = attack_name
-                attribution_data["seed_group_id"] = seed_group_id
-                if attack is not None:
-                    attribution_data["parent_eval_hash"] = attack.technique_eval_hash
-                metadata = dict(result.metadata)
-                metadata.setdefault("cached_from_attack_result_id", result.attack_result_id)
-                copies.append(
-                    result.model_copy(
-                        deep=True,
-                        update={
-                            "attack_result_id": str(uuid.uuid4()),
-                            "attribution_parent_id": self._scenario_result_id,
-                            "attribution_data": attribution_data,
-                            "operation_id": self._operation_id,
-                            "operation": None,
-                            "labels": {
-                                key: value
-                                for key, value in {**result.labels, **self._memory_labels}.items()
-                                if key != "operation"
-                            },
-                            "metadata": metadata,
-                        },
-                    )
-                )
-        (await self._memory.add_attack_results_to_memory_async(attack_results=copies))
-        self._precomputed_cached_results = {}
-
     async def _collect_cached_completion_pairs_async(self, *, atomic_attacks: list[AtomicAttack]) -> set[str]:
         """
         Return the set of ``atomic_attack_name`` values already cached for this scenario's objective target.
@@ -1005,11 +725,6 @@ class AdversarialBenchmark(Scenario):
         ``ERROR`` and ``UNDETERMINED`` outcomes are ignored so transient failures retry on the
         next run.
 
-        The objective-target eval hash is computed once from
-        ``self._objective_target_identifier`` (populated by the base
-        ``Scenario.initialize_async``) via
-        ``ObjectiveTargetEvaluationIdentifier``.
-
         As a side effect, populates ``self._cached_results_by_name`` with the
         attribution-filtered ``AttackResult`` lists keyed by ``atomic_attack_name`` so that
         ``_build_atomic_attacks_async`` can persist them into the final ``ScenarioResult``
@@ -1021,16 +736,14 @@ class AdversarialBenchmark(Scenario):
 
         Returns:
             set[str]: ``atomic_attack_name`` values that have at least one qualifying cached
-            ``AttackResult``. Empty set when the scenario has no objective target identifier
-            or no compatible result exists.
+            ``AttackResult``. Empty when no compatible result exists.
         """
         cached_names: set[str] = set()
         self._cached_results_by_name: dict[str, list[AttackResult]] = {}
 
-        if self._objective_target_identifier is None:
-            return cached_names
-
-        objective_target_eval_hash = ObjectiveTargetEvaluationIdentifier(self._objective_target_identifier).eval_hash
+        objective_target = self.settings.objective_target
+        assert objective_target is not None  # A run always has one.
+        objective_target_eval_hash = ObjectiveTargetEvaluationIdentifier(objective_target.get_identifier()).eval_hash
 
         seed_group_ids_by_hash: dict[str, set[str]] = {}
         for attack in atomic_attacks:

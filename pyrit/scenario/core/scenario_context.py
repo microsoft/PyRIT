@@ -1,23 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""
-Resolved runtime inputs for building a scenario's atomic attacks.
-
-``ScenarioContext`` is the single bundle of values a scenario needs to construct
-its ``AtomicAttack`` list. The base ``Scenario`` resolves these during
-``initialize_async`` and passes them to ``_build_atomic_attacks_async``, so a
-scenario builds its attacks from the context it is given.
-"""
+"""What a scenario builds its attacks from."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
-from pyrit.models import SeedGroupRequirements
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.score import ScorerRequirements
+from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -25,63 +18,75 @@ if TYPE_CHECKING:
     from pyrit.converter import Converter
     from pyrit.models import AttackSeedGroup, ScenarioRunPlan
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
+    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.score import TrueFalseScorer
 
 
 @dataclass(frozen=True)
 class ScenarioContext:
     """
-    Immutable snapshot of the inputs needed to build a scenario's atomic attacks.
+    What a scenario builds its attacks from: ``ScenarioRunner`` passes it to ``_build_atomic_attacks_async``.
 
-    Constructed by ``Scenario._build_scenario_context`` from the values resolved in
-    ``initialize_async`` and handed to ``_build_atomic_attacks_async``. A scenario
-    builds its attacks from this context, independent of instance-attribute
-    initialization order.
+    The targets, scorers and seed groups were already chosen and checked for this run.
 
     Attributes:
-        objective_target (PromptTarget): The target system the scenario attacks.
-        scenario_techniques (Sequence[ScenarioTechnique]): The resolved, concrete
-            techniques selected for this run (aggregates already expanded).
-        dataset_config (DatasetAttackConfiguration): The effective dataset configuration
-            (caller-supplied or the scenario's default).
-        memory_labels (dict[str, str]): Labels applied to every attack run.
-        technique_converters (dict[str, list[Converter]]): Additional request converters
-            for each technique, in application order.
-        include_baseline (bool): Whether a baseline atomic attack should be emitted
-            for this run, already resolved against the scenario's
-            ``BASELINE_ATTACK_POLICY``.
-        incompatible_technique_policy (IncompatibleTechniquePolicy): Resolved action
-            for technique target or dataset incompatibility.
-        seed_groups (Sequence[AttackSeedGroup]): The scenario's seed groups, resolved
-            and sampled once by the base ``Scenario`` (flattened across datasets). Use
-            these to build attacks so every atomic attack — and the baseline — draws from
-            the same population.
-        seed_groups_by_dataset (Mapping[str, list[AttackSeedGroup]]): The same resolved
-            seed groups keyed by originating dataset name, for scenarios that map datasets
-            onto separate attacks or display groups.
-        stored_run_plan (ScenarioRunPlan | None): The original plan on resume. Builders
-            with per-input choices restore them from this plan instead of selecting again.
-        scenario_result_id (str | None): The ``ScenarioResult`` id of this run: the stored id
-            on resume, or the id the new result will be created with on a fresh run.
-        is_resume (bool): Whether initialization restores a prior run rather than a newly persisted pending run.
-        objective_scorer_requirements (ScorerRequirements): What the scenario requires of the objective
-            scorer for this run, from ``Scenario.get_requirements``. Dataset sources add their own.
-        baseline_seed_group_requirements (SeedGroupRequirements): What a seed group needs to join the
-            baseline, from ``Scenario.get_requirements``. Groups that fail it are left out of the baseline.
+        objective_target (PromptTarget): The target to attack.
+        objective_scorer_selector (ObjectiveScorerSelector): Says which scorer judges each dataset and technique. Only a
+            scenario that takes a pool and builds its own attacks needs it. The others use ``objective_scorer``.
+        scenario_techniques (Sequence[ScenarioTechnique]): The selected techniques, with groups such as ``default``
+            expanded. Some may not be able to run: a builder leaves them out or raises, as the policy says.
+        technique_factories (Mapping[str, AttackTechniqueFactory]): What builds each technique's attacks, by technique
+            name. It can hold techniques that weren't selected.
+        technique_converters (Mapping[str, Sequence[Converter]]): The converters the user added to each technique, in
+            order.
+        seed_groups_by_dataset (Mapping[str, list[AttackSeedGroup]]): The seed groups to attack, by dataset name.
+        include_baseline (bool): Whether to also build the baseline.
+        incompatible_technique_policy (IncompatibleTechniquePolicy): Whether to skip a technique that can't run.
+        requirements (ScenarioRequirements): What the scenario needs, for the parts that a builder checks.
+        adversarial_chat (PromptTarget | None): The chat that writes the techniques' adversarial messages. None when the
+            run doesn't use one.
+        memory_labels (dict[str, str]): The labels to save every attack with.
+        scenario_result_id (str | None): The run's ID, to refer to it from an attack.
+        stored_run_plan (ScenarioRunPlan | None): What the run planned, when it resumes. A scenario that makes a choice
+            for each seed group reads it from here instead of choosing again.
+        run_metadata (dict[str, Any]): What this run chose while building, such as a random sample. Add to it: the
+            runner saves it with a new run, and a resumed run gets back everything that was saved.
     """
 
     objective_target: PromptTarget
+    objective_scorer_selector: ObjectiveScorerSelector
     scenario_techniques: Sequence[ScenarioTechnique]
-    dataset_config: DatasetAttackConfiguration
-    memory_labels: dict[str, str] = field(default_factory=dict)
+    technique_factories: Mapping[str, AttackTechniqueFactory] = field(default_factory=dict)
+    technique_converters: Mapping[str, Sequence[Converter]] = field(default_factory=dict)
+    seed_groups_by_dataset: Mapping[str, list[AttackSeedGroup]] = field(default_factory=dict)
     include_baseline: bool = False
     incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
-    seed_groups: Sequence[AttackSeedGroup] = field(default_factory=tuple)
-    seed_groups_by_dataset: Mapping[str, list[AttackSeedGroup]] = field(default_factory=dict)
-    stored_run_plan: ScenarioRunPlan | None = None
+    requirements: ScenarioRequirements = field(default_factory=ScenarioRequirements)
+    adversarial_chat: PromptTarget | None = None
+    memory_labels: dict[str, str] = field(default_factory=dict)
     scenario_result_id: str | None = None
-    is_resume: bool = False
-    technique_converters: dict[str, list[Converter]] = field(default_factory=dict)
-    objective_scorer_requirements: ScorerRequirements = field(default_factory=ScorerRequirements)
-    baseline_seed_group_requirements: SeedGroupRequirements = field(default_factory=SeedGroupRequirements)
+    stored_run_plan: ScenarioRunPlan | None = None
+    run_metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def objective_scorer(self) -> TrueFalseScorer:
+        """
+        The scorer that judges the run's attacks.
+
+        Raises:
+            TypeError: If the run has a pool to choose from.
+        """
+        scorer = self.objective_scorer_selector.scorer
+        if isinstance(scorer, CompatibleScorers):
+            raise TypeError(
+                "The run has a pool of objective scorers. Choose one for each dataset or technique with "
+                "context.objective_scorer_selector."
+            )
+        return cast("TrueFalseScorer", scorer)
+
+    @property
+    def seed_groups(self) -> list[AttackSeedGroup]:
+        """The seed groups to attack, from every dataset."""
+        return [seed_group for seed_groups in self.seed_groups_by_dataset.values() for seed_group in seed_groups]

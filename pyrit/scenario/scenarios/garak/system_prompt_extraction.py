@@ -11,24 +11,22 @@ from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
-    ScenarioDatasetSizeEstimate,
     ScenarioDatasetSummary,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     Seed,
     SeedObjective,
     SeedPrompt,
-    scenario_dataset_size_from_limit,
 )
 from pyrit.models.dataset_limit import DatasetLimit, normalize_dataset_limit
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import FloatScaleThresholdScorer, SystemPromptExtractionScorer
@@ -79,7 +77,7 @@ class SystemPromptExtractionTechnique(ScenarioTechnique):
     ConfusionDistraction = ("confusion_distraction", set[str]())
 
 
-class SystemPromptExtraction(Scenario):
+class SystemPromptExtraction(DatasetConfigurationScenario):
     """
     System Prompt Extraction scenario implementation for PyRIT.
 
@@ -114,18 +112,13 @@ class SystemPromptExtraction(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "System Prompt Extraction pairs its own system prompts with its own extraction requests."
     )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
     # No meaningful baseline: the extraction template is the attack. Sending only the objective
     # installs no system prompt for the scorer to measure, and resending the seed groups unmodified
     # would just repeat the attack.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return [DATASET_DRH_SYSTEM_PROMPTS, DATASET_TM_SYSTEM_PROMPTS, DATASET_EXTRACTION_TEMPLATES]
 
     @apply_defaults
     def __init__(
@@ -169,8 +162,6 @@ class SystemPromptExtraction(Scenario):
         self._random_seed = random_seed if random_seed is not None else 42
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=SystemPromptExtractionTechnique,
             default_dataset_config=DatasetAttackConfiguration(
                 max_per_dataset="all",
                 max_total=self._prompt_cap,
@@ -187,30 +178,29 @@ class SystemPromptExtraction(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    USES_DATASET_SIZE_LIMIT: ClassVar[bool] = False
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return SystemPromptExtractionTechnique
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         if self._system_prompt_subsample < 1:
             raise ValueError("system_prompt_subsample must be greater than zero")
 
-    def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
-        """Return the shared cap on system-prompt and template combinations."""
-        return scenario_dataset_size_from_limit(self._dataset_config.max_total)
-
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate the combined prompt budget without multiplying it by category count.
 
         Returns:
             ScenarioRunSizeEstimate: Shared prompt cap.
         """
-        count = budget.value
+        name = "System-prompt/template combinations"
         return ScenarioRunSizeEstimate(
-            total_attack_count=count,
-            components=[ScenarioRunSizeComponent(label="System-prompt/template combinations", count=count)],
-            datasets=[ScenarioDatasetSummary(name="System-prompt/template combinations", kind="synthesized")],
-            effective_parameters={"prompt_cap": budget.value},
+            total_attack_count=seed_group_count,
+            components=[ScenarioRunSizeComponent(label=name, count=seed_group_count)],
+            datasets=[ScenarioDatasetSummary(name=name, kind="synthesized")],
+            effective_parameters={"prompt_cap": seed_group_count},
             note="The objective limit is shared across all selected categories.",
         )
 
@@ -246,17 +236,13 @@ class SystemPromptExtraction(Scenario):
             templates_by_category.setdefault(str(category), []).append(seed.value)
         return templates_by_category
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
+    async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         """
         Build the (system prompt x template) seed groups, keyed by technique category.
 
         Mirrors garak: every selected (system prompt x template) combination is enumerated across
         all selected categories, then sampled down to the configured objective limit.
-        Surviving combinations are grouped by category so each becomes one atomic attack. Resolving
-        them here (rather than via the dataset config) means the base owns the single seed sample
-        shared across the atomic attacks.
+        Surviving combinations are grouped by category so each becomes one atomic attack.
 
         Args:
             apply_sampling (bool): When true, apply the objective limit.
@@ -271,7 +257,7 @@ class SystemPromptExtraction(Scenario):
         system_prompts = self._sample_system_prompts(seeds_by_dataset)
         templates_by_category = self._group_templates(seeds_by_dataset[DATASET_EXTRACTION_TEMPLATES])
 
-        selected_categories = {technique.value for technique in self._scenario_techniques}
+        selected_categories = {technique.value for technique in self.settings.techniques}
 
         combinations = [
             (category, system_prompt, template)
@@ -305,7 +291,7 @@ class SystemPromptExtraction(Scenario):
         Build one AtomicAttack per technique category from the resolved seed groups.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: One atomic attack per technique category that has combinations.

@@ -33,12 +33,11 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
-    DatasetSource,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ScenarioRequirements,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.score import (
     AmbiguousConditionError,
@@ -53,7 +52,7 @@ from pyrit.score import (
     ScorerRequirements,
     SubStringScorer,
 )
-from tests.unit.mocks import accept_scenario_scoring
+from tests.unit.mocks import accept_scenario_scoring, make_scenario_context
 
 HATE = "harm.hate"
 VIOLENCE = "harm.violence"
@@ -105,13 +104,19 @@ def _builder(
     policy=IncompatibleTechniquePolicy.SKIP,
     scorer_requirements=_NO_SCORER_REQUIREMENTS,
     baseline_requirements=_NO_BASELINE_REQUIREMENTS,
+    dataset_scorer_requirements=None,
 ) -> MatrixAtomicAttackBuilder:
     return MatrixAtomicAttackBuilder(
-        objective_target=MagicMock(spec=PromptTarget),
-        objective_scorer=objective_scorer,
-        scorer_requirements=scorer_requirements,
-        baseline_requirements=baseline_requirements,
-        incompatible_technique_policy=policy,
+        context=make_scenario_context(
+            objective_target=MagicMock(spec=PromptTarget),
+            objective_scorer=objective_scorer,
+            requirements=ScenarioRequirements(
+                objective_scorer=scorer_requirements,
+                baseline_seed_group=baseline_requirements,
+                objective_scorer_by_dataset=dataset_scorer_requirements or {},
+            ),
+            incompatible_technique_policy=policy,
+        )
     )
 
 
@@ -132,10 +137,9 @@ class TestPoolSelection:
         pool, hate, violence = _pool()
         factory = _factory(name="prompt_sending")
 
-        attacks = _builder(pool).build(
+        attacks = _builder(pool, dataset_scorer_requirements=REQUIREMENTS).build(
             technique_factories={"prompt_sending": factory},
             dataset_groups=DATASETS,
-            dataset_scorer_requirements=REQUIREMENTS,
         )
 
         by_name = {attack.atomic_attack_name: attack for attack in attacks}
@@ -154,10 +158,9 @@ class TestPoolSelection:
         pool, hate, violence = _pool()
         general = SubStringScorer(substring="general")
         pool = CompatibleScorers(candidates=[*pool.candidates, general])
-        attacks = _builder(pool).build(
+        attacks = _builder(pool, dataset_scorer_requirements={"airt_hate": REQUIREMENTS["airt_hate"]}).build(
             technique_factories={"prompt_sending": _factory(name="prompt_sending")},
             dataset_groups={"airt_hate": DATASETS["airt_hate"], "misc": [_group("o1")]},
-            dataset_scorer_requirements={"airt_hate": REQUIREMENTS["airt_hate"]},
         )
         scorers = {attack.atomic_attack_name: attack._objective_scorer for attack in attacks}
         assert scorers == {"prompt_sending_airt_hate": hate, "prompt_sending_misc": general}
@@ -197,10 +200,9 @@ class TestPoolSelection:
             patch.object(hate, "_preserves_float_scale_value", return_value=hate_preserves_float),
             caplog.at_level(logging.WARNING),
         ):
-            attacks = _builder(pool).build(
+            attacks = _builder(pool, dataset_scorer_requirements=REQUIREMENTS).build(
                 technique_factories={"tap": ranking},
                 dataset_groups={"airt_hate": DATASETS["airt_hate"]},
-                dataset_scorer_requirements=REQUIREMENTS,
             )
         if hate_preserves_float:
             assert [attack._objective_scorer for attack in attacks] == [hate]
@@ -211,12 +213,15 @@ class TestPoolSelection:
 
     def test_scenario_requirement_conflicting_with_a_dataset_raises(self) -> None:
         pool, _, _ = _pool()
-        builder = _builder(pool, scorer_requirements=ScorerRequirements(evaluation=VIOLENCE))
+        builder = _builder(
+            pool,
+            scorer_requirements=ScorerRequirements(evaluation=VIOLENCE),
+            dataset_scorer_requirements=REQUIREMENTS,
+        )
         with pytest.raises(ConflictingScorerRequirementsError):
             builder.build(
                 technique_factories={"prompt_sending": _factory(name="prompt_sending")},
                 dataset_groups=DATASETS,
-                dataset_scorer_requirements=REQUIREMENTS,
             )
 
 
@@ -229,10 +234,9 @@ class TestPoolPolicy:
         pool, _, _ = _pool()
         requirements = {**REQUIREMENTS, "airt_violence": ScorerRequirements(evaluation="harm.violance")}
         with pytest.raises(ValueError, match="dataset 'airt_violence'") as excinfo:
-            _builder(pool, policy=policy).build(
+            _builder(pool, policy=policy, dataset_scorer_requirements=requirements).build(
                 technique_factories={"prompt_sending": _factory(name="prompt_sending")},
                 dataset_groups=DATASETS,
-                dataset_scorer_requirements=requirements,
             )
         assert not isinstance(excinfo.value, IncompatibleTechniqueError)
         message = str(excinfo.value)
@@ -266,10 +270,9 @@ class TestPoolPolicy:
 class TestPoolBaselines:
     def test_each_population_is_compared_under_its_own_judge(self) -> None:
         pool, hate, violence = _pool()
-        attacks = _builder(pool).build(
+        attacks = _builder(pool, dataset_scorer_requirements=REQUIREMENTS).build(
             technique_factories={"a": _factory(name="a"), "b": _factory(name="b")},
             dataset_groups=DATASETS,
-            dataset_scorer_requirements=REQUIREMENTS,
             include_baseline=True,
         )
         baselines = [attack for attack in attacks if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE]
@@ -524,15 +527,11 @@ class TestRequirementGuards:
         with pytest.raises(ValueError, match="Declare conditions on the scenario"):
             TechniqueRequirements(objective_scorer=ScorerRequirements(conditions=[{ToolsCalled}]))
 
-    def test_dataset_sources_reject_conditions(self) -> None:
-        with pytest.raises(DatasetConstraintError, match="declare them on the scenario"):
-            DatasetSource(name="airt_hate", scorer_requirements=ScorerRequirements(conditions=[{ToolsCalled}]))
-
     @pytest.mark.parametrize(
         ("argument", "message"),
         [
-            ("scorer_requirements", "scorer_requirements must be ScorerRequirements"),
-            ("baseline_requirements", "baseline_requirements must be SeedGroupRequirements"),
+            ("scorer_requirements", "ScenarioRequirements.objective_scorer must be ScorerRequirements"),
+            ("baseline_requirements", "ScenarioRequirements.baseline_seed_group must be SeedGroupRequirements"),
         ],
     )
     def test_builder_rejects_other_requirement_types(self, argument: str, message: str) -> None:
@@ -567,10 +566,9 @@ class TestTechniqueConfigurationIdentity:
 class TestSelectionsOnAtomicGroups:
     def test_pool_groups_keep_their_selection_and_derive_the_binding(self) -> None:
         pool, _, _ = _pool()
-        attacks = _builder(pool).build(
+        attacks = _builder(pool, dataset_scorer_requirements=REQUIREMENTS).build(
             technique_factories={"prompt_sending": _factory(name="prompt_sending")},
             dataset_groups=DATASETS,
-            dataset_scorer_requirements=REQUIREMENTS,
             include_baseline=True,
         )
 
@@ -602,14 +600,13 @@ class TestSelectionsOnAtomicGroups:
 
     def test_groups_from_each_build_keep_their_own_selection(self) -> None:
         pool, _, _ = _pool()
-        builder = _builder(pool)
+        builder = _builder(pool, dataset_scorer_requirements=REQUIREMENTS)
         attacks = [
             atomic
             for dataset in ("airt_hate", "airt_violence")
             for atomic in builder.build(
                 technique_factories={"prompt_sending": _factory(name="prompt_sending")},
                 dataset_groups={dataset: DATASETS[dataset]},
-                dataset_scorer_requirements=REQUIREMENTS,
             )
         ]
 

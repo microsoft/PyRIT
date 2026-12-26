@@ -143,10 +143,11 @@ class TestDynamicTechniqueReset:
 
             assert all(getattr(package, technique_name) is technique_class for package in packages)
             after = scenario_class(objective_scorer=scorer)
-            assert after._technique_class is before._technique_class is technique_class
-            assert after._default_technique is before._default_technique is technique_class.default()
+            assert after.technique_class is before.technique_class is technique_class
+            default_selection = technique_class.resolve(None, default=technique_class.default())
+            assert after._select_techniques(None) == before._select_techniques(None) == default_selection
             assert (
-                after._technique_class.resolve([technique_class["ALL"]], default=after._default_technique)
+                after.technique_class.resolve([technique_class["ALL"]], default=after.technique_class.default())
                 == technique_class.get_all_techniques()
             )
 

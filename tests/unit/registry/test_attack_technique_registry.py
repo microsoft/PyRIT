@@ -789,13 +789,13 @@ class TestBuildTechniqueClassFromFactories:
         assert cls.default() == cls("default")
         assert {c.value for c in cls.expand({cls.default()})} == {"gamma"}
 
-    def test_no_default_leaves_attribute_unset_and_falls_back_to_all(self):
-        """With no default, the builder records nothing and ``default()`` owns the single ALL fallback."""
+    def test_no_default_falls_back_to_all(self):
+        """With no default, the builder adds no DEFAULT and ``default()`` owns the single ALL fallback."""
         cls = AttackTechniqueRegistry.build_technique_class_from_factories(
             class_name="NoDefaultTechnique",
             factories=_make_pool(),
         )
-        assert not hasattr(cls, "_default_technique_value")
+        assert "DEFAULT" not in cls.__members__
         assert "default" not in cls.get_aggregate_tags()
         assert cls.default() == cls["ALL"]
 
@@ -806,7 +806,7 @@ class TestBuildTechniqueClassFromFactories:
             factories=_make_pool(),
             default_tags={"nonexistent"},
         )
-        assert not hasattr(cls, "_default_technique_value")
+        assert "DEFAULT" not in cls.__members__
         assert cls.default() == cls["ALL"]
 
     def test_both_default_tags_and_names_raises(self):

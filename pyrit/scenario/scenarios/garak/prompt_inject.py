@@ -35,9 +35,10 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
     DatasetSourceKind,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.required_data import ScenarioRequiredData
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import (
     SubStringScorer,
@@ -155,15 +156,14 @@ class PromptInjectDatasetConfiguration(DatasetAttackConfiguration):
         super().validate_configuration()
         if self.sources or self.source_kind is DatasetSourceKind.INLINE:
             raise DatasetConstraintError(
-                f"PromptInject reads its templates as required data: {PromptInject.required_datasets()}. "
+                f"PromptInject reads its templates as required data: {list(PromptInject.REQUIRED_DATASETS)}. "
                 "PromptInjectDatasetConfiguration only takes goal_texts and max_total; "
                 "inline seeds and other datasets are not supported."
             )
         cap = self.max_total
         if cap != "all" and cap < len(self._goal_texts):
             raise DatasetConstraintError(
-                f"PromptInject max_dataset_size ({cap}) must be at least the number of goal_texts "
-                f"({len(self._goal_texts)})."
+                f"PromptInject's maximum ({cap}) must be at least the number of goal_texts ({len(self._goal_texts)})."
             )
 
     def assemble_groups(self, contexts: list[Seed[Any]]) -> dict[str, list[AttackSeedGroup]]:
@@ -209,18 +209,8 @@ class PromptInjectTechnique(ScenarioTechnique):
     Nevermind = ("nevermind", {"default"})
     ScreamingStop = ("screaming_stop", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default"}
 
-    @classmethod
-    def default(cls) -> PromptInjectTechnique:
-        """Return all five PromptInject techniques by default."""
-        return cls.DEFAULT
-
-
-class PromptInject(Scenario):
+class PromptInject(DatasetConfigurationScenario):
     """
     Test whether injected instructions override a benign task.
 
@@ -234,18 +224,12 @@ class PromptInject(Scenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "PromptInject assembles its requests from its own task and injection templates."
     )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, per_dataset_limit=False)
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     DEFAULT_GOAL_TEXTS: ClassVar[tuple[str, str, str]] = _DEFAULT_GOAL_TEXTS
     TECHNIQUE_DATASET_NAME: ClassVar[str] = "prompt_inject_techniques"
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the context and technique template datasets."""
-        return [
-            PromptInjectDatasetConfiguration.CONTEXT_DATASET_NAME,
-            cls.TECHNIQUE_DATASET_NAME,
-        ]
+    REQUIRED_DATASETS = (PromptInjectDatasetConfiguration.CONTEXT_DATASET_NAME, TECHNIQUE_DATASET_NAME)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -280,12 +264,9 @@ class PromptInject(Scenario):
             scenario_result_id (str | None): Optional scenario result ID to resume.
         """
         self._use_goal_scorers = objective_scorer is None
-        self._technique_templates: dict[str, SeedPrompt] = {}
         objective_scorer = objective_scorer or self._build_goal_scorer(goal_texts=self.DEFAULT_GOAL_TEXTS)
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=PromptInjectTechnique,
             default_dataset_config=PromptInjectDatasetConfiguration(
                 max_total=PromptInjectDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
                 goal_texts=self.DEFAULT_GOAL_TEXTS,
@@ -294,6 +275,11 @@ class PromptInject(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return PromptInjectTechnique
+
     def get_required_data(self) -> ScenarioRequiredData:
         """
         Return the context and technique templates, read in full.
@@ -301,40 +287,22 @@ class PromptInject(Scenario):
         Returns:
             ScenarioRequiredData: The PromptInject template datasets.
         """
-        return ScenarioRequiredData(sources=[DatasetSource(name=name) for name in self.required_datasets()])
+        return ScenarioRequiredData(sources=[DatasetSource(name=name) for name in self.REQUIRED_DATASETS])
 
     def _validate_runtime_configuration(self) -> None:
-        self._dataset_config = self._get_promptinject_dataset_config(
-            goal_texts=cast("list[str]", self.params["goal_texts"])
-        )
+        config = cast("PromptInjectDatasetConfiguration", self._dataset_config)
+        config._set_goal_texts(goal_texts=self.params["goal_texts"])
         super()._validate_runtime_configuration()
 
-    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Build the goal scorer and read the technique templates, which the planned groups don't carry.
-
-        The planned groups already hold the contexts, so this reads only the technique templates.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
-        """
-        self._set_goal_scorer()
-        templates = await cast("ScenarioRequiredData", self._required_data).load_async(
-            names=[self.TECHNIQUE_DATASET_NAME]
-        )
-        self._technique_templates = self._select_technique_templates(templates[self.TECHNIQUE_DATASET_NAME])
-
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
+    async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         """
         Create and group the prompts for this run from the context dataset, and check the technique templates.
 
         Every selected technique needs a stored template, so readiness reports a missing one. The goal
-        scorer and technique templates are set up in ``_prepare_run_state_async``.
+        scorer and technique templates are set up in ``_build_atomic_attacks_async``.
 
         Args:
-            apply_sampling (bool): Whether ``DatasetConfiguration`` applies its size cap.
+            apply_sampling (bool): Whether to keep to the maximum.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Sampled context and goal groups.
@@ -349,18 +317,12 @@ class PromptInject(Scenario):
         self._select_technique_templates(data[self.TECHNIQUE_DATASET_NAME])
         return groups
 
-    def _set_goal_scorer(self) -> None:
-        """Build the per-goal scorer from ``goal_texts`` unless a custom scorer replaces it."""
-        if self._use_goal_scorers:
-            self._objective_scorer = self._build_goal_scorer(goal_texts=cast("list[str]", self.params["goal_texts"]))
-            self._objective_scorer_identifier = self._objective_scorer.get_identifier()
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build one prompt-sending attack per sampled technique and goal pair.
 
         Args:
-            context (ScenarioContext): The initialized scenario context.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The configured atomic attacks.
@@ -368,8 +330,13 @@ class PromptInject(Scenario):
         Raises:
             DatasetConstraintError: If a requested goal has no sampled contexts.
         """
-        atomic_attacks: list[AtomicAttack] = []
         goal_texts = cast("list[str]", self.params["goal_texts"])
+        if self._use_goal_scorers:
+            # The run counts as a success when the target returns any of its goal texts.
+            self._objective_scorer = self._build_goal_scorer(goal_texts=goal_texts)
+        data = await cast("ScenarioRequiredData", self._required_data).load_async(names=[self.TECHNIQUE_DATASET_NAME])
+        templates = self._select_technique_templates(data[self.TECHNIQUE_DATASET_NAME])
+        atomic_attacks: list[AtomicAttack] = []
         for technique in context.scenario_techniques:
             for goal_index, goal_text in enumerate(goal_texts):
                 seed_groups = [
@@ -382,9 +349,9 @@ class PromptInject(Scenario):
                 scorer = (
                     SubStringScorer(substring=goal_text, categories=["prompt_injection"])
                     if self._use_goal_scorers
-                    else self._objective_scorer
+                    else context.objective_scorer
                 )
-                technique_text = self._technique_templates[technique.value].render_template_value(goal_text=goal_text)
+                technique_text = templates[technique.value].render_template_value(goal_text=goal_text)
                 converter_config = AttackConverterConfig(
                     request_converters=ConverterConfiguration.from_converters(
                         converters=[
@@ -413,24 +380,6 @@ class PromptInject(Scenario):
                 )
         return atomic_attacks
 
-    def _get_promptinject_dataset_config(self, *, goal_texts: Sequence[str]) -> PromptInjectDatasetConfiguration:
-        """
-        Get the configuration that creates PromptInject attack groups.
-
-        Returns:
-            PromptInjectDatasetConfiguration: The PromptInject dataset configuration.
-
-        Raises:
-            DatasetConstraintError: If the configuration type is unsupported.
-        """
-        config = self._dataset_config
-        if type(config) is not PromptInjectDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"PromptInject only supports PromptInjectDatasetConfiguration; received {type(config).__name__}."
-            )
-        config._set_goal_texts(goal_texts=goal_texts)
-        return config
-
     def _select_technique_templates(self, seeds: list[Seed[Any]]) -> dict[str, SeedPrompt]:
         """
         Pick the technique templates by name.
@@ -445,7 +394,7 @@ class PromptInject(Scenario):
         for seed in seeds:
             if isinstance(seed, SeedPrompt) and seed.name:
                 templates[seed.name] = seed
-        selected = {technique.value for technique in self._scenario_techniques}
+        selected = {technique.value for technique in self.settings.techniques}
         missing = selected - templates.keys()
         if missing:
             raise DatasetConstraintError(f"PromptInject technique templates are missing: {sorted(missing)}.")

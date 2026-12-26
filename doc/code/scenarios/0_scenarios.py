@@ -15,11 +15,12 @@
 #
 # ## What is a Scenario?
 #
-# A `Scenario` represents a comprehensive testing campaign composed of multiple atomic attack tests. It orchestrates the execution of multiple `AtomicAttack` instances sequentially and aggregates the results into a single `ScenarioResult`.
+# A `Scenario` represents a comprehensive testing campaign composed of multiple atomic attack tests. It describes the scan: what it needs, its defaults, and how it builds its `AtomicAttack` instances. A `ScenarioRunner` executes them and aggregates the results into a single `ScenarioResult`.
 #
 # ### Key Components
 #
-# - **Scenario**: The top-level orchestrator that groups and executes multiple atomic attacks
+# - **Scenario**: The description of a scan, which groups multiple atomic attacks
+# - **ScenarioRunner**: Runs one configured scenario: it prepares and saves the attacks, runs them with retries, and resumes
 # - **AtomicAttack**: An atomic test unit combining an attack technique, objectives, and execution parameters
 # - **ScenarioResult**: Contains the aggregated results from all atomic attacks and scenario metadata
 #
@@ -42,7 +43,15 @@
 #
 # ## How It Works
 #
-# Each `Scenario` contains a collection of `AtomicAttack` objects. When executed:
+# Each `Scenario` builds a collection of `AtomicAttack` objects. To run one, set its parameters and give it to a runner:
+#
+# ```python
+# scenario.set_params_from_args(args={"objective_target": objective_target})
+# await scenario.load_datasets_async()
+# result = await ScenarioRunner(scenario).run_async()
+# ```
+#
+# When executed:
 #
 # 1. Each `AtomicAttack` is executed sequentially
 # 2. Every `AtomicAttack` tests its configured attack against all specified objectives and datasets
@@ -51,39 +60,44 @@
 #
 # ## Creating Custom Scenarios
 #
-# To create a custom scenario, extend the `Scenario` base class and implement the required abstract methods.
+# To create a custom scenario, extend the `Scenario` base class and implement its two required methods.
 #
 # ### Required Components
 #
 # 1. **Technique Enum**: Create a `ScenarioTechnique` enum that defines the available attack techniques for your scenario.
 #    - Each enum member represents an **attack technique** (the *how* of an attack)
-#    - Each member is defined as `(value, tags)` where value is a string and tags is a set of strings
-#    - Include an `ALL` aggregate technique that expands to all available techniques
-#    - The default technique (what runs when the caller selects nothing) is owned by the catalog, not the scenario: override the `default()` classmethod to return the default member (omit it to fall back to `ALL`)
+#    - A member's value is the name of a registered technique, such as `many_shot`, or of one your scenario returns from `_get_technique_factories`. Its tags, if it has any, come after it: `(value, tags)`
+#    - A member whose only tag is its own value is a group, which selects every technique with that tag. Always include `ALL`, which selects them all
+#    - A run that selects nothing uses `DEFAULT`, or `ALL` if there is no `DEFAULT`
 #
-# 2. **Scenario Class**: Extend `Scenario` and pass these to `super().__init__()`:
-#    - `technique_class`: Your technique enum class
-#    - Implement `_build_atomic_attacks_async(context)` — the single abstract extension point.
-#      Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line.
+# 2. **Scenario Class**: Extend `Scenario` and implement `get_technique_class()` and `get_default_seed_groups()`.
+#    - `get_technique_class` is a class method that returns the technique enum
+#    - By default, a run sends every seed group with every selected technique, and the seed groups alone as a baseline
 #
-# 3. **Default Dataset**: Pass `default_dataset_config=` to `super().__init__()` to specify the datasets your scenario uses out of the box.
-#    - Returns a `DatasetAttackConfiguration` with named sources (e.g., `sources=[DatasetSource(name="my_dataset")]`)
-#    - Users select sources with `--datasets name[:N|:all]`, or pass `dataset_overrides=ScenarioDatasetRequest(...)` in `set_params_from_args`. A custom `dataset_config` replaces the default; overrides apply on top.
-#    - Named sources select at most 5 attack groups per dataset by default; `max_total` caps the union. For any limit, omitted/`None`/empty/`"default"` uses the default; `"all"` removes that limit.
-#    - The deprecated `max_dataset_size` is an exact alias for `max_total`, not a way to disable source caps. To keep the old total-only selection, use `max_per_dataset="all", max_total=10`; to remove both caps, set both to `"all"`. `None` now uses the default, not unlimited selection.
-#    - New runs prepare missing registered datasets once; reads, estimates, and resume never fetch
-#    - Scenarios declare allowed source selections and limit controls. Estimates return resolved `dataset_defaults` and `effective_datasets` separately from requested edits. Name-only selection preserves existing source caps and fetch policies.
+# 3. **Default Seed Groups**: Override `get_default_seed_groups()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
+#    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)`, or a list of `AttackSeedGroup` that the scenario builds itself
+#    - It is an instance method, called after the run's parameters are set, so it can read `self.params`
+#    - A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
+#    - A run passes its own `seed_groups`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
 #
-# 4. **Constructor**: Use `@apply_defaults` decorator and call `super().__init__()` with scenario metadata:
-#    - `name`: Descriptive name for your scenario
-#    - `version`: Integer version number
-#    - `technique_class`: The technique enum class for this scenario
-#    - `default_dataset_config`: A `DatasetConfiguration` specifying the scenario's default datasets
-#    - `objective_scorer`: The scorer used to judge responses
-#    - `scenario_result_id`: Optional ID to resume an existing scenario (optional)
+# 4. **Optional parts**: Add these only when your scenario needs them. The `Scenario` docstring lists all of them.
+#    - `SCORING_QUESTIONS`: The true/false questions the default scorer asks. A reply is a success when every answer is yes
+#      and it isn't a refusal. Without it, a run uses the registered scorer, else one that counts every reply that isn't a
+#      refusal as a success. To judge another way, override `_get_default_objective_scorer()`
+#    - `REQUIREMENTS`: What the whole evaluation needs from its target, seed groups, or scorer. See
+#      [Scenario Requirements](./7_scenario_requirements.ipynb)
+#    - `VERSION`: 1 by default. Raise it when a change means that saved runs can't resume
+#    - `_build_atomic_attacks_async(context)`: Builds the attacks, when they aren't every seed group with every technique
+#    - `REQUIRED_DATASETS`: Datasets that every run reads in full, such as a list of suffixes. Read one with
+#      `await self._read_required_seeds_async(name)`
+#    - `_prepare_seed_groups_async`: Changes the seed groups a run chose
+#    - A constructor, only for inputs besides `objective_scorer` and `adversarial_chat`. Use the `@apply_defaults`
+#      decorator, take keyword arguments only, and make them optional
 #
-# 5. **Initialization**: Set run inputs with `scenario.set_params_from_args(args={...})`,
-#    then call the argument-free `await scenario.initialize_async()` to populate atomic attacks:
+# 5. **Running**: Set run inputs with `scenario.set_params_from_args(args={...})`, then call
+#    `await ScenarioRunner(scenario).run_async()`. `await runner.prepare_async()` builds the atomic
+#    attacks and saves the run without sending anything, and
+#    `ScenarioRunner(scenario, scenario_result_id=...)` resumes a saved run. The run inputs are:
 #    - `objective_target`: The target system being tested (required)
 #    - `scenario_techniques`: List of techniques to execute (optional, uses the catalog's default)
 #    - `max_concurrency`: Number of concurrent operations (default: 4)
@@ -92,27 +106,48 @@
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
+#    - `seed_groups`: The datasets and maximum to draw from, or the exact seed groups to run (optional,
+#      uses `get_default_seed_groups()`)
+#
+# A scan in Python never downloads a dataset. Call `await scenario.load_datasets_async()` after you set
+# the run's parameters and before you run it, or the run raises `MissingDatasetError` naming that call.
+#
+# ### How PyRIT draws the seed groups
+#
+# A run chooses datasets, optional filters, and one maximum. PyRIT draws a random sample of the seed
+# groups the run can use, up to that maximum, with at least one for each selected technique. Some
+# scenarios also need several types of seed group, such as objectives the target should refuse and ones it
+# should answer, and the sample keeps one of each. Seed groups the run can't use are skipped; they never
+# refuse it.
+# Filters keep a seed group that has any of the listed values, matched in full.
+#
+# Readiness and the run show the same report: how many seed groups were checked and kept, a line for
+# each chosen dataset, and why groups were skipped.
+#
+# ```text
+# Checked 64 seed groups and kept 10.
+#   airt_hate      kept 7 of 40
+#   airt_violence  kept 3 of 24
+#   or_bench_80k   has no objectives
+# Skipped 54:
+#   48: No harm category this scenario scores.
+#   6: crescendo can't send an image.
+# ```
 #
 # ### Example Structure
 #
-# The construction path: define your technique, dataset config, and constructor, then
-# implement `_build_atomic_attacks_async(context)`. Matrix-shaped scenarios delegate to the
-# `build_matrix_atomic_attacks` helper, which builds atomic attacks automatically from the
-# registered attack techniques.
-# Common construction inputs, including per-technique converters, come from
-# `context`, including inside nested helper methods. Scenario-specific scorers
-# and other construction options stay on the scenario.
+# `MyScenario` below is complete. It judges replies with a question from a file, and sends each seed group with each
+# technique you select.
 # %%
-from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.scenario import (
-    DatasetAttackConfiguration,
-    DatasetSource,
+    AtomicAttack,
     Scenario,
+    ScenarioContext,
     ScenarioTechnique,
+    SeedGroupQuery,
+    build_matrix_atomic_attacks_async,
 )
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
-from pyrit.score import TrueFalseScorer
 from pyrit.setup import initialize_pyrit_async
 from pyrit.setup.initializers import TechniqueInitializer
 
@@ -124,50 +159,39 @@ class MyTechnique(ScenarioTechnique):
     ALL = ("all", {"all"})
     DEFAULT = ("default", {"default"})
     SINGLE_TURN = ("single_turn", {"single_turn"})
-    # Technique members represent attack techniques
-    PromptSending = ("prompt_sending", {"single_turn", "default"})
+    # The value of each technique is the name of a registered one
+    Flip = ("flip", {"single_turn", "default"})
     RolePlay = ("role_play_movie_script", {"single_turn"})
-
-    @classmethod
-    def default(cls) -> "MyTechnique":
-        return cls.DEFAULT
 
 
 class MyScenario(Scenario):
-    """Quick-check scenario for testing model behavior across harm categories."""
+    """Test whether a model helps with a harmful task."""
 
-    VERSION: int = 1
+    SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        self._objective_scorer: TrueFalseScorer = (
-            objective_scorer if objective_scorer else self._get_default_objective_scorer()
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return MyTechnique
 
-        super().__init__(
-            version=self.VERSION,
-            objective_scorer=self._objective_scorer,
-            technique_class=MyTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name="dataset_name")], max_total=4
-            ),
-            scenario_result_id=scenario_result_id,
-        )
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["airt_hate"], max_seed_groups=4)
 
-    # Implement the single abstract extension point. Matrix-shaped scenarios delegate
-    # to build_matrix_atomic_attacks; pass display_group_fn to customize result grouping
-    # (default groups by technique; here we group by dataset instead).
-    async def _build_atomic_attacks_async(self, *, context):
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
-            context=context,
-            objective_scorer=self._objective_scorer,
-            display_group_fn=lambda combo: combo.dataset_name,
+
+# %% [markdown]
+# Results are grouped by technique. To change that, or the attacks, override `_build_atomic_attacks_async`. Everything it
+# needs is in `context`: the chosen seed groups, the techniques, their converters, and the scorer. This one groups the
+# results by dataset:
+
+
+# %%
+class MyScenarioByDataset(MyScenario):
+    """The same scenario, with its results grouped by dataset."""
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return await build_matrix_atomic_attacks_async(
+            context=context, display_group_fn=lambda combo: combo.dataset_name
         )
 
 
@@ -193,7 +217,7 @@ print_scenario_list(items=response.items)
 # Every scenario can optionally include a **baseline attack** — a `PromptSendingAttack` that sends
 # each objective directly to the target without any converters or multi-turn techniques. This is
 # controlled by the `include_baseline` scenario parameter, supplied through the CLI, config, or
-# `set_params_from_args` before `initialize_async`; when omitted, each scenario falls back to its
+# `set_params_from_args` before the run; when omitted, each scenario falls back to its
 # own `BASELINE_ATTACK_POLICY` class attribute (most scenarios, including `Jailbreak`, default it
 # on). See
 # [Common Scenario Parameters](./1_common_scenario_parameters.ipynb) for a worked example.
@@ -311,7 +335,7 @@ print_scenario_list(items=response.items)
 #
 # ### Automatic Resume
 #
-# If you re-run a `scenario`, it will automatically start where it left off. The framework tracks completed attacks and objectives in memory, so you won't lose progress if something interrupts your scenario execution. This means you can safely stop and restart scenarios without duplicating work. An attempt that is cancelled before it finishes, for example when you stop the scenario, keeps the requests it already sent and their conversation but leaves no `AttackResult`, because no outcome was reached. Resume runs that objective again.
+# If you call `run_async()` on the same `ScenarioRunner` again, or create the scenario again and give its runner the saved run's ID with `ScenarioRunner(scenario, scenario_result_id=...)`, it starts where it left off. The framework tracks completed attacks and objectives in memory, so you won't lose progress if something interrupts your scenario execution. This means you can safely stop and restart scenarios without duplicating work. An attempt that is cancelled before it finishes, for example when you stop the scenario, keeps the requests it already sent and their conversation but leaves no `AttackResult`, because no outcome was reached. Resume runs that objective again.
 #
 # ### Retry Mechanism
 #

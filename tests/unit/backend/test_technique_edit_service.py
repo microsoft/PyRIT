@@ -1349,22 +1349,22 @@ async def test_isolated_run_overrides_estimate_and_resume_async(edit_catalog: At
         )
         with patch.object(service, "_run_initializers_async", return_value=None):
             prepared = await service._prepare_run_async(request=request)
-            assert prepared.scenario._objective_scorer is scorer
+            assert prepared.runner.scenario._objective_scorer is scorer
             stored = await CentralMemory.get_memory_instance().get_scenario_result_header_async(
-                scenario_result_id=prepared.scenario._scenario_result_id
+                scenario_result_id=prepared.runner.scenario_result_id
             )
             restored = service._restore_launch_request(stored=stored)
             assert restored.technique_override == first
             assert restored.objective_scorer == scorer_reference
             resumed = await service._prepare_run_async(request=restored)
-            assert resumed.scenario._objective_scorer is scorer
-            assert resumed.scenario._scenario_result_id == prepared.scenario._scenario_result_id
+            assert resumed.runner.scenario._objective_scorer is scorer
+            assert resumed.runner.scenario_result_id == prepared.runner.scenario_result_id
             targets = TargetRegistry.get_registry_singleton().instances
             assert all(not entry.instance.prompt_sent for entry in targets.get_all_instances())
             targets.unregister("adversarial_chat")
             targets.register(_ChangedTarget(), name="adversarial_chat")
             count_before = len(await CentralMemory.get_memory_instance().get_scenario_results_async())
-            with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
+            with patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare:
                 with pytest.raises(ScenarioRunConflictError, match="scan dependencies changed after preflight"):
                     await service._prepare_run_async(request=restored)
                 prepare.assert_not_awaited()
@@ -1377,9 +1377,9 @@ async def test_isolated_run_overrides_estimate_and_resume_async(edit_catalog: At
                     }
                 )
             )
-            assert fresh.scenario._scenario_result_id != prepared.scenario._scenario_result_id
-            assert fresh.scenario._objective_scorer is scorer
-            assert fresh.scenario.params["local_technique_factory"].seed_technique.seeds[0].num_turns == 5
+            assert fresh.runner.scenario_result_id != prepared.runner.scenario_result_id
+            assert fresh.runner.scenario._objective_scorer is scorer
+            assert fresh.runner.scenario.params["local_technique_factory"].seed_technique.seeds[0].num_turns == 5
             assert all(not entry.instance.prompt_sent for entry in targets.get_all_instances())
 
 

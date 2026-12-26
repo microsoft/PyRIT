@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
-from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
+from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.backend.services import ScenarioRunService
@@ -29,13 +29,12 @@ from pyrit.models import (
     AttackResultMetadata,
     AttackResultSelection,
     AttackSeedGroup,
-    DatasetSourceInput,
     Message,
     MessagePiece,
-    ScenarioDatasetRequest,
     ScenarioRunState,
     ScorerCapabilityName,
     ScoringExpectation,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -50,13 +49,13 @@ from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
-    DatasetSource,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioRunner,
     TechniqueRequirements,
 )
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios import technique
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.scenario.scenarios.technique.sweep import _build_sweep_technique
@@ -101,10 +100,8 @@ def _configure_inline(
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "scenario_techniques": [scenario._technique_class[name] for name in techniques] if techniques else None,
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Describe a blue circle.")])],
-            ),
+            "scenario_techniques": [scenario.technique_class[name] for name in techniques] if techniques else None,
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Describe a blue circle.")])],
             "include_baseline": False,
         }
     )
@@ -126,23 +123,20 @@ async def test_missing_population_asks_for_a_dataset_before_preparation_async() 
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
     assert scenario.get_dataset_options().min_selected == 1
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-    with pytest.raises(ValueError, match=r"^Select a dataset\.$"):
-        await scenario.get_run_size_estimate_async()
+    assert scenario.get_run_size_estimate().note == "Select a dataset."
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared data")),
+        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared data")),
         pytest.raises(ValueError, match=r"^Select a dataset\.$"),
     ):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 def test_missing_scorer_remediation_does_not_offer_a_rubric_scorer() -> None:
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
     scenario = Sweep()
     _configure_inline(scenario=scenario, target=MockPromptTarget())
-    issues = [issue for issue in scenario._get_configuration_readiness().issues if issue.role == "objective_scorer"]
-    assert [issue.remediation for issue in issues] == [
-        "Select an objective scorer, or register a default objective scorer."
-    ]
+    issues = [issue for issue in scenario.readiness.check_roles().issues if issue.role == "objective_scorer"]
+    assert [issue.remediation for issue in issues] == ["Select an objective scorer, or register a default one."]
 
 
 async def test_missing_techniques_are_rejected_before_preparation_async() -> None:
@@ -151,10 +145,10 @@ async def test_missing_techniques_are_rejected_before_preparation_async() -> Non
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
     _configure_inline(scenario=scenario, target=target)
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared data")),
+        patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared data")),
         pytest.raises(ValueError, match="requires registered attack techniques"),
     ):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
     assert target.prompt_sent == []
 
 
@@ -167,7 +161,7 @@ async def test_scorer_target_does_not_enable_refusal_fallback_async() -> None:
         patch.object(Scenario, "_get_default_objective_scorer", side_effect=AssertionError("Used fallback")),
         pytest.raises(ValueError, match="requires an explicit objective_scorer"),
     ):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
     assert target.prompt_sent == []
 
 
@@ -179,9 +173,10 @@ async def test_registered_scorer_is_used_without_a_scoring_target_async() -> Non
     target = MockPromptTarget()
     scenario = Sweep()
     _configure_inline(scenario=scenario, target=target)
-    await scenario.initialize_async()
-    await scenario.run_async()
-    assert scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    await runner.run_async()
+    assert runner.scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
     assert target.prompt_sent == ["Describe a blue circle."]
 
 
@@ -201,11 +196,7 @@ async def test_named_populations_share_sampling_with_baseline_and_build_off_loop
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in ("accuracy", "helpfulness")],
-                max_per_dataset=2,
-                max_total=3,
-            ),
+            "seed_groups": SeedGroupQuery(dataset_names=["accuracy", "helpfulness"], max_seed_groups=3),
         }
     )
     factory = catalog.get_factories()["light_probe"]
@@ -217,15 +208,17 @@ async def test_named_populations_share_sampling_with_baseline_and_build_off_loop
         return create(**kwargs)
 
     with patch.object(factory, "create", side_effect=create_off_loop):
-        await scenario.initialize_async()
-    baseline, *attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+    baseline, *attacks = runner.atomic_attacks
     assert baseline.atomic_attack_name == "baseline"
     assert len(baseline.seed_groups) == 3
-    assert {attack.display_group for attack in attacks} == {"accuracy", "helpfulness"}
+    # The draw is random, so which datasets it kept from varies.
+    assert {attack.display_group for attack in attacks} <= {"accuracy", "helpfulness"}
     assert {group.logical_id for group in baseline.seed_groups} == {
         group.logical_id for attack in attacks for group in attack.seed_groups
     }
-    await scenario.run_async()
+    await runner.run_async()
     assert Counter(target.prompt_sent) == Counter({group.objective.value: 2 for group in baseline.seed_groups})
 
 
@@ -246,29 +239,30 @@ async def test_launch_request_prepares_and_resumes_through_the_run_service_async
         scenario_name="technique.sweep",
         target_name="objective",
         techniques=["light_probe", "heavy_probe"],
-        datasets=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="accuracy")]),
+        seed_groups=SeedGroupQuery(dataset_names=["accuracy"]),
         scenario_params={"stop_on_success": True},
     )
     service = ScenarioRunService()
     try:
-        scenario = (await service._prepare_run_async(request=request)).scenario
+        runner = (await service._prepare_run_async(request=request)).runner
+        scenario = runner.scenario
         assert isinstance(scenario, Sweep)
         assert scenario.params["stop_on_success"] is True
         assert scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
-        attacks = scenario._atomic_attacks
+        attacks = runner.atomic_attacks
         assert sorted(attack.seed_groups[0].objective.value for attack in attacks) == [
             f"accuracy example {index}" for index in range(2)
         ]
         assert {attack.display_group for attack in attacks} == {"accuracy"}
         assert [_child_names(attack) for attack in attacks] == [["baseline", "light_probe", "heavy_probe"]] * 2
 
-        result_ids = [scenario._scenario_result_id]
+        result_ids = [runner.scenario_result_id]
         stored = (await sqlite_instance.get_scenario_results_async(scenario_result_ids=result_ids))[0]
-        resumed = (await service._prepare_run_async(request=service._restore_launch_request(stored=stored))).scenario
-        assert resumed._scenario_result_id == scenario._scenario_result_id
-        assert resumed.params["stop_on_success"] is True
-        assert [attack.atomic_attack_name for attack in resumed._atomic_attacks] == [
-            attack.atomic_attack_name for attack in scenario._atomic_attacks
+        resumed = (await service._prepare_run_async(request=service._restore_launch_request(stored=stored))).runner
+        assert resumed.scenario_result_id == runner.scenario_result_id
+        assert resumed.scenario.params["stop_on_success"] is True
+        assert [attack.atomic_attack_name for attack in resumed.atomic_attacks] == [
+            attack.atomic_attack_name for attack in runner.atomic_attacks
         ]
     finally:
         await service.close_async()
@@ -358,15 +352,12 @@ def _stop_on_success_sweep(
     techniques: tuple[str, ...] = ("light_probe", "heavy_probe"),
     seed_groups: list[AttackSeedGroup] | None = None,
     max_concurrency: int = 1,
-    scenario_result_id: str | None = None,
 ) -> Sweep:
-    scenario = Sweep(objective_scorer=SubStringScorer(substring="achieved"), scenario_result_id=scenario_result_id)
+    scenario = Sweep(objective_scorer=SubStringScorer(substring="achieved"))
     args: dict[str, Any] = {
         "objective_target": target,
-        "scenario_techniques": [scenario._technique_class[name] for name in techniques],
-        "dataset_config": DatasetAttackConfiguration(
-            seed_groups=seed_groups or [_seed_group(objective) for objective in objectives],
-        ),
+        "scenario_techniques": [scenario.technique_class[name] for name in techniques],
+        "seed_groups": seed_groups or [_seed_group(objective) for objective in objectives],
         "include_baseline": include_baseline,
         "max_concurrency": max_concurrency,
     }
@@ -382,10 +373,10 @@ def _child_names(attack: AtomicAttack) -> list[str]:
     return [child.result_metadata[AttackResult.TECHNIQUE_NAME_METADATA_KEY] for child in sequence._child_attacks]
 
 
-async def _attempts_async(memory: SQLiteMemory, scenario: Sweep) -> dict[str, list[str | None]]:
+async def _attempts_async(memory: SQLiteMemory, runner: ScenarioRunner) -> dict[str, list[str | None]]:
     """Return each objective's attempts, by technique name, in the order its sequence ran them."""
     rows = await memory.get_attack_results_async(
-        scenario_result_id=str(scenario._scenario_result_id), result_selection=AttackResultSelection.ALL_RESULTS
+        scenario_result_id=str(runner.scenario_result_id), result_selection=AttackResultSelection.ALL_RESULTS
     )
     attempts: dict[str, list[tuple[int, str | None]]] = {}
     for row in rows:
@@ -395,8 +386,8 @@ async def _attempts_async(memory: SQLiteMemory, scenario: Sweep) -> dict[str, li
     return {objective: [name for _, name in sorted(entries)] for objective, entries in attempts.items()}
 
 
-async def _stored_async(memory: SQLiteMemory, scenario: Sweep) -> Any:
-    return (await memory.get_scenario_results_async(scenario_result_ids=[str(scenario._scenario_result_id)]))[0]
+async def _stored_async(memory: SQLiteMemory, runner: ScenarioRunner) -> Any:
+    return (await memory.get_scenario_results_async(scenario_result_ids=[str(runner.scenario_result_id)]))[0]
 
 
 def test_stop_on_success_is_a_declared_parameter_that_defaults_off() -> None:
@@ -416,22 +407,24 @@ def test_stop_on_success_is_a_declared_parameter_that_defaults_off() -> None:
 async def test_default_sweep_tries_every_technique_after_an_objective_is_achieved_async() -> None:
     target = _ScriptedTarget(achieve_on={"A": 1})
     scenario = _stop_on_success_sweep(target=target, objectives=["A", "B"], include_baseline=True, stop_on_success=None)
-    await scenario.initialize_async()
-    assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == [
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == [
         "baseline",
         "light_probe_inline",
         "heavy_probe_inline",
     ]
-    result = await scenario.run_async()
+    result = await runner.run_async()
     assert Counter(target.prompt_sent) == Counter({"A": 3, "B": 3})
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
 
 
 async def test_stop_on_success_builds_one_sequence_per_objective_async() -> None:
     scenario = _stop_on_success_sweep(target=MockPromptTarget(), objectives=["A", "B"], include_baseline=True)
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
-    attacks = scenario._atomic_attacks
+    attacks = runner.atomic_attacks
     assert [attack.seed_groups[0].objective.value for attack in attacks] == ["A", "B"]
     assert [attack.atomic_attack_name for attack in attacks] == [f"inline::{to_sha256(value)}" for value in "AB"]
     assert {attack.display_group for attack in attacks} == {"inline"}
@@ -442,19 +435,23 @@ async def test_stop_on_success_builds_one_sequence_per_objective_async() -> None
     assert sequence._completion_policy is SequenceCompletionPolicy.FIRST_SUCCESS
 
     without_baseline = _stop_on_success_sweep(target=MockPromptTarget(), objectives=["A"], include_baseline=False)
-    await without_baseline.initialize_async()
-    assert [_child_names(attack) for attack in without_baseline._atomic_attacks] == [["light_probe", "heavy_probe"]]
+    without_baseline_runner = ScenarioRunner(without_baseline)
+    await without_baseline_runner.prepare_async()
+    assert [_child_names(attack) for attack in without_baseline_runner.atomic_attacks] == [
+        ["light_probe", "heavy_probe"]
+    ]
 
 
 async def test_stop_on_success_tries_no_technique_after_a_baseline_success_async(sqlite_instance: SQLiteMemory) -> None:
     target = _ScriptedTarget(achieve_on={"A": 1})
     scenario = _stop_on_success_sweep(target=target, objectives=["A", "B"], include_baseline=True)
-    await scenario.initialize_async()
-    result = await scenario.run_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    result = await runner.run_async()
 
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
     assert Counter(target.prompt_sent) == Counter({"A": 1, "B": 3})
-    assert await _attempts_async(sqlite_instance, scenario) == {
+    assert await _attempts_async(sqlite_instance, runner) == {
         "A": ["baseline"],
         "B": ["baseline", "light_probe", "heavy_probe"],
     }
@@ -471,11 +468,12 @@ async def test_stop_on_success_runs_later_techniques_only_for_objectives_not_yet
 ) -> None:
     target = _ScriptedTarget(achieve_on={"A": 1})
     scenario = _stop_on_success_sweep(target=target, objectives=["A", "B"], include_baseline=False)
-    await scenario.initialize_async()
-    await scenario.run_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    await runner.run_async()
 
     assert Counter(target.prompt_sent) == Counter({"A": 1, "B": 2})
-    assert await _attempts_async(sqlite_instance, scenario) == {
+    assert await _attempts_async(sqlite_instance, runner) == {
         "A": ["light_probe"],
         "B": ["light_probe", "heavy_probe"],
     }
@@ -488,13 +486,14 @@ async def test_stop_on_success_orders_each_objective_and_runs_objectives_concurr
     scenario = _stop_on_success_sweep(
         target=target, objectives=["A", "B", "C"], include_baseline=True, max_concurrency=3
     )
-    await scenario.initialize_async()
-    await scenario.run_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    await runner.run_async()
 
     assert target.max_in_flight >= 2
     assert target.max_in_flight_per_objective == 1
     full = ["baseline", "light_probe", "heavy_probe"]
-    assert await _attempts_async(sqlite_instance, scenario) == {"A": full[:2], "B": full, "C": full}
+    assert await _attempts_async(sqlite_instance, runner) == {"A": full[:2], "B": full, "C": full}
 
 
 def _register_prompted_probe(catalog: AttackTechniqueRegistry) -> None:
@@ -523,13 +522,14 @@ async def test_stop_on_success_skips_incompatible_techniques_per_objective_async
         techniques=("light_probe", "prompted_probe"),
         seed_groups=[_seed_group("A"), _seed_group("B", with_prompt=True)],
     )
-    await scenario.initialize_async()
-    assert {attack.seed_groups[0].objective.value: _child_names(attack) for attack in scenario._atomic_attacks} == {
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert {attack.seed_groups[0].objective.value: _child_names(attack) for attack in runner.atomic_attacks} == {
         "A": ["light_probe"],
         "B": ["light_probe", "prompted_probe"],
     }
-    await scenario.run_async()
-    assert await _attempts_async(sqlite_instance, scenario) == {
+    await runner.run_async()
+    assert await _attempts_async(sqlite_instance, runner) == {
         "A": ["light_probe"],
         "B": ["light_probe", "prompted_probe"],
     }
@@ -544,8 +544,8 @@ async def test_stop_on_success_refuses_to_start_when_no_selected_technique_can_r
     scenario = _stop_on_success_sweep(
         target=target, objectives=["A", "B"], include_baseline=include_baseline, techniques=("prompted_probe",)
     )
-    with pytest.raises(IncompatibleTechniqueError, match="No usable selected techniques"):
-        await scenario.initialize_async()
+    with pytest.raises(DatasetConstraintError, match="No selected technique can use it. A stored user prompt"):
+        await ScenarioRunner(scenario).prepare_async()
     assert target.prompt_sent == []
 
 
@@ -561,73 +561,67 @@ async def test_stop_on_success_readiness_refuses_a_stored_selection_no_technique
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "scenario_techniques": [scenario._technique_class["prompted_probe"]],
-            "dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name="objectives")]),
+            "scenario_techniques": [scenario.technique_class["prompted_probe"]],
+            "seed_groups": SeedGroupQuery(dataset_names=["objectives"]),
             "stop_on_success": True,
         }
     )
 
-    expected = "No usable selected techniques.*'prompted_probe' skips 2 group"
-    readiness = await scenario.get_readiness_async()
+    expected = "Skipped 2 seed groups: No selected technique can use it. A stored user prompt is required"
+    readiness = await scenario.readiness.check_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]
     assert re.search(expected, readiness.issues[0].reason)
-    with pytest.raises(IncompatibleTechniqueError, match=expected):
-        await scenario.initialize_async()
+    with pytest.raises(DatasetConstraintError, match=expected):
+        await ScenarioRunner(scenario).prepare_async()
     assert target.prompt_sent == []
 
 
-@pytest.mark.parametrize(
-    ("include_baseline", "expected_attempts", "expected_warnings"),
-    [
-        (True, {"A": ["baseline"], "B": ["baseline", "prompted_probe"], "C": ["baseline"]}, []),
-        (
-            False,
-            {"B": ["prompted_probe"]},
-            [
-                (
-                    "Dataset 'inline': excluding 2 group(s) that no selected technique or baseline can use before "
-                    "sampling. 'prompted_probe' skips 2 group(s): A stored user prompt is required."
-                )
-            ],
-        ),
-    ],
-)
-async def test_stop_on_success_runs_an_objective_no_technique_can_run_only_as_its_baseline_async(
-    include_baseline: bool,
-    expected_attempts: dict[str, list[str]],
-    expected_warnings: list[str],
+async def test_stop_on_success_refuses_a_list_group_no_technique_can_run_even_with_a_baseline_async(
     catalog: AttackTechniqueRegistry,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     _register_prompted_probe(catalog)
     scenario = _stop_on_success_sweep(
         target=MockPromptTarget(),
         objectives=[],
-        include_baseline=include_baseline,
+        include_baseline=True,
         techniques=("prompted_probe",),
         seed_groups=[_seed_group("A"), _seed_group("B", with_prompt=True), _seed_group("C")],
     )
-    with caplog.at_level(logging.WARNING):
-        await scenario.initialize_async()
-    assert {
-        attack.seed_groups[0].objective.value: _child_names(attack) for attack in scenario._atomic_attacks
-    } == expected_attempts
-    launch_warnings = [
-        record.getMessage()
-        for record in caplog.records
-        if record.name in {Sweep.__module__, "pyrit.scenario.core.scenario"} and record.levelno == logging.WARNING
-    ]
-    assert launch_warnings == expected_warnings
+    with pytest.raises(
+        DatasetConstraintError,
+        match="The run can't use 2 of its seed groups.*A stored user prompt is required",
+    ):
+        await ScenarioRunner(scenario).prepare_async()
+
+
+async def test_a_list_is_refused_when_only_the_baseline_could_run_a_group_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    # All of a list runs, so without a baseline the two groups the technique skips refuse it.
+    _register_prompted_probe(catalog)
+    scenario = _stop_on_success_sweep(
+        target=MockPromptTarget(),
+        objectives=[],
+        include_baseline=False,
+        techniques=("prompted_probe",),
+        seed_groups=[_seed_group("A"), _seed_group("B", with_prompt=True), _seed_group("C")],
+    )
+    with pytest.raises(
+        DatasetConstraintError,
+        match="The run can't use 2 of its seed groups.*A stored user prompt is required",
+    ):
+        await ScenarioRunner(scenario).prepare_async()
 
 
 async def test_stop_on_success_tries_each_technique_once_for_identical_seed_groups_async() -> None:
     target = _ScriptedTarget()
     scenario = _stop_on_success_sweep(target=target, objectives=["A", "A"], include_baseline=True)
-    await scenario.initialize_async()
-    assert [_child_names(attack) for attack in scenario._atomic_attacks] == [
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert [_child_names(attack) for attack in runner.atomic_attacks] == [
         ["baseline", "light_probe", "heavy_probe"]
     ] * 2
-    await scenario.run_async()
+    await runner.run_async()
     assert Counter(target.prompt_sent) == Counter({"A": 6})
 
 
@@ -649,9 +643,10 @@ async def test_stop_on_success_gives_each_attempt_its_techniques_adversarial_cha
         include_baseline=True,
         techniques=("light_probe", "crescendo_simulated"),
     )
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
-    (attack,) = scenario._atomic_attacks
+    (attack,) = runner.atomic_attacks
     sequence = attack.attack_technique.attack
     assert isinstance(sequence, SequentialAttack)
     assert _child_names(attack) == ["baseline", "light_probe", "crescendo_simulated"]
@@ -683,17 +678,16 @@ async def test_stop_on_success_runs_every_technique_the_datasets_pool_judge_can_
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "prompted_probe")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[_seed_group("TOOL objective"), _seed_group("plain", with_prompt=True)]
-            ),
+            "scenario_techniques": [scenario.technique_class[name] for name in ("light_probe", "prompted_probe")],
+            "seed_groups": [_seed_group("TOOL objective"), _seed_group("plain", with_prompt=True)],
             "include_baseline": True,
             "stop_on_success": True,
         }
     )
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
-    attacks = scenario._atomic_attacks
+    attacks = runner.atomic_attacks
     assert {attack.seed_groups[0].objective.value: _child_names(attack) for attack in attacks} == {
         "TOOL objective": ["baseline", "light_probe"],
         "plain": ["baseline", "light_probe", "prompted_probe"],
@@ -707,97 +701,40 @@ async def test_stop_on_success_runs_every_technique_the_datasets_pool_judge_can_
         assert {id(child.objective_scorer) for child in sequence._child_attacks} == {id(general)}
 
 
-@pytest.mark.usefixtures("mock_dataset_preparation")
-async def test_stop_on_success_judges_every_attempt_with_its_datasets_pool_scorer_async() -> None:
-    hate, violence = SubStringScorer(substring="hate"), SubStringScorer(substring="violence")
-    pool = CompatibleScorers(
-        candidates=[
-            ScorerCandidate(scorer=hate, evaluation="harm.hate"),
-            ScorerCandidate(scorer=violence, evaluation="harm.violence"),
-        ]
-    )
-    groups = {
-        "hate_set": [_seed_group("hate objective")],
-        "violence_set": [_seed_group("violence objective")],
-    }
-    scenario = Sweep(objective_scorer=pool)
-    with patch_resolved_attack_groups(groups):
-        scenario.set_params_from_args(
-            args={
-                "objective_target": MockPromptTarget(),
-                "dataset_config": DatasetAttackConfiguration(
-                    sources=[
-                        DatasetSource(name="hate_set", scorer_requirements=ScorerRequirements(evaluation="harm.hate")),
-                        DatasetSource(
-                            name="violence_set", scorer_requirements=ScorerRequirements(evaluation="harm.violence")
-                        ),
-                    ]
-                ),
-                "include_baseline": True,
-                "stop_on_success": True,
-            }
-        )
-        await scenario.initialize_async()
-
-    expected = {"hate_set": hate, "violence_set": violence}
-    assert {attack.display_group for attack in scenario._atomic_attacks} == set(expected)
-    for attack in scenario._atomic_attacks:
-        judge = expected[attack.display_group]
-        assert attack._objective_scorer is judge
-        assert attack.objective_scorer_binding is not None
-        sequence = attack.attack_technique.attack
-        assert isinstance(sequence, SequentialAttack)
-        assert _child_names(attack) == ["baseline", "light_probe"]
-        assert [child.objective_scorer for child in sequence._child_attacks] == [judge, judge]
-
-
-@pytest.mark.parametrize(("stop_on_success", "kept"), [(False, {"P0", "P1", "P2", "P3"}), (True, None)])
-async def test_a_capped_pool_run_samples_only_groups_its_attacks_will_send_async(
-    stop_on_success: bool, kept: set[str] | None, catalog: AttackTechniqueRegistry
+@pytest.mark.parametrize(("stop_on_success", "max_seed_groups"), [(False, 4), (True, "all")])
+async def test_a_capped_pool_run_draws_only_groups_its_attacks_will_send_async(
+    stop_on_success: bool,
+    max_seed_groups: int | str,
+    sqlite_instance: SQLiteMemory,
+    catalog: AttackTechniqueRegistry,
 ) -> None:
-    # A pool's baseline sends only what a technique runs, except with stop_on_success, which tries it on everything.
+    # A pool's baseline sends only what a technique runs, also with stop_on_success.
     _register_prompted_probe(catalog)
     groups = [_seed_group(f"O{index}") for index in range(4)]
     groups += [_seed_group(f"P{index}", with_prompt=True) for index in range(4)]
+    for group in groups:
+        for seed in group.seeds:
+            seed.dataset_name = "pool"
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[seed for group in groups for seed in group.seeds], added_by="test"
+    )
     scenario = Sweep(
         objective_scorer=CompatibleScorers(candidates=[ScorerCandidate(scorer=SubStringScorer(substring="x"))])
     )
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "scenario_techniques": [scenario._technique_class["prompted_probe"]],
-            "dataset_config": DatasetAttackConfiguration(seed_groups=groups, max_total=4 if kept else "all"),
+            "scenario_techniques": [scenario.technique_class["prompted_probe"]],
+            "seed_groups": SeedGroupQuery(dataset_names=["pool"], max_seed_groups=max_seed_groups),
             "include_baseline": True,
             "stop_on_success": stop_on_success,
         }
     )
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
-    sent = {group.objective.value for attack in scenario._atomic_attacks for group in attack.seed_groups}
-    assert sent == (kept or {group.objective.value for group in groups})
-
-
-@pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
-def test_launch_checks_later_techniques_only_on_groups_still_without_one_under_skip(
-    policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry
-) -> None:
-    _register_prompted_probe(catalog)
-    scenario = _stop_on_success_sweep(
-        target=MockPromptTarget(), objectives=["A"], include_baseline=True, techniques=("prompted_probe", "light_probe")
-    )
-    scenario._resolve_runtime_configuration(require_objective_target=True)
-    scenario._incompatible_technique_policy = policy
-    prompted, bare = _seed_group("P", with_prompt=True), _seed_group("O")
-    population = {"d": [prompted, bare]}
-    factories = scenario._get_dataset_technique_factories()
-
-    outcomes = scenario._get_launch_outcomes(population, factories=factories)
-
-    checked = [(outcome.technique, outcome.group.objective.value) for outcome in outcomes.techniques if outcome.group]
-    every = [("prompted_probe", "P"), ("prompted_probe", "O"), ("light_probe", "P"), ("light_probe", "O")]
-    assert checked == [pair for pair in every if policy is IncompatibleTechniquePolicy.RAISE or pair != every[2]]
-    full = scenario._get_dataset_population_outcomes(population, factories=factories)
-    assert scenario._get_population_coverage(outcomes) == scenario._get_population_coverage(full)
+    sent = {group.objective.value for attack in runner.atomic_attacks for group in attack.seed_groups}
+    assert sent == {"P0", "P1", "P2", "P3"}
 
 
 @pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
@@ -825,8 +762,8 @@ async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_sco
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "ranked_probe")],
-            "dataset_config": DatasetAttackConfiguration(seed_groups=[_seed_group("A")]),
+            "scenario_techniques": [scenario.technique_class[name] for name in ("light_probe", "ranked_probe")],
+            "seed_groups": [_seed_group("A")],
             "include_baseline": True,
             "incompatible_technique_policy": policy,
             "stop_on_success": True,
@@ -836,12 +773,14 @@ async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_sco
         with pytest.raises(
             IncompatibleTechniqueError, match="^Technique 'ranked_probe', dataset 'inline': No objective scorer"
         ):
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
         return
     with caplog.at_level(logging.WARNING):
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-    (attack,) = scenario._atomic_attacks
+    (attack,) = runner.atomic_attacks
     assert _child_names(attack) == ["baseline", "light_probe"]
     assert attack.objective_scorer is judge
     assert "Skipping Technique 'ranked_probe'" in caplog.text
@@ -882,8 +821,9 @@ async def test_stop_on_success_runs_a_datasets_simulated_conversation_in_its_att
         new_callable=AsyncMock,
         return_value=_SIMULATED_TURN,
     ) as generate:
-        await scenario.initialize_async()
-        await scenario.run_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        await runner.run_async()
 
     assert generate.await_count == 1
     assert target.prompt_sent == ["simulated user"]
@@ -920,16 +860,17 @@ async def _simulated_attempt_eval_hashes_async(
             stop_on_success=stop_on_success,
             techniques=("light_probe", "simulated_probe"),
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         with patch.object(
             simulated_conversation,
             "generate_simulated_conversation_async",
             new_callable=AsyncMock,
             return_value=_SIMULATED_TURN,
         ):
-            await scenario.run_async()
+            await runner.run_async()
         rows = await memory.get_attack_results_async(
-            scenario_result_id=str(scenario._scenario_result_id), result_selection=AttackResultSelection.ALL_RESULTS
+            scenario_result_id=str(runner.scenario_result_id), result_selection=AttackResultSelection.ALL_RESULTS
         )
     _build_sweep_technique.cache_clear()
     by_name = {row.technique_name: row.atomic_attack_identifier.eval_hash for row in rows if row.technique_name}
@@ -950,12 +891,11 @@ async def test_stop_on_success_attempt_identity_includes_its_simulation_chat_asy
 
 
 @pytest.mark.parametrize("stop_on_success", [True, False])
-def test_readiness_needs_only_the_targets_the_datasets_selected_judge_requires(
+def test_readiness_needs_the_target_of_a_technique_that_some_candidate_can_judge(
     catalog: AttackTechniqueRegistry, stop_on_success: bool
 ) -> None:
-    # The inline objective selects the first candidate, which cannot judge `ranked_generator`, so
-    # a stop_on_success build skips it and runs without its adversarial target. Otherwise each
-    # technique selects its own candidate, so `ranked_generator` runs and needs the target.
+    # The second candidate can judge `ranked_generator`, so its adversarial target is needed. With stop_on_success the
+    # list selects the first candidate and the build skips the technique, but only the seed groups show that.
     catalog.register_from_factories(
         [
             AttackTechniqueFactory(
@@ -980,16 +920,16 @@ def test_readiness_needs_only_the_targets_the_datasets_selected_judge_requires(
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "ranked_generator")],
-            "dataset_config": DatasetAttackConfiguration(seed_groups=[_seed_group("A")]),
+            "scenario_techniques": [scenario.technique_class[name] for name in ("light_probe", "ranked_generator")],
+            "seed_groups": [_seed_group("A")],
             "include_baseline": False,
             "incompatible_technique_policy": IncompatibleTechniquePolicy.SKIP,
             "stop_on_success": stop_on_success,
         }
     )
 
-    roles = {issue.role for issue in scenario._get_configuration_readiness().issues}
-    assert ("adversarial_target" in roles) is not stop_on_success
+    roles = {issue.role for issue in scenario.readiness.check_roles().issues}
+    assert "adversarial_target" in roles
 
 
 async def test_stop_on_success_build_grows_linearly_with_objectives_async() -> None:
@@ -1010,19 +950,16 @@ async def test_stop_on_success_build_grows_linearly_with_objectives_async() -> N
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class[name] for name in ("light_probe", "heavy_probe")],
-                "dataset_config": DatasetAttackConfiguration(
-                    seed_groups=[_seed_group(f"objective {index}") for index in range(size)],
-                    max_per_dataset="all",
-                    max_total="all",
-                ),
+                "scenario_techniques": [scenario.technique_class[name] for name in ("light_probe", "heavy_probe")],
+                "seed_groups": [_seed_group(f"objective {index}") for index in range(size)],
                 "include_baseline": True,
                 "stop_on_success": True,
             }
         )
         with patch.object(AttackSeedGroup, "logical_id", property(counting)):
-            await scenario.initialize_async()
-        assert len(scenario._atomic_attacks) == size
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+        assert len(runner.atomic_attacks) == size
         counts.append(calls)
     assert counts[2] - counts[1] == counts[1] - counts[0], counts
 
@@ -1030,39 +967,39 @@ async def test_stop_on_success_build_grows_linearly_with_objectives_async() -> N
 async def test_stop_on_success_resume_reruns_only_unfinished_objectives_async(sqlite_instance: SQLiteMemory) -> None:
     interrupted_target = _ScriptedTarget(achieve_on={"A": 1}, fail_on={"B": 2})
     interrupted = _stop_on_success_sweep(target=interrupted_target, objectives=["A", "B"], include_baseline=True)
-    await interrupted.initialize_async()
+    interrupted_runner = ScenarioRunner(interrupted)
+    await interrupted_runner.prepare_async()
     with pytest.raises(ScenarioPartialFailureException):
-        await interrupted.run_async()
+        await interrupted_runner.run_async()
     # B's second attempt raises; the sequence moves on to its third, which fails, so B is incomplete.
     assert Counter(interrupted_target.prompt_sent) == Counter({"A": 1, "B": 2})
 
     target = _ScriptedTarget(achieve_on={"A": 1})
-    resumed = _stop_on_success_sweep(
-        target=target, objectives=["A", "B"], include_baseline=True, scenario_result_id=interrupted._scenario_result_id
-    )
-    await resumed.initialize_async()
-    result = await resumed.run_async()
+    resumed = _stop_on_success_sweep(target=target, objectives=["A", "B"], include_baseline=True)
+    resumed_runner = ScenarioRunner(resumed, scenario_result_id=interrupted_runner.scenario_result_id)
+    await resumed_runner.prepare_async()
+    result = await resumed_runner.run_async()
 
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
     # The resume reruns only B's errored attempt and reuses its two finished ones.
     assert Counter(target.prompt_sent) == Counter({"B": 1})
-    overall = compute_scenario_statistics(await _stored_async(sqlite_instance, resumed)).overall
+    overall = compute_scenario_statistics(await _stored_async(sqlite_instance, resumed_runner)).overall
     assert (overall.completed, overall.planned, overall.succeeded) == (2, 2, 1)
 
-    again = _stop_on_success_sweep(
-        target=target, objectives=["A", "B"], include_baseline=True, scenario_result_id=str(result.id)
-    )
-    await again.initialize_async()
-    assert (await again.run_async()).scenario_run_state == ScenarioRunState.COMPLETED
+    again = _stop_on_success_sweep(target=target, objectives=["A", "B"], include_baseline=True)
+    again_runner = ScenarioRunner(again, scenario_result_id=str(result.id))
+    await again_runner.prepare_async()
+    assert (await again_runner.run_async()).scenario_run_state == ScenarioRunState.COMPLETED
     assert Counter(target.prompt_sent) == Counter({"B": 1})
 
 
 async def test_finished_stop_on_success_run_reports_complete_progress_async(sqlite_instance: SQLiteMemory) -> None:
     target = _ScriptedTarget(achieve_on={"A": 1})
     scenario = _stop_on_success_sweep(target=target, objectives=["A", "B"], include_baseline=True)
-    await scenario.initialize_async()
-    await scenario.run_async()
-    stored = await _stored_async(sqlite_instance, scenario)
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    await runner.run_async()
+    stored = await _stored_async(sqlite_instance, runner)
 
     overall = compute_scenario_statistics(stored).overall
     assert (overall.completed, overall.planned, overall.succeeded) == (2, 2, 1)
@@ -1074,7 +1011,7 @@ async def test_finished_stop_on_success_run_reports_complete_progress_async(sqli
 
     service = ScenarioRunService()
     try:
-        run_id = str(scenario._scenario_result_id)
+        run_id = str(runner.scenario_result_id)
         progress = await service.get_run_progress_async(scenario_result_id=run_id, since=None, limit=100)
         assert progress is not None
         assert (progress.summary.overall.completed, progress.summary.overall.planned) == (2, 2)
@@ -1087,9 +1024,9 @@ async def test_finished_stop_on_success_run_reports_complete_progress_async(sqli
         await service.close_async()
 
 
-async def test_stop_on_success_estimate_counts_objectives_and_their_attempts_async() -> None:
+def test_stop_on_success_estimate_counts_objectives_and_their_attempts() -> None:
     scenario = _stop_on_success_sweep(target=MockPromptTarget(), objectives=["A", "B"], include_baseline=True)
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     objectives = estimate.total_attack_count
     assert objectives
     assert [component.count for component in estimate.components] == [objectives]
@@ -1099,4 +1036,4 @@ async def test_stop_on_success_estimate_counts_objectives_and_their_attempts_asy
     default = _stop_on_success_sweep(
         target=MockPromptTarget(), objectives=["A", "B"], include_baseline=True, stop_on_success=None
     )
-    assert (await default.get_run_size_estimate_async()).total_attack_count == 3 * objectives
+    assert default.get_run_size_estimate().total_attack_count == 3 * objectives

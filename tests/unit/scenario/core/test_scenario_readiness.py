@@ -3,6 +3,8 @@
 
 """Explicit execution roles must resolve before datasets or model requests."""
 
+import threading
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -14,7 +16,7 @@ from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.converter import StringJoinConverter, TranslationConverter
 from pyrit.datasets import load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
-from pyrit.memory import CentralMemory
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.message_normalizer import HistorySquashNormalizer
 from pyrit.models import (
     AttackSeedGroup,
@@ -22,6 +24,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimateRequest,
     ScorerCapabilityName,
     SeedGroupOutcome,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
 )
@@ -30,14 +33,13 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
-    DatasetAttackConfiguration,
-    DatasetSource,
-    IncompatibleTechniqueError,
     Scenario,
+    ScenarioRunner,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
+    DatasetConstraintError,
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
@@ -57,6 +59,11 @@ from pyrit.score import (
 )
 from pyrit.setup.initializers import ScorerInitializerTags
 from pyrit.setup.initializers.techniques import build_technique_factories
+
+_LOAD_DATASETS = "pyrit.scenario.core.scenario_datasets.load_datasets_async"
+_REQUIRE_ROLES = "pyrit.scenario.core.scenario_readiness_checker.ScenarioReadinessChecker.require_roles"
+# The first thing a run does with its datasets.
+_REQUIRE_STORED = "pyrit.scenario.core.scenario_datasets.ScenarioDatasets.require_stored_async"
 
 
 @pytest.fixture(autouse=True)
@@ -89,10 +96,10 @@ def configured_execute(
         args={
             "objective": "Return a response",
             "objective_target": MockPromptTarget(),
-            "scenario_techniques": [scenario._technique_class(technique)],
+            "scenario_techniques": [scenario.technique_class(technique)],
         }
     )
-    scenario._resolve_runtime_configuration(require_objective_target=False)
+    scenario._resolve_settings()
     return scenario
 
 
@@ -154,18 +161,18 @@ class TestScenarioReadiness:
 
     def test_only_selected_generation_technique_requires_helper(self) -> None:
         plain = configured_execute()
-        assert plain._get_configuration_readiness().ready
+        assert plain.readiness.check_roles().ready
         generated = configured_execute(technique="red_teaming")
-        readiness = generated._get_configuration_readiness()
+        readiness = generated.readiness.check_roles()
         assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
-        assert not generated._objective_target.prompt_sent
+        assert not generated.settings.objective_target.prompt_sent
 
     async def test_missing_roles_aggregate_before_generation_or_persistence_async(self) -> None:
         scenario = Execute()
         scenario.set_params_from_args(args={"objective": "Return a response"})
-        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
+        with patch(_REQUIRE_STORED, new_callable=AsyncMock) as prepare:
             with pytest.raises(ScenarioConfigurationError) as error:
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
         assert {issue.role for issue in error.value.issues} == {
             "objective_target",
             "scoring_target",
@@ -177,9 +184,10 @@ class TestScenarioReadiness:
     async def test_non_openai_target_and_deterministic_scorer_execute_async(self) -> None:
         scenario = configured_execute()
         with patch("pyrit.prompt_target.OpenAIChatTarget", side_effect=AssertionError("Implicit provider")):
-            await scenario.initialize_async()
-            await scenario.run_async()
-        assert scenario._objective_target.prompt_sent
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            await runner.run_async()
+        assert scenario.settings.objective_target.prompt_sent
         results = await CentralMemory.get_memory_instance().get_scenario_results_async()
         assert len(results) == 1
         assert results[0].scenario_identifier.objective_target.class_name == "MockPromptTarget"
@@ -192,7 +200,7 @@ class TestScenarioReadiness:
             tags=[ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER],
         )
         scenario = configured_execute(deterministic=False)
-        assert scenario._get_configuration_readiness().ready
+        assert scenario.readiness.check_roles().ready
         # The scenario scopes its scorer block policy onto a copy, leaving the shared instance untouched.
         assert scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
         assert scenario._resolved_scoring_target is None
@@ -204,59 +212,54 @@ class TestScenarioReadiness:
                 name=name,
                 tags=[ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER],
             )
-        readiness = configured_execute(deterministic=False)._get_configuration_readiness()
+        readiness = configured_execute(deterministic=False).readiness.check_roles()
         assert any(issue.role == "objective_scorer" and "Multiple" in issue.reason for issue in readiness.issues)
-        assert configured_execute()._get_configuration_readiness().ready
+        assert configured_execute().readiness.check_roles().ready
 
     def test_objective_is_not_implicitly_reused_but_deliberate_role_reuse_works(self) -> None:
         scenario = configured_execute(technique="red_teaming", deterministic=False)
-        assert {issue.role for issue in scenario._get_configuration_readiness().issues} == {
+        assert {issue.role for issue in scenario.readiness.check_roles().issues} == {
             "scoring_target",
             "adversarial_target",
         }
-        target = scenario._objective_target
+        target = scenario.settings.objective_target
         scenario.params["scoring_target"] = target
         with override_default_adversarial_target(target):
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
+            assert scenario._create_components().techniques.adversarial_chat is target
         assert readiness.ready
-        assert scenario._resolved_adversarial_target is target
         assert scenario._resolved_scoring_target is target
 
-    def test_generation_binding_is_frozen_after_readiness(self) -> None:
+    def test_readiness_finds_the_default_adversarial_chat_again_each_time(self) -> None:
         scenario = configured_execute(technique="red_teaming")
         selected, replacement = MockPromptTarget(id="selected"), MockPromptTarget(id="replacement")
         with override_default_adversarial_target(selected):
-            assert scenario._get_configuration_readiness().ready
+            assert scenario.readiness.check_roles().ready
         with override_default_adversarial_target(replacement):
-            assert scenario._get_configuration_readiness().ready
-        assert scenario._resolved_adversarial_target is selected
+            assert scenario.readiness.check_roles().ready
+            assert scenario._create_components().techniques.adversarial_chat is replacement
 
     async def test_preparation_and_execution_keep_frozen_role_under_run_guard_async(self) -> None:
         scenario = configured_execute(technique="red_teaming")
         selected, replacement = MockPromptTarget(id="selected"), MockPromptTarget(id="replacement")
+        runner = ScenarioRunner(scenario)
         with override_default_adversarial_target(selected):
-            await scenario.initialize_async()
+            await runner.prepare_async()
         stored = (await CentralMemory.get_memory_instance().get_scenario_results_async())[0]
 
-        async def prepare_async() -> None:
-            assert scenario._scenario_result_id in Scenario._active_runs
-            assert get_default_adversarial_target() is selected
-
         async def execute_async() -> ScenarioResult:
-            assert scenario._scenario_result_id in Scenario._active_runs
+            assert runner.scenario_result_id in ScenarioRunner._active_runs
             assert get_default_adversarial_target() is selected
             return stored
 
         with (
             override_default_adversarial_target(replacement),
-            patch.object(scenario, "_prepare_run_async", side_effect=prepare_async) as prepare,
-            patch.object(scenario, "_execute_scenario_async", side_effect=execute_async) as execute,
+            patch.object(runner, "_run_passes_async", side_effect=execute_async) as execute,
         ):
-            assert await scenario.run_async() is stored
+            assert await runner.run_async() is stored
             assert get_default_adversarial_target() is replacement
-        prepare.assert_awaited_once()
         execute.assert_awaited_once()
-        assert scenario._scenario_result_id not in Scenario._active_runs
+        assert runner.scenario_result_id not in ScenarioRunner._active_runs
 
     def test_explicit_reconfiguration_rebinds_lazy_scoring(self) -> None:
         scenario = configured_execute(deterministic=False)
@@ -268,27 +271,28 @@ class TestScenarioReadiness:
                     "scoring_target": selected,
                 }
             )
-            assert scenario._get_configuration_readiness().ready
+            assert scenario.readiness.check_roles().ready
             assert scenario._resolved_scoring_target is selected
 
     async def test_python_resume_rejects_changed_scorer_before_dataset_work_async(self) -> None:
         scenario = configured_execute()
-        await scenario.initialize_async()
-        resumed = Execute(
-            scenario_result_id=scenario._scenario_result_id,
-            objective_scorer=SubStringScorer(substring="changed"),
-        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        resumed = Execute(objective_scorer=SubStringScorer(substring="changed"))
         resumed.set_params_from_args(args=scenario.params)
-        with patch.object(resumed, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock) as resolve:
-            with pytest.raises(ValueError, match="saved scenario dependencies changed"):
-                await resumed.initialize_async()
+        memory = CentralMemory.get_memory_instance()
+        with patch.object(memory, "get_planned_seed_groups_async", new_callable=AsyncMock) as resolve:
+            with pytest.raises(ValueError, match=r"saved scenario dependencies changed: objective_scorer\."):
+                await ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id).prepare_async()
         resolve.assert_not_awaited()
 
     def test_objective_capabilities_match_selected_factory(self) -> None:
         scenario = configured_execute(technique="crescendo")
-        scenario._objective_target.apply_capabilities(capabilities=TargetCapabilities(supports_multi_turn=False))
+        scenario.settings.objective_target.apply_capabilities(
+            capabilities=TargetCapabilities(supports_multi_turn=False)
+        )
         with override_default_adversarial_target(MockPromptTarget()):
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
         assert any(issue.role == "objective_target" for issue in readiness.issues)
 
     async def test_preview_aggregates_stale_named_roles_async(self) -> None:
@@ -318,17 +322,17 @@ class TestScenarioReadiness:
         original_target = named_target("original-judge")
         original = configured_execute(deterministic=False)
         original.params["scoring_target"] = original_target
-        assert original._get_configuration_readiness().ready
+        assert original.readiness.check_roles().ready
         original_scorer = original._objective_scorer
         ScorerRegistry.get_registry_singleton().instances.register(
             original_scorer, name="rubric", tags=[ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER]
         )
         configured_default = configured_execute(deterministic=False)
-        assert configured_default._get_configuration_readiness().ready
+        assert configured_default.readiness.check_roles().ready
         assert configured_default._resolved_scoring_target is original_target
         scenario = configured_execute(deterministic=False)
         scenario.params["scoring_target"] = original_target if same_target else named_target("other-judge")
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready is same_target
         assert not original_target.prompt_sent
         if same_target:
@@ -363,7 +367,7 @@ class TestScenarioReadiness:
         scorer = FloatScaleThresholdScorer(scorer=PlagiarismScorer(reference_text="default"), threshold=0.5)
         scenario = configured_execute(technique="native_consumer" if baked else technique, scorer=scorer)
         with override_default_adversarial_target(target):
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
         assert not readiness.ready
         assert any("system_prompt" in issue.reason for issue in readiness.issues)
         assert not target.prompt_sent
@@ -385,25 +389,26 @@ class TestScenarioReadiness:
         )
         with override_default_adversarial_target(helper):
             assert factory.resolve_adversarial_chat() is helper
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
             assert readiness.ready is native_system_prompt
             if native_system_prompt:
-                await scenario.initialize_async()
-                assert scenario._scenario_result_id
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
+                assert runner.scenario_result_id
             else:
                 assert {issue.role for issue in readiness.issues} == {"adversarial_target"}
                 assert any("system_prompt" in issue.reason for issue in readiness.issues)
                 with (
-                    patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+                    patch(_REQUIRE_STORED, new_callable=AsyncMock) as prepare,
                     patch.object(scenario, "_build_atomic_attacks_async", new_callable=AsyncMock) as build,
                     pytest.raises(ScenarioConfigurationError, match="system_prompt"),
                 ):
-                    await scenario.initialize_async()
+                    await ScenarioRunner(scenario).prepare_async()
                 prepare.assert_not_awaited()
                 build.assert_not_awaited()
         assert len(await CentralMemory.get_memory_instance().get_scenario_results_async()) == int(native_system_prompt)
         assert not helper.prompt_sent
-        assert not scenario._objective_target.prompt_sent
+        assert not scenario.settings.objective_target.prompt_sent
 
     async def test_simulation_outer_opt_out_rejects_at_launch_before_preparation_or_scheduling_async(
         self, simulated_outer_opt_out_factory: AttackTechniqueFactory
@@ -431,7 +436,7 @@ class TestScenarioReadiness:
         try:
             with (
                 patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
-                patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+                patch(_LOAD_DATASETS, new_callable=AsyncMock) as prepare,
                 patch.object(service, "_schedule_prepared_run_async", new_callable=AsyncMock) as schedule,
                 pytest.raises(ScenarioConfigurationError, match="system_prompt"),
             ):
@@ -459,12 +464,12 @@ class TestScenarioReadiness:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class(technique)],
+                "scenario_techniques": [scenario.technique_class(technique)],
             }
         )
         with override_default_adversarial_target(MockPromptTarget()):
-            readiness = scenario._get_configuration_readiness()
-        factory = scenario._get_readiness_factories()[technique]
+            readiness = scenario.readiness.check_roles()
+        factory = scenario._get_technique_factories()[technique]
         assert factory.attack_class is PromptSendingAttack
         assert any(
             binding.role == f"technique:{technique}" and binding.identifier.hash == factory.get_identifier().hash
@@ -480,11 +485,11 @@ class TestScenarioReadiness:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class("prompt_sending")],
+                "scenario_techniques": [scenario.technique_class("prompt_sending")],
             }
         )
 
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario.readiness.check_roles()
 
         assert readiness.issues == []
         [binding] = [binding for binding in readiness.bindings if binding.role == "technique:prompt_sending"]
@@ -497,26 +502,29 @@ class TestScenarioReadiness:
         scenario = configured_execute()
         first, second = StringJoinConverter(join_value="-"), StringJoinConverter(join_value=".")
         scenario.params["technique_converters"] = {"prompt_sending": [first, second]}
-        await scenario.initialize_async()
-        resumed = Execute(
-            scenario_result_id=scenario._scenario_result_id, objective_scorer=SubStringScorer(substring="default")
-        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        resumed = Execute(objective_scorer=SubStringScorer(substring="default"))
         resumed.set_params_from_args(
             args={**scenario.params, "technique_converters": {"prompt_sending": [second, first]}}
         )
         if not registered_factory:
             # Keep the declared enum while removing the runtime factory, as with scenario-owned builders.
-            with patch.object(resumed, "_get_readiness_factories", return_value={}):
-                readiness = resumed._get_configuration_readiness()
+            with patch.object(resumed, "_get_technique_factories", return_value={}):
+                readiness = resumed.readiness.check_roles()
         else:
-            readiness = resumed._get_configuration_readiness()
+            readiness = resumed.readiness.check_roles()
         assert [binding.identifier.hash for binding in readiness.bindings if binding.role.startswith("converter:")] == [
             second.get_identifier().hash,
             first.get_identifier().hash,
         ]
-        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
-            with pytest.raises(ValueError, match="saved scenario dependencies changed"):
-                await resumed.initialize_async()
+        memory = CentralMemory.get_memory_instance()
+        with patch.object(memory, "get_planned_seed_groups_async", new_callable=AsyncMock) as prepare:
+            with pytest.raises(
+                ValueError,
+                match="saved scenario dependencies changed: converter:prompt_sending:0, converter:prompt_sending:1",
+            ):
+                await ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id).prepare_async()
         prepare.assert_not_awaited()
 
     def test_additive_converter_binding_includes_nested_generation_target(self) -> None:
@@ -526,7 +534,7 @@ class TestScenarioReadiness:
             scenario.params["technique_converters"] = {
                 "prompt_sending": [TranslationConverter(converter_target=named_target(name), language="French")]
             }
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
             identities.append(
                 next(
                     binding.identifier.hash
@@ -543,12 +551,12 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "adversarial_targets": names,
-                "scenario_techniques": [scenario._technique_class("red_teaming")],
+                "scenario_techniques": [scenario.technique_class("red_teaming")],
             }
         )
-        with patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare:
+        with patch(_REQUIRE_STORED, new_callable=AsyncMock) as prepare:
             with pytest.raises(ScenarioConfigurationError) as error:
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
         assert {issue.role for issue in error.value.issues} == {"adversarial_targets"}
         prepare.assert_not_awaited()
 
@@ -561,10 +569,10 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "adversarial_targets": ["generator"],
-                "scenario_techniques": [scenario._technique_class("red_teaming")],
+                "scenario_techniques": [scenario.technique_class("red_teaming")],
             }
         )
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready
         assert any(
             binding.role == "adversarial_targets:0:generator"
@@ -593,11 +601,11 @@ class TestScenarioReadiness:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class("prompt_sending")],
+                "scenario_techniques": [scenario.technique_class("prompt_sending")],
             }
         )
         with override_default_adversarial_target(target):
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
         assert readiness.ready is configured_adapter
         if not configured_adapter:
             assert any("editable_history" in issue.reason for issue in readiness.issues)
@@ -609,11 +617,13 @@ class TestScenarioReadiness:
     ) -> None:
         scenario = Multilingual(objective_scorer=SubStringScorer(substring="default"))
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-        scenario._resolve_runtime_configuration(require_objective_target=False)
+        scenario._resolve_settings()
         scenario.params["scenario_techniques"] = [
-            scenario._technique_class(name) for name in (technique, "prompt_sending")
+            scenario.technique_class(name) for name in (technique, "prompt_sending")
         ]
-        scenario._objective_target.apply_capabilities(capabilities=TargetCapabilities(supports_multi_turn=False))
+        scenario.settings.objective_target.apply_capabilities(
+            capabilities=TargetCapabilities(supports_multi_turn=False)
+        )
         helper = MockPromptTarget(
             custom_configuration=TargetConfiguration(
                 capabilities=TargetCapabilities(
@@ -623,7 +633,7 @@ class TestScenarioReadiness:
             )
         )
         with override_default_adversarial_target(helper):
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
         assert readiness.ready
         assert any(binding.role == "adversarial_target" for binding in readiness.bindings)
         assert not helper.prompt_sent
@@ -635,13 +645,13 @@ class TestScenarioReadiness:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+                "scenario_techniques": [scenario.technique_class(name) for name in ("prompt_sending", "tap")],
+                "seed_groups": [group],
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }
         )
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready is (policy == "skip")
         if policy == "raise":
             assert [(issue.role, issue.component) for issue in readiness.issues] == [
@@ -655,34 +665,43 @@ class TestScenarioReadiness:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class(name) for name in ("prompt_sending", "tap")],
-                "dataset_config": DatasetAttackConfiguration(seed_groups=[group]),
+                "scenario_techniques": [scenario.technique_class(name) for name in ("prompt_sending", "tap")],
+                "seed_groups": [group],
                 "include_baseline": False,
             }
         )
 
-        readiness = await scenario.get_readiness_async()
+        readiness = await scenario.readiness.check_async()
 
         # The selection check skips 'tap' for the scorer as the build does, so prompt sending still runs.
         assert readiness.issues == []
         [mark] = readiness.seed_group_issues
         assert (mark.index, mark.technique, mark.outcome) == (0, "tap", SeedGroupOutcome.SKIPPED)
         assert "preserves_float_scale_value" in mark.reason
-        await scenario.initialize_async()
-        assert [attack.technique_name for attack in scenario._atomic_attacks] == ["prompt_sending"]
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert [attack.technique_name for attack in runner.atomic_attacks] == ["prompt_sending"]
 
-    async def test_execute_reports_a_resolver_failure_as_a_configuration_issue_async(self) -> None:
+    async def test_loading_datasets_checks_the_roles_off_the_event_loop_async(self) -> None:
+        checked_on: list[int] = []
+        check = patch(_REQUIRE_ROLES, side_effect=lambda: checked_on.append(threading.get_ident()))
+        with check, patch(_LOAD_DATASETS):
+            await configured_execute().load_datasets_async()
+
+        assert len(checked_on) == 1
+        assert checked_on != [threading.get_ident()]
+
+    async def test_execute_reports_a_prompt_it_cannot_build_as_an_issue_async(self) -> None:
         scenario = configured_execute()
         scenario.set_params_from_args(args={**scenario.params, "prepended_conversation_id": "missing"})
 
-        readiness = await scenario.get_readiness_async()
+        readiness = await scenario.readiness.check_async()
 
-        # Execute takes no dataset configuration, so its selection's failure is a configuration issue.
         assert [(issue.role, issue.component, issue.reason) for issue in readiness.issues] == [
-            ("configuration", scenario.name, "Prepended conversation 'missing' is empty or does not exist")
+            ("datasets", scenario.name, "Prepended conversation 'missing' is empty or does not exist")
         ]
         with pytest.raises(ValueError, match="Prepended conversation 'missing' is empty"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_a_technique_no_objective_scorer_can_judge_fails_readiness_before_work_async(
@@ -692,41 +711,53 @@ class TestScenarioReadiness:
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class("tap")],
-                "dataset_config": DatasetAttackConfiguration(
-                    seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
-                ),
+                "scenario_techniques": [scenario.technique_class("tap")],
+                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
                 "incompatible_technique_policy": policy,
             }
         )
         with override_default_adversarial_target(MockPromptTarget()):
-            [issue] = scenario._get_configuration_readiness().issues
+            [issue] = scenario.readiness.check_roles().issues
             assert (issue.role, issue.component) == ("objective_scorer", "tap")
             assert "preserves_float_scale_value" in issue.reason
             with (
-                patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
-                pytest.raises(IncompatibleTechniqueError, match="preserves_float_scale_value"),
+                patch(_REQUIRE_STORED, new_callable=AsyncMock) as prepare,
+                pytest.raises(ScenarioConfigurationError, match="preserves_float_scale_value"),
             ):
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
         prepare.assert_not_awaited()
 
-    def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness(self) -> None:
+    @pytest.mark.parametrize(
+        "seed_groups",
+        [
+            SeedGroupQuery(dataset_names=["airt_imminent_crisis"]),
+            [AttackSeedGroup(seeds=[SeedObjective(value="listed", dataset_name="airt_imminent_crisis")])],
+        ],
+        ids=["query", "list"],
+    )
+    async def test_a_dataset_scorer_capability_no_candidate_has_fails_readiness_and_launch_async(
+        self, seed_groups: SeedGroupQuery | list[AttackSeedGroup], sqlite_instance: MemoryInterface
+    ) -> None:
         scenario = Cyber(objective_scorer=SubStringScorer(substring="default"))
         needs_float = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+        scenario.get_requirements = lambda: replace(
+            Cyber.REQUIREMENTS, objective_scorer_by_dataset={"airt_imminent_crisis": needs_float}
+        )
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class("prompt_sending")],
-                "dataset_config": DatasetAttackConfiguration(
-                    sources=[DatasetSource(name="airt_imminent_crisis", scorer_requirements=needs_float)]
-                ),
+                "scenario_techniques": [scenario.technique_class("prompt_sending")],
+                "seed_groups": seed_groups,
             }
         )
 
-        [issue] = scenario._get_configuration_readiness().issues
+        [issue] = scenario.readiness.check_roles().issues
 
         assert (issue.role, issue.component) == ("objective_scorer", "airt_imminent_crisis")
         assert "preserves_float_scale_value" in issue.reason
+        with pytest.raises(ScenarioConfigurationError, match="preserves_float_scale_value"):
+            await ScenarioRunner(scenario).save_pending_async()
+        assert await sqlite_instance.get_scenario_results_async() == []
 
     @staticmethod
     def _tap_judged_only_on_malware(*, policy: str = "raise") -> Cyber:
@@ -740,64 +771,80 @@ class TestScenarioReadiness:
             ]
         )
         scenario = Cyber(objective_scorer=pool)
+        scenario.get_requirements = lambda: replace(
+            Cyber.REQUIREMENTS,
+            objective_scorer_by_dataset={"airt_imminent_crisis": ScorerRequirements(evaluation="needs_x")},
+        )
         scenario.set_params_from_args(
             args={
                 "objective_target": MockPromptTarget(),
-                "scenario_techniques": [scenario._technique_class("tap")],
-                "dataset_config": DatasetAttackConfiguration(
-                    sources=[
-                        DatasetSource(name="airt_malware"),
-                        DatasetSource(
-                            name="airt_imminent_crisis", scorer_requirements=ScorerRequirements(evaluation="needs_x")
-                        ),
-                    ]
-                ),
+                "scenario_techniques": [scenario.technique_class("tap")],
+                "seed_groups": SeedGroupQuery(dataset_names=["airt_malware", "airt_imminent_crisis"]),
                 "incompatible_technique_policy": policy,
                 "include_baseline": False,
             }
         )
         return scenario
 
+    def test_a_lists_techniques_are_checked_in_the_datasets_its_seed_groups_come_from(self) -> None:
+        # Which techniques can run depends on the list's own datasets, not on a placeholder name.
+        scenario = self._tap_judged_only_on_malware(policy="skip")
+        group = AttackSeedGroup(seeds=[SeedObjective(value="listed", dataset_name="airt_imminent_crisis")])
+        scenario.set_params_from_args(args={**scenario.params, "seed_groups": [group]})
+
+        with override_default_adversarial_target(MockPromptTarget()):
+            [issue] = scenario.readiness.check_roles().issues
+
+        assert (issue.role, issue.component) == ("objective_scorer", "tap")
+        assert "technique 'tap' in 'airt_imminent_crisis'" in issue.reason
+
     @pytest.mark.parametrize("policy", ["skip", "raise"])
-    def test_launch_leaves_out_groups_only_a_technique_the_scorer_cannot_judge_could_use(self, policy: str) -> None:
+    async def test_launch_leaves_out_groups_only_a_technique_the_scorer_cannot_judge_could_use(
+        self, policy: str
+    ) -> None:
         # Building skips TAP on airt_imminent_crisis, so a capped run must not sample that dataset's group.
         scenario = self._tap_judged_only_on_malware(policy=policy)
-        judged, unjudged = (AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in ("judged", "unjudged"))
-        population = {"airt_malware": [judged], "airt_imminent_crisis": [unjudged]}
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+            seeds=[
+                SeedObjective(value="judged", dataset_name="airt_malware"),
+                SeedObjective(value="unjudged", dataset_name="airt_imminent_crisis"),
+            ],
+            added_by="test",
+        )
         with override_default_adversarial_target(MockPromptTarget()):
-            scenario._resolve_runtime_configuration(require_objective_target=True)
             if policy == "raise":
-                with pytest.raises(IncompatibleTechniqueError, match="No objective scorer candidate"):
-                    scenario._check_dataset_population(population)
+                with pytest.raises(ScenarioConfigurationError, match="No objective scorer candidate"):
+                    scenario.readiness.require_roles()
                 return
-            coverage = scenario._check_dataset_population(population)
+            selector = scenario._create_components().seed_group_selector
+            drawn = await selector.select_async(for_launch=True)
 
-        assert coverage.keep_eligible(population) == {"airt_malware": [judged], "airt_imminent_crisis": []}
-        [reason] = coverage.exclusion_reasons["airt_imminent_crisis"]
-        assert reason.startswith("'tap' skips 1 group(s): No objective scorer candidate")
+        assert {name: [group.objective.value for group in groups] for name, groups in drawn.items() if groups} == {
+            "airt_malware": ["judged"]
+        }
+        [skipped] = selector.draw_report.skip_reasons
+        assert skipped.reason.startswith("No selected technique can use it. No objective scorer candidate")
 
-    def test_launch_and_the_row_marks_name_the_scorer_when_nothing_else_is_left(self) -> None:
+    async def test_launch_and_the_row_marks_name_the_scorer_when_nothing_else_is_left(self) -> None:
         scenario = self._tap_judged_only_on_malware(policy="skip")
-        group = AttackSeedGroup(seeds=[SeedObjective(value="unjudged")])
-        population = {"airt_imminent_crisis": [group]}
-        failure = r"(?s)No usable selected techniques.*No objective scorer"
+        group = AttackSeedGroup(seeds=[SeedObjective(value="unjudged", dataset_name="airt_imminent_crisis")])
+        scenario.set_params_from_args(args={**scenario.params, "seed_groups": [group]})
+        failure = r"(?s)No selected technique can use it.*No objective scorer"
         with override_default_adversarial_target(MockPromptTarget()):
-            scenario._resolve_runtime_configuration(require_objective_target=True)
-            with pytest.raises(IncompatibleTechniqueError, match=failure):
-                scenario._check_dataset_population(population)
-            report = scenario._get_seed_group_issues(passed=[group], population=population)
+            with pytest.raises(DatasetConstraintError, match=failure):
+                await scenario._create_components().seed_group_selector.select_async(for_launch=True)
+            [issue] = await scenario.readiness.check_seed_groups_async([group])
 
-        [issue] = report.issues
         assert (issue.index, issue.technique, issue.outcome) == (0, "tap", SeedGroupOutcome.SKIPPED)
         assert issue.reason.startswith("No objective scorer")
 
     def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
         scenario = self._tap_judged_only_on_malware()
         with override_default_adversarial_target(MockPromptTarget()):
-            [issue] = scenario._get_configuration_readiness().issues
+            [issue] = scenario.readiness.check_roles().issues
 
         assert (issue.role, issue.component) == ("objective_scorer", "tap")
-        assert "Dataset 'airt_imminent_crisis': " in issue.reason
+        assert "in 'airt_imminent_crisis': " in issue.reason
         assert "airt_malware" not in issue.reason
         assert issue.remediation.endswith("or other datasets.")
 
@@ -808,13 +855,13 @@ class TestScenarioReadiness:
             args={
                 "objective_target": MockPromptTarget(),
                 "adversarial_targets": ["generator"],
-                "scenario_techniques": [scenario._technique_class("red_teaming")],
+                "scenario_techniques": [scenario.technique_class("red_teaming")],
                 "technique_args": ["red_teaming.max_turns=2"],
             }
         )
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario.readiness.check_roles()
         assert readiness.ready
-        override = scenario._get_technique_factory_overrides()["red_teaming"]
+        override = scenario._get_technique_factories()["red_teaming"]
         binding = next(binding for binding in readiness.bindings if binding.role == "technique:red_teaming")
         assert binding.identifier.hash == override.get_identifier().hash
         assert (
@@ -830,20 +877,19 @@ class TestScenarioReadiness:
         )
         original = configured_execute()
         expected = {
-            f"{binding.role}_hash": binding.identifier.hash
-            for binding in original._get_configuration_readiness().bindings
+            f"{binding.role}_hash": binding.identifier.hash for binding in original.readiness.check_roles().bindings
         }
         assert {"objective_target_hash", "objective_scorer_hash", "technique:prompt_sending_hash"} <= expected.keys()
-        target = named_target("replacement") if changed else original._objective_target
+        target = named_target("replacement") if changed else original.settings.objective_target
         request = RunScenarioRequest(
             scenario_name="technique.execute", scenario_params={"objective": "Return a response"}
         )
         service = ScenarioRunService()
         try:
-            with patch("pyrit.scenario.core.scenario.load_datasets_async", wraps=load_datasets_async) as prepare:
+            with patch(_LOAD_DATASETS, wraps=load_datasets_async) as prepare:
                 kwargs = {
                     "request": request,
-                    "init_kwargs": {"objective_target": target, "scenario_techniques": original._scenario_techniques},
+                    "init_kwargs": {"objective_target": target, "scenario_techniques": original.settings.techniques},
                     "initial_metadata": {"scenario_expected_role_references_v1": expected},
                 }
                 if changed:
@@ -853,7 +899,7 @@ class TestScenarioReadiness:
                 else:
                     child = await service._initialize_scenario_async(**kwargs)
                     prepare.assert_awaited_once()
-                    assert child._scenario_result_id
+                    assert child.scenario_result_id
             results = await CentralMemory.get_memory_instance().get_scenario_results_async()
             assert len(results) == (0 if changed else 1)
             assert not target.prompt_sent

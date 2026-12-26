@@ -3,16 +3,26 @@
 
 """Tests for Scenario custom parameter declaration, coercion, and validation (Stage 1b)."""
 
-from typing import Any, ClassVar, Literal
-from unittest.mock import MagicMock
+from typing import ClassVar, Literal
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from pyrit.common import REQUIRED_VALUE
-from pyrit.models import ComponentIdentifier, Parameter
+from pyrit.converter import Base64Converter
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, Parameter, SeedObjective
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import DatasetConfiguration
-from pyrit.scenario.core import BaselineAttackPolicy, Scenario, ScenarioTechnique
+from pyrit.scenario import ScenarioRunner
+from pyrit.scenario.core import (
+    AtomicAttack,
+    AttackTechnique,
+    BaselineAttackPolicy,
+    Scenario,
+    ScenarioTechnique,
+    scenario_identity,
+)
+from pyrit.scenario.core.scenario_parameters import get_common_parameters
 from pyrit.score import Scorer
 
 _TEST_SCORER_ID = ComponentIdentifier(class_name="MockScorer", class_module="tests.unit.scenarios")
@@ -48,29 +58,34 @@ def _make_scenario(
         BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
         @classmethod
+        def get_technique_class(cls) -> type[ScenarioTechnique]:
+            return _ParamTestTechnique
+
+        @classmethod
         def supported_parameters(cls) -> list[Parameter]:
             base = super().supported_parameters() if include_common_params else []
             if remove_common:
                 base = [p for p in base if p.name not in remove_common]
             return base + list(params_to_declare)
 
-        async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
-            return {}
+        def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+            return [AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
 
         async def _build_atomic_attacks_async(self, *, context):
-            return []
-
-        def _resolve_scenario_techniques(self, *, scenario_techniques: Any) -> list[ScenarioTechnique]:
-            return []
+            attack = PromptSendingAttack(objective_target=context.objective_target)
+            return [
+                AtomicAttack(
+                    atomic_attack_name="test",
+                    attack_technique=AttackTechnique(attack=attack),
+                    seed_groups=context.seed_groups,
+                )
+            ]
 
     mock_scorer = MagicMock(spec=Scorer)
     mock_scorer.get_identifier.return_value = _TEST_SCORER_ID
     mock_scorer.get_scorer_metrics.return_value = None
 
     return _ParamTestScenario(
-        version=1,
-        technique_class=_ParamTestTechnique,
-        default_dataset_config=DatasetConfiguration(),
         objective_scorer=mock_scorer,
     )
 
@@ -88,7 +103,7 @@ class TestSupportedParametersDefault:
         assert scenario.params == {}
 
     def test_base_default_declares_common_params(self) -> None:
-        names = [p.name for p in Scenario._common_scenario_parameters()]
+        names = [p.name for p in get_common_parameters()]
         assert names == [p.name for p in Scenario.supported_parameters()]
         assert "objective_target" in names
         assert "max_concurrency" in names
@@ -102,7 +117,7 @@ class TestSupportedParametersDefault:
                 return [Parameter(name="max_turns", description="d", param_type=int, default=5)]
 
         names = [p.name for p in _AdditionalParamsScenario.supported_parameters()]
-        common_names = [p.name for p in Scenario._common_scenario_parameters()]
+        common_names = [p.name for p in get_common_parameters()]
         assert names == common_names + ["max_turns"]
 
     def test_supported_parameters_override_can_remove_common(self) -> None:
@@ -111,10 +126,10 @@ class TestSupportedParametersDefault:
         class _RemoveCommonScenario(Scenario):
             @classmethod
             def supported_parameters(cls) -> list[Parameter]:
-                return [p for p in super().supported_parameters() if p.name != "dataset_config"]
+                return [p for p in super().supported_parameters() if p.name != "seed_groups"]
 
         names = [p.name for p in _RemoveCommonScenario.supported_parameters()]
-        assert "dataset_config" not in names
+        assert "seed_groups" not in names
         assert "objective_target" in names
 
 
@@ -359,7 +374,7 @@ class TestParamValidation:
     def test_reserved_version_param_raises(self) -> None:
         """A scenario cannot declare a param named ``version`` (owned by the identity)."""
         scenario = _make_scenario(declared_params=[Parameter(name="version", description="d", param_type=int)])
-        with pytest.raises(ValueError, match="reserved parameter"):
+        with pytest.raises(ValueError, match="declares a parameter named 'version'"):
             scenario.set_params_from_args(args={})
 
 
@@ -503,6 +518,11 @@ class TestResumeParameterValidation:
             objective_scorer=_TEST_SCORER_ID,
         )
 
+    @staticmethod
+    def _require_same_scenario(*, scenario, stored_result, current_identifier) -> None:
+        with patch.object(scenario_identity, "build_scenario_identifier", return_value=current_identifier):
+            return scenario_identity.require_same_scenario(scenario, stored_result=stored_result)
+
     def test_matching_params_returns_none(self) -> None:
         scenario = _make_scenario(
             declared_params=[Parameter(name="max_turns", description="d", param_type=int, default=5)]
@@ -512,20 +532,20 @@ class TestResumeParameterValidation:
         stored = self._make_stored_result(scenario_name=type(scenario).__name__, version=1, params={"max_turns": 10})
         current = self._current_identifier(scenario=scenario, params={"max_turns": 10})
         # Match path: returns None and does not raise.
-        assert scenario._validate_stored_scenario(stored_result=stored, current_identifier=current) is None
+        assert self._require_same_scenario(scenario=scenario, stored_result=stored, current_identifier=current) is None
 
     def test_changed_param_raises_without_leaking_values(self) -> None:
         scenario = _make_scenario(
             declared_params=[Parameter(name="max_turns", description="d", param_type=int, default=5)]
         )
-        scenario.set_params_from_args(args={"max_turns": 10})
+        scenario.set_params_from_args(args={"max_turns": 987654})
 
         stored = self._make_stored_result(scenario_name=type(scenario).__name__, version=1, params={"max_turns": 5})
-        current = self._current_identifier(scenario=scenario, params={"max_turns": 10})
+        current = self._current_identifier(scenario=scenario, params={"max_turns": 987654})
         with pytest.raises(ValueError, match="does not match the current") as exc_info:
-            scenario._validate_stored_scenario(stored_result=stored, current_identifier=current)
+            self._require_same_scenario(scenario=scenario, stored_result=stored, current_identifier=current)
         # Generic drift message never leaks the differing param values.
-        assert "10" not in str(exc_info.value)
+        assert "987654" not in str(exc_info.value)
         assert "stored=5" not in str(exc_info.value)
 
     def test_added_param_raises(self) -> None:
@@ -540,7 +560,7 @@ class TestResumeParameterValidation:
         stored = self._make_stored_result(scenario_name=type(scenario).__name__, version=1, params={"max_turns": 5})
         current = self._current_identifier(scenario=scenario, params={"max_turns": 5, "mode": "fast"})
         with pytest.raises(ValueError, match="does not match the current"):
-            scenario._validate_stored_scenario(stored_result=stored, current_identifier=current)
+            self._require_same_scenario(scenario=scenario, stored_result=stored, current_identifier=current)
 
     def test_resume_normalizes_json_drift_for_passthrough_tuples(self) -> None:
         """A tuple value under param_type=None matches a stored list (post-JSON round-trip)."""
@@ -553,7 +573,7 @@ class TestResumeParameterValidation:
             scenario_name=type(scenario).__name__, version=1, params={"weights": [0.5, 0.5]}
         )
         current = self._current_identifier(scenario=scenario, params={"weights": (0.5, 0.5)})
-        assert scenario._validate_stored_scenario(stored_result=stored, current_identifier=current) is None
+        assert self._require_same_scenario(scenario=scenario, stored_result=stored, current_identifier=current) is None
 
     def test_name_mismatch_raises(self) -> None:
         scenario = _make_scenario(declared_params=[])
@@ -562,7 +582,7 @@ class TestResumeParameterValidation:
         stored = self._make_stored_result(scenario_name="OtherScenario", version=1, params={})
         current = self._current_identifier(scenario=scenario, params={})
         with pytest.raises(ValueError, match="does not match the current"):
-            scenario._validate_stored_scenario(stored_result=stored, current_identifier=current)
+            self._require_same_scenario(scenario=scenario, stored_result=stored, current_identifier=current)
 
     def test_version_mismatch_raises(self) -> None:
         scenario = _make_scenario(declared_params=[])
@@ -571,7 +591,7 @@ class TestResumeParameterValidation:
         stored = self._make_stored_result(scenario_name=type(scenario).__name__, version=999, params={})
         current = self._current_identifier(scenario=scenario, version=1, params={})
         with pytest.raises(ValueError, match="does not match the current"):
-            scenario._validate_stored_scenario(stored_result=stored, current_identifier=current)
+            self._require_same_scenario(scenario=scenario, stored_result=stored, current_identifier=current)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -591,11 +611,10 @@ class TestParamPersistenceJsonSafety:
         )
         scenario.set_params_from_args(args={"max_turns": 10, "objective_target": self._mock_target()})
 
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        stored = (
-            await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
-        )[0]
+        stored = (await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id]))[0]
         assert stored.scenario_identifier.params["max_turns"] == 10
 
     async def test_non_json_safe_value_raises(self) -> None:
@@ -612,7 +631,7 @@ class TestParamPersistenceJsonSafety:
         scenario.set_params_from_args(args={"blob": _NotJsonable(), "objective_target": self._mock_target()})
 
         with pytest.raises(ValidationError):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
 
 def _mock_objective_target() -> MagicMock:
@@ -648,20 +667,21 @@ class TestCommonParameterComposition:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestObjectiveTargetResolution:
-    """initialize_async resolves the bag's objective_target into a live target."""
+    """Preparing a run resolves the bag's objective_target into a live target."""
 
     async def test_instance_passes_through(self) -> None:
         target = _mock_objective_target()
         scenario = _make_scenario(declared_params=[], include_common_params=True)
         scenario.set_params_from_args(args={"objective_target": target})
-        await scenario.initialize_async()
-        assert scenario._objective_target is target
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.objective_target is target
 
     async def test_missing_target_raises(self) -> None:
         scenario = _make_scenario(declared_params=[], include_common_params=True)
         scenario.set_params_from_args(args={})
         with pytest.raises(ValueError, match="objective_target is required"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_registered_name_resolves_via_target_registry(self) -> None:
         from pyrit.prompt_target import PromptTarget
@@ -674,8 +694,9 @@ class TestObjectiveTargetResolution:
         try:
             scenario = _make_scenario(declared_params=[], include_common_params=True)
             scenario.set_params_from_args(args={"objective_target": "my_target"})
-            await scenario.initialize_async()
-            assert scenario._objective_target is target
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert runner.scenario.settings.objective_target is target
         finally:
             TargetRegistry.reset_registry_singleton()
 
@@ -687,7 +708,7 @@ class TestObjectiveTargetResolution:
             scenario = _make_scenario(declared_params=[], include_common_params=True)
             scenario.set_params_from_args(args={"objective_target": "does-not-exist"})
             with pytest.raises(ValueError, match="not found"):
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
         finally:
             TargetRegistry.reset_registry_singleton()
 
@@ -695,8 +716,8 @@ class TestObjectiveTargetResolution:
         """A supplied value that isn't a string name and isn't a PromptTarget raises TypeError."""
         scenario = _make_scenario(declared_params=[], include_common_params=True)
         scenario.set_params_from_args(args={"objective_target": object()})
-        with pytest.raises(TypeError, match="Resolved objective_target must be a PromptTarget"):
-            await scenario.initialize_async()
+        with pytest.raises(TypeError, match="objective_target must be a PromptTarget, got object"):
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_default_non_target_value_raises_type_error(self) -> None:
         """A registered default that isn't a PromptTarget raises TypeError."""
@@ -706,8 +727,8 @@ class TestObjectiveTargetResolution:
         set_default_value(class_type=type(scenario), parameter_name="objective_target", value=object())
         try:
             scenario.set_params_from_args(args={})
-            with pytest.raises(TypeError, match="Default objective_target must be a PromptTarget"):
-                await scenario.initialize_async()
+            with pytest.raises(TypeError, match="objective_target must be a PromptTarget, got object"):
+                await ScenarioRunner(scenario).prepare_async()
         finally:
             reset_default_values()
 
@@ -720,21 +741,23 @@ class TestObjectiveTargetResolution:
         set_default_value(class_type=type(scenario), parameter_name="objective_target", value=default_target)
         try:
             scenario.set_params_from_args(args={})
-            await scenario.initialize_async()
-            assert scenario._objective_target is default_target
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert runner.scenario.settings.objective_target is default_target
         finally:
             reset_default_values()
 
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestOpaquePassthrough:
-    """Opaque common params reach initialize_async as live objects, unchanged."""
+    """Opaque common params reach the run's settings as live objects, unchanged."""
 
     async def test_technique_converters_identity_preserved(self) -> None:
-        converters = {"technique": [object()]}
+        converters = {"test": [Base64Converter()]}
         scenario = _make_scenario(declared_params=[], include_common_params=True)
         scenario.set_params_from_args(
             args={"objective_target": _mock_objective_target(), "technique_converters": converters}
         )
-        await scenario.initialize_async()
-        assert scenario._technique_converters is converters
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.technique_converters["test"] is converters["test"]

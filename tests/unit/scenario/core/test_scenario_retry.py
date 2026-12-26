@@ -43,8 +43,10 @@ from pyrit.models import (
     config_hash,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import DatasetConfiguration, ScenarioResult
+from pyrit.scenario import ScenarioResult, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
+from pyrit.scenario.core.scenario_run_progress import _read_progress_async, get_unfinished_attacks_async
+from pyrit.score import TrueFalseScorer
 
 # Test constants
 TEST_ATTACK_TYPE = "TestAttack"
@@ -65,7 +67,7 @@ def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
 @pytest.fixture
 def mock_objective_scorer():
     """Create a mock objective scorer for testing."""
-    scorer = MagicMock()
+    scorer = MagicMock(spec=TrueFalseScorer)
     scorer.get_identifier.return_value = _mock_scorer_id("MockScorer")
     return scorer
 
@@ -84,7 +86,10 @@ async def save_attack_results_to_memory_async(attack_results, *, atomic_attack=N
         if sid and name:
             for r in attack_results:
                 r.attribution_parent_id = sid
-                r.attribution_data = {"parent_collection": name}
+                r.attribution_data = {
+                    "parent_collection": name,
+                    "parent_eval_hash": atomic_attack.technique_eval_hash,
+                }
     memory = CentralMemory.get_memory_instance()
     (await memory.add_attack_results_to_memory_async(attack_results=attack_results))
 
@@ -169,9 +174,17 @@ def create_mock_atomic_attack(name: str, objectives: list[str], run_async_mock: 
     attack.attack_technique.attack.IS_COMPOUND = False
     attack.group_kind = ScenarioRunPlanGroupKind.ATTACK
     attack.seed_group_adaptations = {}
+    attack.cached_results = {}
+    attack.cached_seed_groups = []
+    attack.selected_technique_eval_hashes = None
+    attack.technique_name = None
+    attack.trial_index = None
+    attack.objective_scorer_binding = None
+    attack.objective_scorer_selection = None
     attack.atomic_attack_name = name
     attack.display_group = name
     attack.technique_eval_hash = config_hash({"name": name, "objectives": objectives})
+    attack.logical_group_id = f"{name}-{attack.technique_eval_hash}"
     attack._attack = mock_attack_strategy
     attack._scenario_result_id = None
 
@@ -239,25 +252,27 @@ class ConcreteScenario(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     def __init__(self, *, atomic_attacks_to_return=None, objective_scorer=None, **kwargs):
-        technique_class = kwargs.pop("technique_class", None) or _build_test_technique()
-
         # Create a default mock scorer if not provided
         if objective_scorer is None:
-            objective_scorer = MagicMock()
+            objective_scorer = MagicMock(spec=TrueFalseScorer)
             objective_scorer.get_identifier.return_value = _mock_scorer_id("MockScorer")
 
-        kwargs.setdefault("default_dataset_config", DatasetConfiguration())
-        super().__init__(technique_class=technique_class, objective_scorer=objective_scorer, **kwargs)
+        super().__init__(objective_scorer=objective_scorer, **kwargs)
         self._atomic_attacks_to_return = atomic_attacks_to_return or []
 
-    async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
-        return {}
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _build_test_technique()
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        # The attacks bring their own seed groups; a run needs some to start.
+        return [AttackSeedGroup(seeds=[SeedObjective(value="unused")])]
 
     async def _build_atomic_attacks_async(self, *, context):
         return self._atomic_attacks_to_return
 
 
-def _build_test_technique():
+def _build_test_technique() -> type[ScenarioTechnique]:
     class TestTechnique(ScenarioTechnique):
         CONCRETE = ("concrete", {"concrete"})
         ALL = ("all", {"all"})
@@ -307,7 +322,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -316,9 +330,10 @@ class TestScenarioRetry:
                 "max_retries": 3,  # Set retries but shouldn't use them on success
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify each atomic attack was called exactly once (no retries needed)
         for run in mock_atomic_attacks:
@@ -349,7 +364,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -359,9 +373,10 @@ class TestScenarioRetry:
                 "max_retries": 2,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify scenario succeeded on retry
         assert isinstance(result, ScenarioResult)
@@ -394,13 +409,14 @@ class TestScenarioRetry:
 
         mock_atomic_attacks[0].run_async = run_pending_then_success_async
         mock_atomic_attacks[1].run_async = run_second_async
-        scenario = ConcreteScenario(name="Test Scenario", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario = ConcreteScenario(name="Test Scenario", atomic_attacks_to_return=mock_atomic_attacks)
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert call_count[0] == 2
         assert call_order == ["attack_run_1", "attack_run_2", "attack_run_1"]
@@ -438,14 +454,15 @@ class TestScenarioRetry:
 
         first.run_async = AsyncMock(side_effect=return_error_async)
         second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Persistent Error", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Persistent Error", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": max_retries}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with pytest.raises(ScenarioPartialFailureException) as raised:
-            await scenario.run_async()
+            await runner.run_async()
 
         assert sent_objectives == [["objective1", "objective3"], *([["objective1"]] * max_retries)]
         assert second.run_async.call_count == (1 if max_retries else 0)
@@ -454,7 +471,7 @@ class TestScenarioRetry:
         assert raised.value.incomplete_objectives[0][0] == "objective1"
         assert str(raised.value.incomplete_objectives[0][1]) == "target unavailable"
         [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
         assert stored.scenario_run_state == ScenarioRunState.FAILED
         assert stored.number_tries == max_retries + 1
@@ -470,13 +487,14 @@ class TestScenarioRetry:
         ).to_metadata()
         for attack, result in zip(mock_atomic_attacks, (pending, create_attack_result(2)), strict=True):
             attack.run_async = create_mock_run_async([result], atomic_attack=attack)
-        scenario = ConcreteScenario(name="Preparation Block", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario = ConcreteScenario(name="Preparation Block", atomic_attacks_to_return=mock_atomic_attacks)
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 0}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert result.number_tries == 1
@@ -492,7 +510,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -501,11 +518,12 @@ class TestScenarioRetry:
                 "max_retries": 2,  # Allow 2 retries (3 total attempts)
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         # Verify that scenario raises exception after exhausting retries
         with pytest.raises(Exception, match="Persistent failure"):
-            await scenario.run_async()
+            await runner.run_async()
 
         # Verify it attempted max_retries + 1 times (initial + retries)
         assert mock_atomic_attacks[0].run_async.call_count == 3
@@ -517,7 +535,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -526,11 +543,12 @@ class TestScenarioRetry:
                 "max_retries": 0,  # No retries
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         # Verify that scenario raises exception immediately without retry
         with pytest.raises(Exception, match="Test failure"):
-            await scenario.run_async()
+            await runner.run_async()
 
         # Verify it was only called once (no retries)
         mock_atomic_attacks[0].run_async.assert_called_once()
@@ -557,7 +575,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -567,9 +584,10 @@ class TestScenarioRetry:
                 "max_retries": 3,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify scenario succeeded after retries
         assert isinstance(result, ScenarioResult)
@@ -597,7 +615,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -607,13 +624,14 @@ class TestScenarioRetry:
                 "max_retries": 1,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with caplog.at_level("ERROR"):
-            result = await scenario.run_async()
+            result = await runner.run_async()
 
         # Verify error was logged
-        assert "failed on attempt" in caplog.text.lower()
+        assert "has unfinished work" in caplog.text.lower()
         assert "First failure" in caplog.text or "ValueError" in caplog.text
         assert "retrying" in caplog.text.lower()
 
@@ -654,19 +672,20 @@ class TestScenarioFailureBudget:
             first, objective="objective1", incomplete_calls=1, call_order=call_order
         )
         second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Zero Budget", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Zero Budget", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 0}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with pytest.raises(ScenarioPartialFailureException):
-            await scenario.run_async()
+            await runner.run_async()
 
         assert call_order == ["attack_1"]
         second.run_async.assert_not_called()
         [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
         assert stored.scenario_run_state == ScenarioRunState.FAILED
 
@@ -680,13 +699,14 @@ class TestScenarioFailureBudget:
                 incomplete_calls=incomplete_calls,
                 call_order=call_order,
             )
-        scenario = ConcreteScenario(name="Keep Going", version=1, atomic_attacks_to_return=attacks)
+        scenario = ConcreteScenario(name="Keep Going", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 2}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # The first pass starts every atomic attack; the second reruns only the two incomplete objectives.
         assert call_order == ["attack_1", "attack_2", "attack_3", "attack_1", "attack_3"]
@@ -708,21 +728,22 @@ class TestScenarioFailureBudget:
         first.run_async = AsyncMock(side_effect=two_incomplete_async)
         second = create_mock_atomic_attack("attack_2", ["objective3"])
         second.run_async = create_mock_run_async([create_attack_result(3)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Over Budget", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Over Budget", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with pytest.raises(ScenarioPartialFailureException) as raised:
-            await scenario.run_async()
+            await runner.run_async()
 
         # Two unplanned failures exceed max_retries=1: no new atomic attack starts and no pass is retried.
         assert call_order == ["attack_1"]
         second.run_async.assert_not_called()
         assert raised.value.incomplete_count == 2
         [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
         assert stored.scenario_run_state == ScenarioRunState.FAILED
         assert stored.number_tries == 1
@@ -734,16 +755,17 @@ class TestScenarioFailureBudget:
         attack.run_async = _incomplete_then_complete_run_async(
             attack, objective="objective1", incomplete_calls=3, call_order=call_order
         )
-        scenario = ConcreteScenario(name="Fresh Budget", version=1, atomic_attacks_to_return=[attack])
+        scenario = ConcreteScenario(name="Fresh Budget", atomic_attacks_to_return=[attack])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with pytest.raises(ScenarioPartialFailureException):
-            await scenario.run_async()
+            await runner.run_async()
         assert call_order == ["attack_1"] * 2
 
         # The second call gets the full budget again, so its one failure still leaves a retry.
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         assert call_order == ["attack_1"] * 4
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
@@ -758,14 +780,15 @@ class TestScenarioFailureBudget:
         )
         second = create_mock_atomic_attack("attack_2", ["objective2"])
         second.run_async = AsyncMock(side_effect=RuntimeError("attack crashed"))
-        scenario = ConcreteScenario(name="Mixed Failures", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Mixed Failures", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with pytest.raises(ExceptionGroup) as raised:
-            await scenario.run_async()
+            await runner.run_async()
 
         # One incomplete objective plus one raising atomic attack are two failures, over max_retries=1.
         assert raised.group_contains(ScenarioPartialFailureException)
@@ -773,7 +796,7 @@ class TestScenarioFailureBudget:
         assert call_order == ["attack_1"]
         second.run_async.assert_awaited_once()
         [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
         assert stored.scenario_run_state == ScenarioRunState.FAILED
 
@@ -846,36 +869,35 @@ class TestScenarioRetriesOnlyUnfinishedAttempts:
         c = _ChildAttempt(objective_target=MockPromptTarget())
         scenario = ConcreteScenario(
             name="Compound Retry",
-            version=1,
             atomic_attacks_to_return=[_compound_atomic_attack(children=[a, b, c], objectives=[objective])],
         )
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_retries": 1 if rerun == "retry" else 0}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         if rerun == "retry":
-            result = await scenario.run_async()
+            result = await runner.run_async()
         else:
             with pytest.raises(ScenarioPartialFailureException):
-                await scenario.run_async()
+                await runner.run_async()
             if rerun == "resume":
-                result = await scenario.run_async()
+                result = await runner.run_async()
             else:
                 a = _ChildAttempt(objective_target=MockPromptTarget())
                 fresh_b = _ChildAttempt(objective_target=MockPromptTarget())
                 fresh_c = _ChildAttempt(objective_target=MockPromptTarget())
                 resumed = ConcreteScenario(
                     name="Compound Retry",
-                    version=1,
                     atomic_attacks_to_return=[
                         _compound_atomic_attack(children=[a, fresh_b, fresh_c], objectives=[objective])
                     ],
-                    scenario_result_id=scenario._scenario_result_id,
                 )
                 resumed.set_params_from_args(args={"objective_target": mock_objective_target})
-                await resumed.initialize_async()
-                result = await resumed.run_async()
+                resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
+                await resumed_runner.prepare_async()
+                result = await resumed_runner.run_async()
                 assert fresh_b.calls == fresh_c.calls == []
 
         # Attempt 1 runs again; attempts 2 and 3 ran once and their stored results are reused.
@@ -886,7 +908,7 @@ class TestScenarioRetriesOnlyUnfinishedAttempts:
         [final] = _completed_envelopes(result)
         assert final.outcome is AttackOutcome.FAILURE
         rows = await CentralMemory.get_memory_instance().get_attack_results_async(
-            scenario_result_id=scenario._scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
+            scenario_result_id=runner.scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
         )
         children = [row for row in rows if row.attribution_data["result_role"] == "target_facing"]
         assert sorted(row.outcome.value for row in children) == ["error", "failure", "failure", "failure"]
@@ -904,15 +926,15 @@ class TestScenarioRetriesOnlyUnfinishedAttempts:
         b = _ChildAttempt(objective_target=MockPromptTarget())
         scenario = ConcreteScenario(
             name="Compound Objectives",
-            version=1,
             atomic_attacks_to_return=[_compound_atomic_attack(children=[a, b], objectives=objectives)],
         )
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Only objective2 was incomplete, and only its errored first attempt runs again.
         assert Counter(a.calls) == Counter([*seed_group_ids, seed_group_ids[1]])
@@ -934,12 +956,11 @@ class TestScenarioResumption:
         pending = create_mock_atomic_attack("pending", ["objective2"])
         completed.run_async = create_mock_run_async([create_attack_result(1)], atomic_attack=completed)
         pending.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=pending)
-        scenario = ConcreteScenario(
-            name="Resume Read Failure", version=1, atomic_attacks_to_return=[completed, pending]
-        )
+        scenario = ConcreteScenario(name="Resume Read Failure", atomic_attacks_to_return=[completed, pending])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
-        await scenario.initialize_async()
-        completed.set_scenario_result_id(scenario._scenario_result_id)
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        completed.set_scenario_result_id(runner.scenario_result_id)
         (await save_attack_results_to_memory_async([create_attack_result(1)], atomic_attack=completed))
 
         memory = CentralMemory.get_memory_instance()
@@ -956,14 +977,14 @@ class TestScenarioResumption:
         with patch.object(memory, "get_attack_results_async", side_effect=read_results_async):
             if persistent_failure:
                 with pytest.raises(RuntimeError, match="resume storage unavailable"):
-                    await scenario.run_async()
+                    await runner.run_async()
             else:
-                await scenario.run_async()
+                await runner.run_async()
 
         completed.run_async.assert_not_called()
         assert pending.run_async.call_count == (0 if persistent_failure else 1)
         assert reads == 2
-        [stored] = await memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
+        [stored] = await memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
         assert stored.number_tries == 2
         assert stored.scenario_run_state == (
             ScenarioRunState.FAILED if persistent_failure else ScenarioRunState.COMPLETED
@@ -976,20 +997,21 @@ class TestScenarioResumption:
 
     async def test_resume_loads_one_result_snapshot_for_all_atomic_attacks(self, mock_objective_target):
         attacks = [create_mock_atomic_attack(f"attack_{i}", [f"objective{i}"]) for i in range(10)]
-        scenario = ConcreteScenario(name="Resume Snapshot", version=1, atomic_attacks_to_return=attacks)
+        scenario = ConcreteScenario(name="Resume Snapshot", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         for i, attack in enumerate(attacks[:5]):
-            attack.set_scenario_result_id(scenario._scenario_result_id)
+            attack.set_scenario_result_id(runner.scenario_result_id)
             (await save_attack_results_to_memory_async([create_attack_result(i)], atomic_attack=attack))
 
         memory = CentralMemory.get_memory_instance()
         with patch.object(memory, "get_attack_results_async", wraps=memory.get_attack_results_async) as read_results:
-            remaining = await scenario._get_remaining_atomic_attacks_async()
+            remaining = await runner._get_unfinished_attacks_async()
 
         assert remaining == attacks[5:]
         read_results.assert_called_once_with(
-            scenario_result_id=scenario._scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
+            scenario_result_id=runner.scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
         )
 
     async def test_parameter_build_partial_result_persists_linkage_before_retry(
@@ -1013,7 +1035,6 @@ class TestScenarioResumption:
         )
         scenario = ConcreteScenario(
             name="Parameter Build Retry",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -1023,7 +1044,8 @@ class TestScenarioResumption:
                 "max_retries": 1,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         a_built = asyncio.Event()
         build_counts = {"A": 0, "B": 0}
@@ -1046,7 +1068,7 @@ class TestScenarioResumption:
             )
 
         with patch.object(AttackParameters, "from_seed_group_async", new=AsyncMock(side_effect=build_async)):
-            result = await scenario.run_async()
+            result = await runner.run_async()
 
         assert build_counts == {"A": 1, "B": 2}
         assert generated_conversations == ["conv-A-1", "conv-B-2"]
@@ -1054,7 +1076,7 @@ class TestScenarioResumption:
         assert [item.objective for item in result.attack_results["retry_linkage"]] == ["A", "B"]
 
         persisted_results = await CentralMemory.get_memory_instance().get_attack_results_async(
-            scenario_result_id=scenario._scenario_result_id
+            scenario_result_id=runner.scenario_result_id
         )
         assert [item.objective for item in persisted_results] == ["A", "B"]
 
@@ -1085,7 +1107,6 @@ class TestScenarioResumption:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -1094,9 +1115,10 @@ class TestScenarioResumption:
                 "max_retries": 1,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify scenario succeeded after retry
         assert isinstance(result, ScenarioResult)
@@ -1144,7 +1166,6 @@ class TestScenarioResumption:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[attack1, attack2, attack3],
         )
         scenario.set_params_from_args(
@@ -1153,9 +1174,10 @@ class TestScenarioResumption:
                 "max_retries": 1,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify scenario succeeded
         assert isinstance(result, ScenarioResult)
@@ -1214,7 +1236,6 @@ class TestScenarioResumption:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=attacks,
         )
         scenario.set_params_from_args(
@@ -1223,9 +1244,10 @@ class TestScenarioResumption:
                 "max_retries": 1,
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         # Verify scenario succeeded
         assert isinstance(result, ScenarioResult)
@@ -1274,16 +1296,16 @@ class TestScenarioForeignKeyResumeRegression:
 
         scenario = ConcreteScenario(
             name="Interrupted Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 0})
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         with pytest.raises(Exception, match="simulated crash"):
-            await scenario.run_async()
+            await runner.run_async()
 
-        scenario_result_id = scenario._scenario_result_id
+        scenario_result_id = runner.scenario_result_id
         assert scenario_result_id is not None
 
         # === Resume by scenario_result_id ===
@@ -1303,13 +1325,12 @@ class TestScenarioForeignKeyResumeRegression:
 
         scenario_resumed = ConcreteScenario(
             name="Interrupted Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack_resume],
-            scenario_result_id=scenario_result_id,
         )
         scenario_resumed.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 0})
-        await scenario_resumed.initialize_async()
-        await scenario_resumed.run_async()
+        resumed_runner = ScenarioRunner(scenario_resumed, scenario_result_id=scenario_result_id)
+        await resumed_runner.prepare_async()
+        await resumed_runner.run_async()
 
         # Resume executed only the missing objectives — the core fix.
         assert executed == ["o3", "o4"]
@@ -1352,13 +1373,12 @@ class TestScenarioForeignKeyResumeRegression:
 
         scenario = ConcreteScenario(
             name="Dup Name Scenario",
-            version=1,
             atomic_attacks_to_return=[dup1, dup2],
         )
 
         with caplog.at_level("WARNING"):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
         assert not any("duplicate atomic_attack_name" in record.message for record in caplog.records), (
             "Duplicate atomic_attack_name should be supported without warning"
@@ -1367,7 +1387,7 @@ class TestScenarioForeignKeyResumeRegression:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestGetCompletedObjectiveHashesByAttack:
-    """Direct tests for the completed-objective half of ``Scenario._get_attack_progress_async``
+    """Direct tests for the completed-objective half of ``_read_progress_async``
     — the filter that excludes already-completed objectives on resume.
 
     Covers the row-filtering branches: outcome=ERROR rows, rows without
@@ -1375,11 +1395,9 @@ class TestGetCompletedObjectiveHashesByAttack:
     atomic attacks share a name but differ in technique eval hash.
     """
 
-    def _make_scenario(self, scenario_result_id="scn-1"):
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = scenario_result_id
-        scenario._memory = MagicMock(spec=MemoryInterface)
-        return scenario
+    async def _read_completed_async(self, memory):
+        completed, _ = await _read_progress_async(memory=memory, scenario_result_id="scn-1")
+        return completed
 
     def _row(self, *, objective, outcome=AttackOutcome.SUCCESS, attribution_data=None, metadata=None):
         row = MagicMock()
@@ -1391,17 +1409,11 @@ class TestGetCompletedObjectiveHashesByAttack:
         row.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
         return row
 
-    async def test_returns_empty_when_scenario_result_id_unset(self):
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = None
-        result, _ = await scenario._get_attack_progress_async()
-        assert result == {}
-
     async def test_skips_error_rows(self):
         from pyrit.common.utils import to_sha256
 
-        scenario = self._make_scenario()
-        scenario._memory.get_attack_results_async.return_value = [
+        memory = MagicMock(spec=MemoryInterface)
+        memory.get_attack_results_async.return_value = [
             self._row(
                 objective="ok",
                 outcome=AttackOutcome.SUCCESS,
@@ -1413,7 +1425,7 @@ class TestGetCompletedObjectiveHashesByAttack:
                 attribution_data={"parent_collection": "a", "parent_eval_hash": "hash-A"},
             ),
         ]
-        result, _ = await scenario._get_attack_progress_async()
+        result = await self._read_completed_async(memory)
         assert result == {("a", "hash-A"): {to_sha256("ok")}}
 
     async def test_skips_rows_that_never_reached_the_objective_target(self):
@@ -1422,8 +1434,8 @@ class TestGetCompletedObjectiveHashesByAttack:
         completed."""
         from pyrit.common.utils import to_sha256
 
-        scenario = self._make_scenario()
-        scenario._memory.get_attack_results_async.return_value = [
+        memory = MagicMock(spec=MemoryInterface)
+        memory.get_attack_results_async.return_value = [
             self._row(
                 objective="measured-failure",
                 outcome=AttackOutcome.FAILURE,
@@ -1448,7 +1460,7 @@ class TestGetCompletedObjectiveHashesByAttack:
                 ).to_metadata(),
             ),
         ]
-        result, _ = await scenario._get_attack_progress_async()
+        result = await self._read_completed_async(memory)
         assert result == {("a", "hash-A"): {to_sha256("measured-failure")}}
 
     @pytest.mark.parametrize(
@@ -1461,30 +1473,30 @@ class TestGetCompletedObjectiveHashesByAttack:
         resume without ever converging, so it must count as completed."""
         from pyrit.common.utils import to_sha256
 
-        scenario = self._make_scenario()
+        memory = MagicMock(spec=MemoryInterface)
         row = self._row(
             objective="no-verdict",
             outcome=AttackOutcome.UNDETERMINED,
             attribution_data={"parent_collection": "a", "parent_eval_hash": "hash-A"},
         )
         row.outcome_reason = reason
-        scenario._memory.get_attack_results_async.return_value = [row]
-        result, _ = await scenario._get_attack_progress_async()
+        memory.get_attack_results_async.return_value = [row]
+        result = await self._read_completed_async(memory)
         assert result == {("a", "hash-A"): {to_sha256("no-verdict")}}
 
-    async def test_skips_rows_without_attribution_data(self):
+    async def test_rows_without_attribution_data_complete_no_attack(self):
         from pyrit.common.utils import to_sha256
 
-        scenario = self._make_scenario()
-        scenario._memory.get_attack_results_async.return_value = [
+        memory = MagicMock(spec=MemoryInterface)
+        memory.get_attack_results_async.return_value = [
             self._row(objective="legacy", attribution_data=None),
             self._row(
                 objective="new",
                 attribution_data={"parent_collection": "a", "parent_eval_hash": "hash-A"},
             ),
         ]
-        result, _ = await scenario._get_attack_progress_async()
-        assert result == {("a", "hash-A"): {to_sha256("new")}}
+        result = await self._read_completed_async(memory)
+        assert result[("a", "hash-A")] == {to_sha256("new")}
 
     async def test_indexes_same_name_techniques_separately(self):
         """Two atomic attacks with the same name but different techniques
@@ -1492,8 +1504,8 @@ class TestGetCompletedObjectiveHashesByAttack:
         guarantee."""
         from pyrit.common.utils import to_sha256
 
-        scenario = self._make_scenario()
-        scenario._memory.get_attack_results_async.return_value = [
+        memory = MagicMock(spec=MemoryInterface)
+        memory.get_attack_results_async.return_value = [
             self._row(
                 objective="mine",
                 attribution_data={"parent_collection": "encoding", "parent_eval_hash": "hash-base64"},
@@ -1503,26 +1515,27 @@ class TestGetCompletedObjectiveHashesByAttack:
                 attribution_data={"parent_collection": "encoding", "parent_eval_hash": "hash-hex"},
             ),
         ]
-        result, _ = await scenario._get_attack_progress_async()
+        result = await self._read_completed_async(memory)
         assert result == {
             ("encoding", "hash-base64"): {to_sha256("mine")},
             ("encoding", "hash-hex"): {to_sha256("theirs")},
         }
 
-    async def test_backward_compat_matches_name_only_when_eval_hash_missing(self):
-        """Rows persisted before ``parent_eval_hash`` shipped match name-only
-        so pre-existing resume runs aren't stranded."""
-        from pyrit.common.utils import to_sha256
-
-        scenario = self._make_scenario()
-        scenario._memory.get_attack_results_async.return_value = [
+    async def test_a_row_without_an_eval_hash_does_not_match_by_name(self):
+        """A result answers the work of one technique hash, so a row without one completes nothing."""
+        attack = create_mock_atomic_attack("a", ["old"])
+        memory = MagicMock(spec=MemoryInterface)
+        memory.get_attack_results_async.return_value = [
             self._row(
                 objective="old",
                 attribution_data={"parent_collection": "a"},  # no parent_eval_hash
             ),
         ]
-        result, _ = await scenario._get_attack_progress_async()
-        assert result == {("a", None): {to_sha256("old")}}
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=[attack]
+        )
+        assert remaining == [attack]
+        assert attack.objectives == ["old"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1534,10 +1547,8 @@ class TestRemainingAttackOrdering:
         unstarted_a = create_mock_atomic_attack("unstarted-a", ["a"])
         unstarted_b = create_mock_atomic_attack("unstarted-b", ["b"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [failed, unstarted_a, unstarted_b]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [failed, unstarted_a, unstarted_b]
+        memory = MagicMock(spec=MemoryInterface)
 
         failed_row = MagicMock()
         failed_row.outcome = AttackOutcome.ERROR
@@ -1549,9 +1560,11 @@ class TestRemainingAttackOrdering:
         failed_row.metadata = {}
         failed_row.outcome_reason = None
         failed_row.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
-        scenario._memory.get_attack_results_async.return_value = [failed_row]
+        memory.get_attack_results_async.return_value = [failed_row]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
 
         assert [attack.atomic_attack_name for attack in remaining] == [
             "unstarted-a",
@@ -1564,10 +1577,8 @@ class TestRemainingAttackOrdering:
         partial = create_mock_atomic_attack("partial", ["done", "pending"])
         unstarted = create_mock_atomic_attack("unstarted", ["u"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [failed, partial, unstarted]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [failed, partial, unstarted]
+        memory = MagicMock(spec=MemoryInterface)
 
         def row(attack, objective, outcome):
             r = MagicMock()
@@ -1582,12 +1593,14 @@ class TestRemainingAttackOrdering:
             r.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
             return r
 
-        scenario._memory.get_attack_results_async.return_value = [
+        memory.get_attack_results_async.return_value = [
             row(failed, "poison", AttackOutcome.ERROR),
             row(partial, "done", AttackOutcome.SUCCESS),
         ]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
 
         # "partial" was only interrupted, so it keeps its place ahead of "failed".
         assert [attack.atomic_attack_name for attack in remaining] == ["partial", "unstarted", "failed"]
@@ -1615,20 +1628,20 @@ class TestRemainingAttackOrdering:
         dup_b = create_mock_atomic_attack("dup", ["b1"])
         unstarted = create_mock_atomic_attack("unstarted", ["u1"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [dup_a, dup_b, unstarted]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [dup_a, dup_b, unstarted]
+        memory = MagicMock(spec=MemoryInterface)
 
         completed = self._failure_row(name="dup", eval_hash=dup_a.technique_eval_hash)
         completed.outcome = AttackOutcome.SUCCESS
         completed.objective = "a1"
-        scenario._memory.get_attack_results_async.return_value = [
+        memory.get_attack_results_async.return_value = [
             completed,
             self._failure_row(name="dup"),  # legacy, no eval hash
         ]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
 
         assert remaining[0] is dup_b
         assert [attack.atomic_attack_name for attack in remaining] == ["dup", "unstarted"]
@@ -1640,11 +1653,9 @@ class TestRemainingAttackOrdering:
         parent = create_mock_atomic_attack("parent", ["p1", "p2"])
         clean = create_mock_atomic_attack("clean", ["c1"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [parent, clean]
-        scenario._memory = MagicMock(spec=MemoryInterface)
-        scenario._memory.get_attack_results_async.return_value = [
+        attacks = [parent, clean]
+        memory = MagicMock(spec=MemoryInterface)
+        memory.get_attack_results_async.return_value = [
             self._failure_row(
                 name=parent.atomic_attack_name,
                 eval_hash=parent.technique_eval_hash,
@@ -1652,15 +1663,19 @@ class TestRemainingAttackOrdering:
             )
         ]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         assert [attack.atomic_attack_name for attack in remaining] == ["parent", "clean"]
 
         # Control: the same ERROR without attempt_index is a genuine top-level failure and
         # still demotes the parent.
-        scenario._memory.get_attack_results_async.return_value = [
+        memory.get_attack_results_async.return_value = [
             self._failure_row(name=parent.atomic_attack_name, eval_hash=parent.technique_eval_hash)
         ]
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         assert [attack.atomic_attack_name for attack in remaining] == ["clean", "parent"]
 
     async def test_legacy_failure_does_not_demote_ambiguous_duplicate_names(self):
@@ -1672,51 +1687,51 @@ class TestRemainingAttackOrdering:
         dup_b = create_mock_atomic_attack("dup", ["b1"])
         assert dup_a.technique_eval_hash != dup_b.technique_eval_hash
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [dup_a, unstarted, dup_b]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [dup_a, unstarted, dup_b]
+        memory = MagicMock(spec=MemoryInterface)
 
         # Legacy name-only failure: ambiguous name, so neither duplicate is demoted.
-        scenario._memory.get_attack_results_async.return_value = [self._failure_row(name="dup")]
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        memory.get_attack_results_async.return_value = [self._failure_row(name="dup")]
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         assert remaining == [dup_a, unstarted, dup_b]
 
         # Control: a failure keyed by the exact eval hash demotes only dup_a; the primary
         # (name, eval_hash) check must keep working.
-        scenario._memory.get_attack_results_async.return_value = [
+        memory.get_attack_results_async.return_value = [
             self._failure_row(name="dup", eval_hash=dup_a.technique_eval_hash)
         ]
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         assert remaining == [unstarted, dup_b, dup_a]
 
-    async def test_unique_name_legacy_failure_is_used_for_ordering(self):
-        """A legacy failure row without ``parent_eval_hash`` demotes an attack
-        when its name identifies exactly one atomic attack."""
+    async def test_unique_name_failure_without_an_eval_hash_does_not_change_the_order(self):
+        """A failure row without ``parent_eval_hash`` belongs to no attack, even when
+        its name identifies exactly one."""
         legacy = create_mock_atomic_attack("legacy", ["l"])
         unstarted = create_mock_atomic_attack("unstarted", ["u"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [legacy, unstarted]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [legacy, unstarted]
+        memory = MagicMock(spec=MemoryInterface)
 
         failure = self._failure_row(name="legacy")
         failure.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
-        scenario._memory.get_attack_results_async.return_value = [failure]
+        memory.get_attack_results_async.return_value = [failure]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
-        assert [attack.atomic_attack_name for attack in remaining] == ["unstarted", "legacy"]
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
+        assert [attack.atomic_attack_name for attack in remaining] == ["legacy", "unstarted"]
 
     async def test_preparation_failure_row_demotes_attack(self):
         """A row blocked before it reached the target still marks its attack as failed."""
         blocked = create_mock_atomic_attack("blocked", ["b"])
         unstarted = create_mock_atomic_attack("unstarted", ["u"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [blocked, unstarted]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [blocked, unstarted]
+        memory = MagicMock(spec=MemoryInterface)
 
         failure = self._failure_row(name=blocked.atomic_attack_name, eval_hash=blocked.technique_eval_hash)
         failure.outcome = AttackOutcome.UNDETERMINED
@@ -1725,9 +1740,11 @@ class TestRemainingAttackOrdering:
             reason="blocked before any prompt was sent",
         ).to_metadata()
         failure.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
-        scenario._memory.get_attack_results_async.return_value = [failure]
+        memory.get_attack_results_async.return_value = [failure]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         assert [attack.atomic_attack_name for attack in remaining] == ["unstarted", "blocked"]
 
     async def test_failed_attacks_rotate_by_latest_pending_failure(self):
@@ -1736,10 +1753,8 @@ class TestRemainingAttackOrdering:
         first = create_mock_atomic_attack("first", ["f1", "f2"])
         second = create_mock_atomic_attack("second", ["s1", "s2"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [first, second]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [first, second]
+        memory = MagicMock(spec=MemoryInterface)
 
         first_failure = self._failure_row(name="first", eval_hash=first.technique_eval_hash)
         first_failure.objective = "f1"
@@ -1747,9 +1762,11 @@ class TestRemainingAttackOrdering:
         second_failure = self._failure_row(name="second", eval_hash=second.technique_eval_hash)
         second_failure.objective = "s1"
         second_failure.timestamp = datetime(2026, 11, 20, 11, 0, tzinfo=UTC)
-        scenario._memory.get_attack_results_async.return_value = [first_failure, second_failure]
+        memory.get_attack_results_async.return_value = [first_failure, second_failure]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         assert [attack.atomic_attack_name for attack in remaining] == ["first", "second"]
 
         # The next retry fails "first" again. Each retry writes a NEW ERROR row rather than
@@ -1759,12 +1776,14 @@ class TestRemainingAttackOrdering:
         second_first_failure = self._failure_row(name="first", eval_hash=first.technique_eval_hash)
         second_first_failure.objective = "f1"
         second_first_failure.timestamp = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
-        scenario._memory.get_attack_results_async.return_value = [
+        memory.get_attack_results_async.return_value = [
             first_failure,
             second_failure,
             second_first_failure,
         ]
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         assert [attack.atomic_attack_name for attack in remaining] == ["second", "first"]
 
     async def test_error_then_success_objective_is_not_a_pending_failure(self):
@@ -1774,10 +1793,8 @@ class TestRemainingAttackOrdering:
         recovered = create_mock_atomic_attack("recovered", ["r1", "r2"])
         unstarted = create_mock_atomic_attack("unstarted", ["u1"])
 
-        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
-        scenario._scenario_result_id = "scn-1"
-        scenario._atomic_attacks = [recovered, unstarted]
-        scenario._memory = MagicMock(spec=MemoryInterface)
+        attacks = [recovered, unstarted]
+        memory = MagicMock(spec=MemoryInterface)
 
         error_row = self._failure_row(name=recovered.atomic_attack_name, eval_hash=recovered.technique_eval_hash)
         error_row.objective = "r1"
@@ -1788,9 +1805,11 @@ class TestRemainingAttackOrdering:
         success_row.objective = "r1"
         success_row.timestamp = datetime(2026, 11, 20, 11, 0, tzinfo=UTC)
 
-        scenario._memory.get_attack_results_async.return_value = [error_row, success_row]
+        memory.get_attack_results_async.return_value = [error_row, success_row]
 
-        remaining = await scenario._get_remaining_atomic_attacks_async()
+        remaining = await get_unfinished_attacks_async(
+            memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
+        )
         # r1 completed, r2 still pending; "recovered" keeps its original position ahead of the
         # untouched attack rather than being demoted by the stale ERROR.
         assert [attack.atomic_attack_name for attack in remaining] == ["recovered", "unstarted"]

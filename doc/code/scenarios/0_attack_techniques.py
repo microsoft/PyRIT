@@ -118,40 +118,13 @@ pd.set_option("display.max_colwidth", None)
 print(pd.DataFrame(rows).to_string(index=False))
 
 # %% [markdown]
-# ## Target and dataset requirements
+# ## What techniques require
 #
-# Declare `TechniqueRequirements` on a factory. The attack class's `TARGET_REQUIREMENTS` also apply.
-#
-# ```python
-# from pyrit.executor.attack import PromptSendingAttack
-# from pyrit.models import SeedGroupRequirements
-# from pyrit.prompt_target import CapabilityName, TargetRequirements
-# from pyrit.scenario import AttackTechniqueFactory, TechniqueRequirements
-#
-# factory = AttackTechniqueFactory(
-#     name="native_history",
-#     attack_class=PromptSendingAttack,
-#     requirements=TechniqueRequirements(
-#         objective_target=TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN})),
-#         seed_group=SeedGroupRequirements(objective_only=True),
-#     ),
-# )
-# ```
-#
-# | Requirement | Behavior |
-# |-------------|----------|
-# | `required` | Native target support, or an `ADAPT` policy with a configured adapter. |
-# | `native_required` | Native target support only. |
-# | `objective_only=True` | Only the objective before technique seeds are added. |
-# | `objective_only=True, try_adapt=True` | Permit removal of extra dataset seeds from an execution copy. |
-#
-# Required modality combinations must be supported together. Simulated-conversation factories
-# default to objective-only input. Source groups stay unchanged; applied adaptation is recorded
-# in result metadata.
-#
-# Incompatible inputs raise `IncompatibleTechniqueError`. Scenarios can
-# [skip them](./1_common_scenario_parameters.ipynb#incompatible-techniques).
-# Changes to requirements or permitted adaptation can prevent older runs from resuming.
+# Some techniques only work with certain targets, scorers, or seed groups. A factory declares what it needs in
+# `TechniqueRequirements`, in addition to what its attack class needs. A scenario skips techniques that don't fit, or
+# stops: [you choose](./1_common_scenario_parameters.ipynb#incompatible-techniques). See
+# [Technique Requirements](./6_technique_requirements.ipynb) for what each technique needs and how to declare
+# your own.
 
 # %% [markdown]
 # ## Executing a single technique
@@ -224,7 +197,7 @@ for result in results.completed_results:
 #
 # On the command line this is the `--technique` flag of
 # [`pyrit_scan`](../../scanner/1_pyrit_scan.ipynb); programmatically it's the `scenario_techniques`
-# argument to `initialize_async`. The grouping is what lets `--technique single_turn` or
+# parameter that you pass to `set_params_from_args`. The grouping is what lets `--technique single_turn` or
 # `--technique light` fan out to a whole family of techniques without naming each one.
 
 # %% [markdown] class="col-page-right"

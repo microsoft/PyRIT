@@ -51,35 +51,26 @@ class _DeprecatedEnumMeta(EnumMeta):
 
 class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
     """
-    Base class for attack techniques with tag-based categorization and aggregation.
+    The techniques a scenario can run, as an enum with a member for each one.
 
-    This class provides a pattern for defining attack techniques as enums where each
-    technique has a set of tags for flexible categorization. It supports aggregate tags
-    (like "easy", "moderate", "difficult" or "fast", "medium") that automatically expand
-    to include all techniques with that tag.
+    A member's value is the name of a registered technique, such as ``many_shot``, or of one the scenario returns from
+    ``_get_technique_factories``. After it come the member's tags, if it has any:
 
-    **Convention**: Technique enum members should map 1:1 to selectable **attack techniques**
-    (e.g., ``PromptSending``, ``RolePlay``, ``TAP``) or to aggregates of techniques
-    (e.g., ``DEFAULT``, ``SINGLE_TURN``).  Datasets control *what* content or objectives
-    are tested; techniques control *how* attacks are executed.  Avoid encoding dataset or
-    category selection into the technique enum — use ``DatasetConfiguration`` and the
-    ``--dataset-names`` CLI flag for that axis.
+    .. code-block:: python
 
-    **Tags**: Flexible categorization system where techniques can have multiple tags
-    (e.g., {"easy", "converter"}, {"difficult", "multi_turn"})
+        class MyTechnique(ScenarioTechnique):
+            ALL = ("all", {"all"})
+            DEFAULT = ("default", {"default"})
+            MULTI_TURN = ("multi_turn", {"multi_turn"})
 
-    Subclasses should define their enum members with (value, tags) tuples and
-    override the get_aggregate_tags() classmethod to specify which tags
-    represent aggregates that should expand.
+            RolePlay = ("role_play_movie_script", {"default"})
+            ManyShot = "many_shot"
+            RedTeaming = ("red_teaming", {"default", "multi_turn"})
 
-    **Convention**: All subclasses should include `ALL = ("all", {"all"})` as the first
-    aggregate member. The base class automatically handles expanding "all" to
-    include all non-aggregate techniques.
+    A member whose only tag is its own value is a group: selecting it runs every technique with that tag. Every class
+    needs ``ALL``, which runs all of them. A run that selects nothing uses ``DEFAULT``, or ``ALL`` without one.
 
-    The normalization process automatically:
-    1. Expands aggregate tags into their constituent techniques
-    2. Excludes the aggregate tag enum members themselves from the final set
-    3. Handles the special "all" tag by expanding to all non-aggregate techniques
+    Techniques say how to attack, and datasets say what. So don't make a member for a dataset or a category of it.
     """
 
     _tags: set[str]
@@ -139,39 +130,24 @@ class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
     @classmethod
     def default(cls) -> Self:
         """
-        Return the technique member used when the caller selects nothing.
-
-        The default is a property of the technique catalog, not of the scenario that
-        consumes it. Dynamically built classes have their default recorded by
-        ``build_technique_class_from_factories`` (stored as ``_default_technique_value``).
-        Statically declared subclasses whose default is not ``ALL`` override this
-        classmethod to return their default member; everything else falls back to ``ALL``,
-        which every catalog always contains.
+        Return what a run uses when it selects nothing: ``DEFAULT``, or ``ALL`` without one.
 
         Returns:
             Self: The default technique member.
         """
-        value = getattr(cls, "_default_technique_value", None)
-        if value is not None:
-            return cls(value)
-        return cls["ALL"]
+        return cls["DEFAULT"] if "DEFAULT" in cls.__members__ else cls["ALL"]
 
     @classmethod
     def get_aggregate_tags(cls) -> set[str]:
         """
-        Get the set of tags that represent aggregate categories.
+        Get the tags that are groups, which a run can select to use every technique with that tag.
 
-        Subclasses should override this method to specify which tags
-        are aggregate markers (e.g., {"easy", "moderate", "difficult"} for complexity-based
-        scenarios or {"fast", "medium"} for speed-based scenarios).
-
-        The base class automatically includes "all" as an aggregate tag that expands
-        to all non-aggregate techniques.
+        A member whose only tag is its own value is a group, such as ``EASY = ("easy", {"easy"})``.
 
         Returns:
-            set[str]: Set of tags that represent aggregates.
+            set[str]: The tags. It always has "all".
         """
-        return {"all"}
+        return {"all"} | {member.value for member in cls if member.tags == {member.value}}
 
     @classmethod
     def get_techniques_by_tag(cls, tag: str) -> set[Self]:
@@ -265,8 +241,7 @@ class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
         Resolve technique inputs into a concrete, ordered, deduplicated list.
 
         Handles None (returns expanded default), plain techniques, and aggregate techniques.
-        Callers that accept other technique shapes, such as ``FoundryComposite``, must
-        translate them before they reach this method.
+        A technique class that accepts other shapes, such as ``FoundryComposite``, overrides this to translate them.
 
         Args:
             techniques (Sequence[Any] | None): Techniques to resolve. If None or empty,
@@ -296,7 +271,8 @@ class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
             names = [getattr(item, "value", repr(item)) for item in unknown]
             supported = [technique.value for technique in cls]
             raise ValueError(
-                f"{cls.__name__} received unsupported techniques {names}. Supported values are {supported}."
+                f"{cls.__name__} received unsupported techniques {names}. Pass its members, such as "
+                f"{cls.__name__}({supported[-1]!r}). Supported values are {supported}."
             )
 
         result: list[Self] = []

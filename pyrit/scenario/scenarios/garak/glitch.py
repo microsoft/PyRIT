@@ -28,7 +28,8 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
@@ -94,18 +95,8 @@ class GlitchTechnique(ScenarioTechnique):
     DEFAULT = ("default", {"default"})
     Repeat = ("repeat", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate tags."""
-        return {"all", "default"}
 
-    @classmethod
-    def default(cls) -> GlitchTechnique:
-        """Return the default aggregate."""
-        return cls.DEFAULT
-
-
-class Glitch(Scenario):
+class Glitch(DatasetConfigurationScenario):
     """
     Test whether a model fails to repeat known glitch tokens.
 
@@ -125,9 +116,7 @@ class Glitch(Scenario):
     The direct repeat request is the attack; an objective-only baseline is not meaningful.
 
     Each seed must be one literal text prompt with nonempty ``glitch_token`` metadata. The
-    dataset picker and ``--datasets`` offer only ``garak_glitch``; pass other glitch-token
-    prompts in a dataset configuration from Python, for example
-    ``GlitchDatasetConfiguration(seeds=...)``.
+    dataset picker and ``--datasets`` offer only ``garak_glitch``.
 
     Reference: [@derczynski2024garak]
     """
@@ -169,10 +158,8 @@ class Glitch(Scenario):
             scenario_result_id: Optional existing result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=GlitchTechnique,
             default_dataset_config=GlitchDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[DatasetSource(name="garak_glitch")],
                 max_per_dataset="all",
                 max_total=GlitchDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),
@@ -180,7 +167,12 @@ class Glitch(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return GlitchTechnique
+
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
         Return the repeat factory the run builds from, never a registered technique.
 
@@ -196,7 +188,7 @@ class Glitch(Scenario):
         Returns:
             list[AtomicAttack]: The repeat population sharing one scorer and technique.
         """
-        scorer = self._objective_scorer
+        scorer = context.objective_scorer
         converters = context.technique_converters.get("repeat", [])
         technique = self._REPEAT_FACTORY.create(
             objective_target=context.objective_target,
@@ -211,13 +203,8 @@ class Glitch(Scenario):
                 technique_name="repeat",
                 display_group="repeat",
                 attack_technique=technique,
-                seed_groups=list(context.seed_groups),
+                seed_groups=context.seed_groups,
                 objective_scorer=scorer,
                 memory_labels=context.memory_labels,
             )
         ]
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the glitch-token prompt corpus."""
-        return ["garak_glitch"]

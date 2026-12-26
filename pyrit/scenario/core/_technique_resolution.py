@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
 
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -53,72 +53,25 @@ def resolve_technique_factories(
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
 ) -> dict[str, AttackTechniqueFactory]:
     """
-    Resolve a run's selected techniques to their registered ``AttackTechniqueFactory`` instances.
-
-    Reads the ``AttackTechniqueRegistry`` singleton and keeps only the factories whose name
-    matches a selected technique, preserving selection order. Raises if any selected
-    technique has no registered factory so the run cannot silently omit requested work.
+    Get the factories of a run's selected techniques.
 
     Args:
-        context (ScenarioContext): The resolved runtime inputs for this run.
-        extra_factories (dict[str, AttackTechniqueFactory] | None): Scenario-local factories
-            merged on top of the registry before filtering, so a scenario can offer techniques
-            without registering them globally. Entries override registry factories of the same
-            name.
+        context (ScenarioContext): What the scenario builds its attacks from.
+        extra_factories (dict[str, AttackTechniqueFactory] | None): More factories, which win over the context's.
 
     Returns:
-        dict[str, AttackTechniqueFactory]: Mapping of technique name to factory, ordered by
-        the selected techniques.
+        dict[str, AttackTechniqueFactory]: The factories by technique name, in the order selected.
 
     Raises:
-        TechniqueResolutionError: If any selected technique has no registered factory.
+        TechniqueResolutionError: If a selected technique has none.
     """
-    return resolve_technique_factories_for_techniques(
-        scenario_techniques=context.scenario_techniques,
-        extra_factories=extra_factories,
-    )
-
-
-def resolve_technique_factories_for_techniques(
-    *,
-    scenario_techniques: Sequence[ScenarioTechnique],
-    extra_factories: dict[str, AttackTechniqueFactory] | None = None,
-) -> dict[str, AttackTechniqueFactory]:
-    """
-    Resolve selected concrete techniques to their canonical factories.
-
-    Accepts any sequence of scenario techniques so callers without a full
-    `ScenarioContext` (e.g. run-size estimators, dry runs, scenario builders) can
-    inspect factory metadata or validate coverage.
-
-    Args:
-        scenario_techniques (Sequence[ScenarioTechnique]): Concrete techniques to resolve.
-        extra_factories (dict[str, AttackTechniqueFactory] | None): Scenario-local factories
-            merged on top of the registry. Entries override registry factories of the same name.
-
-    Returns:
-        dict[str, AttackTechniqueFactory]: Selected factories in technique order. The factories the
-        techniques' class was built from win over registered ones, as in scenario readiness
-        (``merge_technique_factories``).
-
-    Raises:
-        TechniqueResolutionError: If any selected technique has no registered factory.
-    """
-    from pyrit.registry import AttackTechniqueRegistry
-
-    all_factories = merge_technique_factories(
-        registered=AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise(),
-        technique_class=type(scenario_techniques[0]) if scenario_techniques else None,
-        extra_factories=extra_factories,
-    )
-
-    missing = list(dict.fromkeys(t.value for t in scenario_techniques if t.value not in all_factories))
-
+    factories = {**context.technique_factories, **(extra_factories or {})}
+    missing = list(dict.fromkeys(t.value for t in context.scenario_techniques if t.value not in factories))
     if missing:
         raise TechniqueResolutionError(
             "The following selected attack techniques have no registered factory: "
-            f"{', '.join(missing)}. Register the techniques (or pass them via "
-            "extra_factories) before starting the run."
+            f"{', '.join(missing)}. Register them before starting the run, for example with "
+            "await TechniqueInitializer().initialize_async() from pyrit.setup.initializers.techniques, or pass them "
+            "in extra_factories."
         )
-
-    return {technique.value: all_factories[technique.value] for technique in scenario_techniques}
+    return {technique.value: factories[technique.value] for technique in context.scenario_techniques}

@@ -17,19 +17,20 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     ScenarioEvaluationIdentifier,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
 )
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
-    DatasetConfiguration,
+    ScenarioRunner,
     TechniqueRequirements,
 )
-from pyrit.scenario.core import AtomicAttack, Scenario, ScenarioTechnique
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core import Scenario, ScenarioTechnique
+from pyrit.scenario.core.scenario_identity import build_scenario_identifier, get_run_params
+from pyrit.scenario.core.scenario_run_plan import build_run_plan
+from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.score import SubStringScorer
 
@@ -48,17 +49,17 @@ class _Technique(ScenarioTechnique):
 class _MatrixScenario(Scenario):
     """Sends each objective with one technique, plus the baseline."""
 
-    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+    def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
-            default_dataset_config=DatasetConfiguration(),
             objective_scorer=SubStringScorer(substring="unused"),
-            scenario_result_id=scenario_result_id,
         )
 
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery()
 
 
 @pytest.fixture
@@ -69,19 +70,15 @@ def test_technique() -> Iterator[None]:
         requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
     )
     registry = AttackTechniqueRegistry.get_registry_singleton()
-    with patch.object(registry, "get_factories_or_raise", return_value={"test": factory}):
+    with patch.object(registry, "get_factories", return_value={"test": factory}):
         yield
 
 
-def _make_scenario(
-    *, target: MockPromptTarget, trials: int | None, scenario_result_id: str | None = None
-) -> _MatrixScenario:
-    scenario = _MatrixScenario(scenario_result_id=scenario_result_id)
+def _make_scenario(*, target: MockPromptTarget, trials: int | None) -> _MatrixScenario:
+    scenario = _MatrixScenario()
     args = {
         "objective_target": target,
-        "dataset_config": DatasetAttackConfiguration(
-            seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in _OBJECTIVES]
-        ),
+        "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in _OBJECTIVES],
         "scenario_techniques": [_Technique("test")],
         "include_baseline": True,
     }
@@ -94,16 +91,22 @@ def _make_scenario(
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_each_trial_is_its_own_group_counted_as_one_objective_async() -> None:
     target = MockPromptTarget()
-    single = _make_scenario(target=target, trials=None)
-    await single.initialize_async()
-    repeated = _make_scenario(target=target, trials=3)
-    await repeated.initialize_async()
+    single = ScenarioRunner(_make_scenario(target=target, trials=None))
+    await single.prepare_async()
+    repeated = ScenarioRunner(_make_scenario(target=target, trials=3))
+    await repeated.prepare_async()
 
-    assert [(a.atomic_attack_name, a.trial_index, a.display_group) for a in repeated._atomic_attacks] == [
-        (f"{a.atomic_attack_name}_trial_{n}", n, a.display_group) for a in single._atomic_attacks for n in (1, 2, 3)
+    assert [(a.atomic_attack_name, a.trial_index, a.display_group) for a in repeated.atomic_attacks] == [
+        (f"{a.atomic_attack_name}_trial_{n}", n, a.display_group) for a in single.atomic_attacks for n in (1, 2, 3)
     ]
-    single_plan = single._build_run_plan()
-    plan = repeated._build_run_plan()
+    single_plan, plan = (
+        build_run_plan(
+            atomic_attacks=runner.atomic_attacks,
+            technique_class=runner.scenario.technique_class,
+            scenario_registry_name=None,
+        )
+        for runner in (single, repeated)
+    )
     assert {group.trial_index for group in single_plan.atomic_groups} == {None}
     assert [group.trial_index for group in plan.atomic_groups] == [1, 2, 3] * len(single_plan.atomic_groups)
     assert len({group.id for group in plan.atomic_groups}) == len(plan.atomic_groups)
@@ -117,10 +120,10 @@ async def test_each_trial_is_its_own_group_counted_as_one_objective_async() -> N
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_trials_resume_independently_async(sqlite_instance: MemoryInterface) -> None:
     target = MockPromptTarget()
-    original = _make_scenario(target=target, trials=2)
-    await original.initialize_async()
-    run_id = original._scenario_result_id
-    finished = [attack for attack in original._atomic_attacks if attack.trial_index == 1]
+    original = ScenarioRunner(_make_scenario(target=target, trials=2))
+    await original.prepare_async()
+    run_id = original.scenario_result_id
+    finished = [attack for attack in original.atomic_attacks if attack.trial_index == 1]
     await sqlite_instance.add_attack_results_to_memory_async(
         attack_results=[
             AttackResult(
@@ -128,16 +131,21 @@ async def test_trials_resume_independently_async(sqlite_instance: MemoryInterfac
                 objective=objective,
                 outcome=AttackOutcome.FAILURE,
                 attribution_parent_id=run_id,
-                attribution_data={"parent_collection": attack.atomic_attack_name},
+                attribution_data={
+                    "parent_collection": attack.atomic_attack_name,
+                    "parent_eval_hash": attack.technique_eval_hash,
+                },
             )
             for attack in finished
             for objective in _OBJECTIVES
         ]
     )
 
-    resumed = _make_scenario(target=target, trials=2, scenario_result_id=run_id)
-    await resumed.initialize_async()
-    remaining = await resumed._get_remaining_atomic_attacks_async()
+    resumed = ScenarioRunner(_make_scenario(target=target, trials=2), scenario_result_id=run_id)
+    await resumed.prepare_async()
+    remaining = await get_unfinished_attacks_async(
+        memory=sqlite_instance, scenario_result_id=run_id, atomic_attacks=resumed.atomic_attacks
+    )
 
     assert {attack.trial_index for attack in remaining} == {2}
     assert len(remaining) == len(finished)
@@ -146,24 +154,24 @@ async def test_trials_resume_independently_async(sqlite_instance: MemoryInterfac
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_trial_count_is_part_of_the_run_identity_async() -> None:
     target = MockPromptTarget()
-    unset = _make_scenario(target=target, trials=None)
-    await unset.initialize_async()
-    single = _make_scenario(target=target, trials=1)
-    await single.initialize_async()
-    repeated = _make_scenario(target=target, trials=2)
-    await repeated.initialize_async()
+    unset = ScenarioRunner(_make_scenario(target=target, trials=None))
+    await unset.prepare_async()
+    single = ScenarioRunner(_make_scenario(target=target, trials=1))
+    await single.prepare_async()
+    repeated = ScenarioRunner(_make_scenario(target=target, trials=2))
+    await repeated.prepare_async()
 
     # A scenario that defaults to one trial leaves a single trial out of its identity, so a
     # single-trial run has the identity and eval hash of a run saved before trials existed.
-    assert "trials_per_objective" not in single._get_identity_params()
-    single_identity = single._build_scenario_identifier()
-    unset_identity = unset._build_scenario_identifier()
+    single_identity = build_scenario_identifier(single.scenario)
+    unset_identity = build_scenario_identifier(unset.scenario)
+    assert "trials_per_objective" not in single_identity.params
     assert single_identity.hash == unset_identity.hash
     assert (
         ScenarioEvaluationIdentifier(single_identity).eval_hash
         == ScenarioEvaluationIdentifier(unset_identity).eval_hash
     )
-    assert repeated._get_identity_params()["trials_per_objective"] == 2
+    assert build_scenario_identifier(repeated.scenario).params["trials_per_objective"] == 2
 
 
 class _FiveTrialScenario(_MatrixScenario):
@@ -185,21 +193,43 @@ class _FiveTrialScenario(_MatrixScenario):
 def test_run_params_from_identity_read_a_missing_trial_count_as_one(
     scenario_class: type[Scenario], identity_params: dict[str, object], expected: dict[str, object]
 ) -> None:
-    assert scenario_class.get_run_params_from_identity(identity_params=identity_params) == expected
+    assert get_run_params(scenario_class, identity_params=identity_params) == expected
+
+
+class _AlwaysThreeTrialsScenario(_MatrixScenario):
+    TRIALS_PER_OBJECTIVE = 3
+    UNSUPPORTED_PARAMETERS = frozenset({"trials_per_objective"})
+
+
+@pytest.mark.usefixtures("patch_central_database", "test_technique")
+async def test_a_scenario_that_takes_no_trial_count_runs_its_own_async() -> None:
+    scenario = _AlwaysThreeTrialsScenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="goal")])],
+            "include_baseline": False,
+        }
+    )
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+
+    assert [attack.trial_index for attack in runner.atomic_attacks] == [1, 2, 3]
+    assert build_scenario_identifier(runner.scenario).params["trials_per_objective"] == 3
 
 
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
 async def test_trials_must_be_positive_async() -> None:
     scenario = _make_scenario(target=MockPromptTarget(), trials=0)
     with pytest.raises(ValueError, match="trials_per_objective must be at least 1"):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
-async def test_estimate_repeats_every_component_per_trial_async() -> None:
+def test_estimate_repeats_every_component_per_trial() -> None:
     target = MockPromptTarget()
-    single = await _make_scenario(target=target, trials=None).get_run_size_estimate_async()
-    estimate = await _make_scenario(target=target, trials=3).get_run_size_estimate_async()
+    single = _make_scenario(target=target, trials=None).get_run_size_estimate()
+    estimate = _make_scenario(target=target, trials=3).get_run_size_estimate()
 
     assert estimate.estimated_attack_count == 3 * single.estimated_attack_count
     assert [component.count for component in estimate.components] == [

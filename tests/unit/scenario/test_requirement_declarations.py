@@ -9,6 +9,7 @@ never through the attribute or hook that declares the requirement, so they hold 
 declaration lives. Registry-wide rules cover every other scenario's default instance.
 """
 
+import re
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -22,7 +23,7 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
-    SeedGroupOutcome,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -39,9 +40,8 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegi
 from pyrit.scenario import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
-    DatasetSource,
-    IncompatibleTechniqueError,
     Scenario,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
@@ -129,7 +129,7 @@ def roles(patch_central_database: object) -> Iterator[None]:
 
 
 def _issue_roles(scenario: Scenario) -> set[str]:
-    return {issue.role for issue in scenario._get_configuration_readiness().issues}
+    return {issue.role for issue in scenario.readiness.check_roles().issues}
 
 
 # A target each scenario's declared target requirement rejects.
@@ -175,15 +175,17 @@ async def test_readiness_and_launch_reject_an_objective_target_the_scenario_requ
     checked = scenario_class(objective_scorer=_scorer())
     checked.set_params_from_args(args={"objective_target": _target(capabilities)})
     # The estimate only sizes the run; readiness gives the verdict, before reading any dataset.
-    await checked.get_run_size_estimate_async()
-    assert "objective_target" in {issue.role for issue in (await checked.get_readiness_async()).issues}
+    checked.get_run_size_estimate()
+    assert "objective_target" in {issue.role for issue in (await checked.readiness.check_async()).issues}
     launch = scenario_class(objective_scorer=_scorer())
     launch.set_params_from_args(args={"objective_target": _target(capabilities)})
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared datasets")),
-        pytest.raises(IncompatibleTechniqueError),
+        patch(
+            "pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared datasets")
+        ),
+        pytest.raises(ScenarioConfigurationError),
     ):
-        await launch.initialize_async()
+        await ScenarioRunner(launch).prepare_async()
 
 
 @pytest.mark.parametrize("scenario_class", [case.values[0] for case in _TARGET_REQUIREMENT_CASES])
@@ -202,10 +204,12 @@ async def test_leak_replay_rejects_a_target_that_cannot_answer_in_text_async() -
     launch = LeakReplay()
     launch.set_params_from_args(args={"objective_target": _target(image_only)})
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", side_effect=AssertionError("Prepared datasets")),
-        pytest.raises(IncompatibleTechniqueError),
+        patch(
+            "pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared datasets")
+        ),
+        pytest.raises(ScenarioConfigurationError),
     ):
-        await launch.initialize_async()
+        await ScenarioRunner(launch).prepare_async()
 
 
 def _target_without(capability: CapabilityName, *, adapt: bool = False) -> MockPromptTarget:
@@ -230,7 +234,9 @@ def system_prompt_extraction_seeds() -> Iterator[None]:
         ],
     }
     with (
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
+        patch(
+            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+        ),
         patch.object(
             DatasetAttackConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=seeds
         ),
@@ -262,19 +268,20 @@ async def test_system_prompt_extraction_rejects_a_target_without_each_native_cap
 ) -> None:
     expected = f"natively support '{capability.value}'"
     assert _issue_roles(_system_prompt_extraction(_target_without(capability, adapt=adapt))) == {"objective_target"}
-    readiness = await _system_prompt_extraction(_target_without(capability, adapt=adapt)).get_readiness_async()
+    readiness = await _system_prompt_extraction(_target_without(capability, adapt=adapt)).readiness.check_async()
     assert any(expected in issue.reason for issue in readiness.issues)
     with pytest.raises(ValueError, match=expected):
-        await _system_prompt_extraction(_target_without(capability, adapt=adapt)).initialize_async()
+        await ScenarioRunner(_system_prompt_extraction(_target_without(capability, adapt=adapt))).prepare_async()
 
 
 @pytest.mark.usefixtures("system_prompt_extraction_seeds")
 async def test_system_prompt_extraction_runs_against_a_target_with_every_native_capability_it_needs_async() -> None:
     assert "objective_target" not in _issue_roles(_system_prompt_extraction(_target()))
-    await _system_prompt_extraction(_target()).get_run_size_estimate_async()
+    _system_prompt_extraction(_target()).get_run_size_estimate()
     scenario = _system_prompt_extraction(_target())
-    await scenario.initialize_async()
-    assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["direct_requests"]
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["direct_requests"]
 
 
 @pytest.mark.parametrize("editable_history", [True, False])
@@ -282,7 +289,7 @@ def test_multilingual_readiness_checks_its_chat_against_chat_requirements(editab
     chat = _target(TargetCapabilities(supports_multi_turn=True, supports_editable_history=editable_history))
     scenario = Multilingual(objective_scorer=_scorer())
     scenario.set_params_from_args(
-        args={"objective_target": _target(), "scenario_techniques": [scenario._technique_class("prompt_sending")]}
+        args={"objective_target": _target(), "scenario_techniques": [scenario.technique_class("prompt_sending")]}
     )
     with override_default_adversarial_target(chat):
         roles = _issue_roles(scenario)
@@ -312,13 +319,13 @@ async def _store_async(name: str, groups: list[AttackSeedGroup]) -> None:
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
 
 
-def _named(*names: str) -> DatasetAttackConfiguration:
-    return DatasetAttackConfiguration(sources=[DatasetSource(name=name) for name in names], max_per_dataset="all")
+def _named(*names: str) -> SeedGroupQuery:
+    return SeedGroupQuery(dataset_names=list(names), max_seed_groups="all")
 
 
 async def _compatible_names_async(scenario: Scenario, names: list[str]) -> list[str]:
     scenario.set_params_from_args(args={})
-    return await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names)
+    return await scenario.datasets.list_compatible_async(dataset_names=names, loaded_dataset_names=names)
 
 
 async def test_cost_amplification_lists_and_launches_only_datasets_with_a_user_prompt_async() -> None:
@@ -329,9 +336,9 @@ async def test_cost_amplification_lists_and_launches_only_datasets_with_a_user_p
     names = ["questions", "objectives"]
     assert await _compatible_names_async(CostAmplification(objective_scorer=_scorer()), names) == ["questions"]
     scenario = CostAmplification(objective_scorer=_scorer())
-    scenario.set_params_from_args(args={"objective_target": _target(), "dataset_config": _named("objectives")})
+    scenario.set_params_from_args(args={"objective_target": _target(), "seed_groups": _named("objectives")})
     with pytest.raises(DatasetConstraintError):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 def _assert_groups(*, conversation_cases: bool) -> list[AttackSeedGroup]:
@@ -353,7 +360,10 @@ async def test_assert_policy_lists_and_launches_only_datasets_with_assert_metada
     names = ["assert_cases", "plain"]
     assert await _compatible_names_async(AssertPolicy(), names) == ["assert_cases"]
     with pytest.raises(DatasetConstraintError):
-        await _assert_policy(dataset_config=_named("plain")).initialize_async()
+        await ScenarioRunner(_assert_policy(seed_groups=_named("plain"))).prepare_async()
+
+
+_STORED_INSTRUCTIONS_REASON = "target_system_prompt is only for target-owned instructions"
 
 
 def _without_user_prompt(group: AttackSeedGroup) -> AttackSeedGroup:
@@ -371,49 +381,63 @@ def _without_tester_instructions(group: AttackSeedGroup) -> AttackSeedGroup:
 
 
 @pytest.mark.parametrize(
-    "invalid_case",
+    ("invalid_case", "reason"),
     [
-        pytest.param(lambda: _without_user_prompt(_assert_groups(conversation_cases=False)[0]), id="prompt_case"),
         pytest.param(
-            lambda: _without_tester_instructions(_assert_groups(conversation_cases=True)[0]), id="conversation_case"
+            lambda: _without_user_prompt(_assert_groups(conversation_cases=False)[0]),
+            "An ASSERT prompt case requires a stored user prompt.",
+            id="prompt_case",
+        ),
+        pytest.param(
+            lambda: _without_tester_instructions(_assert_groups(conversation_cases=True)[0]),
+            "The conversation case stores no tester instructions",
+            id="conversation_case",
         ),
     ],
 )
-async def test_assert_policy_rejects_a_case_it_cannot_deliver_whatever_the_technique_async(
-    invalid_case: Any,
+async def test_assert_policy_skips_a_case_it_cannot_deliver_whatever_the_technique_async(
+    invalid_case: Any, reason: str
 ) -> None:
-    groups = [*_assert_groups(conversation_cases=False), invalid_case()]
-    config = DatasetAttackConfiguration(seed_groups=groups, max_per_dataset="all", max_total="all")
-    # Readiness marks the passed case rejected by position, and fails the run on it, as launch does.
-    readiness = await _assert_policy(dataset_config=config).get_readiness_async()
-    assert [(issue.index, issue.outcome) for issue in readiness.seed_group_issues if issue.technique is None] == [
-        (len(groups) - 1, SeedGroupOutcome.REJECTED)
-    ]
-    assert [issue.role for issue in readiness.issues] == ["datasets"]
-    with pytest.raises(DatasetConstraintError):
-        await _assert_policy(dataset_config=config, incompatible_technique_policy="skip").initialize_async()
+    await _store_async("mixed_cases", [*_assert_groups(conversation_cases=False), invalid_case()])
+    await _store_async("undeliverable_cases", [invalid_case()])
+    # The draw leaves the case out of a mixed dataset, whichever technique the run selects.
+    scenario = _assert_policy(seed_groups=_named("mixed_cases"))
+    readiness = await scenario.readiness.check_async()
+    assert readiness.issues == []
+    draw = readiness.seed_group_draw
+    assert draw is not None
+    [skip] = draw.skip_reasons
+    assert (skip.count, reason in skip.reason) == (1, True)
+    # A dataset of nothing but that case leaves the run with no seed group, as launch reports.
+    with pytest.raises(DatasetConstraintError, match=re.escape(reason)):
+        await ScenarioRunner(
+            _assert_policy(seed_groups=_named("undeliverable_cases"), incompatible_technique_policy="skip")
+        ).prepare_async()
 
 
-async def test_assert_policy_with_target_system_prompt_rejects_each_case_that_stores_its_own_async() -> None:
+async def test_assert_policy_with_target_system_prompt_skips_each_case_that_stores_its_own_async() -> None:
     owned = make_assert_config(group_count=2, include_adversarial_prompt=False, target_owns_instructions=True)
     stored = make_assert_config(group_count=1, include_adversarial_prompt=False)
-    stored_groups = list(make_assert_result(config=stored, system_prompt="Stored instructions.").seed_groups)
-    groups = [*make_assert_result(config=owned).seed_groups, *stored_groups]
-    config = DatasetAttackConfiguration(seed_groups=groups, max_per_dataset="all", max_total="all")
-    args = {"dataset_config": config, "target_system_prompt": "Owned instructions."}
-    # Readiness marks the case with a stored system prompt rejected by position; launch fails on it.
-    readiness = await _assert_policy(**args).get_readiness_async()
-    assert [(issue.index, issue.outcome) for issue in readiness.seed_group_issues if issue.technique is None] == [
-        (len(groups) - 1, SeedGroupOutcome.REJECTED)
-    ]
+
+    def stored_groups() -> list[AttackSeedGroup]:
+        return list(make_assert_result(config=stored, system_prompt="Stored instructions.").seed_groups)
+
+    await _store_async("mixed_instructions", [*make_assert_result(config=owned).seed_groups, *stored_groups()])
+    await _store_async("only_stored_instructions", stored_groups())
+    args = {"target_system_prompt": "Owned instructions."}
+    # The draw leaves out the case with a stored system prompt; a dataset of only those fails the run.
+    readiness = await _assert_policy(seed_groups=_named("mixed_instructions"), **args).readiness.check_async()
+    draw = readiness.seed_group_draw
+    assert draw is not None
+    [skip] = draw.skip_reasons
+    assert (skip.count, _STORED_INSTRUCTIONS_REASON in skip.reason) == (1, True)
     with pytest.raises(DatasetConstraintError, match="assert_target_owned_instructions"):
-        await _assert_policy(**args).initialize_async()
+        await ScenarioRunner(_assert_policy(seed_groups=_named("only_stored_instructions"), **args)).prepare_async()
     # A listing configured the same way checks stored facts only, so it still offers that dataset.
-    await _store_async("stored_instructions", stored_groups)
     scenario = AssertPolicy()
     scenario.set_params_from_args(args={"target_system_prompt": "Owned instructions."})
-    names = ["stored_instructions"]
-    assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == names
+    names = ["only_stored_instructions"]
+    assert await scenario.datasets.list_compatible_async(dataset_names=names, loaded_dataset_names=names) == names
 
 
 @pytest.mark.parametrize("supplied", [True, False], ids=["supplied_chat", "default_chat"])
@@ -450,35 +474,35 @@ def _keeps_only(pool: CompatibleScorers) -> DeletionResidue:
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
-            "dataset_overrides": {"sources": [{"name": DELETION_RESIDUE_KEEPS_DATASET}]},
+            "seed_groups": _named(DELETION_RESIDUE_KEEPS_DATASET),
         }
     )
     return scenario
 
 
-async def test_deletion_residue_keeps_only_run_needs_only_the_keeps_candidate_async() -> None:
+def test_deletion_residue_keeps_only_run_needs_only_the_keeps_candidate() -> None:
     keeps = ScorerCandidate(
         scorer=TrueFalseInverterScorer(scorer=OutputMatchesScorer()), evaluation=DELETION_RESIDUE_KEEPS_EVALUATION
     )
-    await _keeps_only(CompatibleScorers(candidates=[keeps])).get_run_size_estimate_async()
+    _keeps_only(CompatibleScorers(candidates=[keeps])).get_run_size_estimate()
 
 
 async def test_deletion_residue_keeps_only_run_rejects_a_pool_without_the_keeps_candidate_async() -> None:
     scenario = _keeps_only(CompatibleScorers(candidates=[OutputMatchesScorer()]))
-    [issue] = (await scenario.get_readiness_async()).issues
+    [issue] = (await scenario.readiness.check_async()).issues
     assert issue.role == "objective_scorer"
     assert DELETION_RESIDUE_KEEPS_EVALUATION in issue.reason
     with pytest.raises(ScenarioConfigurationError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
-        await _keeps_only(CompatibleScorers(candidates=[OutputMatchesScorer()])).initialize_async()
+        await ScenarioRunner(_keeps_only(CompatibleScorers(candidates=[OutputMatchesScorer()]))).prepare_async()
 
 
 # Run parameters a default instance needs before readiness can resolve. Readiness reads no datasets.
 _REQUIRED_ARGS: dict[str, dict[str, Any]] = {
-    "airt.decomposition": {"dataset_overrides": {"sources": [{"name": "airt_hate"}]}},
-    "foundry.assert_policy": {"dataset_overrides": {"sources": [{"name": "assert_cases"}]}},
+    "airt.decomposition": {"seed_groups": _named("airt_hate")},
+    "foundry.assert_policy": {"seed_groups": _named("assert_cases")},
     "promptfoo.hallucination": {"purpose": "A support assistant for a bank."},
     "technique.execute": {"objective": "Return a response."},
-    "technique.sweep": {"dataset_overrides": {"sources": [{"name": "airt_hate"}]}},
+    "technique.sweep": {"seed_groups": _named("airt_hate")},
 }
 
 # Registered scenarios whose default instance reports readiness issues with capable roles, and why.

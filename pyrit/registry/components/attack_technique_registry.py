@@ -989,8 +989,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
 
         The catalog's *default* — what runs when the caller selects nothing — is defined
         by exactly one of ``default_tags`` or ``default_names`` (or neither). Both build
-        the synthetic ``DEFAULT`` aggregate and are recorded on the class, returned by
-        ``ScenarioTechnique.default()``. When neither is given, or the chosen set matches
+        the synthetic ``DEFAULT`` aggregate. When neither is given, or the chosen set matches
         no pool technique (e.g. a custom initializer registers no ``light``-tagged
         factory), the default falls back to ``ALL``. The default is chosen per-scenario,
         so the same technique can be the default for one scenario and not another.
@@ -1078,12 +1077,6 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             return set(all_aggregate_tag_names)
 
         technique_cls.get_aggregate_tags = _get_aggregate_tags  # type: ignore[ty:invalid-assignment]
-
-        # Record the catalog's default only when a DEFAULT aggregate was actually built.
-        # When it wasn't, the attribute is left unset and ScenarioTechnique.default() owns
-        # the single ALL fallback — so the "no default -> ALL" rule lives in one place.
-        if default_member_names:
-            technique_cls._default_technique_value = "default"  # type: ignore[ty:missing-attribute]
 
         return technique_cls
 

@@ -42,9 +42,10 @@ from pyrit.models import (
     SeedObjective,
     TargetIdentifier,
 )
-from pyrit.scenario import AttackTechnique, DatasetConfiguration
+from pyrit.scenario import AttackTechnique, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, Scenario, ScenarioTechnique
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget, make_scenario_result
 
@@ -129,15 +130,16 @@ async def test_paired_outcomes_with_plan_built_by_real_scenario() -> None:
 
         def __init__(self, *, atomic_attacks: list[AtomicAttack]) -> None:
             super().__init__(
-                technique_class=PairTechnique,
-                default_dataset_config=DatasetConfiguration(),
                 objective_scorer=SubStringScorer(substring="success"),
-                version=1,
             )
             self._paired_attacks = atomic_attacks
 
-        async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
-            return {}
+        @classmethod
+        def get_technique_class(cls) -> type[ScenarioTechnique]:
+            return PairTechnique
+
+        def get_default_seed_groups(self):
+            return [AttackSeedGroup(seeds=[SeedObjective(value="a")])]
 
         async def _build_atomic_attacks_async(self, *, context):
             return self._paired_attacks
@@ -154,8 +156,11 @@ async def test_paired_outcomes_with_plan_built_by_real_scenario() -> None:
     )
     scenario = PairScenario(atomic_attacks=[baseline, attack])
     scenario.set_params_from_args(args={"objective_target": target})
-    await scenario.initialize_async()
-    plan = scenario._build_run_plan()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    plan = build_run_plan(
+        atomic_attacks=runner.atomic_attacks, technique_class=PairTechnique, scenario_registry_name=None
+    )
     baseline_group = next(group for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE)
     attack_group = next(group for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.ATTACK)
     assert baseline_group.seed_group_ids == attack_group.seed_group_ids

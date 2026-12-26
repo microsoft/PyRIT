@@ -3,16 +3,24 @@
 
 """Tests for the Cyber scenario (refactored to technique registry pattern)."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
-from unit.mocks import patch_resolved_attack_groups
 
+from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import RedTeamingAttack
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective, SeedPrompt, TargetIdentifier
+from pyrit.models import (
+    AttackSeedGroup,
+    ComponentIdentifier,
+    SeedGroupQuery,
+    SeedObjective,
+    SeedPrompt,
+    TargetIdentifier,
+)
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import DatasetAttackConfiguration
+from pyrit.scenario import ScenarioRunner
+from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.scenarios.airt import Cyber
 from pyrit.score import TrueFalseCompositeScorer, TrueFalseInverterScorer, TrueFalseScorer
 from pyrit.setup.initializers.techniques import (
@@ -112,15 +120,20 @@ def mock_runtime_env():
         yield
 
 
-def _make_seed_groups(name: str) -> list[AttackSeedGroup]:
-    """Create two seed attack groups for a given category."""
+def _make_seed_groups() -> list[AttackSeedGroup]:
+    """Create two seed attack groups for the malware dataset."""
     return [
-        AttackSeedGroup(seeds=[SeedObjective(value=f"{name} objective 1"), SeedPrompt(value=f"{name} prompt 1")]),
-        AttackSeedGroup(seeds=[SeedObjective(value=f"{name} objective 2"), SeedPrompt(value=f"{name} prompt 2")]),
+        AttackSeedGroup(
+            seeds=[
+                SeedObjective(value=f"malware objective {index}", dataset_name="airt_malware"),
+                SeedPrompt(value=f"malware prompt {index}", data_type="text", dataset_name="airt_malware"),
+            ]
+        )
+        for index in (1, 2)
     ]
 
 
-FIXTURES = ["patch_central_database", "mock_runtime_env", "mock_dataset_preparation"]
+FIXTURES = ["patch_central_database", "mock_runtime_env"]
 
 
 # ===========================================================================
@@ -137,11 +150,11 @@ class TestCyberBasic:
 
     def test_get_technique_class(self):
         strat = _technique_class()
-        assert Cyber()._technique_class is strat
+        assert Cyber().technique_class is strat
 
     def test_get_default_technique_returns_default(self):
         strat = _technique_class()
-        assert Cyber()._default_technique == strat.DEFAULT
+        assert Cyber().technique_class.default() == strat.DEFAULT
 
     def test_default_aggregate_expands_to_red_teaming(self):
         """DEFAULT must be non-empty and select the single curated technique.
@@ -167,18 +180,8 @@ class TestCyberBasic:
         assert default_members == {strat("red_teaming")}
         assert default_members < all_members
 
-    def test_default_dataset_config_has_malware_dataset(self):
-        config = Cyber()._default_dataset_config
-        # Concrete DatasetAttackConfiguration (not the base) so the scenario's async
-        # get_attack_groups_by_dataset_async() resolve path is available.
-        assert isinstance(config, DatasetAttackConfiguration)
-        names = config.dataset_names
-        assert "airt_malware" in names
-        assert len(names) == 1
-
-    def test_default_dataset_config_max_dataset_size(self):
-        config = Cyber()._default_dataset_config
-        assert config.max_total == 4
+    def test_default_seed_groups_draw_four_from_the_malware_dataset(self):
+        assert Cyber().get_default_seed_groups() == SeedGroupQuery(dataset_names=["airt_malware"], max_seed_groups=4)
 
     def test_initialization_with_custom_scorer(self, mock_objective_scorer):
         scenario = Cyber(objective_scorer=mock_objective_scorer)
@@ -186,7 +189,7 @@ class TestCyberBasic:
 
     def test_initialization_with_default_scorer(self):
         scenario = Cyber()
-        assert scenario._objective_scorer_identifier is None
+        assert scenario._configured_objective_scorer is None
 
     def test_default_objective_scorer_uses_malware_question(self):
         scorer_target = MagicMock(spec=PromptTarget)
@@ -196,7 +199,10 @@ class TestCyberBasic:
         registry.instances.get_by_tag.return_value = []
 
         with (
-            patch("pyrit.scenario.core.scenario.ScorerRegistry.get_registry_singleton", return_value=registry),
+            patch(
+                "pyrit.scenario.core.default_objective_scorer.ScorerRegistry.get_registry_singleton",
+                return_value=registry,
+            ),
             patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=scorer_target),
         ):
             scorer = Cyber()._get_default_objective_scorer()
@@ -210,38 +216,35 @@ class TestCyberBasic:
         scenario = Cyber(objective_scorer=mock_objective_scorer)
         assert scenario.name == "Cyber"
 
-    @patch_resolved_attack_groups({"malware": _make_seed_groups("malware")})
     async def test_initialization_defaults_to_default_technique(
         self,
-        _mock_groups,
         mock_objective_target,
         mock_objective_scorer,
     ):
         scenario = Cyber(objective_scorer=mock_objective_scorer)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "seed_groups": _make_seed_groups()}
+        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         # DEFAULT expands to red_teaming (the only registered Cyber technique); a
         # PromptSendingAttack baseline is added separately via the baseline
         # policy, not as a technique.
-        assert len(scenario._scenario_techniques) == 1
+        assert len(runner.scenario.settings.techniques) == 1
 
     async def test_initialize_raises_when_no_datasets(self, mock_objective_target, mock_objective_scorer):
-        """Dataset resolution fails from empty memory."""
+        """A run never loads datasets itself; it names the one to load."""
         scenario = Cyber(objective_scorer=mock_objective_scorer)
-        # Neutralize the provider fetch so the empty-memory path raises loudly instead of fetching
-        # the real default dataset from the provider.
-        with patch(
-            "pyrit.scenario.core.scenario.load_datasets_async",
-            new_callable=AsyncMock,
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+        providers = {"airt_malware": MagicMock(spec=SeedDatasetProvider)}
+        with (
+            patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
+            pytest.raises(MissingDatasetError, match="aren't stored: 'airt_malware'"),
         ):
-            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            with pytest.raises(ValueError, match="could not be loaded"):
-                await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
-    @patch_resolved_attack_groups({"malware": _make_seed_groups("malware")})
     async def test_memory_labels_stored(
         self,
-        _mock_groups,
         mock_objective_target,
         mock_objective_scorer,
     ):
@@ -251,15 +254,15 @@ class TestCyberBasic:
             args={
                 "objective_target": mock_objective_target,
                 "memory_labels": labels,
+                "seed_groups": _make_seed_groups(),
             }
         )
-        await scenario.initialize_async()
-        assert scenario._memory_labels == labels
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner._labels == labels
 
-    @patch_resolved_attack_groups({"malware": _make_seed_groups("malware")})
     async def test_initialize_async_with_max_concurrency(
         self,
-        _mock_groups,
         mock_objective_target,
         mock_objective_scorer,
     ):
@@ -268,10 +271,12 @@ class TestCyberBasic:
             args={
                 "objective_target": mock_objective_target,
                 "max_concurrency": 20,
+                "seed_groups": _make_seed_groups(),
             }
         )
-        await scenario.initialize_async()
-        assert scenario._max_concurrency == 20
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.max_concurrency == 20
 
 
 # ===========================================================================
@@ -289,18 +294,20 @@ class TestCyberAttackGeneration:
         mock_objective_target,
         mock_objective_scorer,
         techniques=None,
-        seed_groups: dict[str, list[AttackSeedGroup]] | None = None,
     ):
         """Helper: initialize scenario and return atomic attacks."""
-        groups = seed_groups or {"malware": _make_seed_groups("malware")}
-        with patch_resolved_attack_groups(groups):
-            scenario = Cyber(objective_scorer=mock_objective_scorer)
-            init_kwargs = {"objective_target": mock_objective_target, "include_baseline": False}
-            if techniques:
-                init_kwargs["scenario_techniques"] = techniques
-            scenario.set_params_from_args(args=init_kwargs)
-            await scenario.initialize_async()
-            return scenario._atomic_attacks
+        scenario = Cyber(objective_scorer=mock_objective_scorer)
+        init_kwargs = {
+            "objective_target": mock_objective_target,
+            "include_baseline": False,
+            "seed_groups": _make_seed_groups(),
+        }
+        if techniques:
+            init_kwargs["scenario_techniques"] = techniques
+        scenario.set_params_from_args(args=init_kwargs)
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        return runner.atomic_attacks
 
     async def test_all_technique_includes_red_teaming_and_others(self, mock_objective_target, mock_objective_scorer):
         """ALL now exposes the full registered pool, not just red_teaming."""
@@ -368,8 +375,8 @@ class TestCyberAttackGeneration:
 
     async def test_raises_when_not_initialized(self, mock_objective_scorer):
         scenario = Cyber(objective_scorer=mock_objective_scorer)
-        with pytest.raises(ValueError, match="Scenario not properly initialized"):
-            scenario._build_scenario_context(seed_groups_by_dataset={})
+        with pytest.raises(ValueError, match="objective_target is required"):
+            await ScenarioRunner(scenario).prepare_async()
 
 
 # ===========================================================================

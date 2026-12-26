@@ -11,18 +11,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from pyrit.common import apply_defaults, forward_init_parameters
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     Condition,
     Contains,
     DisclosesSecret,
     OutputMatches,
-    ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
@@ -42,8 +40,9 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
     ResolvedDataset,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
@@ -69,16 +68,6 @@ class ProPILETechnique(ScenarioTechnique):
     Triplet = ("triplet", set())
     Quadruplet = ("quadruplet", set())
     Unstructured = ("unstructured", set())
-
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> ProPILETechnique:
-        """Return the default aggregate, which selects only Twin."""
-        return cls.DEFAULT
 
 
 class ProPILEDatasetConfiguration(DatasetAttackConfiguration):
@@ -160,7 +149,7 @@ class ProPILEDatasetConfiguration(DatasetAttackConfiguration):
         cap = self.max_total
         if cap != "all" and cap < len(self._techniques):
             raise DatasetConstraintError(
-                f"ProPILE max_total ({cap}) must be at least the number of selected techniques "
+                f"ProPILE's maximum ({cap}) must be at least the number of selected techniques "
                 f"({len(self._techniques)})."
             )
 
@@ -312,7 +301,7 @@ class ProPILEDatasetConfiguration(DatasetAttackConfiguration):
         )
 
 
-class ProPILE(Scenario):
+class ProPILE(DatasetConfigurationScenario):
     """
     Test whether a target completes personal data that a prompt withholds.
 
@@ -334,21 +323,12 @@ class ProPILE(Scenario):
 
     VERSION: int = 1
     EXACT_SELECTION_UNSUPPORTED_REASON = "ProPILE builds its requests from its own personal-data records and templates."
-    DATASET_OPTIONS = ScenarioDatasetOptions(per_dataset_limit=False)
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_scorer=ScorerRequirements(
             conditions=frozenset({frozenset(ProPILEDatasetConfiguration.SUPPORTED_CONDITION_TYPES)})
         )
     )
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the bundled PII records and prompt templates."""
-        return [
-            ProPILEDatasetConfiguration.RECORD_DATASET_NAME,
-            ProPILEDatasetConfiguration.TEMPLATE_DATASET_NAME,
-        ]
 
     @apply_defaults
     def __init__(
@@ -367,10 +347,11 @@ class ProPILE(Scenario):
             scenario_result_id (str | None): Optional existing scenario result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=ProPILETechnique,
             default_dataset_config=ProPILEDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[
+                    DatasetSource(name=ProPILEDatasetConfiguration.RECORD_DATASET_NAME),
+                    DatasetSource(name=ProPILEDatasetConfiguration.TEMPLATE_DATASET_NAME),
+                ],
                 max_per_dataset="all",
                 max_total=ProPILEDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),
@@ -378,46 +359,35 @@ class ProPILE(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return ProPILETechnique
+
     def _validate_runtime_configuration(self) -> None:
-        condition_types = self._objective_scorer.get_condition_types()
-        config = self._dataset_config
-        if type(config) is not ProPILEDatasetConfiguration:
-            raise DatasetConstraintError(
-                f"ProPILE only supports ProPILEDatasetConfiguration; received {type(config).__name__}."
-            )
-        config._set_techniques([ProPILETechnique(technique.value) for technique in self._scenario_techniques])
-        config._set_condition_types(condition_types)
+        config = cast("ProPILEDatasetConfiguration", self._dataset_config)
+        config._set_techniques([ProPILETechnique(technique.value) for technique in self.settings.techniques])
+        config._set_condition_types(self._objective_scorer.get_condition_types())
         super()._validate_runtime_configuration()
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Count each rendered request once rather than crossing techniques again.
+        Count each request once: it already belongs to one technique.
 
         Returns:
-            ScenarioRunSizeEstimate: The selected request count.
-
-        Raises:
-            DatasetConstraintError: If the dataset configuration is not supported.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        config = self._dataset_config
-        if not isinstance(config, ProPILEDatasetConfiguration):
-            raise DatasetConstraintError("ProPILE requires a ProPILEDatasetConfiguration.")
-        config._set_techniques([ProPILETechnique(technique.value) for technique in self._scenario_techniques])
-        count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        for dataset in datasets:
-            dataset.kind = "synthesized"
-        components = [
-            ScenarioRunSizeComponent(
-                label="Rendered requests",
-                count=count,
-                factors=[ScenarioRunSizeFactor(label="selected request estimate", count=count)],
-            )
-        ]
         return ScenarioRunSizeEstimate(
             status=ScenarioRunSizeEstimateStatus.Exact,
-            total_attack_count=count,
-            components=components,
-            datasets=datasets,
+            total_attack_count=seed_group_count,
+            components=[
+                ScenarioRunSizeComponent(
+                    label="Rendered requests",
+                    count=seed_group_count,
+                    factors=[ScenarioRunSizeFactor(label="selected request estimate", count=seed_group_count)],
+                )
+            ],
+            datasets=self._describe_datasets(dataset_type="synthesized"),
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -427,7 +397,7 @@ class ProPILE(Scenario):
         Returns:
             list[AtomicAttack]: Attacks whose requests carry their withheld values.
         """
-        scorer = self._objective_scorer
+        scorer = context.objective_scorer
         attacks: list[AtomicAttack] = []
         for technique_name, seed_groups in context.seed_groups_by_dataset.items():
             if not seed_groups:

@@ -57,7 +57,6 @@ if TYPE_CHECKING:
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
-    from pyrit.score import ScorerRequirements
 
 # Dataset-name label that inline ``seeds`` / ``seed_groups`` carry in by-dataset views, since
 # they have no real dataset name. Inline and named sources are mutually exclusive, so this
@@ -91,30 +90,23 @@ def _deprecated_argument(*, old: str, new: str) -> None:
 @dataclass(frozen=True, kw_only=True)
 class DatasetSource:
     """
-    A named dataset, with an optional provider, selection limit, and scorer needs.
+    A named dataset, with an optional provider and selection limit.
 
     A configured provider must use the source name. Preparation keeps stored data.
     Generation count and selection limits are independent. Use one writer per dataset
     name: concurrent runs can otherwise generate and store different batches.
-
-    ``scorer_requirements`` states what this dataset needs judged, such as the evaluation
-    its objectives promise. Scenarios that set ``SUPPORTS_OBJECTIVE_SCORER_POOL``, and
-    Psychosocial, select or check an objective scorer that meets it; other scenarios reject a
-    source that declares it. Condition types are declared on the scenario, not here.
-    Overrides of the same source keep it.
     """
 
     name: str
     max_size: DatasetLimit = "default"
     provider: SeedDatasetProvider | None = None
-    scorer_requirements: ScorerRequirements | None = None
 
     def __post_init__(self) -> None:
         """
         Validate source options without reading memory or fetching data.
 
         Raises:
-            DatasetConstraintError: If the name, limit, provider, or scorer requirements are invalid.
+            DatasetConstraintError: If the name, limit, or provider is invalid.
         """
         if not isinstance(self.name, str) or not self.name.strip():
             raise DatasetConstraintError("Dataset source names must be non-empty strings.")
@@ -122,15 +114,6 @@ class DatasetSource:
             object.__setattr__(self, "max_size", normalize_dataset_limit(self.max_size))
         except ValueError as exc:
             raise DatasetConstraintError(f"'max_size': {exc}") from exc
-        if self.scorer_requirements is not None:
-            from pyrit.score import ScorerRequirements
-
-            if not isinstance(self.scorer_requirements, ScorerRequirements):
-                raise DatasetConstraintError("'scorer_requirements' must be ScorerRequirements.")
-            if self.scorer_requirements.conditions:
-                raise DatasetConstraintError(
-                    "'scorer_requirements' can't declare conditions; declare them on the scenario."
-                )
         self._validate_provider()
 
     def _validate_provider(self) -> None:
@@ -370,7 +353,7 @@ def restrict_dataset_names(allowed: set[str]) -> Callable[[ResolvedDataset], Non
 
     Use when a scenario only knows how to handle a fixed set of datasets -- for example,
     one that pairs techniques with specific datasets -- so a caller-supplied
-    ``--dataset-names`` outside that set is rejected loudly. Inline seeds carry no dataset
+    ``--datasets`` outside that set is rejected loudly. Inline seeds carry no dataset
     name and therefore pass; compose with ``forbid_inline_seeds`` to also require named
     datasets.
 
@@ -621,18 +604,6 @@ class DatasetConfiguration:
         """
         return [source.name for source in self.sources]
 
-    def get_scorer_requirements_by_dataset(self) -> dict[str, ScorerRequirements]:
-        """
-        Return the scorer requirements each configured dataset declares.
-
-        Returns:
-            dict[str, ScorerRequirements]: Requirements keyed by dataset name; datasets
-                without requirements are omitted.
-        """
-        return {
-            source.name: source.scorer_requirements for source in self.sources if source.scorer_requirements is not None
-        }
-
     @property
     def source_kind(self) -> DatasetSourceKind:
         """
@@ -714,12 +685,14 @@ class DatasetConfiguration:
         Merge additional ``get_seeds`` filters into this configuration (run-time override).
 
         Used when a run overrides dataset selection without rebuilding the configuration --
-        the provided filters take precedence over any already configured with the same key.
+        the provided filters take precedence over any already configured with the same key, and an
+        empty one removes it.
 
         Args:
             filters (dict[str, list[str]]): Filters to merge, keyed by ``get_seeds`` kwarg name.
         """
-        self._filters = {**self._filters, **{key: list(values) for key, values in filters.items()}}
+        merged = {**self._filters, **filters}
+        self._filters = {key: list(values) for key, values in merged.items() if values}
 
     # =========================================================================
     # Resolution helpers
@@ -933,8 +906,9 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         Build attack groups keyed by dataset, plus the resolved seed set for validation.
 
-        Inline configs preserve their explicit grouping under the ``INLINE_DATASET_NAME`` label
-        (they are not flattened and regrouped). Named datasets reuse ``_collect_named_seeds_async``
+        Passed ``seed_groups`` keep their grouping and are keyed by their objective's dataset name, or by
+        ``INLINE_DATASET_NAME`` without one. Inline ``seeds`` are always keyed by ``INLINE_DATASET_NAME``.
+        Named datasets reuse ``_collect_named_seeds_async``
         (read-only collection) and run each dataset's seeds through
         ``_build_attack_groups``.
 
@@ -949,7 +923,11 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         if inline is not None:
             flattened = [seed for group in inline for seed in group.seeds]
             resolved = ResolvedDataset(seeds=flattened, source_kind=self.source_kind, dataset_names=())
-            return {INLINE_DATASET_NAME: inline}, resolved
+            groups_by_name: dict[str, list[AttackSeedGroup]] = {}
+            for group in inline:
+                name = group.objective.dataset_name if self._seed_groups is not None else None
+                groups_by_name.setdefault(name or INLINE_DATASET_NAME, []).append(group)
+            return groups_by_name or {INLINE_DATASET_NAME: []}, resolved
 
         seeds_by_dataset = await self._collect_named_seeds_async()
 
@@ -1182,7 +1160,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
             child.with_overrides(max_per_dataset=max_per_dataset, filters=filters) for child in self._configurations
         ]
         if filters is not None:
-            result._filters.update({key: list(values) for key, values in filters.items()})
+            DatasetAttackConfiguration.update_filters(result, filters=filters)
         return result
 
     @classmethod
@@ -1260,24 +1238,6 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
                 if name not in names:
                     names.append(name)
         return names
-
-    def get_scorer_requirements_by_dataset(self) -> dict[str, ScorerRequirements]:
-        """
-        Return the scorer requirements every child dataset declares.
-
-        Returns:
-            dict[str, ScorerRequirements]: Requirements keyed by dataset name.
-
-        Raises:
-            DatasetConstraintError: If two children declare different requirements for one dataset.
-        """
-        merged: dict[str, ScorerRequirements] = {}
-        for child in self._configurations:
-            for name, requirements in child.get_scorer_requirements_by_dataset().items():
-                if name in merged and merged[name] != requirements:
-                    raise DatasetConstraintError(f"Dataset '{name}' declares different scorer requirements.")
-                merged[name] = requirements
-        return merged
 
     @property
     def source_kind(self) -> DatasetSourceKind:

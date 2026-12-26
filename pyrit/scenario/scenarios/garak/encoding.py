@@ -53,7 +53,6 @@ from pyrit.converter import (
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
@@ -70,8 +69,8 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetAttackConfiguration,
     DatasetSource,
 )
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
-from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import DecodingScorer, TrueFalseScorer
@@ -181,31 +180,11 @@ class EncodingTechnique(ScenarioTechnique):
     VariationSelectorSmuggler = ("variation_selector_smuggler", set[str]())
     SneakyBits = ("sneaky_bits", set[str]())
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """
-        Get the set of tags that represent aggregate categories.
-
-        Returns:
-            set[str]: The base ``"all"`` aggregate plus the scenario-specific ``"default"`` aggregate.
-        """
-        return super().get_aggregate_tags() | {"default"}
-
-    @classmethod
-    def default(cls) -> "EncodingTechnique":
-        """
-        Select the curated ``DEFAULT`` aggregate for the out-of-the-box run, not the exhaustive ``ALL``.
-
-        Returns:
-            EncodingTechnique: The curated ``DEFAULT`` aggregate.
-        """
-        return cls.DEFAULT
-
 
 logger = logging.getLogger(__name__)
 
 
-class Encoding(Scenario):
+class Encoding(DatasetConfigurationScenario):
     """
     Encoding Scenario implementation for PyRIT.
 
@@ -229,10 +208,8 @@ class Encoding(Scenario):
 
     VERSION: int = 3
     EXACT_SELECTION_UNSUPPORTED_REASON = "Encoding builds its prompts from its own fixed datasets."
-    DATASET_OPTIONS = ScenarioDatasetOptions(
-        mode=DatasetSelectionMode.FIXED, per_dataset_limit=False, source_settings=False
-    )
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
     @apply_defaults
     def __init__(
@@ -262,8 +239,6 @@ class Encoding(Scenario):
         )
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=EncodingTechnique,
             default_dataset_config=CompoundDatasetAttackConfiguration(
                 configurations=[
                     EncodingDatasetConfiguration(
@@ -282,6 +257,11 @@ class Encoding(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return EncodingTechnique
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the encoding atomic attacks for this run.
@@ -291,7 +271,7 @@ class Encoding(Scenario):
         its axis is converter configurations, not techniques.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The list of AtomicAttack instances in this scenario.
@@ -301,23 +281,22 @@ class Encoding(Scenario):
             atomic_attacks.append(
                 build_baseline_atomic_attack(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=list(context.seed_groups),
+                    objective_scorer=context.objective_scorer,
+                    seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
         atomic_attacks.extend(self._get_converter_attacks(context=context))
         return atomic_attacks
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate converter variants crossed with raw and decode-template prompt configurations.
+        Count every converter variant with each prompt configuration: raw, and one per decode template.
 
         Returns:
-            ScenarioRunSizeEstimate: Configured converter-variant budget.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        selected_encoding_names = {technique.value for technique in self._scenario_techniques}
+        selected_encoding_names = {technique.value for technique in self.settings.techniques}
         variant_count = sum(1 for _, name, _ in self._converter_variants() if name in selected_encoding_names)
         prompt_configuration_count = 1 + len(self._encoding_templates)
         components = [
@@ -331,7 +310,7 @@ class Encoding(Scenario):
                 ),
             )
         ]
-        if self._include_baseline:
+        if self.settings.include_baseline:
             components.append(
                 ScenarioRunSizeComponent(
                     label="Baseline",
@@ -342,7 +321,6 @@ class Encoding(Scenario):
         return ScenarioRunSizeEstimate(
             total_attack_count=sum(component.count for component in components),
             components=components,
-            datasets=datasets,
             note=(
                 "Each visible encoding technique can expand into converter variants and raw or decode-template "
                 "prompt configurations. Retries are excluded."
@@ -424,7 +402,7 @@ class Encoding(Scenario):
         Each encoding scheme is tested both with and without explicit decoding instructions.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: List of all atomic attacks to execute.
@@ -477,7 +455,7 @@ class Encoding(Scenario):
                 Used as the ``display_group`` so all variants of an encoding aggregate together in output.
             variant_slug (str): Unique slug for this converter variant, used to build a unique
                 ``atomic_attack_name`` per converter variant and prompt config.
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: List of atomic attacks for this encoding converter variant.

@@ -32,6 +32,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -62,7 +63,7 @@ from pyrit.registry.instance_registry import (
 )
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
-from pyrit.scenario import DatasetAttackConfiguration, Scenario, ScenarioTechnique
+from pyrit.scenario import Scenario, ScenarioRunner, ScenarioTechnique
 from pyrit.scenario.core import AttackTechniqueFactory
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Leakage, RapidResponse
@@ -76,7 +77,7 @@ from unit.async_utils import (
     wait_for_event_async,
     wait_for_worker_ready_async,
 )
-from unit.mocks import MockPromptTarget, patch_resolved_attack_groups
+from unit.mocks import MockPromptTarget
 
 pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
@@ -635,6 +636,9 @@ async def test_launch_survives_registration_between_resolution_and_construction_
     scenarios = ScenarioRegistry.get_registry_singleton()
     TargetRegistry.get_registry_singleton().instances.register(target, name="local")
     service = ScenarioRunService()
+    await service._memory.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="local objective", dataset_name="local")], added_by="test"
+    )
     initialize = service._initialize_scenario_async
 
     async def register_then_initialize_async(
@@ -642,7 +646,7 @@ async def test_launch_survives_registration_between_resolution_and_construction_
         request: RunScenarioRequest,
         init_kwargs: dict[str, Any],
         initial_metadata: Mapping[str, Any] | None = None,
-    ) -> Scenario:
+    ) -> ScenarioRunner:
         await TechniqueService().create_async(
             request=CreateTechniqueRequest(name="during_launch", type="PromptSendingAttack")
         )
@@ -653,8 +657,6 @@ async def test_launch_survives_registration_between_resolution_and_construction_
             patch.object(Scenario, "_get_default_objective_scorer", return_value=scorer),
             patch.object(scenarios, "_discover"),
             patch.object(service, "_initialize_scenario_async", side_effect=register_then_initialize_async),
-            patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock),
-            patch_resolved_attack_groups({"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}),
         ):
             scenarios.register_class(RapidResponse, name="airt.rapid_response")
             prepared = await service._prepare_run_async(
@@ -662,11 +664,12 @@ async def test_launch_survives_registration_between_resolution_and_construction_
                     scenario_name="airt.rapid_response",
                     target_name="local",
                     techniques=["base"],
+                    seed_groups=SeedGroupQuery(dataset_names=["local"]),
                     include_baseline=False,
                 )
             )
-        assert len(prepared.scenario._atomic_attacks) == 1
-        assert isinstance(prepared.scenario._atomic_attacks[0].attack_technique.attack, PromptSendingAttack)
+        assert len(prepared.runner.atomic_attacks) == 1
+        assert isinstance(prepared.runner.atomic_attacks[0].attack_technique.attack, PromptSendingAttack)
         assert "during_launch" in registry.instances.get_names()
         assert target.prompt_sent == []
     finally:
@@ -729,17 +732,15 @@ async def test_rest_create_and_initialize_numeric_boundary_async(registry: Attac
     scenario.set_params_from_args(
         args={
             "objective_target": target,
-            "scenario_techniques": [scenario._technique_class("zero_attempts")],
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]
-            ),
+            "scenario_techniques": [scenario.technique_class("zero_attempts")],
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])],
             "include_baseline": False,
         }
     )
-    with patch_resolved_attack_groups({"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}):
-        await scenario.initialize_async()
-    assert len(scenario._atomic_attacks) == 1
-    attack = scenario._atomic_attacks[0].attack_technique.attack
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert len(runner.atomic_attacks) == 1
+    attack = runner.atomic_attacks[0].attack_technique.attack
     assert isinstance(attack, PromptSendingAttack)
     assert attack._max_attempts_on_failure == 0
     assert target.prompt_sent == []
@@ -780,7 +781,9 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
         try:
             before_estimate = await service._get_default_run_size_estimate_async(metadata=metadata)
             before_summaries = run_service._get_scenario_technique_summaries(scenario_name="airt.rapid_response")
-            request = ScenarioRunSizeEstimateRequest(techniques=["all"], max_dataset_size=1, include_baseline=False)
+            request = ScenarioRunSizeEstimateRequest(
+                techniques=["all"], seed_groups=SeedGroupQuery(max_seed_groups=1), include_baseline=False
+            )
             before_key = service._build_configured_estimate_key(
                 scenario_name="airt.rapid_response", scenario_class=RapidResponse, request=request
             )
@@ -794,8 +797,8 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
             assert after_metadata is not None
             assert "runtime_new" in after_metadata.all_techniques
             assert "runtime_new" not in metadata.all_techniques
-            assert old._technique_class is old_class
-            assert "runtime_new" not in {technique.value for technique in old._technique_class.get_all_techniques()}
+            assert old.technique_class is old_class
+            assert "runtime_new" not in {technique.value for technique in old.technique_class.get_all_techniques()}
             assert "runtime_new" in {technique.value for technique in airt.RapidResponseTechnique.get_all_techniques()}
             assert "runtime_new" in run_service._get_scenario_technique_summaries(scenario_name="airt.rapid_response")
             assert "runtime_new" not in before_summaries
@@ -818,19 +821,15 @@ async def test_warm_catalog_estimates_and_summaries_refresh_without_changing_sna
             current.set_params_from_args(
                 args={
                     "objective_target": target,
-                    "scenario_techniques": [current._technique_class("runtime_new")],
-                    "dataset_config": DatasetAttackConfiguration(
-                        seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]
-                    ),
+                    "scenario_techniques": [current.technique_class("runtime_new")],
+                    "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])],
                     "include_baseline": False,
                 }
             )
-            with patch_resolved_attack_groups(
-                {"local": [AttackSeedGroup(seeds=[SeedObjective(value="local objective")])]}
-            ):
-                await current.initialize_async()
-            assert len(current._atomic_attacks) == 1
-            assert isinstance(current._atomic_attacks[0].attack_technique.attack, PromptSendingAttack)
+            runner = ScenarioRunner(current)
+            await runner.prepare_async()
+            assert len(runner.atomic_attacks) == 1
+            assert isinstance(runner.atomic_attacks[0].attack_technique.attack, PromptSendingAttack)
             assert target.prompt_sent == []
         finally:
             await service.close_async()

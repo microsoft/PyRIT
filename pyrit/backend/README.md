@@ -265,9 +265,35 @@ PUT /api/targets/my-claude/credentials
 - Like other targets created through the API, private targets are gone after the backend
   restarts or reinitializes.
 
-### Exact seed-group selection
+### What a scan runs
 
-A scenario can run an exact list of seed groups in place of its datasets. Its catalog entry
+`seed_groups` says what a scan runs. Send it to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
+`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. It's a query or
+a list, and without it the scan uses the scenario's default.
+
+A query names datasets, optional filters, and one maximum for the whole run. PyRIT draws a random sample
+of the matching seed groups the run can use, up to the maximum. Anything left out comes from the
+scenario's default:
+
+```json
+{"seed_groups": {"dataset_names": ["airt_hate", "airt_violence"], "harm_categories": ["violence"], "max_seed_groups": 20}}
+```
+
+A seed group matches with any listed `harm_categories` value, as a whole category, and with a seed of any
+listed `data_types`. `max_seed_groups` is a positive number, or `"all"` for every seed group the run can use.
+Readiness returns `seed_group_draw`: what a draw keeps from each dataset now, and why it skips seed groups. Launch
+draws again, so it can keep other seed groups, and `GET /api/scenarios/runs/{id}` returns its `seed_group_draw`.
+A draw that keeps nothing can't start. The server loads the datasets readiness lists in `missing_datasets` when
+the run starts, and the run fails, naming the dataset, if one can't load.
+
+A run or preset saved before `seed_groups` opens with its datasets, filters, and total as a query, and with the
+sum of its dataset limits as the maximum when that's smaller. Nothing stored changes. A new request that
+sends `datasets`, `seed_group_selection`, `dataset_names`, `max_dataset_size`, or `dataset_filters` at the
+top level returns 422 with the new shape.
+
+### A list of seed groups
+
+A scenario can run a list of seed groups in place of a query. Its catalog entry
 says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
 can't (for example, a scenario that builds its prompts from its own corpus), and
 `max_seed_groups` (100).
@@ -285,16 +311,14 @@ The request takes the estimate's scan settings (`techniques`, `technique_overrid
 Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
-`dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
+`dataset_names` and `seed_group_issues`. Each row is one stored
 seed group with its `dataset_name`, `group_id`, and `fingerprint`. `total` counts every
 match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
 not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
 page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
 that depend on the objective target appear when `target_name` is sent or a default objective
-target is set, as at launch. `unresolved_techniques` lists the selected techniques the issues
-leave out, such as one that can't be resolved before the run starts, and is empty when they
-leave none out.
+target is set, as at launch.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the
@@ -309,14 +333,12 @@ detail route return the same 500 only for a stored seed that can't be read, and 
 `editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
 dataset name (sent as an empty `dataset_name=`) has a null `dataset_name`.
 
-Send the list as `seed_group_selection` to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
-`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. Each entry
-is a stored row or a seed group typed in place, told apart by its fields. A stored row's entry
+Send the list as `seed_groups`. Each entry is a stored row or a seed group typed in place, told apart by its fields. A stored row's entry
 takes the row's `dataset_name` (null for the seeds stored without a dataset name), `group_id`,
 and `fingerprint`:
 
 ```json
-{"seed_group_selection":{"seed_groups":[
+{"seed_groups":[
   {"dataset_name":"my_dataset",
    "group_id":"00000000-0000-0000-0000-000000000001",
    "fingerprint":"<64-character lowercase SHA-256 from the search or browse response>"},
@@ -324,7 +346,7 @@ and `fingerprint`:
    "harm_categories":["cybercrime"],
    "turns":[{"role":"user","text":"Look at this diagram.",
              "media":[{"data_type":"image_path","value":"pyrit-upload:<id from POST /api/media/uploads>"}]}]}
-]}}
+]}
 ```
 
 A typed group needs an objective; each turn (`user`, `assistant`, or `system`) needs text,
@@ -334,24 +356,19 @@ results are stored in Azure Blob Storage), or an `/api/media?path=` reference to
 file; inline base64, data URIs, and UNC or device paths are rejected. The typed group isn't
 saved to a dataset.
 
-The list replaces the scenario's default population and passes to the scenario as inline
-seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
-order within each dataset (typed groups under inline), without caps or resampling; named
-sources, filters, and limits cannot be combined with it. Techniques treat
-these groups as they do dataset groups. A
-selected technique that can't run a group as given runs only its objective where the
-technique allows, with a warning in the server log. Otherwise, under the default `skip`
+Every entry runs, in request order within each dataset (typed groups under inline), without a
+maximum or a draw. A selected technique that can't run a group as given runs only its objective
+where the technique allows, with a warning in the server log. Otherwise, under the default `skip`
 policy, it skips the group with a warning, and the launch fails only when no selected
 technique can run any group; under `incompatible_technique_policy=raise`, any technique's
 skip fails the launch. A failed launch returns 400, or, for a run started with
 `prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
-these conflicts in `seed_group_issues`: each has the entry's `index` in
-`seed_group_selection.seed_groups`, the `technique` (a technique name, `baseline`, or null when
-the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
+these conflicts in `seed_group_issues`: each has the entry's `index` in the list, the `technique`
+(a technique name, `baseline`, or null when the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
 `rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
 `issues`, which name what launch would fail on, with launch's wording. A technique selection
 that leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is one
-of them. `unresolved_techniques` lists the selected techniques the marks leave out. Readiness
+of them. Readiness
 and the estimate build the groups from stored records without loading legacy prompt templates
 or reading uploads. The estimate only sizes the run: it counts every entry, so it is
 approximate when a technique skips some. Launch
@@ -363,10 +380,10 @@ however many groups use it, and the saved launch request holds the stored paths,
 rerun or resume never depends on an upload that expires. If the launch fails before the
 run is stored, the files it saved are removed.
 
-Duplicate rows, conflicting dataset settings, unsupported scenarios or group shapes, and
+Duplicate rows, unsupported scenarios or group shapes, and
 media a launch can't use return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
-`seed_group_selection` with 400 `conflicting_mode`. Rows changed or deleted since they were
+a list with 400 `conflicting_mode`. Rows changed or deleted since they were
 read return 409 from readiness, estimate and launch; oversized lists return 422. Selection errors are
 RFC 7807 problems that carry the stable `code` (`duplicate`, `missing`, `stale`,
 `conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
@@ -374,14 +391,13 @@ upload, a stored file that is gone, or media outside results storage) as a field
 clients branch on `code` instead of parsing `detail`. `problems` lists every entry at fault
 by its `index`, with a stored row's `dataset_name` (left out for the seeds stored without a
 dataset name) and `group_id`, so a 409 names all the changed and deleted rows at once.
-Resume keeps the saved selection: to continue a run, omit `seed_group_selection` or send the
-saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
+Resume keeps the saved list: to continue a run, omit `seed_groups` or send the
+saved list; anything else returns 400 `conflicting_mode`. It runs the seed groups stored
 with the run without reading the selected rows again, so editing or deleting a selected
 row after launch doesn't stop it. A run saved with an exact list before this change
 can't be resumed or rerun: resume, rerun, and a run API continuation return 409
 instead of running the scenario's default datasets.
-Omit `seed_group_selection` to retain named-dataset behavior. Run, estimate, readiness, and
-dataset-load requests return 422 for a field they don't define, instead of ignoring it.
+Run, estimate, readiness, and dataset-load requests return 422 for a field they don't define, instead of ignoring it.
 
 ### Converters and scorers
 
@@ -506,7 +522,7 @@ otherwise):
 
 See [scanner dataset loading](../../doc/code/datasets/0_dataset.md#scanner-dataset-loading) for the shared
 behavior. `POST /api/scenarios/catalog/{name}/datasets/load` accepts the same configuration as an estimate, loads
-only the selected sources that aren't stored yet, and doesn't create a run. A provider that fails to fetch a
+only the selected datasets that aren't stored yet, and doesn't create a run. A provider that fails to fetch a
 dataset returns 502 naming the dataset and the provider's error, here and when starting a run loads it. The GUI calls
 it automatically for selected datasets that aren't stored and have a provider, once per dataset per page visit.
 Discovery GETs, readiness, and estimates never fetch or write datasets.
@@ -523,8 +539,7 @@ still missing from memory after the load also returns 502. The GUI's dataset pag
 dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
 row previews the dataset page shows. The page sends `reload` from **Reload**.
 
-Scan requests have no `fetch` setting and are refused if they send one. Runs and presets saved with one still load,
-rerun, and resume; the setting is ignored.
+Runs and presets saved with a `fetch` setting still load, rerun, and resume; the setting is ignored.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing source
@@ -850,7 +865,8 @@ shape. Copy updates and field filters accept either name.
 ### Scenario dataset compatibility
 
 `GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
-for the scenario, as a `DatasetListResponse`. It never fetches providers or calls a model. An
+for the scenario, in `items`, and the stored ones it left out because the scenario can't run them, in
+`incompatible_dataset_names`. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
 - A scenario without seed group requirements gets every named dataset its source options allow:

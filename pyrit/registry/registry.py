@@ -1244,7 +1244,7 @@ class ParamBagRegistry(Registry[ConfigurableT, MetadataT]):
         Build an instance and, when params are supplied, populate its parameter bag.
 
         Shared ``create → set-parameters`` prefix behind the domain registries'
-        public lifecycle methods (``ScenarioRegistry.create_and_initialize_async``
+        public lifecycle methods (``ScenarioRegistry.create_runner_async``
         and ``InitializerRegistry.create_and_configure``): both construct the
         instance, then route parameters through the same
         ``set_params_from_args(args=...)`` entry point. They differ only in what
