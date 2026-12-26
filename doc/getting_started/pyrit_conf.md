@@ -278,7 +278,7 @@ server_credentials:
 
 For a gateway that expects a [custom API key header](../code/targets/0_prompt_targets.md#openai-api-key-headers), set `api_key_header` on the **target**, not in `server_credentials`. In **New Target**, choose **Server credential** and select the entry. In **API Key Header** below the credential picker, enter only the header name (for example `api-key`). Leave it blank for Bearer authentication. Switching to **Identity-based** or **No key** clears and hides this field. The target keeps the header name and credential reference across restarts and configuration applies, not the key.
 
-List a variable that holds only this key. A variable a target reads on its own, such as `OPENAI_CHAT_KEY`, can still reach any endpoint through a Temporary target created without a key, so listing it doesn't limit where that key goes. Names are up to 64 lowercase letters, digits, and underscores, starting with a letter, and each name can be listed once. The default is none.
+List a variable that holds only this key. An administrator can still send a variable a target reads on its own, such as `OPENAI_CHAT_KEY`, to any endpoint with a Temporary target created without a key, so listing it doesn't fully limit where that key goes. Names are up to 64 lowercase letters, digits, and underscores, starting with a letter, and each name can be listed once. The default is none.
 
 ### `initialization_scripts`
 

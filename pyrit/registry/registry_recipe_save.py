@@ -894,9 +894,9 @@ async def check_saved_entry_changeable_async(
     expected_version: str,
     source: str | None = None,
     running_only: bool = False,
-) -> bool:
+) -> StoredRecipe | None:
     """
-    Check that a saved entry can be changed, before an edit builds its new settings.
+    Check that a saved entry can be changed, before an edit builds its new settings, and return what it changes.
 
     This refuses what saving with ``expected_version`` would, as far as it can tell before the build, with the same
     check. Saving checks again under ``hold_saved_entry_lock_async``, which this doesn't hold, since building can be
@@ -912,8 +912,8 @@ async def check_saved_entry_changeable_async(
             route. Defaults to False.
 
     Returns:
-        bool: Whether a saved recipe of the kind has the name, or with ``running_only``, a running saved entry the
-            caller can see does.
+        StoredRecipe | None: The saved recipe, or None if no saved recipe of the kind has the name, or with
+            ``running_only``, no running saved entry the caller can see does.
 
     Raises:
         SavedEntryConflictError: With ``running_only``, if the running entry with the name isn't a saved one.
@@ -924,15 +924,14 @@ async def check_saved_entry_changeable_async(
     if running_only:
         entry = _registry_for_kind(kind).instances.get_entry(name)
         if entry is None:
-            return False
+            return None
         if registry_entry_origin(entry.metadata) is not RegistryEntryOrigin.SAVED:
             singular = kind.value.removesuffix("s")
             raise SavedEntryConflictError(
                 f"{singular.capitalize()} '{name}' isn't a saved {singular}, so it can't be changed this way.",
                 field=None,
             )
-    stored = await _read_to_change_async(kind=kind, name=name, expected_version=expected_version, source=source)
-    return stored is not None
+    return await _read_to_change_async(kind=kind, name=name, expected_version=expected_version, source=source)
 
 
 async def _read_to_change_async(

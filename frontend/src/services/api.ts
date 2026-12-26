@@ -565,6 +565,26 @@ export const savedEntriesApi = {
   },
 }
 
+/** The saved file behind a running registry entry, read and changed through the entry's own kind. */
+export const savedRecipesApi = {
+  read: async <Recipe>(kind: RegistryRecipeKind, name: string): Promise<SavedEntryFile<Recipe>> => {
+    const response = await apiClient.get<SavedEntryFile<Recipe>>(`/${kind}/${encodeURIComponent(name)}/recipe`)
+    return response.data
+  },
+
+  /**
+   * Replaces the whole recipe, if the file is still the version that was read. A target can also be required to keep
+   * its identity, which chats are tied to.
+   */
+  replace: async (
+    kind: RegistryRecipeKind, name: string, expectedVersion: string, recipe: unknown, requireSameIdentity = false,
+  ): Promise<void> => {
+    await apiClient.put(`/${kind}/${encodeURIComponent(name)}`, {
+      expected_version: expectedVersion, recipe, ...(requireSameIdentity ? { require_same_identity: true } : {}),
+    })
+  },
+}
+
 export const targetsApi = {
   detectCapabilities: async (target: TargetInstance): Promise<TargetInstance> => {
     const response = await apiClient.post<TargetInstance>(
@@ -1450,6 +1470,7 @@ export const promptGenerationsApi = {
 
 import type {
   RegistryRecipeKind,
+  SavedEntryFile,
   RuntimeReadiness,
   RuntimeStatus,
 } from '@/types'

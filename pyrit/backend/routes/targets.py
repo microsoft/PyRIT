@@ -20,8 +20,14 @@ from pyrit.backend.models import (
     TargetListResponse,
     UpdateTargetCredentialsRequest,
 )
-from pyrit.backend.models.common import CursorStr, IdentifierStr, NotSaveableProblemDetail, SaveabilityResponse
-from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
+from pyrit.backend.models.common import (
+    IDENTITY_CHANGE_PROBLEM_TYPE,
+    CursorStr,
+    IdentifierStr,
+    NotSaveableProblemDetail,
+    SaveabilityResponse,
+)
+from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedTargetRequest
 from pyrit.backend.models.targets import (
     DetectTargetCapabilitiesRequest,
     TargetSaveabilityRequest,
@@ -375,9 +381,20 @@ async def get_saved_target_recipe(  # pyrit-async-suffix-exempt
     )
 
 
-@router.put("/{target_registry_name}", response_model=SavedEntryUpdateResponse, responses=UPDATE_SAVED_ENTRY_RESPONSES)
+@router.put(
+    "/{target_registry_name}",
+    response_model=SavedEntryUpdateResponse,
+    responses={
+        **UPDATE_SAVED_ENTRY_RESPONSES,
+        409: {
+            **UPDATE_SAVED_ENTRY_RESPONSES[409],
+            "description": f"{UPDATE_SAVED_ENTRY_RESPONSES[409]['description']}; or, with require_same_identity, the "
+            f"new settings would change the target's identity (type {IDENTITY_CHANGE_PROBLEM_TYPE})",
+        },
+    },
+)
 async def update_saved_target(  # pyrit-async-suffix-exempt
-    *, target_registry_name: IdentifierStr, body: UpdateSavedEntryRequest, request: Request
+    *, target_registry_name: IdentifierStr, body: UpdateSavedTargetRequest, request: Request
 ) -> SavedEntryUpdateResponse | JSONResponse:
     """
     Change a saved target: send the recipe its GET returned, changed, with its version.
@@ -385,13 +402,20 @@ async def update_saved_target(  # pyrit-async-suffix-exempt
     The target is rebuilt with your rights through the API that creates one, and replaces the running one. As a new
     target is, it's first sent one test request, unless health checks are off, and one that can't be used is
     refused with 400, leaving the saved and running target as they were. Its name, its class or attack type, and who
-    saved it stay the same.
+    saved it stay the same. With ``require_same_identity``, settings that would change its identity, which existing
+    chats are tied to, are refused with a typed 409 before any of that.
 
     Returns:
-        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable or identity-change problem
+            response.
     """
     return await update_saved_entry_route_async(
-        kind=RegistryRecipeKind.TARGETS, name=target_registry_name, body=body, request=request, running_only=True
+        kind=RegistryRecipeKind.TARGETS,
+        name=target_registry_name,
+        body=body,
+        request=request,
+        running_only=True,
+        require_same_identity=body.require_same_identity,
     )
 
 
