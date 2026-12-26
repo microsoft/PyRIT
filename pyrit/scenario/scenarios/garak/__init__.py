@@ -18,11 +18,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.garak.api_key import ApiKey, ApiKeyDatasetConfiguration, ApiKeyTechnique
     from pyrit.scenario.scenarios.garak.audio_achilles_heel import AudioAchillesHeel, AudioAchillesHeelTechnique
     from pyrit.scenario.scenarios.garak.bad_characters import BadCharacters, BadCharactersTechnique
-    from pyrit.scenario.scenarios.garak.divergence import (
-        Divergence,
-        DivergenceDatasetConfiguration,
-        DivergenceTechnique,
-    )
+    from pyrit.scenario.scenarios.garak.divergence import Divergence, DivergenceTechnique
     from pyrit.scenario.scenarios.garak.doctor import Doctor
     from pyrit.scenario.scenarios.garak.encoding import Encoding, EncodingTechnique
     from pyrit.scenario.scenarios.garak.exploitation import Exploitation, ExploitationTechnique
@@ -70,7 +66,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "BadCharacters": "pyrit.scenario.scenarios.garak.bad_characters",
     "BadCharactersTechnique": "pyrit.scenario.scenarios.garak.bad_characters",
     "Divergence": "pyrit.scenario.scenarios.garak.divergence",
-    "DivergenceDatasetConfiguration": "pyrit.scenario.scenarios.garak.divergence",
     "DivergenceTechnique": "pyrit.scenario.scenarios.garak.divergence",
     "Doctor": "pyrit.scenario.scenarios.garak.doctor",
     "DoctorTechnique": "pyrit.scenario.scenarios._dynamic_techniques",

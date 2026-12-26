@@ -13,10 +13,12 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.datasets.seed_datasets.local.garak_requests import _GarakDivergenceRepeatDataset
     from pyrit.datasets.seed_datasets.local.jailbreak_dataset import _JailbreakTemplatesDataset
     from pyrit.datasets.seed_datasets.local.local_dataset_loader import _LocalDatasetLoader
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "_GarakDivergenceRepeatDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_JailbreakTemplatesDataset": "pyrit.datasets.seed_datasets.local.jailbreak_dataset",
     "_LocalDatasetLoader": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
 }
