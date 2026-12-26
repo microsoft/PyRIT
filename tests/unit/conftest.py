@@ -10,6 +10,7 @@ import time
 import weakref
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
@@ -169,6 +170,20 @@ def sqlite_template() -> Generator[sqlite3.Connection, None, None]:
             yield connection
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def migrated_db_path(sqlite_template: sqlite3.Connection, tmp_path: Path) -> Path:
+    """
+    Copy the migrated template into a database file for one test.
+
+    Use it when a test needs a file, for example to open several connections, and is not about migrations.
+    """
+    path = tmp_path / "migrated.db"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("PRAGMA synchronous = OFF")
+        sqlite_template.backup(connection)
+    return path
 
 
 @pytest.fixture

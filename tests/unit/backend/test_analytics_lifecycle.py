@@ -117,14 +117,13 @@ async def held_native_cleanup(sqlite_instance: SQLiteMemory) -> AsyncGenerator[_
 
 
 @pytest.fixture
-async def replacement_memory(tmp_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
+async def replacement_memory(*, migrated_db_path: Path, tmp_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
     """Create a second private database with its required schema and singleton rows."""
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "replacement.sqlite", _defer_initialization=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     memory.results_path = str(tmp_path)
     try:
-        await memory.initialize_async()
         yield memory
     finally:
         await memory.dispose_engine_async()

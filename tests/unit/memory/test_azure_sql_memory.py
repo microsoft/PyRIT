@@ -6,6 +6,7 @@ import os
 import uuid
 from collections.abc import AsyncGenerator, MutableSequence, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
@@ -36,8 +37,8 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-async def memory_interface() -> AsyncGenerator[AzureSQLMemory, None]:
-    async for memory in get_azure_sql_memory_async():
+async def memory_interface(migrated_db_path: Path) -> AsyncGenerator[AzureSQLMemory, None]:
+    async for memory in get_azure_sql_memory_async(database=migrated_db_path):
         yield memory
 
 
@@ -255,6 +256,10 @@ def test_default_embedding_raises(memory_interface: AzureSQLMemory):
 
 
 async def test_reset_database_recreates_versioned_schema_async(memory_interface: AzureSQLMemory):
+    with memory_interface.engine.begin() as connection:
+        connection.execute(text('DROP TABLE "ScoreEntries"'))
+        connection.execute(text("DROP TABLE pyrit_memory_alembic_version"))
+
     await memory_interface.reset_database_async()
 
     inspector = inspect(memory_interface.engine)

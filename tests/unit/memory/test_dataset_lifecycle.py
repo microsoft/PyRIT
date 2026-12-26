@@ -89,7 +89,7 @@ async def _open_memory_async(path: Path) -> SQLiteMemory:
     def create() -> SQLiteMemory:
         memory = SQLiteMemory.__new__(SQLiteMemory)
         with patch.object(memory, "cleanup"):
-            memory.__init__(db_path=path, silent=True)
+            memory.__init__(db_path=path, skip_schema_migration=True)
         memory.results_path = str(path.parent)
         return memory
 
@@ -97,9 +97,9 @@ async def _open_memory_async(path: Path) -> SQLiteMemory:
 
 
 @pytest.fixture
-async def memories(tmp_path: Path) -> AsyncIterator[tuple[SQLiteMemory, SQLiteMemory]]:
-    first = await _open_memory_async(tmp_path / "memory.db")
-    second = await _open_memory_async(tmp_path / "memory.db")
+async def memories(migrated_db_path: Path) -> AsyncIterator[tuple[SQLiteMemory, SQLiteMemory]]:
+    first = await _open_memory_async(migrated_db_path)
+    second = await _open_memory_async(migrated_db_path)
     try:
         yield first, second
     finally:
@@ -230,16 +230,17 @@ async def test_mutation_and_exact_dataset_delete_race_cannot_resurrect_populatio
         await first.get_dataset_editing_snapshot_async("owned")
 
 
-async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owned_assets(tmp_path: Path) -> None:
-    db_path = tmp_path / "mutation.db"
-    memory = await _open_memory_async(db_path)
+async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owned_assets(
+    migrated_db_path: Path, tmp_path: Path
+) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         original = await _create_media_dataset_async(memory)
         staged = tmp_path / "new.bin"
         operation_id = await memory.reserve_dataset_mutation_async(dataset_name="owned", paths=[str(staged)])
         await memory.results_storage_io.write_file_async(staged, b"partial")
         # A second runtime may recover abandoned operations but must skip a native live owner.
-        other = await _open_memory_async(db_path)
+        other = await _open_memory_async(migrated_db_path)
         try:
             await other.recover_dataset_cleanup_async()
             assert original.exists() and staged.exists()
@@ -247,7 +248,7 @@ async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owne
             await other.dispose_engine_async()
     finally:
         await memory.dispose_engine_async()
-    recovered = await _open_memory_async(db_path)
+    recovered = await _open_memory_async(migrated_db_path)
     try:
         await recovered.recover_dataset_cleanup_async()
         assert original.exists() and not staged.exists()
@@ -317,9 +318,10 @@ def test_content_token_and_retention_handle_ignore_signed_display_url_parameters
     assert editable_seed(record=entry.get_seed_record(), version=version) == projected
 
 
-async def test_restart_completes_committed_mutation_cleanup_without_removing_new_live_media(tmp_path: Path) -> None:
-    db_path = tmp_path / "committed-mutation.db"
-    memory = await _open_memory_async(db_path)
+async def test_restart_completes_committed_mutation_cleanup_without_removing_new_live_media(
+    migrated_db_path: Path, tmp_path: Path
+) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         old_path = await _create_media_dataset_async(memory)
         original = await memory.get_dataset_editing_snapshot_async("owned")
@@ -359,7 +361,7 @@ async def test_restart_completes_committed_mutation_cleanup_without_removing_new
         assert old_path.exists() and new_path.exists()
     finally:
         await memory.dispose_engine_async()
-    recovered = await _open_memory_async(db_path)
+    recovered = await _open_memory_async(migrated_db_path)
     try:
         await recovered.recover_dataset_cleanup_async()
         assert not old_path.exists() and new_path.read_bytes() == b"new"
@@ -534,14 +536,13 @@ async def test_deletion_waits_for_reference_writer_then_retains_shared_asset(
     assert path.read_bytes() == b"bytes"
 
 
-async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path) -> None:
-    db_path = tmp_path / "persistent.db"
-    memory = await _open_memory_async(db_path)
+async def test_upload_and_pending_cleanup_survive_memory_restart(migrated_db_path: Path, tmp_path: Path) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         path = await _create_media_dataset_async(memory)
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         async with await memory.get_session_async() as session:
             stored = (await session.scalars(select(SeedEntry))).all()
@@ -550,7 +551,7 @@ async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path)
         assert path.exists()
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         await memory.recover_dataset_cleanup_async()
         assert not path.exists()
@@ -560,7 +561,7 @@ async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path)
         abandoned.write_bytes(b"partial")
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         await memory.recover_dataset_cleanup_async()
         assert not abandoned.exists()

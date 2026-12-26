@@ -2215,16 +2215,15 @@ async def test_complete_raw_profiles_at_each_cap_and_full_sql_fallback_beyond_it
 
 @pytest.mark.parametrize("use_compact_profiles", [False, True])
 async def test_report_is_consistent_and_later_result_pages_are_fresh(
-    *, tmp_path: Path, use_compact_profiles: bool
+    *, migrated_db_path: Path, use_compact_profiles: bool
 ) -> None:
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "analytics-snapshot.sqlite", _defer_initialization=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     try:
         engine = memory._get_async_engine()
         async with engine.connect() as connection:
             assert (await connection.exec_driver_sql("PRAGMA journal_mode=WAL")).scalar_one() == "wal"
-        await memory.initialize_async()
         await add_legacy_attack_results_async(memory, attack_results=[make_result(), make_result(index=2)])
         inserted = False
 
