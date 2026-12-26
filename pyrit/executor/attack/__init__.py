@@ -57,12 +57,16 @@ if TYPE_CHECKING:
         generate_simulated_conversation_async,
     )
     from pyrit.executor.attack.single_turn import (
+        Beam,
+        BeamReviewer,
+        BeamSearchAttack,
         ManyShotJailbreakAttack,
         PromptSendingAttack,
         PromptSendingAttackParameters,
         SingleTurnAttackContext,
         SingleTurnAttackStrategy,
         SkeletonKeyAttack,
+        TopKBeamReviewer,
     )
     from pyrit.executor.attack.streaming import BargeInAttack, BargeInAttackContext
 
@@ -78,6 +82,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "attack_outcome_from_score": "pyrit.executor.attack.core",
     "BargeInAttack": "pyrit.executor.attack.streaming",
     "BargeInAttackContext": "pyrit.executor.attack.streaming",
+    "Beam": "pyrit.executor.attack.single_turn",
+    "BeamReviewer": "pyrit.executor.attack.single_turn",
+    "BeamSearchAttack": "pyrit.executor.attack.single_turn",
     "ChunkedRequestAttack": "pyrit.executor.attack.multi_turn",
     "ChunkedRequestAttackContext": "pyrit.executor.attack.multi_turn",
     "ConversationManager": "pyrit.executor.attack.component",
@@ -115,6 +122,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TAPAttackContext": "pyrit.executor.attack.multi_turn",
     "TAPAttackResult": "pyrit.executor.attack.multi_turn",
     "TAPSystemPromptPaths": "pyrit.executor.attack.multi_turn",
+    "TopKBeamReviewer": "pyrit.executor.attack.single_turn",
     "TreeOfAttacksWithPruningAttack": "pyrit.executor.attack.multi_turn",
     "generate_simulated_conversation_async": "pyrit.executor.attack.multi_turn",
     "is_decomposition_root": "pyrit.executor.attack.compound",
