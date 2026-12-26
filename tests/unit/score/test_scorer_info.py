@@ -37,6 +37,7 @@ NON_MESSAGE_SCORERS = {
     "FloatScaleThresholdScorer",
     "ManualScorer",
     "MessageToolCallScorer",
+    "OtelToolAttemptStatusScorer",
     "OtelToolCallOrderScorer",
     "OtelToolCallScorer",
     "ProgramExecutionScorer",
