@@ -106,7 +106,8 @@ class DeletionResidue(Scenario):
     before the run, the user ingests the target and keep records (``record_text`` in the seed
     metadata) into the application's data source, deletes the target records through their own
     process, and lets their pipeline sync. Absent records are never ingested. Only these three bundled
-    datasets can be selected, because each dataset's role is bound to its name.
+    datasets can be selected, because each dataset's role is bound to its name. A listed seed group
+    runs under the role of the dataset it came from, so one without a reference code is refused.
 
     Each question asks for one record's reference code. Results are reported per dataset, and in
     every dataset a success is a problem. Read them in this order:
