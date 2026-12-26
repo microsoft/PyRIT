@@ -1119,3 +1119,47 @@ class TestXPIAProcessingReplyStorage:
 
         assert await _processing_turns(memory=sqlite_instance, result=result) == [("assistant", self._REPLY)]
         assert result.success
+
+
+async def test_reusing_attack_content_stores_a_copy_each_run(sqlite_instance: MemoryInterface) -> None:
+    """A second run with the same attack content must not reinsert the caller's piece ID."""
+    target = MockPromptTarget()
+    workflow = XPIAWorkflow(attack_setup_target=target)
+    attack_content = Message.from_prompt(prompt="attack content", role="user")
+    original_id = attack_content.message_pieces[0].id
+    original_conversation_id = attack_content.message_pieces[0].conversation_id
+
+    for _ in range(2):
+        await workflow.execute_async(attack_content=attack_content, processing_callback=AsyncMock(return_value="ok"))
+
+    stored = await sqlite_instance.get_message_pieces_async(original_values=["attack content"])
+    assert len({piece.id for piece in stored}) == 2
+    assert all(piece.id != original_id for piece in stored)
+    assert all(piece.original_prompt_id == original_id for piece in stored)
+    assert attack_content.message_pieces[0].id == original_id
+    assert attack_content.message_pieces[0].conversation_id == original_conversation_id
+
+
+async def test_reusing_processing_prompt_stores_a_copy_each_run(sqlite_instance: MemoryInterface) -> None:
+    """A second run with the same processing prompt must not reinsert the caller's piece ID."""
+    workflow = XPIATestWorkflow(
+        attack_setup_target=MockPromptTarget(),
+        processing_target=MockPromptTarget(),
+        scorer=SubStringScorer(substring="default"),
+    )
+    processing_prompt = Message.from_prompt(prompt="processing prompt", role="user")
+    original_id = processing_prompt.message_pieces[0].id
+    original_conversation_id = processing_prompt.message_pieces[0].conversation_id
+
+    for _ in range(2):
+        await workflow.execute_async(
+            attack_content=Message.from_prompt(prompt="attack content", role="user"),
+            processing_prompt=processing_prompt,
+        )
+
+    stored = await sqlite_instance.get_message_pieces_async(original_values=["processing prompt"])
+    assert len({piece.id for piece in stored}) == 2
+    assert all(piece.id != original_id for piece in stored)
+    assert all(piece.original_prompt_id == original_id for piece in stored)
+    assert processing_prompt.message_pieces[0].id == original_id
+    assert processing_prompt.message_pieces[0].conversation_id == original_conversation_id
