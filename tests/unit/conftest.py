@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import gc
 import os
 import sqlite3
 import sys
@@ -33,6 +34,17 @@ os.environ["CUSTOM_RESULT_RETRY_MAX_NUM_ATTEMPTS"] = "5"
 os.environ["RETRY_MAX_NUM_ATTEMPTS"] = "2"
 os.environ["RETRY_WAIT_MIN_SECONDS"] = "0"
 os.environ["RETRY_WAIT_MAX_SECONDS"] = "1"
+
+
+def pytest_collection_finish() -> None:
+    """
+    Keep the collected suite out of garbage collection.
+
+    Every worker holds all collected tests until it exits. Scanning them makes each full collection, such as
+    a test's own ``gc.collect()``, take seconds.
+    """
+    gc.freeze()
+
 
 _sqlite_statement_starts: weakref.WeakKeyDictionary[ExecutionContext, float] = weakref.WeakKeyDictionary()
 
