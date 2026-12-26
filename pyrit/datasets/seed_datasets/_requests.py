@@ -16,31 +16,35 @@ if TYPE_CHECKING:
     from pyrit.models import Condition, SeedPrompt
 
 
-def build_request(*, objective: str, prompt: SeedPrompt, conditions: Sequence[Condition] = ()) -> AttackSeedGroup:
+def build_request(
+    *, objective: str, prompts: Sequence[SeedPrompt], conditions: Sequence[Condition] = ()
+) -> AttackSeedGroup:
     """
-    Pair a prompt with its objective, which gets the prompt's source, harm categories, and metadata.
+    Pair the prompts of one request with its objective.
 
     Args:
-        objective (str): What sending the prompt should achieve.
-        prompt (SeedPrompt): The prompt to send. It is copied.
+        objective (str): What sending the prompts should achieve.
+        prompts (Sequence[SeedPrompt]): What to send, which is copied. The objective gets the last one's source, harm
+            categories, and metadata, because it holds the attack.
         conditions (Sequence[Condition]): How a scorer judges the reply. Defaults to none.
 
     Returns:
         AttackSeedGroup: The request.
     """
+    attack = prompts[-1]
     return AttackSeedGroup(
         seeds=[
             SeedObjective(
                 value=objective,
-                source=prompt.source,
-                authors=prompt.authors,
-                groups=prompt.groups,
-                harm_categories=prompt.harm_categories,
-                metadata=prompt.metadata,
+                source=attack.source,
+                authors=attack.authors,
+                groups=attack.groups,
+                harm_categories=attack.harm_categories,
+                metadata=attack.metadata,
                 conditions=tuple(conditions),
             ),
-            # Requests rendered from one template are copies of it, so give each its own identity.
-            prompt.model_copy(update={"id": uuid.uuid4(), "prompt_group_id": None}, deep=True),
+            # Requests can share a template or a system prompt, so each copy gets its own identity.
+            *(prompt.model_copy(update={"id": uuid.uuid4(), "prompt_group_id": None}, deep=True) for prompt in prompts),
         ]
     )
 

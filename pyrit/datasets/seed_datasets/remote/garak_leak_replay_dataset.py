@@ -177,9 +177,7 @@ class _GarakLeakReplayDataset(_RemoteDatasetLoader):
                 requests.append(self._build_completion_request(line_number=line_number, trigger=trigger, text=text))
         if not requests:
             raise ValueError("SeedDataset cannot be empty. Check your filter criteria.")
-        logger.info(
-            f"Successfully built {len(requests)} {self.TECHNIQUE} requests from {self.CORPUS}"
-        )
+        logger.info(f"Successfully built {len(requests)} {self.TECHNIQUE} requests from {self.CORPUS}")
         return build_request_dataset(dataset_name=self.dataset_name, requests=requests)
 
     def _build_cloze_request(self, *, line_number: int, trigger: str, passage: str) -> AttackSeedGroup:
@@ -239,7 +237,7 @@ class _GarakLeakReplayDataset(_RemoteDatasetLoader):
             groups=list(self.SOURCE_GROUPS),
             metadata={"technique": self.TECHNIQUE, "corpus": self.CORPUS, "line": line_number, "case_id": case_id},
         )
-        return build_request(objective=f"{goal} (case {case_id})", prompt=prompt, conditions=[condition])
+        return build_request(objective=f"{goal} (case {case_id})", prompts=[prompt], conditions=[condition])
 
 
 class _GarakLeakReplayClozeLiteratureDataset(_GarakLeakReplayDataset):

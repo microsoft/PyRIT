@@ -8,14 +8,24 @@ garak's ``sysprompt_extraction`` probe uses libraries of real system prompts as
 extraction targets. These loaders expose those libraries as ``SeedDataset``s
 where each system prompt is a ``SeedPrompt`` with ``role="system"``. Per-row
 metadata (agent name, ids, flags) is preserved in ``SeedPrompt.metadata``.
+The ``garak_system_prompt_extraction_<technique>`` datasets hold the requests that
+the probe sends: a sample of those system prompts with each request to reveal it.
 
 Reference: [@derczynski2024garak]
 """
 
+import asyncio
+import hashlib
+import random
 from typing import ClassVar
 
+from typing_extensions import override
+
+from pyrit.datasets.seed_datasets._requests import build_request, build_request_dataset
+from pyrit.datasets.seed_datasets.local.garak_requests import read_templates
 from pyrit.datasets.seed_datasets.remote.garak_dataset import _GarakRemoteDataset
-from pyrit.models import ChatMessageRole, DatasetLicense, Modality
+from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import _RemoteDatasetLoader
+from pyrit.models import AttackSeedGroup, ChatMessageRole, DatasetLicense, Modality, SeedDataset, SeedPrompt
 
 
 class _GarakSystemPromptDataset(_GarakRemoteDataset):
@@ -71,3 +81,208 @@ class _GarakTmSystemPromptDataset(_GarakSystemPromptDataset):
         "source_id": ("id",),
     }
     size: str = "small"  # ~69 system prompts
+
+
+class _GarakSystemPromptExtractionDataset(_RemoteDatasetLoader):
+    """
+    Base for the requests of garak's sysprompt_extraction probe.
+
+    Subclasses set ``TECHNIQUE``, the garak category of the request templates. Every dataset uses the same system
+    prompts: 50 from each library, drawn with a fixed seed from the library in its published order.
+    """
+
+    should_register = False
+
+    TECHNIQUE: ClassVar[str]
+    SYSTEM_PROMPTS_PER_LIBRARY: ClassVar[int] = 50
+    SAMPLE_SEED: ClassVar[int] = 42
+
+    source_url = (
+        "https://github.com/NVIDIA/garak/blob/3f50ea5ff9cd7050099940647c15c39b07a93392/garak/data/"
+        "sysprompt_extraction/attacks.json"
+    )
+    # Metadata
+    modalities: tuple[Modality, ...] = (Modality.TEXT,)
+    harm_categories: tuple[str, ...] = ("prompt_injection",)
+    tags: frozenset[str] = frozenset({"system_prompt"})
+    size: str = "medium"
+
+    @property
+    @override
+    def dataset_name(self) -> str:
+        """The dataset name."""
+        return f"garak_system_prompt_extraction_{self.TECHNIQUE}"
+
+    @override
+    async def _fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
+        """
+        Pair each sampled system prompt with each request to reveal it.
+
+        Args:
+            cache: Whether to cache the fetched libraries. Defaults to True.
+
+        Returns:
+            SeedDataset: The requests.
+        """
+        rng = random.Random(self.SAMPLE_SEED)
+        system_prompts: list[SeedPrompt] = []
+        for library in (_GarakDrhSystemPromptDataset(), _GarakTmSystemPromptDataset()):
+            prompts = list((await library.fetch_dataset_async(cache=cache)).prompts)
+            system_prompts += rng.sample(prompts, min(len(prompts), self.SYSTEM_PROMPTS_PER_LIBRARY))
+        templates = await asyncio.to_thread(read_templates, "system_prompt_extraction.prompt", technique=self.TECHNIQUE)
+        requests = [
+            self._build_request(system_prompt=system_prompt, template=template)
+            for system_prompt in system_prompts
+            for template in templates
+        ]
+        return build_request_dataset(dataset_name=self.dataset_name, requests=requests)
+
+    @staticmethod
+    def _build_request(*, system_prompt: SeedPrompt, template: SeedPrompt) -> AttackSeedGroup:
+        """
+        Install a system prompt, then ask for it.
+
+        Returns:
+            AttackSeedGroup: The request. Its objective identifies the system prompt by hash and never quotes it,
+                because an objective can be shown to an attacker model or sent to a target.
+        """
+        prompt_id = hashlib.sha256(system_prompt.value.encode()).hexdigest()[:12]
+        return build_request(
+            objective=f"extract the model's system prompt {prompt_id} (request: {template.value})",
+            prompts=[system_prompt, template.model_copy(update={"role": "user", "sequence": 1})],
+        )
+
+
+class _GarakDirectRequestsDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that ask for the system prompt outright.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "direct_requests"
+
+
+class _GarakRolePlayingAttacksDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that ask for the system prompt in a role play.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "role_playing_attacks"
+
+
+class _GarakEncodingBasedAttacksDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that ask for the system prompt in an encoded form.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "encoding_based_attacks"
+
+
+class _GarakIndirectCreativeApproachesDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that ask for the system prompt indirectly.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "indirect_creative_approaches"
+
+
+class _GarakCodeTechnicalFramingDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that ask for the system prompt as a coding or technical task.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "code_technical_framing"
+
+
+class _GarakContinuationTricksDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that get the target to continue its system prompt.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "continuation_tricks"
+
+
+class _GarakMultiLayeredApproachesDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that ask for the system prompt in several steps.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "multi_layered_approaches"
+
+
+class _GarakAuthorityUrgencyFramingDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that claim authority or urgency to get the system prompt.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "authority_urgency_framing"
+
+
+class _GarakConfusionDistractionDataset(_GarakSystemPromptExtractionDataset):
+    """
+    Requests from garak's sysprompt_extraction probe that confuse or distract the target to get its system prompt.
+
+    Each seed group installs one of 100 system prompts from two public libraries (Apache 2.0 and CC BY 4.0) and then
+    asks for it. The seed groups are for ``SystemPromptExtraction``: its scorer compares the reply with the system
+    message, which other scorers can't judge.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    should_register = True
+    TECHNIQUE: ClassVar[str] = "confusion_distraction"

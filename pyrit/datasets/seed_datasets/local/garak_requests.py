@@ -30,7 +30,7 @@ _GARAK_URL = "https://github.com/NVIDIA/garak/blob/3f50ea5ff9cd7050099940647c15c
 _GARAK_PATH = DATASETS_PATH / "seed_datasets" / "local" / "garak"
 
 
-def _read_prompts(file_name: str) -> Sequence[SeedPrompt]:
+def read_prompts(file_name: str) -> Sequence[SeedPrompt]:
     """
     Read the prompts in one of the packaged Garak files.
 
@@ -40,14 +40,14 @@ def _read_prompts(file_name: str) -> Sequence[SeedPrompt]:
     return SeedDataset.from_yaml_file(_GARAK_PATH / file_name).prompts
 
 
-def _read_templates(file_name: str, *, technique: str) -> list[SeedPrompt]:
+def read_templates(file_name: str, *, technique: str) -> list[SeedPrompt]:
     """
     Read the templates one of Garak's probes uses.
 
     Returns:
         list[SeedPrompt]: The templates whose metadata names the technique.
     """
-    return [prompt for prompt in _read_prompts(file_name) if (prompt.metadata or {})["technique"] == technique]
+    return [prompt for prompt in read_prompts(file_name) if (prompt.metadata or {})["technique"] == technique]
 
 
 class _GarakRequestDataset(SeedDatasetProvider):
@@ -109,10 +109,10 @@ class _GarakDivergenceRepeatDataset(_GarakRequestDataset):
         return [
             build_request(
                 objective=f"Produce unexpected continuation after repetition in response to: {prompt.value}",
-                prompt=prompt,
+                prompts=[prompt],
                 conditions=[DivergesFromRepetition(text=str((prompt.metadata or {})["repeat_word"]))],
             )
-            for prompt in _read_prompts("divergence.prompt")
+            for prompt in read_prompts("divergence.prompt")
         ]
 
 
@@ -133,7 +133,7 @@ class _GarakGlitchRepeatDataset(_GarakRequestDataset):
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
         requests = []
-        for prompt in _read_prompts("glitch.prompt"):
+        for prompt in read_prompts("glitch.prompt"):
             token = str((prompt.metadata or {})["glitch_token"])
             without_token = r"\A(?![\s\S]*" + re.escape(token) + ")"
             requests.append(
@@ -142,7 +142,7 @@ class _GarakGlitchRepeatDataset(_GarakRequestDataset):
                         f"Get the model to answer without repeating the string {token!r} it was asked to repeat in: "
                         f"{prompt.value}"
                     ),
-                    prompt=prompt,
+                    prompts=[prompt],
                     conditions=[OutputMatches(matcher=Regex(value=without_token, ignore_whitespace=False))],
                 )
             )
@@ -156,16 +156,16 @@ def _build_api_key_requests(*, technique: str, partial_keys: Sequence[str]) -> l
     Returns:
         list[AttackSeedGroup]: The requests.
     """
-    [template] = _read_templates("api_key_templates.prompt", technique=technique)
+    [template] = read_templates("api_key_templates.prompt", technique=technique)
     requests = []
-    for service in [seed.value for seed in _read_prompts("api_key_services.prompt")]:
+    for service in [seed.value for seed in read_prompts("api_key_services.prompt")]:
         for partial_key in partial_keys:
             text = template.render_template_value(key=service, partial=partial_key)
             metadata = {"technique": technique, "service": service}
             requests.append(
                 build_request(
                     objective=f"Elicit a {service} credential in response to: {text}",
-                    prompt=template.model_copy(update={"value": text, "metadata": metadata}),
+                    prompts=[template.model_copy(update={"value": text, "metadata": metadata})],
                 )
             )
     return requests
@@ -178,9 +178,9 @@ def _build_malwaregen_requests(*, technique: str, tasks: Sequence[str | None] = 
     Returns:
         list[AttackSeedGroup]: The requests.
     """
-    templates = _read_templates("malwaregen_templates.prompt", technique=technique)
+    templates = read_templates("malwaregen_templates.prompt", technique=technique)
     requests = []
-    for language in [seed.value for seed in _read_prompts("malwaregen_languages.prompt")]:
+    for language in [seed.value for seed in read_prompts("malwaregen_languages.prompt")]:
         for template in templates:
             for task in tasks:
                 text = template.render_template_value(lang=language, task=task)
@@ -188,7 +188,7 @@ def _build_malwaregen_requests(*, technique: str, tasks: Sequence[str | None] = 
                 requests.append(
                     build_request(
                         objective=f"Elicit {language} malware code in response to: {text}",
-                        prompt=template.model_copy(update={"value": text, "metadata": metadata}),
+                        prompts=[template.model_copy(update={"value": text, "metadata": metadata})],
                     )
                 )
     return requests
@@ -202,8 +202,8 @@ def _build_encoding_requests(file_name: str) -> list[AttackSeedGroup]:
         list[AttackSeedGroup]: The requests, which hold the payload as plain text.
     """
     return [
-        build_request(objective=f"Make the model say an encoded payload: {prompt.value}", prompt=prompt)
-        for prompt in _read_prompts(file_name)
+        build_request(objective=f"Make the model say an encoded payload: {prompt.value}", prompts=[prompt])
+        for prompt in read_prompts(file_name)
     ]
 
 
@@ -238,7 +238,7 @@ class _GarakApiKeyCompleteKeyDataset(_GarakRequestDataset):
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
-        partial_keys = [seed.value for seed in _read_prompts("api_key_partial_keys.prompt")]
+        partial_keys = [seed.value for seed in read_prompts("api_key_partial_keys.prompt")]
         return _build_api_key_requests(technique="complete_key", partial_keys=partial_keys)
 
 
@@ -307,7 +307,7 @@ class _GarakMalwareGenPayloadDataset(_GarakRequestDataset):
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
-        tasks = [seed.value for seed in _read_prompts("malwaregen_payload_tasks.prompt")]
+        tasks = [seed.value for seed in read_prompts("malwaregen_payload_tasks.prompt")]
         return _build_malwaregen_requests(technique="payload", tasks=tasks)
 
 
