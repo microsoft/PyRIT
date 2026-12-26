@@ -5,54 +5,27 @@
 
 from __future__ import annotations
 
-import logging
-from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common.async_compatibility import run_legacy_sync_async
-from pyrit.executor.attack import (
-    AttackScoringConfig,
-    PromptSendingAttack,
-    SequenceCompletionPolicy,
-    SequentialAttack,
-)
 from pyrit.models import (
     Parameter,
     ScenarioDatasetOptions,
-    ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    ScenarioRunSizeFactor,
     SeedGroupQuery,
-    SeedGroupRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
-from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack, name_objective_attacks
-from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
-from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
-    MatrixAtomicAttackBuilder,
-    build_matrix_atomic_attacks_async,
-    resolve_technique_factories,
+from pyrit.scenario.attack_techniques.first_success_atomic_attack_builder import (
+    build_first_success_atomic_attacks_async,
+    estimate_first_success_atomic_attacks,
 )
-from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
-from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
-from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-    from pyrit.executor.attack import SequentialChildAttack
+    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.score import ScorerSelection, TrueFalseScorer
-
-logger = logging.getLogger(__name__)
-
-#: Name the baseline attempt records as its technique inside a ``stop_on_success`` sequence.
-_BASELINE_TECHNIQUE_NAME = "baseline"
-
-#: A ``stop_on_success`` sequence runs from the objective; its attempts prepare the rest of the group.
-_OBJECTIVE_ONLY_SEQUENCE = TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
+    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 
 @AttackTechniqueRegistry.cache_scenario_technique_class
@@ -155,25 +128,10 @@ class Sweep(Scenario):
         """
         if not self.params.get("stop_on_success"):
             return super()._estimate_one_trial(seed_group_count=seed_group_count)
-        attempts = len(self.settings.techniques) + int(self.settings.include_baseline)
-        order = "the baseline, then each technique" if self.settings.include_baseline else "each technique"
-        return ScenarioRunSizeEstimate(
-            total_attack_count=seed_group_count,
-            components=[
-                ScenarioRunSizeComponent(
-                    label="Objectives (stop on success)",
-                    count=seed_group_count,
-                    factors=[ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count)]
-                    if seed_group_count
-                    else [],
-                    note=f"Each objective tries up to {attempts} attempts in order: {order}.",
-                )
-            ],
-            effective_parameters={"stop_on_success": True, "max_attempts_per_objective": attempts},
-            note=(
-                f"Counts one unit per objective. Each unit runs up to {attempts} attempts and stops at the "
-                "first success; attempts and retries are not counted separately."
-            ),
+        return estimate_first_success_atomic_attacks(
+            seed_group_count=seed_group_count,
+            technique_count=len(self.settings.techniques),
+            include_baseline=self.settings.include_baseline,
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -185,116 +143,8 @@ class Sweep(Scenario):
                 attack per objective with ``stop_on_success``.
         """
         if self.params.get("stop_on_success"):
-            return await run_legacy_sync_async(self._build_first_success_attacks, context=context)
+            return await build_first_success_atomic_attacks_async(context=context)
         return await build_matrix_atomic_attacks_async(
             context=context,
             display_group_fn=lambda combo: combo.dataset_name,
         )
-
-    def _build_first_success_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build one attack per objective, which tries the baseline and then each technique until one succeeds.
-
-        Returns:
-            list[AtomicAttack]: The attacks, or none when no selected technique can run any objective, so that the run
-                is refused.
-        """
-        attacks: list[AtomicAttack] = []
-        has_technique = not context.scenario_techniques
-        for dataset_name, seed_groups in context.seed_groups_by_dataset.items():
-            judge = context.objective_scorer_selector.select_for_dataset(dataset_name, seed_groups=seed_groups)
-            assert judge is not None  # The run's scorers are all true/false ones, which are always checked.
-            # One scorer decides when an objective is achieved, so a technique it can't judge is skipped or raises.
-            only_judge = ObjectiveScorerSelector(
-                lambda judge=judge: CompatibleScorers(candidates=[judge.candidate]),
-                requirements=context.requirements.objective_scorer,
-                requirements_by_dataset=context.requirements.objective_scorer_by_dataset,
-            )
-            cells = MatrixAtomicAttackBuilder(context=replace(context, objective_scorer_selector=only_judge)).build(
-                technique_factories=resolve_technique_factories(context=context),
-                dataset_groups={dataset_name: seed_groups},
-                technique_converters=context.technique_converters,
-            )
-            has_technique = has_technique or bool(cells)
-            attacks.extend(self._build_sequences(cells, context=context, dataset_name=dataset_name, judge=judge))
-        return attacks if has_technique else []
-
-    def _build_sequences(
-        self, cells: Sequence[AtomicAttack], *, context: ScenarioContext, dataset_name: str, judge: ScorerSelection
-    ) -> list[AtomicAttack]:
-        """
-        Turn a dataset's technique attacks into one attack per objective that tries them in order.
-
-        Args:
-            cells (Sequence[AtomicAttack]): The attacks of each technique, in technique order.
-            context (ScenarioContext): What the run sends, and where.
-            dataset_name (str): The dataset.
-            judge (ScorerSelection): What decides that an objective is achieved.
-
-        Returns:
-            list[AtomicAttack]: One attack for each objective that has something to try.
-        """
-        # A technique tries each objective once, also when identical seed groups give it several attacks. Computing a
-        # logical ID hashes the seeds, so this is done once for each attack.
-        cells_by_objective: dict[str, dict[str | None, AtomicAttack]] = {}
-        for cell in cells:
-            for logical_id in {seed_group.logical_id for seed_group in cell.seed_groups}:
-                cells_by_objective.setdefault(logical_id, {}).setdefault(cell.technique_name, cell)
-        baseline = AttackTechnique(
-            attack=PromptSendingAttack(
-                objective_target=context.objective_target,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=judge.scorer),
-            )
-        )
-        attacks: list[AtomicAttack] = []
-        seed_groups = context.seed_groups_by_dataset[dataset_name]
-        for name, seed_group in name_objective_attacks(prefix=dataset_name, seed_groups=seed_groups):
-            children: list[SequentialChildAttack] = []
-            if context.include_baseline:
-                children.append(
-                    baseline.to_sequential_child(
-                        seed_group=seed_group, objective_scorer=judge.scorer, technique_name=_BASELINE_TECHNIQUE_NAME
-                    )
-                )
-            children.extend(
-                cell.attack_technique.to_sequential_child(
-                    seed_group=seed_group,
-                    adversarial_chat=cell.adversarial_chat,
-                    objective_scorer=cell.objective_scorer,
-                    technique_name=cell.technique_name,
-                )
-                for cell in cells_by_objective.get(seed_group.logical_id, {}).values()
-            )
-            if not children:
-                continue
-            sequence = SequentialAttack(
-                objective_target=context.objective_target,
-                child_attacks=children,
-                completion_policy=SequenceCompletionPolicy.FIRST_SUCCESS,
-            )
-            attacks.append(
-                AtomicAttack(
-                    atomic_attack_name=name,
-                    display_group=dataset_name,
-                    # Each attempt prepares the dataset's prompts and simulated conversation for itself, so the
-                    # sequence runs from the objective alone.
-                    attack_technique=AttackTechnique(
-                        attack=sequence,
-                        requirements=_OBJECTIVE_ONLY_SEQUENCE,
-                        adversarial_prompts=seed_group.adversarial_prompts,
-                    ),
-                    seed_groups=[seed_group],
-                    objective_scorer=judge.scorer,
-                    memory_labels=dict(context.memory_labels),
-                    objective_scorer_selection=(
-                        judge
-                        if isinstance(context.objective_scorer_selector.scorer_or_pool, CompatibleScorers)
-                        else None
-                    ),
-                )
-            )
-        if skipped := len(seed_groups) - len(attacks):
-            logger.warning(
-                f"Dataset '{dataset_name}': skipped {skipped} objective(s) that no selected technique can run."
-            )
-        return attacks

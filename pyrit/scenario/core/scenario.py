@@ -32,7 +32,10 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry.resolution import resolve_declared_params
-from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
+    build_matrix_atomic_attacks_async,
+    estimate_matrix_atomic_attacks,
+)
 from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique, _ScenarioTechniqueChecker
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
 from pyrit.scenario.attack_techniques.technique_resolution import merge_technique_factories
@@ -57,7 +60,7 @@ from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupC
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
-from pyrit.scenario.run._run_size_estimate import estimate_every_technique, estimate_run_size
+from pyrit.scenario.run._run_size_estimate import estimate_run_size
 from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
 from pyrit.score import CompatibleScorers, TrueFalseScorer
 
@@ -382,7 +385,7 @@ class Scenario(ABC):
         Returns:
             ScenarioRunSizeEstimate: By default, every seed group with every technique, and once more for the baseline.
         """
-        return estimate_every_technique(
+        return estimate_matrix_atomic_attacks(
             seed_group_count=seed_group_count,
             technique_count=len(self.settings.techniques),
             include_baseline=self.settings.include_baseline,

@@ -10,10 +10,10 @@ seed-technique compatibility filtering, ``factory.create`` wiring, ``AtomicAttac
 construction, and baseline emission for scenarios whose attacks form such a
 cross-product.
 
-This is one member of a *family* of construction helpers named by shape
-(``Matrix...``); scenarios whose construction is composite or per-objective build
-``AtomicAttack`` lists differently. There is intentionally no shared builder
-interface yet — each scenario calls the builder it needs directly.
+``first_success_atomic_attack_builder`` is the other way to combine techniques and
+seed groups: one attack per objective, which tries techniques until one succeeds.
+Both build from the same ``ScenarioContext``, and each has an estimate to go with its
+build. A scenario calls the pair it needs directly.
 """
 
 from __future__ import annotations
@@ -30,6 +30,9 @@ from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     ScenarioRunPlanGroupKind,
+    ScenarioRunSizeComponent,
+    ScenarioRunSizeEstimate,
+    ScenarioRunSizeFactor,
     SeedGroupRequirements,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -72,6 +75,7 @@ __all__ = [
     "build_baseline_atomic_attack",
     "build_baseline_atomic_attacks",
     "build_matrix_atomic_attacks_async",
+    "estimate_matrix_atomic_attacks",
     "filter_compatible_seed_groups",
     "filter_technique_seed_groups",
     "resolve_technique_factories",
@@ -403,6 +407,47 @@ async def build_matrix_atomic_attacks_async(
         display_group_fn=display_group_fn,
         technique_converters=context.technique_converters,
         include_baseline=context.include_baseline,
+    )
+
+
+def estimate_matrix_atomic_attacks(
+    *, seed_group_count: int, technique_count: int, include_baseline: bool
+) -> ScenarioRunSizeEstimate:
+    """
+    Estimate what ``build_matrix_atomic_attacks_async`` builds: every seed group with every technique, and the baseline.
+
+    Args:
+        seed_group_count (int): The most seed groups the run keeps.
+        technique_count (int): The selected techniques.
+        include_baseline (bool): Whether the run has a baseline.
+
+    Returns:
+        ScenarioRunSizeEstimate: The estimate for one trial.
+    """
+    components = [
+        ScenarioRunSizeComponent(
+            label="Technique sweep",
+            count=seed_group_count * technique_count,
+            factors=[
+                ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count),
+                ScenarioRunSizeFactor(label="selected concrete techniques", count=technique_count),
+            ],
+        )
+    ]
+    if include_baseline:
+        components.append(
+            ScenarioRunSizeComponent(
+                label="Baseline",
+                count=seed_group_count,
+                factors=[ScenarioRunSizeFactor(label="selected logical seed groups", count=seed_group_count)],
+                is_baseline=True,
+                note="One unmodified prompt-sending unit per selected seed group and trial.",
+            )
+        )
+    return ScenarioRunSizeEstimate(
+        total_attack_count=sum(component.count for component in components),
+        components=components,
+        note="Counts planned outer execution units; retries and internal attack turns are excluded.",
     )
 
 

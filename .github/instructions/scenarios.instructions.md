@@ -342,6 +342,13 @@ building, such as a random sample, in `context.run_metadata`, which the run save
 the stored planned population before builders check compatibility. Saved adaptive
 choices must identify the full technique, including its prompts, not only its inner attack.
 
+### Trying techniques until one succeeds
+
+`build_first_success_atomic_attacks_async(context=context)` builds one attack per objective, which tries the baseline
+and then each selected technique until one succeeds. It takes the same `context` as the default build, so switching is
+one call. Return `estimate_first_success_atomic_attacks(...)` from `_estimate_one_trial` too, or the launch form counts
+the wrong number of attacks. `Sweep` does both when `stop_on_success` is set.
+
 ### The default build
 
 `Scenario._build_atomic_attacks_async` calls `build_matrix_atomic_attacks_async(context=context)`, which:

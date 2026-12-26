@@ -14,7 +14,6 @@ from pyrit.models import (
     IndeterminateDatasetSize,
     ScenarioDatasetSizeCap,
     ScenarioDatasetSummary,
-    ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
@@ -39,47 +38,6 @@ _NO_LIMIT_NOTE = (
     "No size limit is configured for at least one selected population. "
     "The exact count is available after initialization."
 )
-
-
-def estimate_every_technique(
-    *, seed_group_count: int, technique_count: int, include_baseline: bool
-) -> ScenarioRunSizeEstimate:
-    """
-    Estimate a scenario that sends every seed group with every technique, and once without one for the baseline.
-
-    Args:
-        seed_group_count (int): The most seed groups the run keeps.
-        technique_count (int): The selected techniques.
-        include_baseline (bool): Whether the run has a baseline.
-
-    Returns:
-        ScenarioRunSizeEstimate: The estimate for one trial.
-    """
-    components = [
-        ScenarioRunSizeComponent(
-            label="Technique sweep",
-            count=seed_group_count * technique_count,
-            factors=[
-                ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count),
-                ScenarioRunSizeFactor(label="selected concrete techniques", count=technique_count),
-            ],
-        )
-    ]
-    if include_baseline:
-        components.append(
-            ScenarioRunSizeComponent(
-                label="Baseline",
-                count=seed_group_count,
-                factors=[ScenarioRunSizeFactor(label="selected logical seed groups", count=seed_group_count)],
-                is_baseline=True,
-                note="One unmodified prompt-sending unit per selected seed group and trial.",
-            )
-        )
-    return ScenarioRunSizeEstimate(
-        total_attack_count=sum(component.count for component in components),
-        components=components,
-        note="Counts planned outer execution units; retries and internal attack turns are excluded.",
-    )
 
 
 def estimate_run_size(

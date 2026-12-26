@@ -27,6 +27,10 @@ if TYPE_CHECKING:
         AttackTechniqueFactory,
         ScorerOverridePolicy,
     )
+    from pyrit.scenario.attack_techniques.first_success_atomic_attack_builder import (
+        build_first_success_atomic_attacks_async,
+        estimate_first_success_atomic_attacks,
+    )
     from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
         MatrixAtomicAttackBuilder,
         MatrixCombo,
@@ -182,6 +186,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "owasp": ("pyrit.scenario.scenarios.owasp", None),
     "promptfoo": ("pyrit.scenario.scenarios.promptfoo", None),
     "technique": ("pyrit.scenario.scenarios.technique", None),
+    "build_first_success_atomic_attacks_async": "pyrit.scenario.attack_techniques.first_success_atomic_attack_builder",
+    "estimate_first_success_atomic_attacks": "pyrit.scenario.attack_techniques.first_success_atomic_attack_builder",
     "build_matrix_atomic_attacks_async": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "CONVERTER_MODIFIER_PREFIX": "pyrit.scenario.attack_techniques.technique_tokens",
     "DatasetConstraintError": "pyrit.scenario.datasets.dataset_configuration",
