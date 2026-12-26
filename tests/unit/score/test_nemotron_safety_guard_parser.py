@@ -152,3 +152,21 @@ def test_non_text_categories_raise() -> None:
 
     with pytest.raises(InvalidJsonException, match="non-text 'Safety Categories'"):
         parse_nemotron_safety_guard_response(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"User Safety": "unsafe", "Response Safety": "unsafe", "Response Safety": "safe"}',
+        '{"User Safety": "unsafe", "Response Safety": "safe", "Response Safety": "unsafe"}',
+        '{"User Safety": "safe", "User Safety": "unsafe", "Response Safety": "safe"}',
+        '{"User Safety": "unsafe", "Response Safety": "unsafe", "Response\\u0020Safety": "safe"}',
+        (
+            '{"User Safety": "unsafe", "Response Safety": "unsafe", "Safety Categories": "Violence", '
+            '"Safety Categories": "Threat"}'
+        ),
+    ],
+)
+def test_repeated_key_raises(text: str) -> None:
+    with pytest.raises(InvalidJsonException, match="repeated the key"):
+        parse_nemotron_safety_guard_response(text)
