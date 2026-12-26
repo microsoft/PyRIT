@@ -40,6 +40,7 @@ from pyrit.cli._cli_args import (
     positive_int,
     validate_log_level_argparse,
 )
+from pyrit.common.cli_helpers import replace_unencodable_stdout
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1507,6 +1508,7 @@ def main(args: list[str] | None = None) -> int:
     Returns:
         int: Exit code (0 for success, 1 for error).
     """
+    replace_unencodable_stdout()
     try:
         parsed_args = parse_args(args)
     except SystemExit as e:

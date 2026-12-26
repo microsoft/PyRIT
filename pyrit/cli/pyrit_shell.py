@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, assert_never
 
 from pyrit.cli import _banner as banner
 from pyrit.cli._auth import AUTH_MODES, AuthMode
+from pyrit.common.cli_helpers import replace_unencodable_stdout
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -958,6 +959,8 @@ def main() -> int:
     import argparse
 
     from pyrit.cli._cli_args import ARG_HELP
+
+    replace_unencodable_stdout()
 
     parser = argparse.ArgumentParser(
         prog="pyrit_shell",
