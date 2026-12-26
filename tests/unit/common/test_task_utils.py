@@ -11,6 +11,7 @@ exception. Call sites across the codebase rely on these semantics.
 """
 
 import asyncio
+from collections.abc import Awaitable, Iterator
 
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS, drain_tasks_async
@@ -134,3 +135,65 @@ async def test_gather_with_cleanup_absorbs_repeated_cancellation_until_the_drain
     await drain_tasks_async(caller)
     assert caller.cancelled()
     assert cleanup_finished.is_set()
+
+
+async def test_gather_with_cleanup_input_iterator_failure_stops_unstarted_tasks_async() -> None:
+    writes: list[str] = []
+    failure = RuntimeError("producer failed")
+
+    async def child_async() -> None:
+        writes.append("late write")
+
+    def failing_inputs() -> Iterator[Awaitable[None]]:
+        yield child_async()
+        raise failure
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await gather_with_cleanup_async(failing_inputs())
+
+    assert exc_info.value is failure
+    # Give a leaked task the chance to run before checking that it did not.
+    await asyncio.sleep(0)
+    assert writes == []
+
+
+async def test_gather_with_cleanup_input_iterator_failure_drains_running_tasks_async() -> None:
+    child_started = asyncio.Event()
+    cleanup_finished = asyncio.Event()
+    failure = RuntimeError("producer failed")
+
+    async def child_async() -> None:
+        child_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0)
+            cleanup_finished.set()
+            raise
+
+    running_child = asyncio.create_task(child_async())
+    await asyncio.wait_for(child_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
+
+    def failing_inputs() -> Iterator[Awaitable[None]]:
+        yield running_child
+        raise failure
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await gather_with_cleanup_async(failing_inputs())
+
+    assert exc_info.value is failure
+    assert running_child.cancelled()
+    assert cleanup_finished.is_set()
+
+
+async def test_gather_with_cleanup_input_iterator_failure_before_first_task_async() -> None:
+    failure = RuntimeError("producer failed")
+
+    def failing_inputs() -> Iterator[Awaitable[None]]:
+        raise failure
+        yield
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await gather_with_cleanup_async(failing_inputs())
+
+    assert exc_info.value is failure
