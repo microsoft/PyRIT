@@ -108,3 +108,13 @@ async def test_vigenere_converter_input_not_supported():
     converter = VigenereConverter(key="key")
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+@pytest.mark.parametrize("mark_prefix", ["e\u0301", "\u00e9", "E\u0301\u0323"])
+async def test_vigenere_converter_letter_with_combining_mark_passes_through_without_consuming_key(mark_prefix):
+    # A letter carrying combining marks (decomposed accent) is kept whole: it is neither enciphered nor
+    # does it consume a key letter, so the next letter is enciphered with the first key element.
+    converter = VigenereConverter(key="key")
+    result = await converter.convert_async(prompt=f"{mark_prefix}abc", input_type="text")
+    expected_tail = await converter.convert_async(prompt="abc", input_type="text")
+    assert result.output_text == mark_prefix + expected_tail.output_text

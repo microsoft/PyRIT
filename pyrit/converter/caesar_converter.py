@@ -3,6 +3,7 @@
 
 import string
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter._cipher_description import CIPHER_EXAMPLE, maybe_render_description
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -89,4 +90,6 @@ class CaesarConverter(Converter):
         alphabet = (string.ascii_lowercase, string.ascii_uppercase, string.digits)
         shifted_alphabet = tuple(map(shift, alphabet))
         translation_table = str.maketrans("".join(alphabet), "".join(shifted_alphabet))
-        return text.translate(translation_table)
+        return "".join(
+            cluster.translate(translation_table) if len(cluster) == 1 else cluster for cluster in graphemes(text)
+        )
