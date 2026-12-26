@@ -5,7 +5,8 @@
 Enforce ``.github/instructions/style-guide.instructions.md`` §1: every ``async def`` in
 ``pyrit/`` must end with the ``_async`` suffix.
 
-Mechanism: walk every ``pyrit/**/*.py`` file with ``ast`` and flag every ``AsyncFunctionDef``
+Mechanism: parse the given files (or every ``pyrit/**/*.py`` when none are given) with ``ast``
+and flag every ``AsyncFunctionDef``
 whose name does not end in ``_async`` and is not exempted via either:
 
 1. **Hard-coded framework exemptions** (``_FRAMEWORK_EXEMPT_NAMES``) — names whose meaning
@@ -113,8 +114,9 @@ def _scan_repo() -> list[tuple[str, int, str]]:
     return violations
 
 
-def main() -> int:
-    violations = _scan_repo()
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    violations = [v for raw in args for v in _scan_file(_REPO_ROOT / raw)] if args else _scan_repo()
     if not violations:
         return 0
 
