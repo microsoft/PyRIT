@@ -1293,6 +1293,8 @@ class AttackService:
                     RequestGenerationInfo.clear_metadata(saved.prompt_metadata)
                 if source:
                     saved.prompt_metadata["source_piece_id"] = str(source.id)
+                    if same_values:
+                        saved.timestamp = source.timestamp
                 if same_values and source and piece.applied_converter_ids is None:
                     saved.converter_identifiers = list(source.converter_identifiers)
                     saved.response_error = source.response_error
@@ -1740,10 +1742,12 @@ class AttackService:
             tuple[Conversation, Sequence[MessagePiece]]: New metadata and lineage-preserving pieces.
         """
         messages = await self._memory.get_conversation_messages_async(conversation_id=source_conversation_id)
-        new_id, pieces = await self._memory.duplicate_messages_async(
-            messages=[message for message in messages if message.sequence <= cutoff_index]
-        )
-        for piece in pieces:
+        history = [message for message in messages if message.sequence <= cutoff_index]
+        new_id, pieces = await self._memory.duplicate_messages_async(messages=history)
+        # Duplication resets timestamps, but branched history should show when each piece was sent.
+        originals = (piece for message in history for piece in message.message_pieces)
+        for original, piece in zip(originals, pieces, strict=True):
+            piece.timestamp = original.timestamp
             piece.set_simulated_role()
         return Conversation(conversation_id=new_id, target_identifier=target_identifier), pieces
 

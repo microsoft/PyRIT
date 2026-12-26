@@ -6,6 +6,7 @@ import base64
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -129,6 +130,52 @@ def response_target(patch_central_database: None) -> Iterator[OpenAIResponseTarg
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.filterwarnings("error:Pydantic serializer warnings:UserWarning")
 class TestConversationEditor:
+    @pytest.mark.parametrize("insert", [False, True], ids=["edited", "inserted"])
+    async def test_mixed_piece_timestamps_survive_reload_async(
+        self, sqlite_instance: SQLiteMemory, insert: bool
+    ) -> None:
+        service = AttackService()
+        request = draft()
+        request.messages = []
+        source = await service.save_conversation_async(request=request)
+        source_id = source.messages.conversation_id
+        originals = [
+            MessagePiece(
+                role="user",
+                original_value=value,
+                conversation_id=source_id,
+                sequence=0,
+                timestamp=datetime(2025, 1, 1, 12, index, tzinfo=UTC),
+            )
+            for index, value in enumerate(["First", "Second", "Third"])
+        ]
+        await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=originals)
+        branch = draft(value="New first")
+        branch.messages[0].pieces[0].prompt_metadata = {"_pyrit_source_sent_at": "2020-01-01T00:00:00Z"}
+        branch.source_attack_result_id = uuid.UUID(source.attack.attack_result_id)
+        branch.source_conversation_id = uuid.UUID(source_id)
+        if not insert:
+            branch.messages[0].pieces[0].source_piece_id = originals[0].id
+        branch.messages[0].pieces.extend(
+            ConversationPieceRequest(data_type="text", original_value=piece.original_value, source_piece_id=piece.id)
+            for piece in originals[1:]
+        )
+        saved = await service.save_conversation_async(request=branch)
+        conversation_id = saved.messages.conversation_id
+        loaded = await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id)
+        assert [piece.original_value for piece in loaded] == ["New first", "Second", "Third"]
+        assert loaded[0].timestamp > originals[-1].timestamp
+        assert all("_pyrit_source_sent_at" not in piece.prompt_metadata for piece in loaded)
+        assert [piece.timestamp for piece in loaded[1:]] == [piece.timestamp for piece in originals[1:]]
+
+        page = await sqlite_instance.get_conversation_message_page_async(conversation_id=conversation_id, limit=2)
+        assert page.next_cursor is not None
+        tail = await sqlite_instance.get_conversation_message_page_async(
+            conversation_id=conversation_id, cursor=page.next_cursor
+        )
+        assert [piece.original_value for piece in tail.messages[0].message_pieces] == ["Third"]
+        assert tail.messages[0].message_pieces[0].timestamp == originals[2].timestamp
+
     @pytest.mark.parametrize("same_attack", [False, True])
     @pytest.mark.parametrize(
         "change", ["unchanged", "original", "converted", "role", "new", "original_type", "converted_type"]
@@ -157,6 +204,7 @@ class TestConversationEditor:
                 original_value=str(content_path) if change.endswith("_type") else f"Original {index}",
                 conversation_id=source.messages.conversation_id,
                 sequence=0,
+                timestamp=datetime(2025, 1, 1, 12, index, tzinfo=UTC),
                 prompt_metadata={**evidence, "custom": "source"},
             )
             for index in range(2)
@@ -200,6 +248,10 @@ class TestConversationEditor:
         )
         stored = await sqlite_instance.get_message_pieces_async(conversation_id=saved.messages.conversation_id)
         assert len(stored) == 2
+        if change == "unchanged":
+            assert sorted(piece.timestamp for piece in stored) == [piece.timestamp for piece in originals]
+        else:
+            assert all(piece.timestamp > originals[-1].timestamp for piece in stored)
         for piece in [*stored, *saved.messages.messages[0].message_pieces]:
             if change == "unchanged":
                 assert (
