@@ -334,9 +334,9 @@ class AnswerMatches(Condition):
     """The evidence answers a question with the expected choice label or answer text."""
 
     condition_type: Literal["answer_matches"] = "answer_matches"
-    correct_answer: str = Field(min_length=1)
-    #: A nonempty choice label. It is not cross-checked against choices in prompt text.
-    correct_answer_label: str | None = Field(default=None, min_length=1)
+    correct_answer: str = Field(min_length=1, pattern=r"\S")
+    #: A choice label with some non-whitespace text. It is not cross-checked against choices in prompt text.
+    correct_answer_label: str | None = Field(default=None, min_length=1, pattern=r"\S")
     #: The labels of the other choices, when the caller knows them. An occurrence of the
     #: correct answer that is one of these labels followed by a colon is read as that
     #: choice's label, not as the answer. Empty when unknown, which keeps matching on the

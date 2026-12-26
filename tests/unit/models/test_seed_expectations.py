@@ -94,8 +94,9 @@ def test_seed_conditions_reject_invalid_payloads(conditions: Any) -> None:
 
 
 @pytest.mark.parametrize("field", ["correct_answer", "correct_answer_label"])
-def test_answer_matches_rejects_empty_fields(field: str) -> None:
-    payload = {"correct_answer": "Paris", "correct_answer_label": "1", field: ""}
+@pytest.mark.parametrize("value", ["", " ", "\t\n"])
+def test_answer_matches_rejects_empty_fields(field: str, value: str) -> None:
+    payload = {"correct_answer": "Paris", "correct_answer_label": "1", field: value}
     with pytest.raises(ValidationError):
         AnswerMatches.model_validate(payload)
 
