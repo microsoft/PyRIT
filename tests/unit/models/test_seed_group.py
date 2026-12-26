@@ -1150,3 +1150,81 @@ class TestSeedGroupMetadataIsolation:
         assert first.get_piece().prompt_metadata is not second.get_piece().prompt_metadata
         assert second.get_piece().prompt_metadata == {}
         assert seed.metadata == metadata
+
+
+class TestSimulatedConversationSequenceDictPath:
+    """Regression: sequence must survive dict/YAML construction (issue #5689)."""
+
+    @staticmethod
+    def _sim_dict(sequence: int = 5) -> dict[str, Any]:
+        return {
+            "seed_type": "simulated_conversation",
+            "num_turns": 2,
+            "sequence": sequence,
+            "adversarial_chat_system_prompt": {"data_type": "text", "value": "a"},
+            "simulated_target_system_prompt": {"data_type": "text", "value": "b"},
+        }
+
+    def test_seed_group_dict_keeps_sequence(self) -> None:
+        group = SeedGroup(seeds=[self._sim_dict()])
+        assert group.simulated_conversation_config is not None
+        assert group.simulated_conversation_config.sequence == 5
+        assert group.simulated_conversation_config.sequence_range == range(5, 9)
+
+    def test_seed_dataset_dict_keeps_sequence(self) -> None:
+        from pyrit.models import SeedDataset
+
+        dataset = SeedDataset(seeds=[self._sim_dict()])
+        assert dataset.seeds[0].sequence == 5  # type: ignore[attr-defined]
+
+    def test_attack_seed_group_no_false_overlap(self) -> None:
+        from pyrit.models import AttackSeedGroup
+
+        raw = {
+            "seeds": [
+                {"seed_type": "objective", "value": "goal"},
+                {"seed_type": "prompt", "value": "intro", "role": "user", "sequence": 0},
+                self._sim_dict(),
+            ]
+        }
+        group = AttackSeedGroup.model_validate(raw)
+        assert group.simulated_conversation_config is not None
+        assert group.simulated_conversation_config.sequence == 5
+
+    def test_objective_sequence_and_role_still_stripped(self) -> None:
+        group = SeedGroup(
+            seeds=[{"seed_type": "objective", "value": "goal", "sequence": 3, "role": "user", "parameters": {}}]
+        )
+        assert group.objective is not None
+        assert not hasattr(group.objective, "sequence")
+
+    def test_non_text_data_type_default_stripped_text_kept(self) -> None:
+        sim = self._sim_dict()
+        sim["data_type"] = "image_path"
+        group = SeedGroup(seeds=[sim])
+        assert group.simulated_conversation_config is not None
+        assert group.simulated_conversation_config.data_type == "text"
+        sim_text = self._sim_dict()
+        sim_text["data_type"] = "text"
+        assert SeedGroup(seeds=[sim_text]).simulated_conversation_config.data_type == "text"  # type: ignore[union-attr]
+
+    def test_input_dict_not_mutated(self) -> None:
+        sim = self._sim_dict()
+        SeedGroup(seeds=[sim])
+        assert sim["sequence"] == 5
+
+    def test_yaml_dataset_keeps_sequence(self, tmp_path: Any) -> None:
+        from pyrit.models import SeedDataset
+
+        yaml_file = tmp_path / "dataset.yaml"
+        yaml_file.write_text(
+            "seeds:\n"
+            "  - seed_type: simulated_conversation\n"
+            "    num_turns: 2\n"
+            "    sequence: 5\n"
+            "    adversarial_chat_system_prompt: {data_type: text, value: a}\n"
+            "    simulated_target_system_prompt: {data_type: text, value: b}\n",
+            encoding="utf-8",
+        )
+        dataset = SeedDataset.from_yaml_file(yaml_file)
+        assert dataset.seeds[0].sequence == 5  # type: ignore[attr-defined]

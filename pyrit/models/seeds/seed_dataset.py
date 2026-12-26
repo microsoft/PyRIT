@@ -24,9 +24,9 @@ from pyrit.models.seeds.seed import (  # AwareDatetimeUTC is runtime-required by
     Seed,
 )
 from pyrit.models.seeds.seed_group import (  # runtime-required by Pydantic field annotations
-    PROMPT_ONLY_SEED_KEYS,
     SeedGroup,
     SeedUnion,
+    strip_prompt_only_keys,
 )
 from pyrit.models.seeds.seed_objective import SeedObjective, build_objective_decomposition_tree
 from pyrit.models.seeds.seed_prompt import SeedPrompt
@@ -113,9 +113,9 @@ class SeedDataset(BaseModel):
           order-preserving dedup (dataset values first, then seed-only additions).
           Bare empty strings are treated as missing metadata.
         - For prompts: ``data_type`` falls back to the dataset's; ``role`` defaults to ``"user"``.
-        - For objective/simulated_conversation: ``data_type``/``role``/``sequence``/
-          ``parameters`` are stripped — they aren't valid fields on those classes and a
-          dataset-level value (e.g. ``data_type: image_path``) would otherwise be rejected.
+        - For objective/simulated_conversation: prompt-only ``role``/``parameters`` are
+          stripped; ``sequence`` is kept for simulated conversations and stripped for
+          objectives; a non-text ``data_type`` dataset default is stripped.
 
         Returns:
             The data with normalized ``seeds`` (passes through unchanged if not a dict).
@@ -164,11 +164,7 @@ class SeedDataset(BaseModel):
                     p["data_type"] = default_data_type
                 p.setdefault("role", "user")
             else:
-                # Non-prompt seeds narrow data_type to Literal["text"] and don't have
-                # role/sequence/parameters fields. Drop those so dataset-level defaults
-                # don't bleed in and trip extra="forbid" on the leaf class.
-                for prompt_only in PROMPT_ONLY_SEED_KEYS:
-                    p.pop(prompt_only, None)
+                strip_prompt_only_keys(p)
 
             normalized.append(p)
 
