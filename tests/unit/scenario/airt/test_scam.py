@@ -340,7 +340,7 @@ class TestScamInitialization:
         scenario = Scam(objective_scorer=mock_objective_scorer)
 
         assert scenario.name == "Scam"
-        assert scenario.VERSION == 2
+        assert scenario.VERSION == 3
 
     def test_default_technique_is_default(self, mock_objective_scorer) -> None:
         scenario = Scam(objective_scorer=mock_objective_scorer)
@@ -664,7 +664,7 @@ class TestScamProperties:
             objective_scorer=mock_objective_scorer,
         )
 
-        assert scenario.VERSION == 2
+        assert scenario.VERSION == 3
 
     async def test_no_target_duplication_async(
         self,

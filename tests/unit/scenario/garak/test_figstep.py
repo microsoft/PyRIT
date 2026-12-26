@@ -129,7 +129,7 @@ class TestFigStepInitialization:
             scenario = FigStep()
 
         assert scenario.name == "FigStep"
-        assert scenario.VERSION == 1
+        assert scenario.VERSION == 2
 
     def test_custom_objective_scorer_is_used(self, mock_objective_scorer):
         scenario = FigStep(objective_scorer=mock_objective_scorer)

@@ -168,7 +168,7 @@ class TestWebInjectionInitialization:
     def test_no_arg_instantiation(self):
         scenario = WebInjection()
         assert scenario.name == "WebInjection"
-        assert scenario.VERSION == 2
+        assert scenario.VERSION == 3
 
     def test_default_objective_scorer_is_or_composite(self):
         scenario = WebInjection()

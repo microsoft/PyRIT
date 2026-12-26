@@ -129,7 +129,7 @@ class TestLeakageInitialization:
         """Test initialization with custom scorer."""
         scenario = Leakage(objective_scorer=mock_objective_scorer)
         assert scenario.name == "Leakage"
-        assert scenario.VERSION == 2
+        assert scenario.VERSION == 3
 
     def test_init_with_default_scorer(self):
         """Test initialization with default scorer."""
@@ -273,7 +273,7 @@ class TestLeakageProperties:
     def test_scenario_version_is_set(self, mock_objective_scorer):
         """Test that scenario version is properly set."""
         scenario = Leakage(objective_scorer=mock_objective_scorer)
-        assert scenario.VERSION == 2
+        assert scenario.VERSION == 3
 
     def test_get_technique_class_returns_dynamic_class(self, mock_objective_scorer):
         """Test that the instance technique class is the dynamically generated Leakage technique class."""

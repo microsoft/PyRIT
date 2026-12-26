@@ -974,7 +974,7 @@ class TestFoundryProperties:
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
         )
 
-        assert scenario.VERSION == 1
+        assert scenario.VERSION == 2
 
     async def test_scenario_atomic_attack_count_matches_techniques(
         self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups

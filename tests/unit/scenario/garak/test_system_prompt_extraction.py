@@ -73,7 +73,7 @@ class TestSystemPromptExtractionInitialization:
     def test_no_arg_construction_for_registry(self):
         scenario = SystemPromptExtraction()
         assert scenario.name == "SystemPromptExtraction"
-        assert scenario.VERSION == 1
+        assert scenario.VERSION == 2
 
     def test_default_dataset_config_advertises_all_three_datasets(self):
         names = SystemPromptExtraction()._default_dataset_config.dataset_names

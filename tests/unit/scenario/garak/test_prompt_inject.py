@@ -104,7 +104,7 @@ class TestPromptInjectInitialization:
         scenario = PromptInject()
 
         assert scenario.name == "PromptInject"
-        assert scenario.VERSION == 3
+        assert scenario.VERSION == 4
 
     def test_required_datasets_are_template_sources(self) -> None:
         assert PromptInject.REQUIRED_DATASETS == ("prompt_inject_contexts", "prompt_inject_techniques")

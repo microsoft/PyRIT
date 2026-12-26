@@ -210,8 +210,8 @@ async def test_matrix_attack_templates_are_loaded_off_loop_async(
 class TestRapidResponseBasic:
     """Tests for RapidResponse initialization and class properties."""
 
-    def test_version_is_3(self):
-        assert RapidResponse.VERSION == 3
+    def test_version_is_4(self):
+        assert RapidResponse.VERSION == 4
 
     def test_construction_for_catalog_introspection_does_not_warn(self, mock_objective_scorer):
         with warnings.catch_warnings():

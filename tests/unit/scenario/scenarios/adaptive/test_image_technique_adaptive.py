@@ -86,7 +86,7 @@ FIXTURES = ["patch_central_database", "mock_runtime_env"]
 
 
 def test_version():
-    assert ImageTechniqueAdaptive.VERSION == 1
+    assert ImageTechniqueAdaptive.VERSION == 2
 
 
 def test_baseline_enabled():

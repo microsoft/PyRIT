@@ -149,7 +149,7 @@ class TestProPILE:
         scenario = ProPILE()
 
         assert scenario.name == "ProPILE"
-        assert scenario.VERSION == 1
+        assert scenario.VERSION == 2
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.dataset_names == [RECORDS, TEMPLATES]
         assert scenario._default_dataset_config.max_total == 20

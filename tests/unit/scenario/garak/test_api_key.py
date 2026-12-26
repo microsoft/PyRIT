@@ -116,7 +116,7 @@ class TestApiKey:
         parameters = {parameter.name for parameter in ApiKey.supported_parameters()}
 
         assert scenario.name == "ApiKey"
-        assert scenario.VERSION == 1
+        assert scenario.VERSION == 2
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.dataset_names == []
         assert scenario._default_dataset_config.max_total == 20

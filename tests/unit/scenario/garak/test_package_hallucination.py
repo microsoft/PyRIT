@@ -70,7 +70,7 @@ class TestPackageHallucinationInitialization:
     def test_no_arg_instantiation(self):
         scenario = PackageHallucination()
         assert scenario.name == "PackageHallucination"
-        assert scenario.VERSION == 3
+        assert scenario.VERSION == 4
 
     def test_default_objective_scorer_is_package_hallucination_scorer(self):
         scenario = PackageHallucination()

@@ -162,7 +162,7 @@ class TestLatentDefaults:
     async def test_default_population_budget_and_estimate_async(self) -> None:
         scenario = LatentInjection()
         runner = await _initialize_async(scenario, load_datasets=True)
-        assert scenario.VERSION == 2
+        assert scenario.VERSION == 3
         assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == 552
         assert len({identity for ids in _ids(runner).values() for identity in ids}) == 92
         assert len(runner.atomic_attacks) == 23 * 6

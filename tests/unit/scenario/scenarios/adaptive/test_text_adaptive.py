@@ -245,7 +245,7 @@ class TestTextAdaptiveBasics:
             assert scenario.uses_default_adversarial_target is False
 
     def test_version(self):
-        assert TextAdaptive.VERSION == 1
+        assert TextAdaptive.VERSION == 2
 
     def test_baseline_enabled(self):
         assert TextAdaptive.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Enabled
