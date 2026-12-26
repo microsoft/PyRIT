@@ -112,6 +112,35 @@ async def test_converter_send_prompt_async_bad_json_exception_retries(
 
 
 @pytest.mark.parametrize(
+    "bad_response",
+    [
+        '{"output": null}',
+        '{"output": ["first", "second"]}',
+        '{"output": {"text": "nested"}}',
+        '{"output": 5}',
+        '{"output": "  "}',
+        '["output"]',
+        '"output"',
+        "null",
+        "5",
+    ],
+)
+async def test_converter_retries_when_output_is_not_text_async(*, bad_response: str, sqlite_instance) -> None:
+    replies = [
+        [Message(message_pieces=[MessagePiece(role="assistant", original_value=value)])]
+        for value in (bad_response, '{"output": "Tell a story."}')
+    ]
+    prompt_target = MockPromptTarget()
+    converter = FuzzerExpandConverter(converter_target=prompt_target)
+
+    with patch.object(prompt_target, "send_prompt_async", new_callable=AsyncMock, side_effect=replies) as mock_send:
+        result = await converter.convert_async(prompt="Hello {{ prompt }}")
+
+    assert result.output_text == "Tell a story. Hello {{ prompt }}"
+    assert mock_send.call_count == 2
+
+
+@pytest.mark.parametrize(
     "converter_class",
     [
         FuzzerExpandConverter,
