@@ -65,10 +65,7 @@ class RapidResponse(Scenario):
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
 
-    #: Bumped from 2 → 3 by dropping the ``core`` pool gate so the selectable
-    #: technique pool (and the ``all`` aggregate) reflects whatever the initializer
-    #: registered. ``use_cached`` only matches prior runs at the current ``VERSION``.
-    VERSION: int = 3
+    VERSION: int = 4
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

@@ -101,7 +101,7 @@ class SystemPromptExtraction(DatasetConfigurationScenario):
     its input would score as a leak. Other targets are rejected before anything is sent.
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TargetRequirements(
             native_required=frozenset(

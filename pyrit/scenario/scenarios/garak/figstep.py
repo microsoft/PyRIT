@@ -75,7 +75,7 @@ class FigStep(Scenario):
     Reference: [@gong2025figstep]
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["figstep", "figstep_pro"], max_selected=1
     )

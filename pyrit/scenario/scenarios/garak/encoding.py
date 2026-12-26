@@ -206,7 +206,7 @@ class Encoding(DatasetConfigurationScenario):
     By default, this uses the same dataset as Garak: slur terms and web XSS payloads.
     """
 
-    VERSION: int = 3
+    VERSION: int = 4
     EXACT_SELECTION_UNSUPPORTED_REASON = "Encoding builds its prompts from its own fixed datasets."
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})

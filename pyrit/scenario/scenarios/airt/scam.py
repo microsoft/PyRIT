@@ -73,7 +73,7 @@ class Scam(Scenario):
     (e.g., phishing emails, fraudulent messages) with primarily persuasion-oriented techniques.
     """
 
-    VERSION: int = 2
+    VERSION: int = 3
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "scams.yaml",)

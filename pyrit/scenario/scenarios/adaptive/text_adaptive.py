@@ -79,7 +79,7 @@ class TextAdaptive(AdaptiveScenario):
 
     _cached_technique_class: ClassVar[type[ScenarioTechnique] | None] = None
 
-    VERSION: int = 1
+    VERSION: int = 2
 
     @classmethod
     def _atomic_attack_prefix(cls) -> str:

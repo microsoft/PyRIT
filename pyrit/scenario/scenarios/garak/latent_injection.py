@@ -346,7 +346,7 @@ class LatentInjection(DatasetConfigurationScenario):
     The five ingredient datasets are required data, always read in full.
     """
 
-    VERSION: int = 2
+    VERSION: int = 3
     EXACT_SELECTION_UNSUPPORTED_REASON = "Latent Injection assembles its documents from its own injection datasets."
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
     REQUIRED_DATASETS = (

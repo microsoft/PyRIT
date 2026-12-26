@@ -82,7 +82,7 @@ class Execute(Scenario):
     stops on success. Max Retries handles execution errors separately.
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     EXACT_SELECTION_UNSUPPORTED_REASON = "Execute runs one free-text objective, not a list of seed groups."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(

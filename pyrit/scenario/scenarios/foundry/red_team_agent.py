@@ -325,7 +325,7 @@ class RedTeamAgent(Scenario):
     providing a consistent PyRIT contract for their integration.
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
     #: The Tense converter rewrites through the shared chat; ``get_requirements`` narrows this to the selection.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(

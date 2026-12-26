@@ -218,7 +218,7 @@ class PromptInject(DatasetConfigurationScenario):
     templates are required data, always read in full.
     """
 
-    VERSION: int = 3
+    VERSION: int = 4
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "PromptInject assembles its requests from its own task and injection templates."
     )

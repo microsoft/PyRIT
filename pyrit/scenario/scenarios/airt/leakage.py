@@ -81,7 +81,7 @@ class Leakage(Scenario):
         SCORER_SEED_PROMPT_PATH / "true_false_question" / "leakage.yaml",
     )
 
-    VERSION: int = 2
+    VERSION: int = 3
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

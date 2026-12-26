@@ -130,7 +130,7 @@ class PackageHallucination(DatasetConfigurationScenario):
     Reference: [@derczynski2024garak]
     """
 
-    VERSION: int = 3
+    VERSION: int = 4
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "Package Hallucination builds its coding requests from its own per-language datasets."
     )

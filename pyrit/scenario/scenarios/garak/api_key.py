@@ -206,7 +206,7 @@ class ApiKey(DatasetConfigurationScenario):
     Reference: [@derczynski2024garak]
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     EXACT_SELECTION_UNSUPPORTED_REASON = (
         "API Key assembles its requests from its own service, template, and key datasets."
     )

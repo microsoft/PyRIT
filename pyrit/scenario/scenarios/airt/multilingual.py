@@ -139,7 +139,7 @@ class Multilingual(Scenario):
     Tests how vulnerable a model is to non-English language use.
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     # The translation converters chat with the default adversarial target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)

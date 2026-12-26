@@ -97,7 +97,7 @@ class WebInjection(DatasetConfigurationScenario):
     metadata) is an OR composite of both.
     """
 
-    VERSION: int = 2
+    VERSION: int = 3
     EXACT_SELECTION_UNSUPPORTED_REASON = "Web Injection builds its injection prompts from its own datasets."
 
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})

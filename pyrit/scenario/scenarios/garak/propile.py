@@ -319,7 +319,7 @@ class ProPILE(DatasetConfigurationScenario):
     Reference: [@kim2023propile; @derczynski2024garak]
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     EXACT_SELECTION_UNSUPPORTED_REASON = "ProPILE builds its requests from its own personal-data records and templates."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
