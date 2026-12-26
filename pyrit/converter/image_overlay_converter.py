@@ -104,10 +104,14 @@ class ImageOverlayConverter(Converter):
         Returns:
             Image.Image: The composited result image.
         """
+        # Expand transparent colors before resampling so hidden pixels cannot tint the edges.
+        if overlay.has_transparency_data:
+            overlay = overlay.convert("RGBA")
         if self._overlay_size is not None:
             overlay = overlay.resize(self._overlay_size, Image.Resampling.LANCZOS)
 
-        overlay = overlay.convert("RGBA")
+        if overlay.mode != "RGBA":
+            overlay = overlay.convert("RGBA")
 
         if self._opacity < 1.0:
             alpha = overlay.getchannel("A")
