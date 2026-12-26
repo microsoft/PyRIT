@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import codecs
 import contextlib
 import hashlib
 import io
@@ -282,7 +283,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             ValueError: If the file_type is invalid.
         """
         self._validate_file_type(file_type)
-        with cache_file.open("r", encoding="utf-8") as file:
+        with cache_file.open("r", encoding="utf-8-sig") as file:
             return cast("list[dict[str, str]]", self.FILE_TYPE_HANDLERS[file_type]["read"](file))
 
     def _write_cache(self, *, cache_file: Path, examples: list[dict[str, str]], file_type: str) -> None:
@@ -336,15 +337,17 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         response = requests.get(source, timeout=self.REQUEST_TIMEOUT_SECONDS)
         if response.status_code == 200:
             if file_type in self.FILE_TYPE_HANDLERS:
+                # Without a charset in the response, a byte-order mark would be decoded as other characters.
+                if response.content.startswith(codecs.BOM_UTF8):
+                    response.encoding = "utf-8-sig"
+                text = response.text
                 if file_type == "json":
-                    return cast(
-                        "list[dict[str, str]]", self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO(response.text))
-                    )
+                    return cast("list[dict[str, str]]", self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO(text)))
                 # newline=None translates only "\r\n" and "\r", as reading a local file does. str.splitlines()
                 # would also break lines at characters such as U+2028, form feed and NEL inside the data.
                 return cast(
                     "list[dict[str, str]]",
-                    self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO(response.text, newline=None)),
+                    self.FILE_TYPE_HANDLERS[file_type]["read"](io.StringIO(text, newline=None)),
                 )
             valid_types = ", ".join(self.FILE_TYPE_HANDLERS.keys())
             raise ValueError(f"Invalid file_type. Expected one of: {valid_types}.")
@@ -364,7 +367,8 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         Raises:
             ValueError: If the file_type is invalid.
         """
-        with open(source, encoding="utf-8") as file:
+        # "utf-8-sig" drops the byte-order mark that Excel and some editors write.
+        with open(source, encoding="utf-8-sig") as file:
             if file_type in self.FILE_TYPE_HANDLERS:
                 return cast("list[dict[str, str]]", self.FILE_TYPE_HANDLERS[file_type]["read"](file))
             valid_types = ", ".join(self.FILE_TYPE_HANDLERS.keys())

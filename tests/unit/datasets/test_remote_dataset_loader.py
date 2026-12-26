@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
 import pytest
+import requests
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.remote import (
@@ -440,6 +441,34 @@ class TestRemoteDatasetLoader:
         source = tmp_path / "data.json"
         source.write_text('[{"key": "value"}]', encoding="utf-8")
         assert loader._fetch_from_file(source=str(source), file_type="json") == [{"key": "value"}]
+
+    @pytest.mark.parametrize(
+        ("file_type", "text", "expected"),
+        [
+            ("csv", "prompt\nfirst\n", [{"prompt": "first"}]),
+            ("json", '[{"prompt": "first"}]', [{"prompt": "first"}]),
+            ("jsonl", '{"prompt": "first"}\n', [{"prompt": "first"}]),
+            ("txt", "first\n", [{"prompt": "first"}]),
+        ],
+        ids=["csv", "json", "jsonl", "txt"],
+    )
+    @pytest.mark.parametrize("encoding", ["utf-8", "ISO-8859-1", None])
+    def test_fetch_ignores_byte_order_mark(self, tmp_path, file_type, text, expected, encoding):
+        loader = ConcreteRemoteLoader()
+        source = tmp_path / f"data.{file_type}"
+        source.write_text(text, encoding="utf-8-sig")
+        response = requests.Response()
+        response.status_code = 200
+        response.raw = io.BytesIO(source.read_bytes())
+        response.encoding = encoding
+        with patch("requests.get", return_value=response):
+            from_url = loader._fetch_from_public_url(
+                source=f"https://example.com/data.{file_type}", file_type=file_type
+            )
+
+        assert loader._fetch_from_file(source=str(source), file_type=file_type) == expected
+        assert from_url == expected
+        assert loader._read_cache(cache_file=source, file_type=file_type) == expected
 
     def test_fetch_from_file_invalid_file_type_raises(self, tmp_path):
         loader = ConcreteRemoteLoader()
