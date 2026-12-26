@@ -222,7 +222,7 @@ def test_chat_completions_adapter_contract():
     assert piece.prompt_metadata["token_usage_total_tokens"] == 8
 
 
-def test_completions_adapter_preserves_legacy_contract():
+def test_completions_adapter_contract():
     adapter = CompletionsResponseAdapter()
     response = Completion(
         id="completion-1",
@@ -232,9 +232,25 @@ def test_completions_adapter_preserves_legacy_contract():
         choices=[CompletionChoice(finish_reason="content_filter", index=0, text="partial")],
         usage=CompletionUsage(prompt_tokens=5, completion_tokens=3, total_tokens=8),
     )
+    unfiltered = Completion(
+        id="completion-2",
+        object="text_completion",
+        created=0,
+        model="gpt-3.5-turbo-instruct",
+        choices=[CompletionChoice(finish_reason="stop", index=0, text="answer")],
+    )
+    empty = Completion(
+        id="completion-3",
+        object="text_completion",
+        created=0,
+        model="gpt-3.5-turbo-instruct",
+        choices=[CompletionChoice(finish_reason="content_filter", index=0, text="")],
+    )
 
-    assert adapter.is_content_filtered(response=response) is False
-    assert adapter.extract_partial_content(response=response) is None
+    assert adapter.is_content_filtered(response=response) is True
+    assert adapter.is_content_filtered(response=unfiltered) is False
+    assert adapter.extract_partial_content(response=response) == "partial"
+    assert adapter.extract_partial_content(response=empty) is None
     assert adapter.is_truncated(response=response) is False
     adapter.validate(response=response, is_truncated=adapter.is_truncated(response=response))
 
