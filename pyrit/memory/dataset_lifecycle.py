@@ -13,12 +13,18 @@ import os
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sqlalchemy import literal, or_, select
 from sqlalchemy.util.concurrency import await_only
 
+from pyrit.memory._seed_decomposition import (
+    DecompositionIdentity,
+    apply_decomposition_identity,
+    assign_decomposition_identity,
+    split_decomposition_units,
+)
 from pyrit.memory.dataset_upload_lease import try_upload_lease_async
 from pyrit.memory.memory_models import (
     PLAN_FOR_EACH_DATASET,
@@ -35,7 +41,7 @@ from pyrit.memory.memory_models import (
     planned_media_values,
 )
 from pyrit.memory.storage.storage import _resolve_blob_name
-from pyrit.models import DATASET_NAME_RELEASING_STATUSES, MEDIA_PATH_DATA_TYPES, ScenarioRunState
+from pyrit.models import DATASET_NAME_RELEASING_STATUSES, MEDIA_PATH_DATA_TYPES, ScenarioRunState, SeedObjective
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -46,7 +52,7 @@ if TYPE_CHECKING:
 
     from pyrit.memory.memory_interface import MemoryInterface
     from pyrit.memory.storage import StorageIO
-    from pyrit.models import SeedUnion
+    from pyrit.models import Seed, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +472,39 @@ async def _reserve_upload_async(
         )
         await session.commit()
     return upload_id
+
+
+def relink_uploaded_decomposition(*, seeds: Sequence[SeedUnion], submitted_ids: Sequence[uuid.UUID | None]) -> None:
+    """
+    Point the links of uploaded decomposition trees at the IDs the server assigned.
+
+    ``parent_objective_id`` and path steps name the submitted IDs. The trees are checked before
+    relinking, so an error about a link names the ID the client sent.
+
+    Args:
+        seeds (Sequence[SeedUnion]): The upload's seeds with their server IDs, updated in place.
+        submitted_ids (Sequence[uuid.UUID | None]): Each seed's submitted ID, or None if it had none.
+
+    Raises:
+        ValueError: If a tree is incomplete or invalid, repeats an ID, or shares a prompt group with
+            another tree.
+    """
+    submitted: list[Seed[Any]] = [
+        seed.model_copy(update={"id": submitted_id}) if submitted_id and isinstance(seed, SeedObjective) else seed
+        for seed, submitted_id in zip(seeds, submitted_ids, strict=True)
+    ]
+    units, _ = split_decomposition_units(submitted)
+    repeated = Counter(seed.id for unit in units for seed in unit.seeds)
+    for seed_id, count in repeated.items():
+        if count > 1:
+            raise ValueError(f"Decomposition node {seed_id} appears more than once.")
+    identity = DecompositionIdentity(
+        seed_ids={old.id: new.id for old, new in zip(submitted, seeds, strict=True) if old.id and new.id},
+        group_ids={},
+        path_ids={},
+    )
+    for seed, relinked in zip(seeds, apply_decomposition_identity(seeds=seeds, identity=identity), strict=True):
+        assign_decomposition_identity(target=seed, source=relinked)
 
 
 async def commit_upload_async(

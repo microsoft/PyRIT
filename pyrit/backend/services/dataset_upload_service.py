@@ -31,7 +31,7 @@ from pyrit.backend.models.datasets import (
 )
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory, DataTypeSerializer, data_serializer_factory
-from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
+from pyrit.memory.dataset_lifecycle import DatasetNameConflictError, relink_uploaded_decomposition
 from pyrit.memory.dataset_mutation import (
     DatasetDecompositionDeletionError,
     DatasetDecompositionEditError,
@@ -320,7 +320,20 @@ def _validated_seeds(
                 AttackSeedGroup(seeds=group.seeds)
     except ValueError as exc:
         raise _invalid_manifest(field="seeds", message="Invalid seed grouping or conversation roles.") from exc
+    try:
+        relink_uploaded_decomposition(seeds=seeds, submitted_ids=[_submitted_id(raw) for raw in manifest.seeds])
+    except ValueError as exc:
+        raise _invalid_manifest(field="seeds", message=str(exc)) from exc
     return seeds
+
+
+def _submitted_id(raw: dict[str, Any]) -> UUID | None:
+    # The server assigns its own IDs, so an unusable one matters only if a link names it.
+    submitted_id = raw.get("id")
+    try:
+        return UUID(submitted_id) if isinstance(submitted_id, str) else None
+    except ValueError:
+        return None
 
 
 def _media_prompts(seeds: list[SeedUnion]) -> list[SeedPrompt]:
