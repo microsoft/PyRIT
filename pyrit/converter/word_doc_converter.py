@@ -14,6 +14,7 @@ from pathlib import Path  # noqa: TC003 - registry annotation resolution
 from typing import TYPE_CHECKING, Any
 
 from docx import Document
+from docx.oxml import OxmlElement
 
 from pyrit.common.logger import logger
 from pyrit.converter.converter import Converter, ConverterResult
@@ -358,9 +359,29 @@ class WordDocConverter(Converter):
         """
         replaced = False
         for run in paragraph.runs:
-            if placeholder in run.text:
-                run.text = run.text.replace(placeholder, content)
-                replaced = True
+            text = run.text
+            if placeholder not in text:
+                continue
+
+            # Keep offsets stable even when a placeholder spans several XML elements.
+            chars = list(text)
+            for match in re.finditer(re.escape(placeholder), text):
+                chars[match.start() : match.end()] = [content] + [""] * (len(placeholder) - 1)
+
+            # Setting run.text clears drawings and page breaks. Let python-docx
+            # read and write each child in isolation, keeping untouched XML intact.
+            scratch = OxmlElement("w:r")
+            offset = 0
+            for child in list(run._r):
+                scratch.append(child)
+                original = scratch.text
+                end = offset + len(original)
+                updated = "".join(chars[offset:end])
+                if updated != original:
+                    scratch.text = updated
+                run._r.extend(scratch)
+                offset = end
+            replaced = True
         return replaced
 
     async def _serialize_docx_async(self, docx_bytes: bytes) -> DataTypeSerializer:

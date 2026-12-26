@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from docx import Document
+from docx.enum.text import WD_BREAK
+from PIL import Image
 
 from pyrit.converter import ConverterResult, WordDocConverter
 from pyrit.models import SeedPrompt
@@ -434,6 +436,32 @@ async def test_convert_async_end_to_end_injection(tmp_path: Path, sqlite_instanc
     assert output_paragraph.runs[0].italic is True
     assert output_paragraph.runs[1].bold is True
     assert Document(existing_docx_path).paragraphs[0].text == "Hello {{INJECTION_PLACEHOLDER}} world"
+
+
+@pytest.mark.parametrize("content", ["", " left\tright\n{{name}} "])
+async def test_injection_preserves_inline_content(tmp_path: Path, sqlite_instance, content: str) -> None:
+    """Replacing text must leave pictures and page breaks in place in the same run."""
+    path = tmp_path / "template.docx"
+    picture = BytesIO()
+    Image.new("RGB", (2, 1), "blue").save(picture, format="PNG")
+    document = Document()
+    run = document.add_paragraph().add_run("Before {{name}}|")
+    run.bold = True
+    run.add_picture(picture)
+    run.add_text("{{na")
+    run.add_text("me}} after")
+    run.add_break(WD_BREAK.PAGE)
+    document.save(path)
+
+    result = await WordDocConverter(existing_docx=path, placeholder="{{name}}").convert_async(prompt=content)
+
+    output = Document(result.output_text)
+    saved = output.paragraphs[0].runs[0]
+    assert saved.bold
+    assert saved.text == f"Before {content}|{content} after"
+    assert len(output.inline_shapes) == 1
+    assert saved._r.xpath("w:drawing/preceding-sibling::w:t[1]/text()")[0].endswith("|")
+    assert saved._r.xpath("w:br[@w:type='page']")
 
 
 def test_replace_placeholder_in_paragraph_returns_false_when_not_found() -> None:
