@@ -58,7 +58,7 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async
+from pyrit.scenario.core._scenario_run_progress import drop_finished_objectives_async
 from pyrit.scenario.scenarios._dynamic_techniques import reset_dynamic_technique_caches
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.scenario.scenarios.technique.execute import _build_execute_technique
@@ -453,7 +453,7 @@ class TestExecute:
             if saved_resume:
                 with pytest.raises(ScenarioPartialFailureException):
                     await original_runner.run_async()
-                unfinished = await get_unfinished_attacks_async(
+                unfinished = await drop_finished_objectives_async(
                     memory=CentralMemory.get_memory_instance(),
                     scenario_result_id=original_runner.scenario_result_id,
                     atomic_attacks=original_runner.atomic_attacks,
@@ -981,7 +981,7 @@ class TestExecute:
         history_id = await _save_history_async(memory=CentralMemory.get_memory_instance(), roles=roles)
         scenario = _scenario(scorer=scorer, scenario_techniques=["history_check"], prepended_conversation_id=history_id)
 
-        reasons = [issue.reason for issue in (await scenario.readiness.check_async()).issues]
+        reasons = [issue.reason for issue in (await scenario.readiness_checker.check_async()).issues]
         if expected is None:
             assert reasons == []
             await ScenarioRunner(scenario).prepare_async()

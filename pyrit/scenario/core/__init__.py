@@ -42,12 +42,12 @@ if TYPE_CHECKING:
         override_default_adversarial_target,
     )
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
     from pyrit.scenario.core.technique_requirements import (
         IncompatibleTechniqueError,
         IncompatibleTechniquePolicy,
         TechniqueRequirements,
     )
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
     from pyrit.scenario.core.technique_tokens import (
         CONVERTER_MODIFIER_PREFIX,
         TechniqueToken,
@@ -77,7 +77,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
     "require_nonempty": "pyrit.scenario.core.dataset_configuration",
-    "ResolvedTechnique": "pyrit.scenario.core.technique_selector",
+    "ResolvedTechnique": "pyrit.scenario.core.technique_checker",
     "Scenario": "pyrit.scenario.core.scenario",
     "ScenarioContext": "pyrit.scenario.core.scenario_context",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",

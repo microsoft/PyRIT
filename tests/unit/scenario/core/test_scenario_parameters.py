@@ -520,8 +520,8 @@ class TestResumeParameterValidation:
 
     @staticmethod
     def _require_same_scenario(*, scenario, stored_result, current_identifier) -> None:
-        with patch.object(scenario_identity, "build_scenario_identifier", return_value=current_identifier):
-            return scenario_identity.require_same_scenario(scenario, stored_result=stored_result)
+        with patch.object(scenario_identity, "_build_scenario_identifier", return_value=current_identifier):
+            return scenario_identity._require_same_scenario(scenario, stored_result=stored_result)
 
     def test_matching_params_returns_none(self) -> None:
         scenario = _make_scenario(

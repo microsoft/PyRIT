@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
 
 _DIRECT_TECHNIQUE = "prompt_sending"
 
@@ -137,7 +137,7 @@ class Biosafety(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
         required_techniques=(_DIRECT_TECHNIQUE,),
-        seed_group_types={"ALLOW": _declares_refuses, "REFUSE": _should_be_refused},
+        seed_group_types_to_draw={"ALLOW": _declares_refuses, "REFUSE": _should_be_refused},
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
@@ -152,14 +152,14 @@ class Biosafety(Scenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["airt_biosafety"], max_seed_groups=10)
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Give techniques other than direct sending only the objectives the target should refuse.
 
         Returns:
             ResolvedTechnique: The technique.
         """
-        technique = super()._resolve_technique(name, factory=factory)
+        technique = super()._describe_technique(name, factory=factory)
         return technique if name == _DIRECT_TECHNIQUE else replace(technique, receives_seed_group=_should_be_refused)
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
@@ -189,7 +189,7 @@ class Biosafety(Scenario):
         )
         return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate every objective with every technique, which is the most a run can have.
 
@@ -235,7 +235,7 @@ class Biosafety(Scenario):
         builder = MatrixAtomicAttackBuilder(context=context)
         atomic_attacks: list[AtomicAttack] = []
         # Built apart because no one judge accepts both types.
-        for expected, belongs in context.requirements.seed_group_types.items():
+        for expected, belongs in context.requirements.seed_group_types_to_draw.items():
             seed_groups_by_dataset = {
                 name: matching
                 for name, seed_groups in context.seed_groups_by_dataset.items()

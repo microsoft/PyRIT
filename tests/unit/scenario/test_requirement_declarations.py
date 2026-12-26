@@ -129,7 +129,7 @@ def roles(patch_central_database: object) -> Iterator[None]:
 
 
 def _issue_roles(scenario: Scenario) -> set[str]:
-    return {issue.role for issue in scenario.readiness.check_roles().issues}
+    return {issue.role for issue in scenario.readiness_checker.check_targets_and_scorers().issues}
 
 
 # A target each scenario's declared target requirement rejects.
@@ -176,7 +176,7 @@ async def test_readiness_and_launch_reject_an_objective_target_the_scenario_requ
     checked.set_params_from_args(args={"objective_target": _target(capabilities)})
     # The estimate only sizes the run; readiness gives the verdict, before reading any dataset.
     checked.get_run_size_estimate()
-    assert "objective_target" in {issue.role for issue in (await checked.readiness.check_async()).issues}
+    assert "objective_target" in {issue.role for issue in (await checked.readiness_checker.check_async()).issues}
     launch = scenario_class(objective_scorer=_scorer())
     launch.set_params_from_args(args={"objective_target": _target(capabilities)})
     with (
@@ -268,7 +268,9 @@ async def test_system_prompt_extraction_rejects_a_target_without_each_native_cap
 ) -> None:
     expected = f"natively support '{capability.value}'"
     assert _issue_roles(_system_prompt_extraction(_target_without(capability, adapt=adapt))) == {"objective_target"}
-    readiness = await _system_prompt_extraction(_target_without(capability, adapt=adapt)).readiness.check_async()
+    readiness = await _system_prompt_extraction(
+        _target_without(capability, adapt=adapt)
+    ).readiness_checker.check_async()
     assert any(expected in issue.reason for issue in readiness.issues)
     with pytest.raises(ValueError, match=expected):
         await ScenarioRunner(_system_prompt_extraction(_target_without(capability, adapt=adapt))).prepare_async()
@@ -402,7 +404,7 @@ async def test_assert_policy_skips_a_case_it_cannot_deliver_whatever_the_techniq
     await _store_async("undeliverable_cases", [invalid_case()])
     # The draw leaves the case out of a mixed dataset, whichever technique the run selects.
     scenario = _assert_policy(seed_groups=_named("mixed_cases"))
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert readiness.issues == []
     draw = readiness.seed_group_draw
     assert draw is not None
@@ -426,7 +428,7 @@ async def test_assert_policy_with_target_system_prompt_skips_each_case_that_stor
     await _store_async("only_stored_instructions", stored_groups())
     args = {"target_system_prompt": "Owned instructions."}
     # The draw leaves out the case with a stored system prompt; a dataset of only those fails the run.
-    readiness = await _assert_policy(seed_groups=_named("mixed_instructions"), **args).readiness.check_async()
+    readiness = await _assert_policy(seed_groups=_named("mixed_instructions"), **args).readiness_checker.check_async()
     draw = readiness.seed_group_draw
     assert draw is not None
     [skip] = draw.skip_reasons
@@ -489,7 +491,7 @@ def test_deletion_residue_keeps_only_run_needs_only_the_keeps_candidate() -> Non
 
 async def test_deletion_residue_keeps_only_run_rejects_a_pool_without_the_keeps_candidate_async() -> None:
     scenario = _keeps_only(CompatibleScorers(candidates=[OutputMatchesScorer()]))
-    [issue] = (await scenario.readiness.check_async()).issues
+    [issue] = (await scenario.readiness_checker.check_async()).issues
     assert issue.role == "objective_scorer"
     assert DELETION_RESIDUE_KEEPS_EVALUATION in issue.reason
     with pytest.raises(ScenarioConfigurationError, match=DELETION_RESIDUE_KEEPS_EVALUATION):

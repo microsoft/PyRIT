@@ -45,7 +45,7 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import ScenarioResult, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_run_progress import _read_progress_async, get_unfinished_attacks_async
+from pyrit.scenario.core._scenario_run_progress import _read_progress_async, drop_finished_objectives_async
 from pyrit.score import TrueFalseScorer
 
 # Test constants
@@ -1007,7 +1007,7 @@ class TestScenarioResumption:
 
         memory = CentralMemory.get_memory_instance()
         with patch.object(memory, "get_attack_results_async", wraps=memory.get_attack_results_async) as read_results:
-            remaining = await runner._get_unfinished_attacks_async()
+            remaining = await runner._drop_finished_objectives_async()
 
         assert remaining == attacks[5:]
         read_results.assert_called_once_with(
@@ -1531,7 +1531,7 @@ class TestGetCompletedObjectiveHashesByAttack:
                 attribution_data={"parent_collection": "a"},  # no parent_eval_hash
             ),
         ]
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=[attack]
         )
         assert remaining == [attack]
@@ -1562,7 +1562,7 @@ class TestRemainingAttackOrdering:
         failed_row.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
         memory.get_attack_results_async.return_value = [failed_row]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
 
@@ -1598,7 +1598,7 @@ class TestRemainingAttackOrdering:
             row(partial, "done", AttackOutcome.SUCCESS),
         ]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
 
@@ -1639,7 +1639,7 @@ class TestRemainingAttackOrdering:
             self._failure_row(name="dup"),  # legacy, no eval hash
         ]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
 
@@ -1663,7 +1663,7 @@ class TestRemainingAttackOrdering:
             )
         ]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert [attack.atomic_attack_name for attack in remaining] == ["parent", "clean"]
@@ -1673,7 +1673,7 @@ class TestRemainingAttackOrdering:
         memory.get_attack_results_async.return_value = [
             self._failure_row(name=parent.atomic_attack_name, eval_hash=parent.technique_eval_hash)
         ]
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert [attack.atomic_attack_name for attack in remaining] == ["clean", "parent"]
@@ -1692,7 +1692,7 @@ class TestRemainingAttackOrdering:
 
         # Legacy name-only failure: ambiguous name, so neither duplicate is demoted.
         memory.get_attack_results_async.return_value = [self._failure_row(name="dup")]
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert remaining == [dup_a, unstarted, dup_b]
@@ -1702,7 +1702,7 @@ class TestRemainingAttackOrdering:
         memory.get_attack_results_async.return_value = [
             self._failure_row(name="dup", eval_hash=dup_a.technique_eval_hash)
         ]
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert remaining == [unstarted, dup_b, dup_a]
@@ -1720,7 +1720,7 @@ class TestRemainingAttackOrdering:
         failure.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
         memory.get_attack_results_async.return_value = [failure]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert [attack.atomic_attack_name for attack in remaining] == ["legacy", "unstarted"]
@@ -1742,7 +1742,7 @@ class TestRemainingAttackOrdering:
         failure.timestamp = datetime(2026, 11, 20, tzinfo=UTC)
         memory.get_attack_results_async.return_value = [failure]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert [attack.atomic_attack_name for attack in remaining] == ["unstarted", "blocked"]
@@ -1764,7 +1764,7 @@ class TestRemainingAttackOrdering:
         second_failure.timestamp = datetime(2026, 11, 20, 11, 0, tzinfo=UTC)
         memory.get_attack_results_async.return_value = [first_failure, second_failure]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert [attack.atomic_attack_name for attack in remaining] == ["first", "second"]
@@ -1781,7 +1781,7 @@ class TestRemainingAttackOrdering:
             second_failure,
             second_first_failure,
         ]
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         assert [attack.atomic_attack_name for attack in remaining] == ["second", "first"]
@@ -1807,7 +1807,7 @@ class TestRemainingAttackOrdering:
 
         memory.get_attack_results_async.return_value = [error_row, success_row]
 
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=memory, scenario_result_id="scn-1", atomic_attacks=attacks
         )
         # r1 completed, r2 still pending; "recovered" keeps its original position ahead of the

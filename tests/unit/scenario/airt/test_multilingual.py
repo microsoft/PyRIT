@@ -374,7 +374,7 @@ class TestMultilingual:
             ) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):
-                await configured().readiness.check_async()
+                await configured().readiness_checker.check_async()
             with pytest.raises(ValueError, match=message):
                 await ScenarioRunner(configured()).prepare_async()
         # Neither checks or reads a dataset before it rejects the parameters.

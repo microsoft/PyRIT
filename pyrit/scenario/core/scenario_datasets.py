@@ -22,7 +22,7 @@ from pyrit.scenario.core.dataset_configuration import (
     MissingDatasetError,
     provider_errors_as_constraint_errors,
 )
-from pyrit.scenario.core.scenario_settings import get_selection_problem
+from pyrit.scenario.core.scenario_settings import _get_selection_problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
@@ -135,7 +135,7 @@ class ScenarioDatasets:
             return await find_missing_datasets_async(names=self._names, providers=self._get_providers())
 
     def _get_selection_problem(self) -> str | None:
-        return get_selection_problem(self._seed_groups, options=self._options)
+        return _get_selection_problem(self._seed_groups, options=self._options)
 
     async def require_stored_async(self) -> None:
         """
@@ -201,10 +201,10 @@ class ScenarioDatasets:
 
     def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
         # A draw skips the seed groups it can't use, so one that may meet the requirements is enough.
-        return any(may_meet(self._requirements, profile=profile) for profile in profiles)
+        return any(_may_meet_requirements(self._requirements, profile=profile) for profile in profiles)
 
 
-def may_meet(requirements: SeedGroupRequirements, *, profile: SeedDatasetGroupProfile) -> bool:
+def _may_meet_requirements(requirements: SeedGroupRequirements, *, profile: SeedDatasetGroupProfile) -> bool:
     """
     Say whether stored seed groups may meet a scenario's requirements, from their structure alone.
 

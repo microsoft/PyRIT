@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Tests for ScenarioRegistry._build_metadata and create_runner_async."""
+"""Tests for ScenarioRegistry._build_metadata and create_and_prepare_runner_async."""
 
 import asyncio
 import pkgutil
@@ -178,7 +178,7 @@ async def test_construction_offload_retains_context_and_ownership_async(
             operation = (
                 registry.create_and_estimate_async(name="test", objective_target=selected)
                 if estimate
-                else registry.create_runner_async("test", objective_target=selected)
+                else registry.create_and_prepare_runner_async("test", objective_target=selected)
             )
             task = asyncio.create_task(operation)
         try:
@@ -417,7 +417,7 @@ async def test_create_runner_async_creates_sets_params_and_initializes() -> None
     registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
 
     with patch.object(ScenarioRunner, "prepare_async", new_callable=AsyncMock) as prepare:
-        result = await registry.create_runner_async(
+        result = await registry.create_and_prepare_runner_async(
             "my.scenario",
             scenario_params={"foo": "bar"},
             scenario_result_id="sr-1",
@@ -467,11 +467,6 @@ async def test_create_and_estimate_async_configures_without_initializing() -> No
     prepare.assert_not_called()
 
 
-async def test_the_former_name_of_create_runner_async_names_the_new_one_async() -> None:
-    with pytest.raises(TypeError, match=r"is now create_runner_async\..+ call run_async\(\)"):
-        await ScenarioRegistry().create_and_initialize_async("my.scenario", objective_target=MagicMock())
-
-
 @pytest.mark.usefixtures("patch_central_database")
 async def test_create_runner_async_omits_result_id_when_none() -> None:
     """When no scenario_result_id is supplied, the runner starts a new run."""
@@ -483,7 +478,7 @@ async def test_create_runner_async_omits_result_id_when_none() -> None:
 
     target = MagicMock()
     with patch.object(ScenarioRunner, "prepare_async", new_callable=AsyncMock) as prepare:
-        result = await registry.create_runner_async("my.scenario", objective_target=target)
+        result = await registry.create_and_prepare_runner_async("my.scenario", objective_target=target)
 
     registry.create_instance.assert_called_once_with("my.scenario")
     assert result.scenario_result_id is None
@@ -502,7 +497,7 @@ async def test_create_runner_async_loads_missing_datasets_before_initializing() 
 
     with patch.object(ScenarioRunner, "prepare_async", new_callable=AsyncMock) as prepare:
         calls.attach_mock(prepare, "prepare_async")
-        await registry.create_runner_async("my.scenario", objective_target=MagicMock())
+        await registry.create_and_prepare_runner_async("my.scenario", objective_target=MagicMock())
 
     names = [call[0] for call in calls.mock_calls]
     assert names.index("load_datasets_async") < names.index("prepare_async")
@@ -510,15 +505,15 @@ async def test_create_runner_async_loads_missing_datasets_before_initializing() 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_create_runner_async_loads_nothing_without_a_target() -> None:
-    """The role check refuses a run without a target, so nothing is downloaded for it."""
+    """The target and scorer check refuses a run without a target, so nothing is downloaded for it."""
     registry = ScenarioRegistry()
     scenario = MagicMock()
     scenario.load_datasets_async = AsyncMock()
-    scenario.readiness.require_roles.side_effect = ValueError("objective_target")
+    scenario.readiness_checker.require_targets_and_scorers.side_effect = ValueError("objective_target")
     registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
 
     with pytest.raises(ValueError, match="objective_target"):
-        await registry.create_runner_async("my.scenario")
+        await registry.create_and_prepare_runner_async("my.scenario")
     scenario.load_datasets_async.assert_not_awaited()
 
 
@@ -534,5 +529,5 @@ async def test_create_runner_async_says_how_to_load_a_dataset_that_failed() -> N
         with pytest.raises(
             DatasetFetchError, match="no route The run needs this dataset. Load it from the Datasets page"
         ):
-            await registry.create_runner_async("my.scenario", objective_target=MagicMock())
+            await registry.create_and_prepare_runner_async("my.scenario", objective_target=MagicMock())
     prepare.assert_not_awaited()

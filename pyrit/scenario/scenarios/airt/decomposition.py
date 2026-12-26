@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
     from pyrit.score import TrueFalseScorer
 
 _DECOMPOSITION = "decomposition"
@@ -148,7 +148,7 @@ class Decomposition(Scenario):
 
     VERSION: int = 1
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
-    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
+    USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
@@ -263,7 +263,7 @@ class Decomposition(Scenario):
             ),
         ]
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate the decomposition, the one-prompt control, and the baseline, one unit each per objective.
 
@@ -341,7 +341,9 @@ class Decomposition(Scenario):
         )
         return scorer.with_scorer_block_policy(raise_if_scorer_blocks=self.RAISE_IF_DEFAULT_SCORER_BLOCKS)
 
-    def _add_role_checks(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
+    def _add_target_and_scorer_checks(
+        self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]
+    ) -> None:
         """
         Check that the step refusal check has a chat target it can use.
 

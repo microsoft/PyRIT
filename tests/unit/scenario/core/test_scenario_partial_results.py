@@ -33,7 +33,7 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import ScenarioResult, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_run_pass import _ScenarioRunPass
+from pyrit.scenario.core._scenario_run_pass import _ScenarioRunPass
 from pyrit.score import TrueFalseScorer
 
 
@@ -344,7 +344,7 @@ class TestScenarioPartialAttackCompletion:
         with (
             patch.object(
                 runner,
-                "_get_unfinished_attacks_async",
+                "_drop_finished_objectives_async",
                 new=AsyncMock(side_effect=failure),
             ),
             patch.object(

@@ -954,7 +954,7 @@ async def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer
     ) -> MagicMock:
         configured_requests.append(request)
         scenario = MagicMock()
-        scenario.readiness.check_async = AsyncMock(
+        scenario.readiness_checker.check_async = AsyncMock(
             return_value=ScenarioReadiness(
                 bindings=[
                     ScenarioRoleBinding(

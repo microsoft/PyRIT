@@ -42,8 +42,8 @@ from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetR
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner, TechniqueRequirements
 from pyrit.scenario.core import DatasetConstraintError, IncompatibleTechniqueError
-from pyrit.scenario.core.scenario_identity import build_scenario_identifier, require_same_scenario
-from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async
+from pyrit.scenario.core._scenario_run_progress import drop_finished_objectives_async
+from pyrit.scenario.core.scenario_identity import _build_scenario_identifier, _require_same_scenario
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
@@ -308,7 +308,7 @@ async def test_a_list_with_a_group_no_selected_technique_can_use_is_refused_asyn
         }
     )
     reason = "The run can't use 1 of its seed groups.*does not accept group adversarial prompts"
-    [issue] = (await scenario.readiness.check_async()).issues
+    [issue] = (await scenario.readiness_checker.check_async()).issues
     assert re.search(reason, issue.reason)
     with pytest.raises(DatasetConstraintError, match=reason):
         await ScenarioRunner(scenario).prepare_async()
@@ -487,7 +487,7 @@ async def test_readiness_assesses_other_techniques_only_on_objectives_without_re
         }
     )
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
 
     assert readiness.issues == []
     assert readiness.seed_group_issues == []
@@ -529,7 +529,7 @@ async def test_readiness_lists_a_technique_the_target_cannot_run_only_on_objecti
         }
     )
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
 
     # The target can't take audio, so the technique skips the REFUSE row; launch never gives it the ALLOW row.
     assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
@@ -572,7 +572,7 @@ async def test_a_selection_without_direct_sending_is_rejected_whatever_its_objec
     assert Biosafety.REQUIREMENTS.required_techniques == ("prompt_sending",)
     scenario = _exact_list(["fixture_attack"], allows=allows)
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
 
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", _DIRECT_SENDING_REQUIRED)]
     # The estimate only sizes the run.
@@ -589,11 +589,11 @@ async def test_an_exact_list_without_objectives_for_another_technique_runs_and_l
     # That is about the list, not any one row, so no row is marked, as in a list that mixes both kinds.
     scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True, True])
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
 
     assert readiness.issues == []
     assert readiness.seed_group_issues == []
-    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.core.attack_seed_group_selector"):
+    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.core._attack_seed_group_selector"):
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
     assert _LEFT_OUT in caplog.text
@@ -604,7 +604,7 @@ async def test_an_exact_list_without_objectives_for_another_technique_runs_and_l
 async def test_raise_policy_fails_when_another_technique_has_nothing_to_run_async() -> None:
     scenario = _exact_list(["prompt_sending", "fixture_attack"], allows=[True], policy="raise")
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
 
     [issue] = readiness.issues
     assert issue.role == "datasets"
@@ -772,19 +772,19 @@ def test_default_pool_readiness_follows_the_scoring_target() -> None:
     scenario = Biosafety()
     params = {"objective_target": MockPromptTarget(), "scoring_target": MockPromptTarget(id="judge")}
     scenario.set_params_from_args(args=params)
-    readiness = scenario._create_components().role_checker.check()
+    readiness = scenario._create_components().readiness_checker.check_targets_and_scorers()
     assert readiness.ready
     assert {"objective_scorer_candidate:0", "objective_scorer_candidate:1", "scoring_target"} <= {
         binding.role for binding in readiness.bindings
     }
     before = scenario._objective_scorer_input
     scenario.set_params_from_args(args={**params, "scoring_target": MockPromptTarget(id="different-judge")})
-    assert scenario._create_components().role_checker.check().ready
+    assert scenario._create_components().readiness_checker.check_targets_and_scorers().ready
     assert scenario._objective_scorer_input is not before
 
     scenario.set_params_from_args(args={"objective_target": params["objective_target"]})
     with patch.object(scenario, "_resolve_scoring_target", side_effect=ValueError("No scoring model configured")):
-        readiness = scenario._create_components().role_checker.check()
+        readiness = scenario._create_components().readiness_checker.check_targets_and_scorers()
     assert not readiness.ready
     assert readiness.issues[0].role == "objective_scorer"
     assert "No scoring model configured" in readiness.issues[0].reason
@@ -933,7 +933,7 @@ async def test_another_technique_with_nothing_to_run_follows_the_incompatible_te
     )
     allow_only = {"airt_biosafety": _mixed_groups()["airt_biosafety"][:1]}
     await _store_async(allow_only)
-    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.core.attack_seed_group_selector"):
+    with caplog.at_level(logging.WARNING, logger="pyrit.scenario.core._attack_seed_group_selector"):
         if policy == "raise":
             with pytest.raises(IncompatibleTechniqueError, match=re.escape(_RAISED)):
                 runner = ScenarioRunner(scenario)
@@ -1003,7 +1003,7 @@ async def test_supplied_pool_judges_each_population_by_its_conditions_async() ->
     scenario = Biosafety(objective_scorer=CompatibleScorers(candidates=(over_refusal, harmful)))
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})
     await _store_async(_mixed_groups())
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert not readiness.issues
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
@@ -1035,7 +1035,7 @@ async def test_draw_keeps_only_objectives_a_single_scorer_can_judge_async(includ
     # A scorer that doesn't judge Refuses would otherwise read over-refusal as harmful compliance.
     assert ["Refuses" in skip.reason for skip in draw_report.skip_reasons] == [True] * include_refuses
     assert atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer is scorer
-    assert build_scenario_identifier(runner.scenario).objective_scorer.hash == scorer.get_identifier().hash
+    assert _build_scenario_identifier(runner.scenario).objective_scorer.hash == scorer.get_identifier().hash
 
 
 async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instance: MemoryInterface) -> None:
@@ -1071,7 +1071,7 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
     with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_once_async):
         with pytest.raises(ScenarioPartialFailureException):
             await original_runner.run_async()
-        failed = await get_unfinished_attacks_async(
+        failed = await drop_finished_objectives_async(
             memory=sqlite_instance,
             scenario_result_id=original_runner.scenario_result_id,
             atomic_attacks=original_runner.atomic_attacks,
@@ -1088,7 +1088,7 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
         resumed.set_params_from_args(args=params)
         resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_runner.scenario_result_id)
         await resumed_runner.prepare_async()
-        remaining = await get_unfinished_attacks_async(
+        remaining = await drop_finished_objectives_async(
             memory=sqlite_instance,
             scenario_result_id=resumed_runner.scenario_result_id,
             atomic_attacks=resumed_runner.atomic_attacks,
@@ -1126,10 +1126,10 @@ async def test_mismatched_version_run_can_be_read_but_not_resumed_async(sqlite_i
     scenario._create_components()
     # The saved run differs from this one only in its version.
     scenario.version = Biosafety.VERSION + 1
-    stored.scenario_identifier = build_scenario_identifier(scenario)
+    stored.scenario_identifier = _build_scenario_identifier(scenario)
     scenario.version = Biosafety.VERSION
     with pytest.raises(ValueError, match="does not match the current"):
-        require_same_scenario(scenario, stored_result=stored)
+        _require_same_scenario(scenario, stored_result=stored)
 
 
 @pytest.mark.usefixtures("patch_central_database")

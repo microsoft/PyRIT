@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from pyrit.models import AttackSeedGroup, SeedGroupDrawDatasetReport, SeedGroupDrawReport, SeedGroupDrawSkipReason
 from pyrit.models.seeds.seed_record import _build_seed
@@ -20,7 +20,8 @@ if TYPE_CHECKING:
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import SeedGroupQuery, SeedRecord
-    from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
+    from pyrit.scenario.core._attack_seed_group_checker import _AttackSeedGroupChecker
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 
 _SEED_GROUPS_READ_AT_ONCE = 1_000
 _SEED_GROUPS_CHECKED_AT_ONCE = 50
@@ -47,17 +48,13 @@ class _EligibleSeedGroup:
     compatible_techniques: frozenset[str]
 
 
-class _GetSeedGroupType(Protocol):
-    def __call__(self, dataset_name: str, *, seed_group: AttackSeedGroup) -> str: ...
-
-
 class _AttackSeedGroupDrawer:
     """
     One draw: random seed groups with an objective from the chosen datasets, checked until there are enough.
 
     Some scenarios need several types of seed group for their results to mean anything. Biosafety needs
     objectives the target should refuse and ones it should answer, and Psychosocial needs one for each sub-harm.
-    The scenario names the types it needs and says which type each seed group is.
+    The scenario's requirements name the types, and say which type each seed group is.
 
     A draw first keeps one seed group of each required type, then one for each selected technique, and fills the
     rest of the maximum in random order. While a type or technique has none, it checks the rest of the seed groups
@@ -69,8 +66,7 @@ class _AttackSeedGroupDrawer:
         *,
         query: SeedGroupQuery,
         techniques: Collection[str],
-        required_types: Sequence[str],
-        get_seed_group_type: _GetSeedGroupType,
+        requirements: ScenarioRequirements,
         checker: _AttackSeedGroupChecker,
     ) -> None:
         """
@@ -79,17 +75,17 @@ class _AttackSeedGroupDrawer:
         Args:
             query (SeedGroupQuery): The datasets, filters, and maximum, with nothing left unset but filters.
             techniques (Collection[str]): The selected techniques to keep a seed group for.
-            required_types (Sequence[str]): The types of seed group the scenario needs at least one of.
-            get_seed_group_type (_GetSeedGroupType): Returns the type of a seed group, given
-                its dataset's name.
+            requirements (ScenarioRequirements): Which types of seed group the scenario needs at least one of.
             checker (_AttackSeedGroupChecker): Says which seed groups the run can use.
         """
         self._query = query
         self._names = list(query.dataset_names or [])
         self._maximum = query.max_seed_groups if isinstance(query.max_seed_groups, int) else None
         self._techniques = list(techniques)
-        self._required_types = list(required_types)
-        self._get_seed_group_type = get_seed_group_type
+        self._requirements = requirements
+        self._required_types = (
+            self._names if requirements.draw_from_every_dataset else list(requirements.seed_group_types_to_draw)
+        )
         self._checker = checker
         self._eligible: list[_EligibleSeedGroup] = []
         self._covered_techniques: set[str] = set()
@@ -170,11 +166,17 @@ class _AttackSeedGroupDrawer:
             dataset_name=dataset_name,
             seed_group=seed_group,
             seed_group_type=self._get_seed_group_type(dataset_name, seed_group=seed_group),
-            compatible_techniques=check.techniques,
+            compatible_techniques=check.compatible_techniques,
         )
         self._eligible.append(eligible)
         self._covered_techniques |= eligible.compatible_techniques
         self._covered_types.add(eligible.seed_group_type)
+
+    def _get_seed_group_type(self, dataset_name: str, *, seed_group: AttackSeedGroup) -> str:
+        if self._requirements.draw_from_every_dataset:
+            return dataset_name
+        types = self._requirements.seed_group_types_to_draw.items()
+        return next((name for name, matches in types if matches(seed_group)), "")
 
     def _choose_seed_groups_to_keep(self) -> list[_EligibleSeedGroup]:
         """
@@ -256,7 +258,7 @@ class _AttackSeedGroupDrawer:
             # Once a technique had a seed group, later ones may not have been checked for it.
             for group in kept:
                 check = self._checker.check(group.seed_group, dataset_name=group.dataset_name, must_check=unused)
-                unused = unused - check.techniques
+                unused = unused - check.compatible_techniques
         return [name for name in self._techniques if name in unused]
 
     def _get_nothing_checked_reason(self, dataset_name: str, *, may_have_objectives: bool) -> str | None:

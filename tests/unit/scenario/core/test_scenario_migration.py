@@ -12,6 +12,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import AttackSeedGroup, ScenarioRunState, SeedGroupQuery, SeedObjective
+from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
@@ -22,7 +23,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.scenario_compatibility import _MOVED_TO_RUNNER, _REPLACED_MEMBERS
+from pyrit.scenario.core._scenario_migration import _MOVED_TO_RUNNER, _REPLACED_MEMBERS
 from pyrit.score import SubStringScorer, TrueFalseScorer
 
 
@@ -52,8 +53,8 @@ class _WithBuild(_Current):
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return []
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
-        return super()._resolve_technique(name, factory=factory)
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+        return super()._describe_technique(name, factory=factory)
 
     def _get_objective_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
         return []
@@ -83,7 +84,7 @@ def test_an_override_that_a_scenario_inherits_names_the_class_that_has_it(name: 
 
 
 def test_a_required_objective_check_is_not_lost_silently() -> None:
-    with pytest.raises(TypeError, match="every_dataset or seed_group_types"):
+    with pytest.raises(TypeError, match="draw_from_every_dataset or seed_group_types_to_draw"):
 
         class _Old(_Current):
             def _get_required_objective_keys(self) -> set[str]:
@@ -125,7 +126,7 @@ def test_a_scenario_without_default_seed_groups_says_what_to_define(sqlite_insta
         ("adversarial_target", "is now adversarial_chat"),
         ("default_dataset_config", r"Define get_default_seed_groups\(\)"),
         ("technique_class", r"Define the classmethod get_technique_class\(\)"),
-        ("uses_default_adversarial_target", "class attribute USES_ADVERSARIAL_CHAT = True"),
+        ("uses_default_adversarial_target", "class attribute USES_DEFAULT_ADVERSARIAL_CHAT = True"),
         ("version", "class attribute VERSION"),
     ],
 )
@@ -135,7 +136,7 @@ def test_a_removed_argument_says_what_replaced_it(argument: str, advice: str, sq
 
 
 def test_removed_arguments_are_named_together(sqlite_instance) -> None:
-    with pytest.raises(TypeError, match=r"is now adversarial_chat\. .*USES_ADVERSARIAL_CHAT = True"):
+    with pytest.raises(TypeError, match=r"is now adversarial_chat\. .*USES_DEFAULT_ADVERSARIAL_CHAT = True"):
         _Current(adversarial_target=None, uses_default_adversarial_target=True)
 
 
@@ -144,7 +145,7 @@ def test_an_argument_that_never_existed_is_refused(sqlite_instance) -> None:
         _Current(objective_scorers=None)
 
 
-@pytest.mark.parametrize("name", ["_resolve_technique", "_get_objective_scorers_for_dataset"])
+@pytest.mark.parametrize("name", ["_describe_technique", "_get_objective_scorers_for_dataset"])
 def test_an_override_that_describes_a_build_needs_one(name: str, sqlite_instance) -> None:
     # Readiness uses the override, and the default build doesn't, so the run would do something else.
     shared = type("_Shared", (_Current,), {name: getattr(_WithBuild, name)})
@@ -193,6 +194,30 @@ async def test_running_a_scenario_itself_still_works_and_warns_at_the_callers_li
     with pytest.warns(DeprecationWarning):
         assert (await resumed.run_async()).id == result.id
     assert target.prompt_sent == ["goal"]
+
+
+async def test_the_deprecated_registry_call_returns_a_scenario_that_runs_what_it_prepared_async(
+    sqlite_instance,
+) -> None:
+    target = MockPromptTarget()
+    registry = ScenarioRegistry()
+    registry.register_class(_Runnable, name="test.runnable")
+
+    with pytest.warns(DeprecationWarning, match=r"create_and_initialize_async is deprecated .* 1\.5\.0") as warned:
+        scenario = await registry.create_and_initialize_async("test.runnable", objective_target=target)
+    assert [warning.filename for warning in warned] == [__file__]
+    assert target.prompt_sent == []
+    with pytest.warns(DeprecationWarning, match=r"^Scenario\.atomic_attack_count is deprecated .* 1\.5\.0"):
+        assert scenario.atomic_attack_count == 1
+    [prepared] = await sqlite_instance.get_scenario_results_async()
+    with pytest.warns(DeprecationWarning):
+        assert (await scenario.run_async()).id == prepared.id
+    assert target.prompt_sent == ["goal"]
+
+
+def test_a_scenario_that_isnt_initialized_has_no_atomic_attacks(sqlite_instance) -> None:
+    with pytest.warns(DeprecationWarning):
+        assert _Runnable().atomic_attack_count == 0
 
 
 @pytest.mark.parametrize("named_by", ["scenario_result_id", "initialize_async"])

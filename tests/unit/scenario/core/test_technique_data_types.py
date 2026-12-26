@@ -54,7 +54,7 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.technique_requirements import classify_seed_group
+from pyrit.scenario.core.technique_requirements import _classify_seed_group
 from pyrit.scenario.scenarios.adaptive import TechniqueBundle
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
@@ -320,7 +320,7 @@ def test_the_techniques_own_seeds_count_too() -> None:
         seed_technique=AttackTechniqueSeedGroup(seeds=[_prompt(media, is_general_technique=True)]),
     )
 
-    verdict = classify_seed_group(
+    verdict = _classify_seed_group(
         seed_group=_group(),
         requirements=factory.requirements.seed_group,
         seed_technique=factory.seed_technique,
@@ -477,7 +477,7 @@ async def test_a_scenario_skips_the_groups_its_converters_refuse_and_finishes_as
     query = SeedGroupQuery(dataset_names=["mixed"], max_seed_groups="all")
     scenario = _scenario(name, seed_groups=query, techniques=[technique], include_baseline=False)
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert readiness.issues == []
     assert readiness.seed_group_draw is not None
     assert (readiness.seed_group_draw.checked_count, readiness.seed_group_draw.kept_count) == (2, 1)
@@ -506,7 +506,7 @@ async def test_raise_blocks_the_launch_that_readiness_blocks_async(tmp_path: Pat
     )
     reason = "FlipConverter doesn't accept audio_path input."
 
-    assert any(reason in issue.reason for issue in (await scenario.readiness.check_async()).issues)
+    assert any(reason in issue.reason for issue in (await scenario.readiness_checker.check_async()).issues)
     with pytest.raises(ValueError, match=reason):
         await ScenarioRunner(scenario).prepare_async()
 
@@ -524,10 +524,10 @@ async def test_a_converter_the_user_picks_can_rule_out_a_group_async(tmp_path: P
         technique_converters={"prompt_sending": [_converter("text", "text")]},
     )
 
-    assert (await plain.readiness.check_async()).seed_group_issues == []
-    assert [(issue.index, issue.reason) for issue in (await converted.readiness.check_async()).seed_group_issues] == [
-        (1, "_AnyTypeConverter doesn't accept audio_path input.")
-    ]
+    assert (await plain.readiness_checker.check_async()).seed_group_issues == []
+    assert [
+        (issue.index, issue.reason) for issue in (await converted.readiness_checker.check_async()).seed_group_issues
+    ] == [(1, "_AnyTypeConverter doesn't accept audio_path input.")]
 
 
 @pytest.mark.usefixtures("registries")
@@ -562,7 +562,7 @@ async def test_execute_counts_stored_history_only_when_it_converts_it_async(
     )
     scenario._objective_scorer = SubStringScorer(substring="leaked")
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     if convert_history:
         assert "FlipConverter doesn't accept audio_path input." in readiness.issues[0].reason
         with pytest.raises(DatasetConstraintError, match="FlipConverter doesn't accept audio_path input."):

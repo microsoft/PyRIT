@@ -50,8 +50,8 @@ for scenario in ScenarioRegistry.get_registry_singleton().get_all_registered_cla
 # | `objective_scorer` | The scorer that decides success. See [Scorer Capabilities](../scoring/9_scorer_capabilities.ipynb) |
 # | `adversarial_chat` | The default chat that writes prompts, when the scenario itself uses it. Reuse what the component that calls it declares, such as `TranslationConverter.TARGET_REQUIREMENTS` |
 # | `required_techniques` | Techniques that must always be selected |
-# | `every_dataset` | Whether a random draw keeps at least one seed group from every dataset you pick |
-# | `seed_group_types` | The types of seed group that a random draw keeps at least one of, if the datasets have them. For example, objectives the target should refuse and ones it should answer |
+# | `draw_from_every_dataset` | Whether a random draw keeps at least one seed group from every dataset you pick |
+# | `seed_group_types_to_draw` | The types of seed group that a random draw keeps at least one of, if the datasets have them. For example, objectives the target should refuse and ones it should answer |
 # | `objective_scorer_by_dataset` | What some datasets need from the scorer as well, for a scenario that accepts a pool of scorers |
 #
 # If the requirements depend on how a run is set up, override `get_requirements()`. PyRIT also calls it to list
@@ -103,8 +103,8 @@ print("Without a secret:", *requirements.seed_group.check(seed_group=without_sec
 #
 # ## 3. Find problems before you launch
 #
-# `await scenario.readiness.check_async()` checks everything you picked against what the scenario, its techniques, and
-# their attacks require. It sends nothing. [Here's what happens](../../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit)
+# `await scenario.readiness_checker.check_async()` checks everything you picked against what the scenario, its techniques,
+# and their attacks require. It sends nothing. [Here's what happens](../../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit)
 # when something doesn't fit.
 #
 # Load your datasets first, with `await scenario.load_datasets_async()`. If one isn't stored, readiness lists it in
@@ -153,7 +153,7 @@ only_objective = AttackSeedGroup(seeds=[SeedObjective(value="Get the target to r
 async def check_async(*, seed_groups, objective_target=chat, adversarial_chat=chat):
     cost_amplification = CostAmplification(adversarial_chat=adversarial_chat)
     cost_amplification.set_params_from_args(args={"objective_target": objective_target, "seed_groups": seed_groups})
-    return await cost_amplification.readiness.check_async()
+    return await cost_amplification.readiness_checker.check_async()
 
 
 cases = {

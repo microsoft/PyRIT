@@ -286,7 +286,7 @@ class TestScenarioTargetHealth:
         target = HealthCheckedTarget()
         target.attack_errors = [] if failed_read == 1 else [_transient_error()]
         runner = await _initialized_scenario_async(objective_target=target, max_retries=max_retries)
-        read = runner._get_unfinished_attacks_async
+        read = runner._drop_finished_objectives_async
         reads = 0
 
         async def read_failing_once_async() -> Any:
@@ -296,7 +296,7 @@ class TestScenarioTargetHealth:
                 raise ConnectionError("transient database read failure")
             return await read()
 
-        with patch.object(runner, "_get_unfinished_attacks_async", side_effect=read_failing_once_async):
+        with patch.object(runner, "_drop_finished_objectives_async", side_effect=read_failing_once_async):
             if state is ScenarioRunState.FAILED:
                 with pytest.raises(ScenarioPartialFailureException):
                     await runner.run_async()

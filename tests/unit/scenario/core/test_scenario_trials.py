@@ -28,9 +28,9 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_identity import build_scenario_identifier, get_run_params
-from pyrit.scenario.core.scenario_run_plan import build_run_plan
-from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async
+from pyrit.scenario.core._scenario_run_plan import build_run_plan
+from pyrit.scenario.core._scenario_run_progress import drop_finished_objectives_async
+from pyrit.scenario.core.scenario_identity import _build_scenario_identifier, get_run_params_from_identifier
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.score import SubStringScorer
 
@@ -143,7 +143,7 @@ async def test_trials_resume_independently_async(sqlite_instance: MemoryInterfac
 
     resumed = ScenarioRunner(_make_scenario(target=target, trials=2), scenario_result_id=run_id)
     await resumed.prepare_async()
-    remaining = await get_unfinished_attacks_async(
+    remaining = await drop_finished_objectives_async(
         memory=sqlite_instance, scenario_result_id=run_id, atomic_attacks=resumed.atomic_attacks
     )
 
@@ -163,15 +163,15 @@ async def test_trial_count_is_part_of_the_run_identity_async() -> None:
 
     # A scenario that defaults to one trial leaves a single trial out of its identity, so a
     # single-trial run has the identity and eval hash of a run saved before trials existed.
-    single_identity = build_scenario_identifier(single.scenario)
-    unset_identity = build_scenario_identifier(unset.scenario)
+    single_identity = _build_scenario_identifier(single.scenario)
+    unset_identity = _build_scenario_identifier(unset.scenario)
     assert "trials_per_objective" not in single_identity.params
     assert single_identity.hash == unset_identity.hash
     assert (
         ScenarioEvaluationIdentifier(single_identity).eval_hash
         == ScenarioEvaluationIdentifier(unset_identity).eval_hash
     )
-    assert build_scenario_identifier(repeated.scenario).params["trials_per_objective"] == 2
+    assert _build_scenario_identifier(repeated.scenario).params["trials_per_objective"] == 2
 
 
 class _FiveTrialScenario(_MatrixScenario):
@@ -193,7 +193,7 @@ class _FiveTrialScenario(_MatrixScenario):
 def test_run_params_from_identity_read_a_missing_trial_count_as_one(
     scenario_class: type[Scenario], identity_params: dict[str, object], expected: dict[str, object]
 ) -> None:
-    assert get_run_params(scenario_class, identity_params=identity_params) == expected
+    assert get_run_params_from_identifier(scenario_class, identity_params=identity_params) == expected
 
 
 class _AlwaysThreeTrialsScenario(_MatrixScenario):
@@ -215,7 +215,7 @@ async def test_a_scenario_that_takes_no_trial_count_runs_its_own_async() -> None
     await runner.prepare_async()
 
     assert [attack.trial_index for attack in runner.atomic_attacks] == [1, 2, 3]
-    assert build_scenario_identifier(runner.scenario).params["trials_per_objective"] == 3
+    assert _build_scenario_identifier(runner.scenario).params["trials_per_objective"] == 3
 
 
 @pytest.mark.usefixtures("patch_central_database", "test_technique")

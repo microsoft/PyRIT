@@ -164,7 +164,7 @@ conflict_scenario.set_params_from_args(  # type: ignore
         "include_baseline": False,
     }
 )
-readiness = await conflict_scenario.readiness.check_async()  # type: ignore
+readiness = await conflict_scenario.readiness_checker.check_async()  # type: ignore
 for issue in readiness.seed_group_issues:
     print(f"Seed group {issue.index}, {issue.technique}: {issue.outcome.value}. {issue.reason}")
 print(f"Can start: {readiness.ready}")
@@ -303,7 +303,7 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # This policy does not enable adaptation. Under `raise`, a seed group that any selected technique would
 # skip can't be used: a draw leaves it out, and a list that has one is refused. The launch fails if
 # no selected technique can run any seed group, even with a baseline.
-# Readiness (`await scenario.readiness.check_async()`) runs the same checks, and the same draw, before
+# Readiness (`await scenario.readiness_checker.check_async()`) runs the same checks, and the same draw, before
 # launch, on stored datasets that it never loads or downloads.
 # Other construction errors are not skipped. The policy covers selected techniques only: an optional
 # baseline skips groups it can't use under either policy.

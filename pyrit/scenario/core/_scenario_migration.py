@@ -30,15 +30,15 @@ _REPLACED_MEMBERS: dict[str, str] = {
     "_build_initial_scenario_metadata": "what to save to context.run_metadata, in _build_atomic_attacks_async",
     "_common_scenario_parameter_names": "opaque=True on a parameter that the run's identifier must leave out",
     "_common_scenario_parameters": "UNSUPPORTED_PARAMETERS and additional_parameters",
-    "_estimate_run_size_async": "_estimate_run_size(self, *, seed_group_count), which isn't async and only counts,",
-    "_get_additional_scoring_questions": "SCORING_QUESTIONS",
+    "_estimate_run_size_async": "_estimate_one_trial(self, *, seed_group_count), which isn't async and only counts,",
+    "_get_additional_scoring_questions": "SCORING_QUESTION_PATHS",
     "_get_attack_technique_factories": "_get_technique_factories",
-    "_get_dataset_limit_input": "_estimate_run_size",
-    "_get_dataset_size_for_estimate_async": "_estimate_run_size",
-    "_get_estimate_dataset_configuration": "_estimate_run_size",
-    "_get_required_objective_keys": "REQUIREMENTS with every_dataset or seed_group_types",
-    "_get_run_size_budget": "_estimate_run_size",
-    "_get_run_size_estimate_async": "_estimate_run_size",
+    "_get_dataset_limit_input": "_estimate_one_trial",
+    "_get_dataset_size_for_estimate_async": "_estimate_one_trial",
+    "_get_estimate_dataset_configuration": "_estimate_one_trial",
+    "_get_required_objective_keys": "REQUIREMENTS with draw_from_every_dataset or seed_group_types_to_draw",
+    "_get_run_size_budget": "_estimate_one_trial",
+    "_get_run_size_estimate_async": "_estimate_one_trial",
     "_prepare_run_async": "_prepare_seed_groups_async or _build_atomic_attacks_async",
     "_resolve_default_dataset_config": "get_default_seed_groups",
     "_resolve_objective_target": "REQUIREMENTS with objective_target",
@@ -48,10 +48,10 @@ _REPLACED_MEMBERS: dict[str, str] = {
         "get_default_seed_groups to name the datasets, and _prepare_seed_groups_async to change the chosen seed "
         "groups, which can await self._read_required_seeds_async(name),"
     ),
-    "_validate_stored_scenario": "_add_role_checks: a resumed run must have the same bindings",
+    "_validate_stored_scenario": "_add_target_and_scorer_checks: a resumed run must have the same bindings",
     "default_dataset_config": "get_default_seed_groups",
-    "get_default_run_size_estimate_async": "_estimate_run_size",
-    "get_run_size_estimate_async": "_estimate_run_size",
+    "get_default_run_size_estimate_async": "_estimate_one_trial",
+    "get_run_size_estimate_async": "_estimate_one_trial",
     "initialize_async": "_prepare_seed_groups_async or _build_atomic_attacks_async",
     "name": "super().__init__(name=...)",
     "run_async": "_build_atomic_attacks_async",
@@ -101,13 +101,14 @@ _REMOVED_ARGUMENTS: dict[str, str] = {
     "default_dataset_config": _DEFAULT_SEED_GROUPS_ADVICE,
     "technique_class": _TECHNIQUE_CLASS_ADVICE,
     "uses_default_adversarial_target": (
-        "When every run uses an adversarial chat, set the class attribute USES_ADVERSARIAL_CHAT = True."
+        "When every run uses the default adversarial chat, set the class attribute "
+        "USES_DEFAULT_ADVERSARIAL_CHAT = True."
     ),
     "version": "The version is now the class attribute VERSION.",
 }
 
 
-def require_scenario_definition(scenario_class: type[Scenario]) -> None:
+def refuse_missing_methods(scenario_class: type[Scenario]) -> None:
     """
     Refuse a scenario that doesn't say what it can run. One written for PyRIT 1.2 told the constructor.
 
@@ -140,7 +141,7 @@ def refuse_removed_arguments(arguments: Mapping[str, object], *, scenario_class:
     raise TypeError(" ".join([f"{scenario_class.__name__} got unexpected arguments {sorted(arguments)}.", *advice]))
 
 
-def check_replaced_members(scenario_class: type[Scenario], *, base: type[Scenario]) -> None:
+def refuse_replaced_members(scenario_class: type[Scenario], *, base: type[Scenario]) -> None:
     """
     Refuse a scenario that overrides something PyRIT no longer calls. The override would do nothing.
 
@@ -161,7 +162,7 @@ def check_replaced_members(scenario_class: type[Scenario], *, base: type[Scenari
                 )
 
 
-class DeprecatedTargetRequirements:
+class _DeprecatedTargetRequirements:
     """
     Reads the PyRIT 1.2 ``TARGET_REQUIREMENTS`` attribute as ``REQUIREMENTS.objective_target``, with a warning.
 
@@ -198,7 +199,7 @@ def move_target_requirements(scenario_class: type[Scenario]) -> bool:
     """
     # Looked up through the MRO, so a mixin listed before the scenario base is found as PyRIT 1.2 found it.
     target_requirements: Any = inspect.getattr_static(scenario_class, "TARGET_REQUIREMENTS")
-    if isinstance(target_requirements, DeprecatedTargetRequirements):
+    if isinstance(target_requirements, _DeprecatedTargetRequirements):
         return False
     declared = scenario_class.__dict__.get("REQUIREMENTS")
     if declared is not None and declared.objective_target != TargetRequirements():
@@ -208,5 +209,5 @@ def move_target_requirements(scenario_class: type[Scenario]) -> bool:
         )
     scenario_class.REQUIREMENTS = replace(scenario_class.REQUIREMENTS, objective_target=target_requirements)
     # Replace the moved value, and shadow any mixin's, so reads and subclasses see the enforced requirement.
-    scenario_class.TARGET_REQUIREMENTS = DeprecatedTargetRequirements()
+    scenario_class.TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
     return True

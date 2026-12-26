@@ -436,7 +436,7 @@ class MatrixAtomicAttackBuilder:
         self._memory_labels = context.memory_labels
         self._incompatible_technique_policy = context.incompatible_technique_policy
         self._scorers = context.objective_scorer_selector
-        self._is_pool = isinstance(self._scorers.scorer, CompatibleScorers)
+        self._is_pool = isinstance(self._scorers.scorer_or_pool, CompatibleScorers)
 
     def build(
         self,
@@ -543,7 +543,9 @@ class MatrixAtomicAttackBuilder:
                     raise IncompatibleTechniqueError(message) from error
                 logger.warning("Skipping %s", message)
                 continue
-            scorer = selection.scorer if selection is not None else cast("TrueFalseScorer", self._scorers.scorer)
+            scorer = (
+                selection.scorer if selection is not None else cast("TrueFalseScorer", self._scorers.scorer_or_pool)
+            )
             judged.append(
                 _JudgedSeedGroups(
                     dataset_name=dataset_name, seed_groups=seed_groups, scorer=scorer, selection=selection
@@ -606,7 +608,7 @@ class MatrixAtomicAttackBuilder:
             return []
         return build_baseline_atomic_attacks(
             objective_target=self._objective_target,
-            objective_scorer=cast("TrueFalseScorer", self._scorers.scorer),
+            objective_scorer=cast("TrueFalseScorer", self._scorers.scorer_or_pool),
             seed_groups=seed_groups,
             memory_labels=self._memory_labels,
         )

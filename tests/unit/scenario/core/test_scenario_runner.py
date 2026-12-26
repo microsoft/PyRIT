@@ -153,7 +153,7 @@ async def test_a_scenario_with_a_run_still_answers_questions_async() -> None:
     before = scenario.get_run_size_estimate()
     await ScenarioRunner(scenario).run_async()
 
-    assert (await scenario.readiness.check_async()).issues == []
+    assert (await scenario.readiness_checker.check_async()).issues == []
     assert scenario.get_run_size_estimate() == before
     assert scenario.get_default_run_size_estimate() is not None
     assert await scenario.datasets.find_missing_async() == []

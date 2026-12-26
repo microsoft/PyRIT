@@ -204,7 +204,7 @@ def _prepare_seed_group(
 
 
 @dataclass(frozen=True)
-class SeedGroupClassification:
+class _SeedGroupClassification:
     """How a technique treats a group it won't run unchanged, and why."""
 
     outcome: SeedGroupOutcome
@@ -213,13 +213,13 @@ class SeedGroupClassification:
     error: IncompatibleTechniqueError | None = field(default=None, compare=False)
 
 
-def classify_seed_group(
+def _classify_seed_group(
     *,
     seed_group: AttackSeedGroup,
     requirements: SeedGroupRequirements,
     seed_technique: AttackTechniqueSeedGroup | None = None,
     validate_group: Callable[[AttackSeedGroup], None] | None = None,
-) -> SeedGroupClassification | None:
+) -> _SeedGroupClassification | None:
     """
     Say how a technique treats one group, with the checks ``prepare_seed_group`` applies.
 
@@ -233,7 +233,7 @@ def classify_seed_group(
         validate_group (Callable | None): Prompt-binding checks on the prepared execution group.
 
     Returns:
-        SeedGroupClassification | None: None when the group runs unchanged. Otherwise ``adapted`` with the
+        _SeedGroupClassification | None: None when the group runs unchanged. Otherwise ``adapted`` with the
             input requirements that reduce it to its objective, or ``skipped`` with why it can't run.
     """
     try:
@@ -245,10 +245,10 @@ def classify_seed_group(
             for_execution=False,
         )
     except IncompatibleTechniqueError as error:
-        return SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error), error=error)
+        return _SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error), error=error)
     if prepared.adaptation is None:
         return None
-    return SeedGroupClassification(
+    return _SeedGroupClassification(
         outcome=SeedGroupOutcome.ADAPTED, reason="\n".join(requirements.check(seed_group=seed_group))
     )
 
@@ -413,7 +413,7 @@ def filter_seed_groups(
     failures: dict[str, int] = {}
     adapted_count = 0
     for seed_group in seed_groups:
-        result = classify_seed_group(
+        result = _classify_seed_group(
             seed_group=seed_group,
             requirements=requirements,
             seed_technique=seed_technique,

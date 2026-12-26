@@ -32,34 +32,33 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry.resolution import resolve_declared_params
+from pyrit.scenario.core._attack_seed_group_checker import _AttackSeedGroupChecker
+from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._run_size_estimate import estimate_every_technique, estimate_run_size
+from pyrit.scenario.core._scenario_migration import (
+    _DeprecatedTargetRequirements,
+    move_target_requirements,
+    refuse_missing_methods,
+    refuse_removed_arguments,
+    refuse_replaced_members,
+)
 from pyrit.scenario.core._technique_resolution import merge_technique_factories
-from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
-from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.default_objective_scorer import (
-    build_not_refused_scorer,
-    build_question_scorer,
-    get_registered_objective_scorer,
+    _build_not_refused_scorer,
+    _build_question_scorer,
+    get_registered_default_objective_scorer,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
-from pyrit.scenario.core.run_size_estimate import estimate_run_size, estimate_technique_sweep
-from pyrit.scenario.core.scenario_compatibility import (
-    DeprecatedTargetRequirements,
-    check_replaced_members,
-    move_target_requirements,
-    refuse_removed_arguments,
-    require_scenario_definition,
-)
 from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
-from pyrit.scenario.core.scenario_parameters import get_common_parameters, resolve_objective_target
+from pyrit.scenario.core.scenario_parameters import _resolve_objective_target, get_common_parameters
 from pyrit.scenario.core.scenario_readiness_checker import ScenarioReadinessChecker
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_role_checker import _ScenarioRoleChecker
-from pyrit.scenario.core.scenario_settings import ScenarioSettings, describe_seed_groups, resolve_seed_groups
+from pyrit.scenario.core.scenario_settings import ScenarioSettings, _describe_seed_groups, _resolve_seed_groups
 from pyrit.scenario.core.scenario_target_defaults import get_default_scorer_target
+from pyrit.scenario.core.technique_checker import ResolvedTechnique, _ScenarioTechniqueChecker
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.scenario.core.technique_selector import ResolvedTechnique, _ScenarioTechniqueSelector
 from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -100,13 +99,12 @@ class _ScenarioComponents:
     """The settings of one configured scenario, and the classes that answer questions about it."""
 
     settings: ScenarioSettings
-    scorers: ObjectiveScorerSelector
-    techniques: _ScenarioTechniqueSelector
+    scorer_selector: ObjectiveScorerSelector
+    technique_checker: _ScenarioTechniqueChecker
     datasets: ScenarioDatasets
     seed_group_checker: _AttackSeedGroupChecker
     seed_group_selector: _AttackSeedGroupSelector
-    role_checker: _ScenarioRoleChecker
-    readiness: ScenarioReadinessChecker
+    readiness_checker: ScenarioReadinessChecker
 
 
 class Scenario(ABC):
@@ -117,18 +115,18 @@ class Scenario(ABC):
     a run that doesn't choose any from ``get_default_seed_groups``. A run then sends every seed group with every
     technique. The rest is there for a scenario that needs it, usually in this order:
 
-    - What counts as success: ``SCORING_QUESTIONS``, or ``_get_default_objective_scorer``.
+    - What counts as success: ``SCORING_QUESTION_PATHS``, or ``_get_default_objective_scorer``.
     - Parameters of its own: ``additional_parameters`` and ``_validate_runtime_configuration``. Overrides read the
       values in ``self.params`` and ``self.settings``.
     - What it needs to run: ``REQUIREMENTS``, or ``get_requirements`` when that depends on the parameters.
     - What a run can choose: ``DATASET_OPTIONS``, ``BASELINE_ATTACK_POLICY`` and the other class attributes.
     - Techniques of its own: ``_get_technique_factories``.
     - Other attacks, or results grouped another way: ``_build_atomic_attacks_async``. When it needs to, the scenario
-      says beforehand what that build will do: ``_estimate_run_size`` how many attacks it makes, ``_resolve_technique``
-      what it sends, and ``_get_objective_scorers_for_dataset`` who judges it.
+      says beforehand what that build will do: ``_estimate_one_trial`` how many attacks it makes for one trial,
+      ``_describe_technique`` what it sends, and ``_get_objective_scorers_for_dataset`` who judges it.
     - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it.
     - Changes to the chosen seed groups: ``_prepare_seed_groups_async``.
-    - Targets and scorers besides the run's: ``_add_role_checks``.
+    - Targets and scorers besides the run's: ``_add_target_and_scorer_checks``.
 
     Raise ``VERSION`` when a change means that saved runs can't resume. A constructor is only for inputs of its own, and
     must take keyword arguments only.
@@ -139,7 +137,7 @@ class Scenario(ABC):
 
         scenario.set_params_from_args(args={"objective_target": target})
         await scenario.load_datasets_async()
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         result = await ScenarioRunner(scenario).run_async()
     """
 
@@ -175,20 +173,21 @@ class Scenario(ABC):
 
     #: Files of true/false questions. The default objective scorer then counts a reply as success when all of them are
     #: true of it and it isn't a refusal.
-    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = ()
+    SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = ()
 
     #: Whether a run fails when the default objective scorer's own target blocks a request. Otherwise that result is
     #: undetermined.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
 
-    #: Whether every run uses an adversarial chat. None leaves it to the selected techniques.
-    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = None
+    #: Whether every run uses the default adversarial chat when it isn't given one. None leaves it to the selected
+    #: techniques.
+    USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = None
 
     #: Whether the scenario takes a ``CompatibleScorers`` pool, and picks a scorer from it for each dataset.
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = False
 
     #: Deprecated: ``REQUIREMENTS.objective_target``, until 1.4.0.
-    TARGET_REQUIREMENTS = DeprecatedTargetRequirements()
+    TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
 
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         """
@@ -197,7 +196,7 @@ class Scenario(ABC):
         Returns:
             Self: The new scenario.
         """
-        require_scenario_definition(cls)
+        refuse_missing_methods(cls)
         return super().__new__(cls)
 
     @apply_defaults
@@ -227,7 +226,7 @@ class Scenario(ABC):
                 override describes a build that the scenario doesn't have.
         """
         refuse_removed_arguments(removed_arguments, scenario_class=type(self))
-        self._require_own_build()
+        self._refuse_overrides_without_own_build()
         if isinstance(objective_scorer, CompatibleScorers) and not self.SUPPORTS_OBJECTIVE_SCORER_POOL:
             raise TypeError(
                 f"{type(self).__name__} does not accept a CompatibleScorers pool. Pass one TrueFalseScorer."
@@ -253,7 +252,7 @@ class Scenario(ABC):
         self._configured_objective_scorer = objective_scorer
         self._resolved_scoring_target: PromptTarget | None = None
         self._supplied_adversarial_chat = adversarial_chat
-        self._uses_adversarial_chat = self.USES_ADVERSARIAL_CHAT
+        self._uses_default_adversarial_chat = self.USES_DEFAULT_ADVERSARIAL_CHAT
         self._memory = CentralMemory.get_memory_instance()
         self._scenario_result_id_to_resume = str(scenario_result_id) if scenario_result_id else None
         #: The runner that ``initialize_async`` and ``run_async`` made.
@@ -271,7 +270,7 @@ class Scenario(ABC):
         from pyrit.common import enforce_keyword_only_init
 
         enforce_keyword_only_init(cls, base_name="Scenario")
-        check_replaced_members(cls, base=Scenario)
+        refuse_replaced_members(cls, base=Scenario)
         if move_target_requirements(cls):
             print_deprecation_message(
                 old_item=f"{cls.__name__}.TARGET_REQUIREMENTS",
@@ -342,8 +341,8 @@ class Scenario(ABC):
         and ``RAISE_IF_DEFAULT_SCORER_BLOCKS`` is applied to what it returns.
 
         Returns:
-            TrueFalseScorer | CompatibleScorers: By default, the scorer that ``SCORING_QUESTIONS`` describe, else the
-                registered one, else one that counts every reply that isn't a refusal as success.
+            TrueFalseScorer | CompatibleScorers: By default, the scorer that asks the ``SCORING_QUESTION_PATHS``, else
+                the registered one, else one that counts every reply that isn't a refusal as success.
 
         Raises:
             ValueError: If there is no target to judge with, or the registered scorer doesn't use the selected one.
@@ -354,13 +353,13 @@ class Scenario(ABC):
                 f"Call super().__init__() before {type(self).__name__}._get_default_objective_scorer(), and pass it "
                 "objective_scorer=None. PyRIT calls the method when the run needs the scorer."
             )
-        registered = get_registered_objective_scorer()
+        registered = get_registered_default_objective_scorer()
         registered_target = registered.get_chat_target() if registered is not None else None
-        if self.SCORING_QUESTIONS:
+        if self.SCORING_QUESTION_PATHS:
             target = self._resolve_scoring_target(chat_target=registered_target)
-            return build_question_scorer(target, questions=self.SCORING_QUESTIONS)
+            return _build_question_scorer(target, questions=self.SCORING_QUESTION_PATHS)
         if registered is None:
-            return build_not_refused_scorer(self._resolve_scoring_target())
+            return _build_not_refused_scorer(self._resolve_scoring_target())
         selected = self.params.get("scoring_target")
         if registered_target is not None:
             selected = self._resolve_scoring_target(chat_target=registered_target)
@@ -373,7 +372,7 @@ class Scenario(ABC):
             )
         return registered
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate how many atomic attacks one trial has.
 
@@ -383,7 +382,7 @@ class Scenario(ABC):
         Returns:
             ScenarioRunSizeEstimate: By default, every seed group with every technique, and once more for the baseline.
         """
-        return estimate_technique_sweep(
+        return estimate_every_technique(
             seed_group_count=seed_group_count,
             technique_count=len(self.settings.techniques),
             include_baseline=self.settings.include_baseline,
@@ -430,7 +429,7 @@ class Scenario(ABC):
             return self.DATASET_OPTIONS
         return self.DATASET_OPTIONS.model_copy(update={"compatible_only": True})
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Say beforehand how the scenario's ``_build_atomic_attacks_async`` sends a selected technique.
 
@@ -477,7 +476,7 @@ class Scenario(ABC):
         """
         return seed_groups_by_dataset
 
-    def _add_role_checks(  # noqa: B027
+    def _add_target_and_scorer_checks(  # noqa: B027
         self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]
     ) -> None:
         """
@@ -620,14 +619,14 @@ class Scenario(ABC):
         """
         components = self._create_components()
         if self.settings.objective_target is not None:
-            await asyncio.to_thread(components.readiness.require_roles)
+            await asyncio.to_thread(components.readiness_checker.require_targets_and_scorers)
         await components.datasets.load_missing_async()
-        return describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
+        return _describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
 
     @property
-    def readiness(self) -> ScenarioReadinessChecker:
+    def readiness_checker(self) -> ScenarioReadinessChecker:
         """Says whether the configured run can start, and why not. Raises ``ValueError`` for an invalid parameter."""
-        return self._create_components().readiness
+        return self._create_components().readiness_checker
 
     @property
     def datasets(self) -> ScenarioDatasets:
@@ -647,13 +646,13 @@ class Scenario(ABC):
         estimate = estimate_run_size(
             settings=self.settings,
             options=options,
-            estimate_one_trial=lambda count: self._estimate_run_size(seed_group_count=count),
+            estimate_one_trial=lambda count: self._estimate_one_trial(seed_group_count=count),
         )
         return estimate.model_copy(
             update={
                 "dataset_options": options,
                 "dataset_defaults": self.get_default_dataset_settings(),
-                "effective_datasets": describe_seed_groups(
+                "effective_datasets": _describe_seed_groups(
                     self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS
                 ),
             }
@@ -700,8 +699,8 @@ class Scenario(ABC):
         """Whether any technique a run can select uses the registered adversarial chat."""
         if self._supplied_adversarial_chat is not None:
             return False
-        if self._uses_adversarial_chat is not None:
-            return self._uses_adversarial_chat
+        if self._uses_default_adversarial_chat is not None:
+            return self._uses_default_adversarial_chat
         factories = self._get_technique_factories()
         return any(
             technique.value in factories and factories[technique.value].uses_default_adversarial_target
@@ -716,20 +715,14 @@ class Scenario(ABC):
             ScenarioDatasetSettings: The description. It can depend on the parameters.
         """
         scenario = self if self._params_resolved else self._with_default_params()
-        return describe_seed_groups(scenario.get_default_seed_groups(), required_datasets=self.REQUIRED_DATASETS)
+        return _describe_seed_groups(scenario.get_default_seed_groups(), required_datasets=self.REQUIRED_DATASETS)
 
     # ===== How the parts work together =====
 
-    def get_resolved_params(self) -> dict[str, Any]:
-        """
-        Get the run's parameters, with defaults filled in.
-
-        Returns:
-            dict[str, Any]: The values by name.
-        """
+    def _ensure_params_resolved(self) -> None:
+        # A caller can leave out set_params_from_args when the defaults will do.
         if not self._params_resolved:
             self.set_params_from_args(args=self.params)
-        return self.params
 
     @property
     def _objective_scorer_input(self) -> TrueFalseScorer | CompatibleScorers:
@@ -745,11 +738,11 @@ class Scenario(ABC):
     def _uses_default_build(self) -> bool:
         return type(self)._build_atomic_attacks_async is Scenario._build_atomic_attacks_async
 
-    def _require_own_build(self) -> None:
+    def _refuse_overrides_without_own_build(self) -> None:
         # With the default build, readiness would check what these overrides say, and the run would do something else.
         if not self._uses_default_build:
             return
-        for name in ("_resolve_technique", "_get_objective_scorers_for_dataset"):
+        for name in ("_describe_technique", "_get_objective_scorers_for_dataset"):
             if getattr(type(self), name) is not getattr(Scenario, name):
                 raise TypeError(
                     f"{type(self).__name__} overrides {name} without _build_atomic_attacks_async. The override only "
@@ -766,7 +759,7 @@ class Scenario(ABC):
                 f"Scenario '{self.name}' belongs to run '{run_id}'. Pass scenario_result_id='{run_id}' to its "
                 "ScenarioRunner, or create another scenario for another run."
             )
-        self.get_resolved_params()
+        self._ensure_params_resolved()
         self._has_runner = True
 
     def _require_no_runner(self) -> None:
@@ -784,30 +777,30 @@ class Scenario(ABC):
         """
         settings = self._resolve_settings()
         requirements = self.get_requirements()
-        scorers = ObjectiveScorerSelector(
+        scorer_selector = ObjectiveScorerSelector(
             lambda: self._objective_scorer_input,
             requirements=requirements.objective_scorer,
             requirements_by_dataset=requirements.objective_scorer_by_dataset,
         )
-        techniques = _ScenarioTechniqueSelector(
+        technique_checker = _ScenarioTechniqueChecker(
             settings=settings,
-            scorers=scorers,
+            scorer_selector=scorer_selector,
             get_factories=self._get_technique_factories,
-            resolve_technique=self._resolve_technique,
+            describe_technique=self._describe_technique,
             adversarial_chat=self._supplied_adversarial_chat,
-            uses_adversarial_chat=self._uses_adversarial_chat,
+            uses_default_adversarial_chat=self._uses_default_adversarial_chat,
         )
         seed_group_checker = _AttackSeedGroupChecker(
             settings=settings,
             requirements=requirements,
-            techniques=techniques,
-            scorers=scorers,
+            technique_checker=technique_checker,
+            scorer_selector=scorer_selector,
             get_own_scorers=self._get_objective_scorers_for_dataset,
         )
         seed_group_selector = _AttackSeedGroupSelector(
             settings=settings,
             requirements=requirements,
-            techniques=techniques,
+            technique_checker=technique_checker,
             checker=seed_group_checker,
             prepare_seed_groups_async=self._prepare_seed_groups_async,
             memory=self._memory,
@@ -819,32 +812,26 @@ class Scenario(ABC):
             requirements=requirements.seed_group,
             memory=self._memory,
         )
-        role_checker = _ScenarioRoleChecker(
+        readiness_checker = ScenarioReadinessChecker(
             scenario_name=self.name,
             settings=settings,
             requirements=requirements,
-            techniques=techniques,
-            scorers=scorers,
+            technique_checker=technique_checker,
+            scorer_selector=scorer_selector,
             uses_default_build=self._uses_default_build,
-            add_role_checks=self._check_own_roles,
-        )
-        readiness = ScenarioReadinessChecker(
-            scenario_name=self.name,
-            settings=settings,
-            role_checker=role_checker,
+            add_target_and_scorer_checks=self._check_own_targets_and_scorers,
             datasets=datasets,
             seed_group_selector=seed_group_selector,
             seed_group_checker=seed_group_checker,
         )
         return _ScenarioComponents(
             settings=settings,
-            scorers=scorers,
-            techniques=techniques,
+            scorer_selector=scorer_selector,
+            technique_checker=technique_checker,
             datasets=datasets,
             seed_group_checker=seed_group_checker,
             seed_group_selector=seed_group_selector,
-            role_checker=role_checker,
-            readiness=readiness,
+            readiness_checker=readiness_checker,
         )
 
     def _resolve_settings(self) -> ScenarioSettings:
@@ -857,7 +844,8 @@ class Scenario(ABC):
         Raises:
             ValueError: If a parameter's value can't work.
         """
-        params = self.get_resolved_params()
+        self._ensure_params_resolved()
+        params = self.params
         techniques = self._select_techniques(params.get("scenario_techniques"))
         technique_converters = {
             technique.value if isinstance(technique, Enum) else technique: converters
@@ -870,7 +858,7 @@ class Scenario(ABC):
                 f"Selected: {', '.join(names)}."
             )
         self.settings = ScenarioSettings(
-            objective_target=resolve_objective_target(params.get("objective_target"), scenario_class=type(self)),
+            objective_target=_resolve_objective_target(params.get("objective_target"), scenario_class=type(self)),
             techniques=techniques,
             technique_converters=technique_converters,
             include_baseline=self._resolve_include_baseline(params.get("include_baseline")),
@@ -910,15 +898,17 @@ class Scenario(ABC):
         reason = self.get_exact_selection_unsupported_reason()
         if isinstance(requested, (list, tuple)) and reason is not None:
             raise SeedGroupSelectionError(code="unsupported", detail=reason)
-        return resolve_seed_groups(
+        return _resolve_seed_groups(
             requested,
             default=self.get_default_seed_groups(),
             options=self.get_dataset_options(),
             required_datasets=self.REQUIRED_DATASETS,
         )
 
-    def _check_own_roles(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
-        self._add_role_checks(readiness, techniques=techniques)
+    def _check_own_targets_and_scorers(
+        self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]
+    ) -> None:
+        self._add_target_and_scorer_checks(readiness, techniques=techniques)
         # A default scorer built above may judge with this target, so record it.
         if self._resolved_scoring_target is not None:
             readiness.add_binding(
@@ -953,7 +943,15 @@ class Scenario(ABC):
             new_item="ScenarioRunner(scenario).prepare_async",
             removed_in="1.5.0",
         )
-        self._deprecated_runner = await self._prepare_runner_async()
+        await self._prepare_deprecated_runner_async()
+
+    @property
+    def atomic_attack_count(self) -> int:
+        """How many atomic attacks the initialized run has. Use ``len(runner.atomic_attacks)``."""
+        print_deprecation_message(
+            old_item="Scenario.atomic_attack_count", new_item="len(ScenarioRunner.atomic_attacks)", removed_in="1.5.0"
+        )
+        return len(self._deprecated_runner.atomic_attacks) if self._deprecated_runner else 0
 
     async def run_async(self) -> ScenarioResult:
         """
@@ -965,18 +963,22 @@ class Scenario(ABC):
         print_deprecation_message(
             old_item="Scenario.run_async", new_item="ScenarioRunner(scenario).run_async", removed_in="1.5.0"
         )
-        if self._deprecated_runner is None:
-            self._deprecated_runner = await self._prepare_runner_async()
-        return await self._deprecated_runner.run_async()
+        runner = self._deprecated_runner or await self._prepare_deprecated_runner_async()
+        return await runner.run_async()
 
-    async def _prepare_runner_async(self) -> ScenarioRunner:
+    async def _prepare_deprecated_runner_async(self) -> ScenarioRunner:
         from pyrit.scenario.core.scenario_runner import ScenarioRunner
 
         runner = ScenarioRunner(self, scenario_result_id=self._scenario_result_id_to_resume)
         try:
             await runner.prepare_async()
         finally:
-            # With these methods, a caller can set the parameters again and initialize the same run again.
             self._has_runner = False
-        self._scenario_result_id_to_resume = runner.scenario_result_id
+        self._keep_deprecated_runner(runner)
         return runner
+
+    def _keep_deprecated_runner(self, runner: ScenarioRunner) -> None:
+        # With these methods, a caller can set the parameters again and initialize the same run again.
+        self._has_runner = False
+        self._deprecated_runner = runner
+        self._scenario_result_id_to_resume = runner.scenario_result_id

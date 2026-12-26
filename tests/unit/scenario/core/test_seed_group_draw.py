@@ -12,7 +12,8 @@ import pytest
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, SeedGroupQuery, SeedObjective, SeedPrompt
 from pyrit.scenario.core import DatasetConstraintError, seed_group_draw
-from pyrit.scenario.core.attack_seed_group_checker import _SeedGroupCheck
+from pyrit.scenario.core._attack_seed_group_checker import _SeedGroupCheck
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.seed_group_draw import _AttackSeedGroupDrawer, _AttackSeedGroupDrawResult
 
 
@@ -54,8 +55,11 @@ async def _draw_async(
     return await _AttackSeedGroupDrawer(
         query=SeedGroupQuery(dataset_names=list(names), max_seed_groups=max_seed_groups, **query),
         techniques=techniques,
-        required_types=list(required_types),
-        get_seed_group_type=lambda name, *, seed_group: name,
+        requirements=ScenarioRequirements(
+            seed_group_types_to_draw={
+                name: lambda group, name=name: group.objective.dataset_name == name for name in required_types
+            }
+        ),
         checker=checker,
     ).draw_async(memory=memory)
 
@@ -169,8 +173,8 @@ async def test_draw_keeps_a_seed_group_for_each_type_and_technique_async(sqlite_
 
     def check_value(value: str) -> _SeedGroupCheck:
         if value == "common 7":
-            return _SeedGroupCheck(techniques=frozenset({"crescendo"}))
-        return _SeedGroupCheck(techniques=frozenset({"tap"}))
+            return _SeedGroupCheck(compatible_techniques=frozenset({"crescendo"}))
+        return _SeedGroupCheck(compatible_techniques=frozenset({"tap"}))
 
     for _ in range(3):
         draw = await _draw_async(
@@ -191,7 +195,9 @@ async def test_draw_keeps_a_seed_group_for_each_type_and_technique_async(sqlite_
 
 async def test_draw_says_the_maximum_left_a_technique_out_async(sqlite_instance: MemoryInterface) -> None:
     await _add_objectives_async(sqlite_instance, airt_hate=2)
-    check = _Checker(lambda value: _SeedGroupCheck(techniques=frozenset({"tap" if value.endswith("0") else "flip"})))
+    check = _Checker(
+        lambda value: _SeedGroupCheck(compatible_techniques=frozenset({"tap" if value.endswith("0") else "flip"}))
+    )
     techniques = ["flip", "tap", "never"]
 
     draw = await _draw_async(sqlite_instance, "airt_hate", max_seed_groups=1, checker=check, techniques=techniques)
@@ -214,7 +220,7 @@ async def test_draw_prefers_a_seed_group_of_a_required_type_that_a_technique_can
     # The checker skips what no selected technique can use, so only those two can fill the types.
     check = _Checker(
         lambda value: (
-            _SeedGroupCheck(techniques=frozenset({"tap"}))
+            _SeedGroupCheck(compatible_techniques=frozenset({"tap"}))
             if value in ("common 0", "rare 5")
             else _SeedGroupCheck(skip_reason="No selected technique can use it.")
         )

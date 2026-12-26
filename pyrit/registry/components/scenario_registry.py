@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Literal
 
+from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.models import (
     ScenarioDatasetOptions,
@@ -367,19 +368,27 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
 
         return await run_legacy_sync_async(estimate)
 
-    async def create_and_initialize_async(self, *args: Any, **kwargs: Any) -> NoReturn:
+    async def create_and_initialize_async(self, name: str, **kwargs: Any) -> Scenario:
         """
-        Refuse the name that ``create_runner_async`` had before it returned a runner. Remove in 1.5.0.
+        Prepare a scenario's run, but return the scenario. Use ``create_and_prepare_runner_async`` instead.
 
-        Raises:
-            TypeError: Always.
+        Args:
+            name (str): The registry name of the scenario.
+            **kwargs (Any): The other arguments of ``create_and_prepare_runner_async``.
+
+        Returns:
+            Scenario: The scenario, whose deprecated ``run_async`` runs what was prepared.
         """
-        raise TypeError(
-            "ScenarioRegistry.create_and_initialize_async is now create_runner_async. It takes the same arguments and "
-            "returns a ScenarioRunner: call run_async() on it."
+        print_deprecation_message(
+            old_item="ScenarioRegistry.create_and_initialize_async",
+            new_item="ScenarioRegistry.create_and_prepare_runner_async",
+            removed_in="1.5.0",
         )
+        runner = await self.create_and_prepare_runner_async(name, **kwargs)
+        runner.scenario._keep_deprecated_runner(runner)
+        return runner.scenario
 
-    async def create_runner_async(
+    async def create_and_prepare_runner_async(
         self,
         name: str,
         *,
@@ -450,7 +459,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         else:
             if not scenario_result_id:
                 # A run that can't start shouldn't wait for its datasets first.
-                await run_legacy_sync_async(lambda: scenario.readiness.require_roles())
+                await run_legacy_sync_async(lambda: scenario.readiness_checker.require_targets_and_scorers())
                 await self.load_missing_datasets_async(scenario)
             await runner.prepare_async()
         return runner

@@ -108,7 +108,7 @@ class ScenarioConfigurationResolver:
             scenario = cls.create_configured_scenario(
                 scenario_name=scenario_name, request=configured, seed_groups=seed_groups
             )
-            bindings = scenario.readiness.check_roles().bindings
+            bindings = scenario.readiness_checker.check_targets_and_scorers().bindings
         invalid_roles = {issue.role for issue in issues}
         return [binding for binding in bindings if binding.role not in invalid_roles]
 
@@ -158,7 +158,7 @@ class ScenarioConfigurationResolver:
                         request=configured,
                         seed_groups=seed_groups,
                     )
-                    readiness = await scenario.readiness.check_async()
+                    readiness = await scenario.readiness_checker.check_async()
                 except ValueError as exc:
                     readiness = ScenarioReadiness(
                         issues=[

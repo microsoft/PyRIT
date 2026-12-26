@@ -57,7 +57,7 @@ class BadCharacters(Scenario):
 
     VERSION: int = 1
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
-    SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
+    SCORING_QUESTION_PATHS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

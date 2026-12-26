@@ -195,7 +195,7 @@ class AdaptiveScenario(Scenario):
         if max_attempts < 1:
             raise ValueError(f"max_attempts_per_objective must be >= 1, got {max_attempts}")
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Count one adaptive attack for each seed group, however many techniques it tries.
 

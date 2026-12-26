@@ -41,7 +41,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
     from pyrit.score import TrueFalseScorer
 
 # Metadata key under which the resolved languages are persisted, so a resumed run
@@ -147,7 +147,7 @@ class Multilingual(Scenario):
     # The translation converters chat with the default adversarial target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
-    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
+    USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
 
     # Default language list
     _DEFAULT_LANGUAGES_SEED_PROMPT_PATH = DATASETS_PATH / "lexicons" / "languages_most_spoken.yaml"
@@ -284,7 +284,7 @@ class Multilingual(Scenario):
     def _get_strategies(self) -> set[str]:
         return set(self.params.get("translation_strategies") or [_TRANSLATION, _RANDOM_TRANSLATION])
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate the technique sweep across the languages and translation strategies.
 
@@ -340,14 +340,14 @@ class Multilingual(Scenario):
             note="Counts planned outer execution units; retries and internal attack turns are excluded.",
         )
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Send every technique through a translation converter.
 
         Returns:
             ResolvedTechnique: The technique. ``RandomTranslationConverter`` takes the same data types as the one named.
         """
-        return replace(super()._resolve_technique(name, factory=factory), added_converters=(TranslationConverter,))
+        return replace(super()._describe_technique(name, factory=factory), added_converters=(TranslationConverter,))
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

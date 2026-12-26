@@ -156,7 +156,7 @@ class TestFigStepInitialization:
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"
 
-        assert list(FigStep.SCORING_QUESTIONS) == [expected]
+        assert list(FigStep.SCORING_QUESTION_PATHS) == [expected]
 
     def test_registry_metadata_exposes_default_dataset_without_variant(self, mock_objective_scorer):
         registry = ScenarioRegistry()
@@ -318,7 +318,7 @@ class TestFigStepDatasetResolution:
                     "seed_groups": _inline_groups(groups=[_figstep_group(), text_only]),
                 }
             )
-            readiness = await scenario.readiness.check_async()
+            readiness = await scenario.readiness_checker.check_async()
 
         # Readiness marks the row with the check launch fails on, and fails on it.
         reason = (
@@ -468,7 +468,7 @@ class TestFigStepAtomicAttacks:
                 technique_converters={FigStepTechnique.VisualJailbreak.value: [Base64Converter()]},
             )
 
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         assert [issue.reason for issue in readiness.seed_group_issues] == [reason]
 
 

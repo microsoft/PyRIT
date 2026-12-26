@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def save_cached_results_async(
+async def copy_cached_results_async(
     *,
     memory: MemoryInterface,
     scenario_result_id: str,
@@ -76,7 +76,7 @@ async def save_cached_results_async(
         attack.cached_results = {}
 
 
-async def get_unfinished_attacks_async(
+async def drop_finished_objectives_async(
     *, memory: MemoryInterface, scenario_result_id: str, atomic_attacks: Sequence[AtomicAttack]
 ) -> list[AtomicAttack]:
     """

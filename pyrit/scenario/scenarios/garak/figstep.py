@@ -83,7 +83,7 @@ class FigStep(Scenario):
         ),
         seed_group=SeedGroupRequirements(checks=(_TEXT_AND_IMAGE_REQUEST,)),
     )
-    SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
+    SCORING_QUESTION_PATHS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

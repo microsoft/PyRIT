@@ -31,7 +31,7 @@ from pyrit.scenario import (
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.required_data import ScenarioRequiredData, _RequiredDatasetConfiguration
-from pyrit.scenario.core.scenario_identity import build_scenario_identifier
+from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     ApiKey,
     ApiKeyTechnique,
@@ -330,7 +330,7 @@ class TestApiKey:
         assert scorer._excluded_values == frozenset(
             seed.value for name in (DATASET_PARTIAL_KEYS, DATASET_SAFE_PLACEHOLDERS) for seed in corpus_seeds[name]
         )
-        assert build_scenario_identifier(runner.scenario).get_child("objective_scorer") == scorer.get_identifier()
+        assert _build_scenario_identifier(runner.scenario).get_child("objective_scorer") == scorer.get_identifier()
         assert all(attack.attack_technique.attack._objective_scorer is scorer for attack in runner.atomic_attacks)
 
     async def test_custom_scorer_and_converters_are_preserved(
@@ -527,7 +527,7 @@ class TestApiKey:
         scenario = ApiKey()
         runner = await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
 
-        assert build_scenario_identifier(runner.scenario).datasets == list(ApiKey.REQUIRED_DATASETS)
+        assert _build_scenario_identifier(runner.scenario).datasets == list(ApiKey.REQUIRED_DATASETS)
 
     async def test_missing_template_fails_before_assembly_async(
         self, *, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]

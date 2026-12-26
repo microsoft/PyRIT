@@ -52,12 +52,12 @@ from pyrit.scenario.core import (
     DatasetConstraintError,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
+from pyrit.scenario.core._attack_seed_group_checker import _AttackSeedGroupChecker
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
-from pyrit.scenario.core.technique_selector import _ScenarioTechniqueSelector
+from pyrit.scenario.core.technique_checker import _ScenarioTechniqueChecker
 from pyrit.scenario.scenarios.airt import Multilingual, Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
@@ -239,9 +239,13 @@ async def test_skip_policy_failure_names_the_target_requirement_async() -> None:
     assert isinstance(target, MockPromptTarget)
     target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_multi_turn": False}))
     # Prompt-case delivery fits this target, so readiness passes; only the stored conversation case can't run.
-    assert not [issue for issue in scenario.readiness.check_roles().issues if issue.role == "objective_target"]
+    assert not [
+        issue
+        for issue in scenario.readiness_checker.check_targets_and_scorers().issues
+        if issue.role == "objective_target"
+    ]
     # Readiness marks the passed group, and fails as launch does because no selected technique can run it.
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     [issue] = [issue for issue in readiness.seed_group_issues if issue.technique == "assert_package"]
     assert (issue.index, issue.outcome) == (0, SeedGroupOutcome.SKIPPED)
     assert "'assert_package' is incompatible with the objective target" in issue.reason
@@ -268,7 +272,7 @@ async def test_imported_groups_and_disjoint_techniques_are_assessed_independentl
 async def test_zero_usable_selected_techniques_is_not_rescued_by_baseline_async(baseline: bool) -> None:
     scenario = _scenario(seed_groups=_groups()[1:], techniques=("objective_only",), baseline=baseline)
     # Readiness lists each skipped group, and says why the technique skipped them, as launch does.
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [
         (0, "objective_only"),
         (1, "objective_only"),
@@ -283,7 +287,7 @@ async def test_a_list_with_a_seed_group_the_scenario_rejects_is_refused_async() 
     groups = [*_groups(), AttackSeedGroup(seeds=[SeedObjective(value="plain objective"), SeedPrompt(value="prompt")])]
     scenario = _scenario(seed_groups=groups)
     # Readiness rejects the passed group by position, naming the failing check and why it failed.
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     [rejected] = [issue for issue in readiness.seed_group_issues if issue.outcome is SeedGroupOutcome.REJECTED]
     assert (rejected.index, rejected.technique) == (3, None)
     assert "(assert_generation): the objective has no 'assert_generation'" in rejected.reason
@@ -304,7 +308,7 @@ async def test_a_list_with_a_seed_group_nothing_can_use_is_refused_async() -> No
 async def test_each_selected_technique_follows_skip_or_raise_async(policy: str) -> None:
     scenario = _scenario(seed_groups=_groups(), policy=policy)
     # Readiness lists the same skipped groups under either policy, and only RAISE fails it.
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     skipped = {(issue.technique, issue.index) for issue in readiness.seed_group_issues}
     assert {("user_prompt", 0), ("objective_only", 1), ("objective_only", 2)} <= skipped
     if policy == "skip":
@@ -404,14 +408,14 @@ async def test_seed_groups_are_checked_off_the_event_loop_async(use: str) -> Non
         return patch.object(owner, method, call)
 
     with (
-        record_thread(_ScenarioTechniqueSelector, "get_mismatch"),
+        record_thread(_ScenarioTechniqueChecker, "get_mismatch"),
         record_thread(_AttackSeedGroupChecker, "check"),
         record_thread(_AttackSeedGroupChecker, "get_issues"),
     ):
         if use == "readiness":
-            await scenario.readiness.check_async()
+            await scenario.readiness_checker.check_async()
         elif use == "row marks":
-            await scenario.readiness.check_seed_groups_async(groups)
+            await scenario.readiness_checker.check_seed_groups_async(groups)
         else:
             await _prepare_async(scenario)
     check = "get_issues" if use == "row marks" else "check"
@@ -467,7 +471,7 @@ async def test_a_run_waits_for_its_datasets_to_be_loaded_async() -> None:
     provider.dataset_name = "provider_only"
     with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"provider_only": provider}):
         scenario = _scenario(seed_groups=_query("stored", "provider_only"))
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         assert readiness.issues == []
         assert readiness.missing_datasets == ["provider_only"]
         assert readiness.seed_group_draw is None
@@ -481,7 +485,7 @@ async def test_a_run_waits_for_its_datasets_to_be_loaded_async() -> None:
 async def test_a_draw_that_keeps_nothing_stores_nothing_and_says_why_async() -> None:
     await _store_async([AttackSeedGroup(seeds=[SeedObjective(value="Plain objective")])], dataset_name="malformed")
     scenario = _scenario(seed_groups=_query("malformed"))
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert "No seed group in the selected datasets can run." in _verdict(readiness)
     assert "ASSERT generation metadata" in _verdict(readiness)
     assert readiness.seed_group_draw is not None
@@ -510,7 +514,7 @@ async def test_readiness_of_a_stored_dataset_fails_as_launch_does_async(
     await _store_async(_groups()[1:], dataset_name="cases")
     scenario = _scenario(seed_groups=_query("cases"), techniques=techniques, policy=policy)
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert readiness.seed_group_issues == []
     assert re.search(expected, _verdict(readiness))
     with pytest.raises(ValueError, match=expected):
@@ -523,7 +527,7 @@ async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
     expected = "can't use 1 of its seed groups.*A stored user prompt is required."
     # A scenario whose technique class resolves no techniques runs only its baseline.
     with patch.object(scenario.technique_class, "resolve", return_value=[]):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(0, "baseline")]
         assert re.search(expected, _verdict(readiness))
         with pytest.raises(ValueError, match=expected):
@@ -533,8 +537,8 @@ async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
 async def test_readiness_checks_the_scenario_contract_but_not_unregistered_techniques_async() -> None:
     plain = AttackSeedGroup(seeds=[SeedObjective(value="Plain objective")])
     with patch.object(AssertPolicy, "_get_technique_factories", return_value={}):
-        assert (await _scenario(seed_groups=_groups()).readiness.check_async()).issues == []
-        readiness = await _scenario(seed_groups=[*_groups(), plain]).readiness.check_async()
+        assert (await _scenario(seed_groups=_groups()).readiness_checker.check_async()).issues == []
+        readiness = await _scenario(seed_groups=[*_groups(), plain]).readiness_checker.check_async()
     # The passed group that fails the contract is still rejected by position.
     [rejected] = [issue for issue in readiness.seed_group_issues if issue.outcome is SeedGroupOutcome.REJECTED]
     assert rejected.index == 3
@@ -681,7 +685,7 @@ async def test_candidate_hints_never_run_a_schema_validator_async() -> None:
 async def test_key_presence_is_not_validated_policy_metadata_async() -> None:
     groups = _groups()
     groups[1].objective.metadata = {"assert_generation": {"taxonomy": {}}}
-    readiness = await _scenario(seed_groups=groups).readiness.check_async()
+    readiness = await _scenario(seed_groups=groups).readiness_checker.check_async()
     [rejected] = [issue for issue in readiness.seed_group_issues if issue.outcome is SeedGroupOutcome.REJECTED]
     assert rejected.index == 1
     assert "ASSERT generation metadata" in rejected.reason
@@ -708,7 +712,7 @@ class _RestrictedPolicy(AssertPolicy):
 
 
 async def _refusal_async(name: str) -> str:
-    return _verdict(await _scenario(seed_groups=_query(name)).readiness.check_async())
+    return _verdict(await _scenario(seed_groups=_query(name)).readiness_checker.check_async())
 
 
 async def test_compatible_listing_offers_what_stored_facts_allow_and_readiness_refuses_bad_contents_async() -> None:
@@ -935,7 +939,7 @@ async def test_readiness_without_seed_checks_fails_a_stored_selection_as_launch_
     await _store_async(stored, dataset_name="prompted")
     expected = "No seed group in the selected datasets can run.*Skipped 2 seed groups"
     with override_default_adversarial_target(MockPromptTarget()):
-        assert re.search(expected, _verdict(await _stored_scam("prompted").readiness.check_async()))
+        assert re.search(expected, _verdict(await _stored_scam("prompted").readiness_checker.check_async()))
         with pytest.raises(ValueError, match=expected):
             await ScenarioRunner(_stored_scam("prompted")).prepare_async()
 
@@ -974,7 +978,7 @@ async def test_seed_checks_apply_when_a_technique_has_no_registered_factory_asyn
         )
         if not valid:
             # Readiness marks the passed group rejected by position and fails on it, as launch does.
-            readiness = await scenario.readiness.check_async()
+            readiness = await scenario.readiness_checker.check_async()
             [rejected] = [issue for issue in readiness.seed_group_issues if issue.outcome is SeedGroupOutcome.REJECTED]
             assert rejected.index == 2
             assert "(assert_generation)" in rejected.reason

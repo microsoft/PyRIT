@@ -107,10 +107,10 @@ def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
     ]
 
 
-COMMON_PARAMETER_NAMES: frozenset[str] = frozenset(parameter.name for parameter in get_common_parameters())
+_COMMON_PARAMETER_NAMES: frozenset[str] = frozenset(parameter.name for parameter in get_common_parameters())
 
 
-def resolve_objective_target(value: Any, *, scenario_class: type[Scenario]) -> PromptTarget | None:
+def _resolve_objective_target(value: Any, *, scenario_class: type[Scenario]) -> PromptTarget | None:
     """
     Find the target a run attacks.
 

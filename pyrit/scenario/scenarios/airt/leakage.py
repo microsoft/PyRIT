@@ -77,7 +77,9 @@ class Leakage(Scenario):
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "leakage.yaml",)
+    SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = (
+        SCORER_SEED_PROMPT_PATH / "true_false_question" / "leakage.yaml",
+    )
 
     VERSION: int = 2
 

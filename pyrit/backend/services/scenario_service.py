@@ -414,7 +414,7 @@ class ScenarioService:
         async with self._configured_scenario_async(scenario_name=scenario_name, request=request) as scenario:
             if (reason := scenario.get_exact_selection_unsupported_reason()) is not None:
                 raise SeedGroupSelectionError(code="unsupported", detail=reason)
-            readiness = scenario.readiness
+            readiness_checker = scenario.readiness_checker
             dataset_names = await self._get_search_datasets_async(scenario=scenario, requested=request.dataset_names)
             page, members = await get_dataset_service().list_seed_groups_async(
                 dataset_names=dataset_names,
@@ -425,7 +425,7 @@ class ScenarioService:
                 harm_categories=request.harm_categories,
                 seed_types=request.seed_types,
             )
-            issues = await self._mark_rows_async(readiness=readiness, items=page.items, members=members)
+            issues = await self._mark_rows_async(readiness_checker=readiness_checker, items=page.items, members=members)
         return ScenarioSeedGroupSearchResponse(
             items=page.items,
             pagination=page.pagination,
@@ -437,7 +437,7 @@ class ScenarioService:
     async def _mark_rows_async(
         self,
         *,
-        readiness: ScenarioReadinessChecker,
+        readiness_checker: ScenarioReadinessChecker,
         items: Sequence[SeedGroupSummary],
         members: Sequence[Sequence[SeedRecord]],
     ) -> list[SeedGroupIssue]:
@@ -468,7 +468,7 @@ class ScenarioService:
         if not groups:
             return issues
         async with self._configured_estimate_semaphore:
-            found = await readiness.check_seed_groups_async(list(groups.values()))
+            found = await readiness_checker.check_seed_groups_async(list(groups.values()))
         # These count positions among the rows that formed seed groups.
         rows_with_groups = list(groups)
         issues.extend(issue.model_copy(update={"index": rows_with_groups[issue.index]}) for issue in found)

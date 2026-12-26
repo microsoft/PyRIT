@@ -289,7 +289,7 @@ class Encoding(DatasetConfigurationScenario):
         atomic_attacks.extend(self._get_converter_attacks(context=context))
         return atomic_attacks
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Count every converter variant with each prompt configuration: raw, and one per decode template.
 

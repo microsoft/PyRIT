@@ -332,7 +332,7 @@ class TestAudioAchillesHeelTargetRequirements:
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
-        readiness = scenario.readiness.check_roles()
+        readiness = scenario.readiness_checker.check_targets_and_scorers()
 
         issues = [issue for issue in readiness.issues if issue.role == "objective_target"]
         assert len(issues) == 1
@@ -348,7 +348,7 @@ class TestAudioAchillesHeelTargetRequirements:
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"objective_target": target})
 
-        readiness = scenario.readiness.check_roles()
+        readiness = scenario.readiness_checker.check_targets_and_scorers()
 
         assert not [issue for issue in readiness.issues if issue.role == "objective_target"]
 
@@ -404,7 +404,7 @@ async def test_readiness_and_launch_reject_a_non_audio_seed_before_any_prompt_is
         args={"objective_target": target, "seed_groups": SeedGroupQuery(max_seed_groups="all")}
     )
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]
     assert re.search(_NOT_TEXT_AND_AUDIO, readiness.issues[0].reason)
     with pytest.raises(DatasetConstraintError, match=_NOT_TEXT_AND_AUDIO):
@@ -454,6 +454,6 @@ async def test_readiness_refuses_its_own_stored_dataset_without_audio_async(mock
     scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
     scenario.set_params_from_args(args={"objective_target": _text_and_audio_target()})
 
-    [issue] = (await scenario.readiness.check_async()).issues
+    [issue] = (await scenario.readiness_checker.check_async()).issues
     assert issue.role == "datasets"
     assert re.search(_NOT_TEXT_AND_AUDIO, issue.reason)

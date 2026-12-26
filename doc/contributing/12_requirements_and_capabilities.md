@@ -37,7 +37,7 @@ Seed groups declare nothing. PyRIT reads their objective and prompts instead. Fo
 
 :::
 
-Before launch, load your datasets, then call `await scenario.readiness.check_async()`. It checks everything you picked and sends nothing. If you picked a random draw, it draws a sample and says what it kept and skipped. The GUI, CLI, and API use the same call, so they all report the same problems.
+Before launch, load your datasets, then call `await scenario.readiness_checker.check_async()`. It checks everything you picked and sends nothing. If you picked a random draw, it draws a sample and says what it kept and skipped. The GUI, CLI, and API use the same call, so they all report the same problems.
 
 Launch repeats those checks, draws its own sample, and builds the attacks. A problem there can still stop a run that looked ready.
 

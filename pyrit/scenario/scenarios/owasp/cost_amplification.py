@@ -92,7 +92,7 @@ class CostAmplification(Scenario):
 
     VERSION: int = 1
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
-    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
+    USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
 
     # The first reply is the size every later reply is compared with, so a one-reply baseline
     # would only compare that reply with itself.
@@ -151,8 +151,8 @@ class CostAmplification(Scenario):
         if self.params["max_turns"] < 2:
             raise ValueError("max_turns must be at least 2, so that a follow-up is sent after the first reply.")
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
-        estimate = super()._estimate_run_size(seed_group_count=seed_group_count)
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+        estimate = super()._estimate_one_trial(seed_group_count=seed_group_count)
         max_turns = self.params["max_turns"]
         note = (
             f"{estimate.note} Each objective makes up to {max_turns} objective target replies and "

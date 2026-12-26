@@ -146,7 +146,7 @@ class Sweep(Scenario):
             )
         return super()._get_default_objective_scorer()
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Count one unit per objective when ``stop_on_success`` is set, with its attempts in the note.
 
@@ -154,7 +154,7 @@ class Sweep(Scenario):
             ScenarioRunSizeEstimate: The sweep estimate.
         """
         if not self.params.get("stop_on_success"):
-            return super()._estimate_run_size(seed_group_count=seed_group_count)
+            return super()._estimate_one_trial(seed_group_count=seed_group_count)
         attempts = len(self.settings.techniques) + int(self.settings.include_baseline)
         order = "the baseline, then each technique" if self.settings.include_baseline else "each technique"
         return ScenarioRunSizeEstimate(
@@ -287,7 +287,9 @@ class Sweep(Scenario):
                     objective_scorer=judge.scorer,
                     memory_labels=dict(context.memory_labels),
                     objective_scorer_selection=(
-                        judge if isinstance(context.objective_scorer_selector.scorer, CompatibleScorers) else None
+                        judge
+                        if isinstance(context.objective_scorer_selector.scorer_or_pool, CompatibleScorers)
+                        else None
                     ),
                 )
             )

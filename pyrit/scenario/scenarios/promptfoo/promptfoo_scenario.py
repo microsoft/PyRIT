@@ -218,7 +218,7 @@ class PromptfooScenario(DatasetConfigurationScenario):
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         # Generating tests needs the adversarial target, even when no selected technique does.
-        self._uses_adversarial_chat = True if self._get_selected_generated_datasets() else None
+        self._uses_default_adversarial_chat = True if self._get_selected_generated_datasets() else None
         purpose = self.params.get("purpose")
         if isinstance(purpose, str) and not purpose.strip():
             raise ValueError("purpose must describe the application under test.")

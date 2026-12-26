@@ -60,17 +60,17 @@ class ObjectiveScorerSelector:
         self._has_no_scorer = False
 
     @property
-    def scorer(self) -> Scorer | CompatibleScorers:
+    def scorer_or_pool(self) -> Scorer | CompatibleScorers:
         """The run's scorer or pool. Raises ``ValueError`` when there is none and no default can be built."""
         return self._get_scorer()
 
     @property
-    def pool(self) -> CompatibleScorers | None:
-        """The scorers to choose from. None when they aren't checked, or when ``scorer`` can't be built."""
+    def _pool(self) -> CompatibleScorers | None:
+        """The scorers to choose from. None when they aren't checked, or when the run's scorer can't be built."""
         if self._has_no_scorer:
             return None
         try:
-            scorer = self.scorer
+            scorer = self.scorer_or_pool
         except ValueError:
             # Every seed group asks, and trying to build one can be slow.
             self._has_no_scorer = True
@@ -98,10 +98,10 @@ class ObjectiveScorerSelector:
         Raises:
             ValueError: If no scorer can judge them all.
         """
-        if self.pool is None:
+        if self._pool is None:
             return None
         try:
-            return self.pool.select(
+            return self._pool.select(
                 requirements=self._get_requirements(dataset_name),
                 scorable_type=MessageScorable,
                 expectations=[group.scoring_expectation for group in seed_groups],
@@ -127,9 +127,9 @@ class ObjectiveScorerSelector:
         Raises:
             NoCompatibleScorerError: If no scorer can judge them all.
         """
-        if self.pool is None:
+        if self._pool is None:
             return None
-        return self.pool.select(
+        return self._pool.select(
             requirements=ScorerRequirements.combine(
                 self._get_requirements(dataset_name),
                 factory.requirements.objective_scorer_for(attack_class=factory.attack_class),
@@ -138,7 +138,7 @@ class ObjectiveScorerSelector:
             expectations=[_get_sent_expectation(factory, seed_group=group) for group in seed_groups],
         )
 
-    def get_scorers(self, dataset_name: str) -> list[TrueFalseScorer]:
+    def get_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
         """
         List the scorers that may judge a dataset, before looking at its seed groups.
 
@@ -148,12 +148,12 @@ class ObjectiveScorerSelector:
         Returns:
             list[TrueFalseScorer]: The scorers. Empty when none may, or when they aren't checked.
         """
-        if self.pool is None:
+        if self._pool is None:
             return []
         requirements = self._get_requirements(dataset_name)
         return [
             candidate.scorer
-            for candidate in self.pool.candidates
+            for candidate in self._pool.candidates
             if candidate.evaluation == requirements.evaluation and not requirements.check(scorer=candidate.scorer)
         ]
 

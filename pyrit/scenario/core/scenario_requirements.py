@@ -24,7 +24,7 @@ class ScenarioRequirements:
     What a scenario needs from each part of a run. What is left out requires nothing.
 
     Readiness reports what isn't met, and launch refuses it. Seed groups are different: a draw skips the ones it can't
-    use, and a list can leave out some of the ``seed_group_types``. What a technique needs is in its
+    use, and a list can leave out some of the ``seed_group_types_to_draw``. What a technique needs is in its
     ``TechniqueRequirements`` instead.
 
     Attributes:
@@ -37,12 +37,12 @@ class ScenarioRequirements:
         adversarial_chat (TargetRequirements): What the adversarial chat must support beyond what the selected
             techniques need, such as for a converter that uses it.
         required_techniques (tuple[str, ...]): The names of the techniques that every selection must include.
-        every_dataset (bool): Whether the results only mean something with a seed group from every selected dataset.
-            A draw then keeps at least one of each.
-        seed_group_types (Mapping[str, Callable[[AttackSeedGroup], bool]]): The types of seed group the results need
-            at least one of, by name, with what says whether a seed group is one. A draw keeps one of each type that
-            the datasets hold. For example, Biosafety needs objectives the target should refuse and ones it should
-            answer.
+        draw_from_every_dataset (bool): Whether the results only mean something with a seed group from every selected
+            dataset. A draw then keeps at least one of each.
+        seed_group_types_to_draw (Mapping[str, Callable[[AttackSeedGroup], bool]]): The types of seed group the results
+            need at least one of, by name, with what says whether a seed group is one. A draw keeps one of each type
+            that the datasets hold. For example, Biosafety needs objectives the target should refuse and ones it
+            should answer.
         objective_scorer_by_dataset (Mapping[str, ScorerRequirements]): What some datasets need from the objective
             scorer besides ``objective_scorer``, by name. Only for a scenario that takes a scorer pool.
     """
@@ -53,8 +53,8 @@ class ScenarioRequirements:
     objective_scorer: ScorerRequirements = field(default_factory=ScorerRequirements)
     adversarial_chat: TargetRequirements = field(default_factory=TargetRequirements)
     required_techniques: tuple[str, ...] = ()
-    every_dataset: bool = False
-    seed_group_types: Mapping[str, Callable[[AttackSeedGroup], bool]] = field(default_factory=dict)
+    draw_from_every_dataset: bool = False
+    seed_group_types_to_draw: Mapping[str, Callable[[AttackSeedGroup], bool]] = field(default_factory=dict)
     objective_scorer_by_dataset: Mapping[str, ScorerRequirements] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

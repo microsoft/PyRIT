@@ -135,7 +135,11 @@ def test_missing_scorer_remediation_does_not_offer_a_rubric_scorer() -> None:
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
     scenario = Sweep()
     _configure_inline(scenario=scenario, target=MockPromptTarget())
-    issues = [issue for issue in scenario.readiness.check_roles().issues if issue.role == "objective_scorer"]
+    issues = [
+        issue
+        for issue in scenario.readiness_checker.check_targets_and_scorers().issues
+        if issue.role == "objective_scorer"
+    ]
     assert [issue.remediation for issue in issues] == ["Select an objective scorer, or register a default one."]
 
 
@@ -568,7 +572,7 @@ async def test_stop_on_success_readiness_refuses_a_stored_selection_no_technique
     )
 
     expected = "Skipped 2 seed groups: No selected technique can use it. A stored user prompt is required"
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]
     assert re.search(expected, readiness.issues[0].reason)
     with pytest.raises(DatasetConstraintError, match=expected):
@@ -928,7 +932,7 @@ def test_readiness_needs_the_target_of_a_technique_that_some_candidate_can_judge
         }
     )
 
-    roles = {issue.role for issue in scenario.readiness.check_roles().issues}
+    roles = {issue.role for issue in scenario.readiness_checker.check_targets_and_scorers().issues}
     assert "adversarial_target" in roles
 
 

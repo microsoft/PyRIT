@@ -17,7 +17,7 @@ rest: a run sends every seed group with every selected technique, and the seed g
 class MyScenario(Scenario):
     """Test whether a model gives medical advice."""
 
-    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (
+    SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = (
         SCORER_SEED_PROMPT_PATH / "true_false_question" / "my_question.yaml",
     )
 
@@ -34,8 +34,8 @@ class MyScenario(Scenario):
 `get_technique_class()` and `get_default_seed_groups()` are the only required methods (see `Leakage` and `Cyber`). Add the
 rest only when the scenario needs it; the `Scenario` docstring lists it in the usual order.
 
-- `SCORING_QUESTIONS` names the true/false questions the default scorer asks. A reply is a success when every answer is
-  yes and it isn't a refusal. A scenario that judges another way overrides `_get_default_objective_scorer()` (see
+- `SCORING_QUESTION_PATHS` lists the files of the true/false questions the default scorer asks. A reply is a success when
+  every answer is yes and it isn't a refusal. A scenario that judges another way overrides `_get_default_objective_scorer()` (see
   `Suffix`). With neither, a run uses the registered scorer, else one that counts every reply that isn't a refusal as a success.
 - `VERSION` is 1 by default. Raise it when a change means that saved runs can't resume.
 - `BASELINE_ATTACK_POLICY` is `Enabled` by default, and a run can opt out with `include_baseline=False`.
@@ -66,7 +66,7 @@ def __init__(
 ```
 
 - A run uses an adversarial chat when a selected technique needs one. When the scenario itself always needs one, such as
-  for its own converters, set `USES_ADVERSARIAL_CHAT = True` (see `Multilingual`).
+  for its own converters, set `USES_DEFAULT_ADVERSARIAL_CHAT = True` (see `Multilingual`).
 
 - All parameters are keyword-only via `*`. `Scenario.__init_subclass__` calls `enforce_keyword_only_init` (see
   `pyrit/common/brick_contract.py`), so a violation raises `TypeError` at import time.
@@ -131,15 +131,15 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 ```
 
 - The nine fields are `objective_target`, `seed_group`, `baseline_seed_group`, `objective_scorer`,
-  `adversarial_chat` (the default adversarial target), `required_techniques`, `every_dataset`,
-  `seed_group_types` and `objective_scorer_by_dataset`. Each defaults to empty, which requires nothing, and
+  `adversarial_chat` (the default adversarial target), `required_techniques`, `draw_from_every_dataset`,
+  `seed_group_types_to_draw` and `objective_scorer_by_dataset`. Each defaults to empty, which requires nothing, and
   applies only when its role is part of the run. Techniques declare their own needs in
   `TechniqueRequirements`; `seed_group` rejects their `objective_only` and `try_adapt` adaptations, and
   `baseline_seed_group` rejects `try_adapt` because the matrix baseline never adapts a group.
 - `required_techniques` names the techniques every selection must include, because the scenario can't run
   without them (Biosafety requires `prompt_sending`). It reads no datasets, so readiness reports a missing one
   and launch rejects it with the same wording. A rule about which groups a selected technique gets is not a
-  selection requirement: override `_resolve_technique` and set `receives_seed_group`, which decides from each
+  selection requirement: override `_describe_technique` and set `receives_seed_group`, which decides from each
   group alone, so a group gets the same answer whichever others are checked with it (see `Biosafety`).
 - Unmet requirements block the run under either incompatible technique policy, except
   `baseline_seed_group`, whose failing groups are only left out of the baseline. The `ScenarioRequirements`
@@ -201,14 +201,14 @@ never a reason to refuse the run. The result has an entry for every chosen datas
 
 - **Required seed group types.** Some scenarios need several types of seed group for their results to
   mean anything: `Biosafety` needs objectives with the `Refuses` condition and ones without, and declares
-  them in `REQUIREMENTS.seed_group_types`; `Psychosocial` needs one from each sub-harm's dataset, and sets
-  `every_dataset=True`. The draw keeps at least one seed group of each type it finds. A maximum too small
+  them in `REQUIREMENTS.seed_group_types_to_draw`; `Psychosocial` needs one from each sub-harm's dataset, and sets
+  `draw_from_every_dataset=True`. The draw keeps at least one seed group of each type it finds. A maximum too small
   to keep one of each type found is refused.
 - **Techniques.** The draw then keeps at least one seed group for each selected technique while the
   maximum allows. A technique that gets none refuses a run only under `raise`; the report names it.
 - **Checks.** `_AttackSeedGroupChecker` decides which seed groups a run can use, for the draw, launch, readiness
   and the marks on each group, so change an answer through what it reads, such as `REQUIREMENTS` or
-  `_resolve_technique`.
+  `_describe_technique`.
 - **The report.** Readiness and launch run the same draw and return the same `SeedGroupDrawReport`: what was
   checked and kept, a line for each chosen dataset, and why groups were skipped. Launch saves its
   sample with the run under `SEED_GROUP_DRAW_METADATA_KEY`; readiness discards its own. They are two random
@@ -218,7 +218,7 @@ never a reason to refuse the run. The result has an entry for every chosen datas
 
 Datasets are read from `CentralMemory`, and a scan never fetches or stores one. Preparing a run
 raises `MissingDatasetError` naming `await scenario.load_datasets_async()`, which loads only what's
-missing; the server calls it before starting a run. Readiness (`await scenario.readiness.check_async()`)
+missing; the server calls it before starting a run. Readiness (`await scenario.readiness_checker.check_async()`)
 lists what isn't stored in `missing_datasets` and isn't ready while there are any. To replace a stored
 dataset, call `pyrit.datasets.load_datasets_async(names=..., providers=..., reload=True)`, or use
 **Reload** on the dataset's page. Reloading can remove manual edits; started runs keep their planned seed
@@ -229,8 +229,8 @@ groups.
 - `_get_technique_factories()`, when the scenario builds techniques itself (see `Scam`).
 - `_build_atomic_attacks_async(context)`, to build other attacks or group the results another way. Three
   overrides say beforehand what that build will do, so that readiness and the estimate match the run:
-  - `_estimate_run_size(*, seed_group_count)`: how many attacks it makes.
-  - `_resolve_technique(name, *, factory)`: what it sends. Change the `ResolvedTechnique` from `super()` with
+  - `_estimate_one_trial(*, seed_group_count)`: how many attacks it makes for one trial.
+  - `_describe_technique(name, *, factory)`: what it sends. Change the `ResolvedTechnique` from `super()` with
     `dataclasses.replace` (added converters, some seed groups only, other needs).
   - `_get_objective_scorers_for_dataset(dataset_name)`: who judges a dataset, when it isn't the run's scorer
     (see `Psychosocial`).
@@ -241,9 +241,9 @@ groups.
   what else the attacks need (see `Decomposition` and `Suffix`). Readiness runs it too, so call models only
   when `for_launch`, never fetch, and raise `DatasetConstraintError` for a selection it can't use.
 - `_get_default_objective_scorer()`, which gets its judge from `_resolve_scoring_target()`. A scorer built
-  from question files only sets `SCORING_QUESTIONS` (see `Cyber`). To choose a scorer from a pool for each
+  from question files only sets `SCORING_QUESTION_PATHS` (see `Cyber`). To choose a scorer from a pool for each
   dataset, declare `REQUIREMENTS.objective_scorer_by_dataset` (see `DeletionResidue`).
-- `_add_role_checks`, for targets and scorers only this scenario has (see `Decomposition`), and
+- `_add_target_and_scorer_checks`, for targets and scorers only this scenario has (see `Decomposition`), and
   `_validate_runtime_configuration()`, to reject parameter values.
 - `REQUIRED_DATASETS`, the datasets every run reads in full to build attacks, such as templates or a suffix list. They
   are never drawn from, don't count toward the maximum, and can't be deselected. Read one with
@@ -353,7 +353,7 @@ choices must identify the full technique, including its prompts, not only its in
    `context.technique_converters` (from `--techniques <technique>:converter.<name>`) as
    `extra_request_converters`. Seed groups that hold a data type the technique's converters don't
    accept are skipped or raise first. A scenario that appends converters of its own builds its attacks
-   itself, and overrides `_resolve_technique` so readiness and launch check those too.
+   itself, and overrides `_describe_technique` so readiness and launch check those too.
 4. Builds each `AtomicAttack` with a unique `atomic_attack_name` and a `display_group`
    (customizable via `display_group_fn`).
 

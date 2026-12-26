@@ -23,9 +23,9 @@ from pyrit.models import (
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import Scenario, ScenarioRequirements, ScenarioRunner
+from pyrit.scenario.core._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
 from pyrit.scenario.core.atomic_attack import compute_atomic_group_id
-from pyrit.scenario.core.scenario_identity import build_scenario_identifier
-from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan, restore_planned_attacks
+from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Leakage, RapidResponse
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
@@ -139,7 +139,7 @@ async def _get_stored_plan_async(runner: ScenarioRunner) -> ScenarioRunPlan:
 
 
 def _apply_stored_plan(runner: ScenarioRunner, stored_plan: ScenarioRunPlan) -> None:
-    runner.atomic_attacks = restore_planned_attacks(
+    runner.atomic_attacks = match_attacks_to_plan(
         atomic_attacks=runner.atomic_attacks, stored_plan=stored_plan, scenario_result_id=runner.scenario_result_id
     )
 
@@ -300,7 +300,7 @@ class TestRapidResponseScorerPool:
             args={"objective_target": objective_target, "seed_groups": SeedGroupQuery(dataset_names=DATASETS)}
         )
 
-        readiness = scenario.readiness.check_roles()
+        readiness = scenario.readiness_checker.check_targets_and_scorers()
 
         candidates = {
             binding.role: (binding.component, binding.identifier.hash)
@@ -318,7 +318,7 @@ class TestRapidResponseScorerPool:
         async def identity(pool: CompatibleScorers, *, violence_evaluation: str = VIOLENCE):
             scenario = _require(RapidResponse(objective_scorer=pool), airt_hate=HATE, airt_violence=violence_evaluation)
             runner = await _initialize(scenario, target=objective_target)
-            return build_scenario_identifier(runner.scenario)
+            return _build_scenario_identifier(runner.scenario)
 
         base = await identity(_pool(hate, violence))
         assert base.objective_scorer is None
@@ -345,7 +345,7 @@ class TestRapidResponseScorerPool:
         runner = await _initialize(
             _require_both(RapidResponse(objective_scorer=_pool(*judges))), target=objective_target
         )
-        identity = build_scenario_identifier(runner.scenario)
+        identity = _build_scenario_identifier(runner.scenario)
 
         stored = ScenarioIdentifier.from_component_identifier(ComponentIdentifier.model_validate(identity.model_dump()))
 

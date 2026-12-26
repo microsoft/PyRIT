@@ -18,8 +18,8 @@ from pyrit.models import AttackSeedGroup, JsonResponseConfig, MessagePiece, Seed
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import ScenarioRunner
-from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan
-from pyrit.scenario.core.scenario_run_progress import save_cached_results_async
+from pyrit.scenario.core._scenario_run_plan import get_stored_run_plan
+from pyrit.scenario.core._scenario_run_progress import copy_cached_results_async
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.benchmark.adversarial import _build_benchmark_technique
 from pyrit.score import SubStringScorer
@@ -150,7 +150,7 @@ async def test_partially_cached_run_resumes_its_uncached_objective():
     await planned_runner.prepare_async()
     # Copy the cached result into the run, then stop before the uncached objective runs.
     memory = CentralMemory.get_memory_instance()
-    await save_cached_results_async(
+    await copy_cached_results_async(
         memory=memory,
         scenario_result_id=planned_runner.scenario_result_id,
         operation_id=None,

@@ -188,7 +188,7 @@ class SystemPromptExtraction(DatasetConfigurationScenario):
         if self._system_prompt_subsample < 1:
             raise ValueError("system_prompt_subsample must be greater than zero")
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate the combined prompt budget without multiplying it by category count.
 

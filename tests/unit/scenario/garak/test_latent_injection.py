@@ -452,7 +452,7 @@ class TestLatentAttacks:
                 scenario_result_id=original_runner.scenario_result_id,
             )
         assert _ids(resumed_runner) == identities
-        remaining = await resumed_runner._get_unfinished_attacks_async()
+        remaining = await resumed_runner._drop_finished_objectives_async()
         assert sum(len(attack.seed_groups) for attack in remaining) == 1
 
     async def test_changed_scorer_refuses_resume_async(self) -> None:

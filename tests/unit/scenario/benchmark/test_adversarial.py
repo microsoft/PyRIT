@@ -93,9 +93,9 @@ from pyrit.scenario.core import (
     IncompatibleTechniqueError,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.core.scenario_run_plan import build_run_plan
-from pyrit.scenario.core.scenario_run_progress import save_cached_results_async
+from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._scenario_run_plan import build_run_plan
+from pyrit.scenario.core._scenario_run_progress import copy_cached_results_async
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.scenarios.benchmark import (
     AdversarialBenchmark,
@@ -270,8 +270,10 @@ async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool 
     # The context reads only these of the run's components.
     runner._components = SimpleNamespace(
         settings=bench.settings,
-        scorers=ObjectiveScorerSelector(lambda: bench._objective_scorer_input, requirements=ScorerRequirements()),
-        techniques=SimpleNamespace(factories=bench._get_technique_factories(), adversarial_chat=None),
+        scorer_selector=ObjectiveScorerSelector(
+            lambda: bench._objective_scorer_input, requirements=ScorerRequirements()
+        ),
+        technique_checker=SimpleNamespace(factories=bench._get_technique_factories(), adversarial_chat=None),
     )
     context = runner._create_context(
         {"harmbench": list(bench.settings.seed_groups)}, scenario_result_id=str(uuid.uuid4())
@@ -289,7 +291,9 @@ def _prepared_runner(
     runner._prepared = True
     runner.scenario_result_id = scenario_result_id or str(uuid.uuid4())
     runner.atomic_attacks = list(atomic_attacks)
-    runner._components = SimpleNamespace(settings=bench.settings, techniques=SimpleNamespace(adversarial_chat=None))
+    runner._components = SimpleNamespace(
+        settings=bench.settings, technique_checker=SimpleNamespace(adversarial_chat=None)
+    )
     return runner
 
 
@@ -355,7 +359,7 @@ class TestAdversarialBenchmarkMetadata:
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved_refined.yaml"
 
-        assert list(AdversarialBenchmark.SCORING_QUESTIONS) == [expected]
+        assert list(AdversarialBenchmark.SCORING_QUESTION_PATHS) == [expected]
 
     async def test_default_scorer_treats_provider_blocks_as_undetermined(self, patch_central_database) -> None:
         bench = AdversarialBenchmark()
@@ -1954,7 +1958,7 @@ class TestRunAsyncCachePersistence:
         await sqlite_instance.add_attack_results_to_memory_async(attack_results=[original])
         attack = _make_cache_reuse_candidate(seed_groups=[])
         attack.cached_results = {_objective_group_id(original.objective): original}
-        await save_cached_results_async(
+        await copy_cached_results_async(
             memory=sqlite_instance,
             scenario_result_id=str(uuid.uuid4()),
             operation_id=current.id if assigned else None,
@@ -1975,7 +1979,7 @@ class TestRunAsyncCachePersistence:
 
         with (
             patch(
-                "pyrit.scenario.core.scenario_runner.save_cached_results_async",
+                "pyrit.scenario.core.scenario_runner.copy_cached_results_async",
                 side_effect=RuntimeError("disk error"),
             ),
             patch.object(runner, "_mark_failed_async", new=AsyncMock()) as mark_failed,
@@ -1997,7 +2001,7 @@ class TestRunAsyncCachePersistence:
             ScenarioRunner._active_runs.add(runner.scenario_result_id)
 
         try:
-            with patch("pyrit.scenario.core.scenario_runner.save_cached_results_async") as save_cached:
+            with patch("pyrit.scenario.core.scenario_runner.copy_cached_results_async") as save_cached:
                 with pytest.raises(ScenarioRunInProgressException) as exc_info:
                     await runner.run_async()
                 assert exc_info.value.status_code == 409
@@ -2378,7 +2382,7 @@ class TestReusableCachedResults:
         attack = _make_cache_reuse_candidate(seed_groups=[])
         attack.cached_results = {_objective_group_id("objective"): cached}
 
-        await save_cached_results_async(
+        await copy_cached_results_async(
             memory=memory,
             scenario_result_id=current_parent_id,
             operation_id=None,
@@ -2487,7 +2491,7 @@ class TestReusableCachedResults:
             atomic_attacks=[candidate], technique_class=bench.technique_class, scenario_registry_name=None
         )
         memory = MagicMock(spec=MemoryInterface)
-        await save_cached_results_async(
+        await copy_cached_results_async(
             memory=memory,
             scenario_result_id=str(uuid.uuid4()),
             operation_id=None,

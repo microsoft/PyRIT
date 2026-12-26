@@ -265,7 +265,9 @@ class TestScamCompatibilityPolicy:
             "TARGET_REQUIREMENTS",
             TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN})),
         ):
-            issues = [(issue.role, issue.component) for issue in scenario.readiness.check_roles().issues]
+            issues = [
+                (issue.role, issue.component) for issue in scenario.readiness_checker.check_targets_and_scorers().issues
+            ]
 
         assert issues == ([("objective_target", "persuasive_rta")] if policy == "raise" else [])
 
@@ -684,7 +686,7 @@ class TestScamProperties:
 
         objective_target = runner.scenario.settings.objective_target
         scorer_target = runner.scenario._objective_scorer
-        adversarial_target = runner.scenario._create_components().techniques.adversarial_chat
+        adversarial_target = runner.scenario._create_components().technique_checker.adversarial_chat
 
         assert objective_target != scorer_target
         assert objective_target != adversarial_target

@@ -65,11 +65,11 @@ from pyrit.scenario import (
     build_matrix_atomic_attacks_async,
 )
 from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, DatasetConstraintError, Scenario, ScenarioTechnique
+from pyrit.scenario.core._scenario_run_plan import build_run_plan, match_attacks_to_plan
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
-from pyrit.scenario.core.scenario_identity import require_same_scenario
-from pyrit.scenario.core.scenario_run_plan import build_run_plan, restore_planned_attacks
+from pyrit.scenario.core.scenario_identity import _require_same_scenario
 from pyrit.score import (
     SubStringScorer,
     TrueFalseAggregatorFunc,
@@ -580,7 +580,7 @@ async def test_a_technique_that_nothing_builds_is_refused_before_the_run_async()
     scenario = _SmallestScenario(objective_scorer=SubStringScorer(substring="default"))
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
     with patch.object(AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={}):
-        [issue] = scenario.readiness.check_roles().issues
+        [issue] = scenario.readiness_checker.check_targets_and_scorers().issues
         with pytest.raises(ScenarioConfigurationError, match="Nothing builds the technique 'test'"):
             await ScenarioRunner(scenario).prepare_async()
     assert (issue.role, issue.component) == ("configuration", "test")
@@ -597,7 +597,7 @@ async def test_a_scenario_may_build_a_technique_that_has_no_factory_async() -> N
     scenario = _OwnBuild(objective_scorer=SubStringScorer(substring="default"))
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
     with patch.object(AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={}):
-        assert scenario.readiness.check_roles().ready
+        assert scenario.readiness_checker.check_targets_and_scorers().ready
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -608,7 +608,7 @@ def test_converters_for_a_technique_that_is_not_selected_are_refused() -> None:
     )
     message = "technique_converters names techniques that aren't selected: other. Selected: test."
     with pytest.raises(ValueError, match=re.escape(message)):
-        scenario.readiness.check_roles()
+        scenario.readiness_checker.check_targets_and_scorers()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -836,7 +836,7 @@ class TestScenarioCompatibilityPolicy:
         )
 
         with pytest.raises(ValueError, match="cannot resume"):
-            restore_planned_attacks(atomic_attacks=[current], stored_plan=stored_plan, scenario_result_id="run")
+            match_attacks_to_plan(atomic_attacks=[current], stored_plan=stored_plan, scenario_result_id="run")
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -869,7 +869,7 @@ class TestScenarioInitialization:
     @pytest.mark.parametrize("uses_chat", [False, True])
     def test_scenario_can_declare_adversarial_usage(self, uses_chat: bool) -> None:
         class DeclaresUsage(ConcreteScenario):
-            USES_ADVERSARIAL_CHAT = uses_chat
+            USES_DEFAULT_ADVERSARIAL_CHAT = uses_chat
 
         assert DeclaresUsage().uses_default_adversarial_target is uses_chat
         supplied = DeclaresUsage(adversarial_chat=MagicMock(spec=PromptTarget))
@@ -2607,11 +2607,11 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestValidateStoredScenario:
-    """Tests for require_same_scenario."""
+    """Tests for _require_same_scenario."""
 
     def _require_same_scenario(self, scenario, *, stored_result, current_identifier) -> None:
-        with patch("pyrit.scenario.core.scenario_identity.build_scenario_identifier", return_value=current_identifier):
-            require_same_scenario(scenario, stored_result=stored_result)
+        with patch("pyrit.scenario.core.scenario_identity._build_scenario_identifier", return_value=current_identifier):
+            _require_same_scenario(scenario, stored_result=stored_result)
 
     def _make_scenario(self, *, name: str = "TestScenario", version: int = 1) -> ConcreteScenario:
         scenario = ConcreteScenario(name=name, version=version)

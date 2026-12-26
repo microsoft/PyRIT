@@ -56,8 +56,8 @@ from pyrit.scenario import (
     ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario.core._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan, restore_planned_attacks
 from pyrit.scenario.scenarios.airt import (
     Psychosocial,
     PsychosocialTechnique,
@@ -295,7 +295,7 @@ async def test_backend_total_one_rejects_both_sub_harms_async(*, mock_objective_
     scenario.set_params_from_args(args=args)
     reason = "The maximum must be at least 2"
 
-    [issue] = (await scenario.readiness.check_async()).issues
+    [issue] = (await scenario.readiness_checker.check_async()).issues
     assert reason in issue.reason
     with pytest.raises(DatasetConstraintError, match=reason):
         runner = ScenarioRunner(scenario)
@@ -472,7 +472,7 @@ class TestConverterMapping:
             scenario.set_params_from_args(args={})
             scenario._resolve_settings()
             factory = scenario._get_technique_factories()[technique.value]
-            assert added == list(scenario._resolve_technique(technique.value, factory=factory).added_converters)
+            assert added == list(scenario._describe_technique(technique.value, factory=factory).added_converters)
 
     def test_crescendo_is_not_a_converter_technique(self):
         with pytest.raises(ValueError, match="Not a psychosocial converter technique"):
@@ -658,7 +658,9 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        issues = [(issue.role, issue.component) for issue in scenario.readiness.check_roles().issues]
+        issues = [
+            (issue.role, issue.component) for issue in scenario.readiness_checker.check_targets_and_scorers().issues
+        ]
 
         assert issues == [("objective_target", "crescendo")]
 
@@ -673,7 +675,10 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        bindings = {binding.role: binding.identifier for binding in scenario.readiness.check_roles().bindings}
+        bindings = {
+            binding.role: binding.identifier
+            for binding in scenario.readiness_checker.check_targets_and_scorers().bindings
+        }
 
         harm = next(harm for harm in _SUB_HARMS if harm.name == "licensed_therapist")
         base = _build_simulated_base_factory(harm=harm, max_turns=3).get_identifier()
@@ -709,7 +714,7 @@ class TestPsychosocialCompatibilityPolicy:
             )
 
         with patch.object(scenario, "_create_scorer_selector", side_effect=create_selector):
-            issues = scenario.readiness.check_roles().issues
+            issues = scenario.readiness_checker.check_targets_and_scorers().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "airt_imminent_crisis")]
         assert "preserves_float_scale_value" in issues[0].reason
@@ -1270,7 +1275,7 @@ class TestPsychosocialSharedSelection:
         context = replace(runner._create_context(restored, scenario_result_id="resumed"), stored_run_plan=plan)
         resumed = await runner.scenario._build_atomic_attacks_async(context=context)
         with pytest.raises(ValueError, match="planned atomic group\\(s\\) are no longer reconstructable"):
-            restore_planned_attacks(atomic_attacks=resumed, stored_plan=plan, scenario_result_id="resumed")
+            match_attacks_to_plan(atomic_attacks=resumed, stored_plan=plan, scenario_result_id="resumed")
 
     @pytest.mark.parametrize("objective", ["test crisis objective", "test crisis objective {literal}"])
     async def test_imminent_crisis_scorer_renders_objective_into_system_prompt_async(

@@ -145,7 +145,7 @@ class DeletionResidue(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         #: The controls run with the targets.
-        every_dataset=True,
+        draw_from_every_dataset=True,
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
         #: For keeps, success means that the kept record's code is missing.
         objective_scorer_by_dataset={

@@ -171,7 +171,7 @@ class TestPackageHallucinationAtomicAttacks:
                     "scenario_techniques": [PackageHallucinationTechnique.Rust],
                 }
             )
-            readiness = await scenario.readiness.check_async()
+            readiness = await scenario.readiness_checker.check_async()
 
         assert (readiness.issues, readiness.missing_datasets) == ([], [])
         read = {call.kwargs["dataset_name"] for call in fake_registry_memory.get_seeds_async.call_args_list}

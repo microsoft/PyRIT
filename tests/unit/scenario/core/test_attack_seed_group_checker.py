@@ -30,10 +30,10 @@ from pyrit.scenario.core import (
     ScenarioRequirements,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker, _SeedGroupCheck
-from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._attack_seed_group_checker import _AttackSeedGroupChecker, _SeedGroupCheck
+from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
-from pyrit.scenario.core.technique_selector import _ScenarioTechniqueSelector
+from pyrit.scenario.core.technique_checker import _ScenarioTechniqueChecker
 from pyrit.score import SubStringScorer
 
 _NEEDS_PROMPT = SeedGroupRequirements(required_user_prompt=True)
@@ -55,7 +55,7 @@ class _Technique(ResolvedTechnique):
     scorer_mismatch_by_dataset: Mapping[str, str] = field(default_factory=dict)
 
 
-class _Selector(_ScenarioTechniqueSelector):
+class _TechniqueChecker(_ScenarioTechniqueChecker):
     def get_mismatch(self, technique: ResolvedTechnique, *, dataset_name: str) -> str | None:
         assert isinstance(technique, _Technique)
         return technique.target_mismatch or technique.scorer_mismatch_by_dataset.get(dataset_name)
@@ -74,7 +74,7 @@ def _technique(name: str, *, requirements: SeedGroupRequirements | None = None, 
 
 class _Run(NamedTuple):
     checker: _AttackSeedGroupChecker
-    techniques: _ScenarioTechniqueSelector
+    technique_checker: _ScenarioTechniqueChecker
     settings: ScenarioSettings
     requirements: ScenarioRequirements
 
@@ -92,7 +92,7 @@ class _Run(NamedTuple):
         selector = _AttackSeedGroupSelector(
             settings=self.settings,
             requirements=self.requirements,
-            techniques=self.techniques,
+            technique_checker=self.technique_checker,
             checker=self.checker,
             prepare_seed_groups_async=keep_all_async,
             memory=MagicMock(),
@@ -120,20 +120,20 @@ def _run(
         baseline_seed_group=baseline_seed_group_requirements or SeedGroupRequirements(),
     )
     by_name = {technique.name: technique for technique in techniques}
-    selector = _Selector(
+    technique_checker = _TechniqueChecker(
         settings=settings,
-        scorers=MagicMock(),
+        scorer_selector=MagicMock(),
         get_factories=lambda: {name: technique.factory for name, technique in by_name.items()},
-        resolve_technique=lambda name, *, factory: by_name[name],
+        describe_technique=lambda name, *, factory: by_name[name],
     )
     checker = _AttackSeedGroupChecker(
         settings=settings,
         requirements=requirements,
-        techniques=selector,
-        scorers=MagicMock(),
+        technique_checker=technique_checker,
+        scorer_selector=MagicMock(),
         get_own_scorers=lambda name: (scorers_by_dataset or {}).get(name, []),
     )
-    return _Run(checker, selector, settings, requirements)
+    return _Run(checker, technique_checker, settings, requirements)
 
 
 def _record_checks(checked: list[tuple[str, str]], technique: str) -> Callable[[AttackSeedGroup], None]:
@@ -146,8 +146,8 @@ def test_check_keeps_only_what_a_selected_technique_can_use() -> None:
 
     for run in (_run(needs_prompt), _run(needs_prompt, baseline_seed_group_requirements=SeedGroupRequirements())):
         assert run.check(prompted).skip_reason is None
-        assert run.check(prompted).techniques == {"needs_prompt"}
-        assert run.check(bare).techniques == frozenset()
+        assert run.check(prompted).compatible_techniques == {"needs_prompt"}
+        assert run.check(bare).compatible_techniques == frozenset()
         assert run.check(bare).skip_reason == f"{_NONE_CAN_USE}{run.check(bare).outcomes['needs_prompt'].reason}"
 
 
@@ -222,7 +222,7 @@ def test_later_techniques_check_only_seed_groups_still_without_one_under_skip(
     checked.clear()
     checks = [run.check(group, must_check=["second"]) for group in groups]
     assert [value for name, value in checked if name == "second"] == ["P", "O"]
-    assert checks[0].techniques == {"first", "second"}
+    assert checks[0].compatible_techniques == {"first", "second"}
 
 
 def test_a_technique_the_target_cannot_run_skips_every_seed_group_it_gets() -> None:
@@ -230,7 +230,7 @@ def test_a_technique_the_target_cannot_run_skips_every_seed_group_it_gets() -> N
 
     def get_skipped(**fields: Any) -> list[tuple[int, str]]:
         run = _run(_technique("any"), _technique("no_target", target_mismatch="Needs a chat target.", **fields))
-        assert [technique.name for technique in run.techniques.runnable] == ["any"]
+        assert [technique.name for technique in run.technique_checker.runnable] == ["any"]
         issues = run.checker.get_issues([refuses, other])
         assert {(issue.technique, issue.reason) for issue in issues} == {("no_target", "Needs a chat target.")}
         return [(issue.index, issue.outcome) for issue in issues]
@@ -249,9 +249,9 @@ def test_a_technique_that_does_not_get_a_seed_group_neither_uses_nor_skips_it() 
 
     checked_refuses = run.check(refuses, must_check=[])
 
-    assert checked_refuses.techniques == {"any"}
+    assert checked_refuses.compatible_techniques == {"any"}
     assert checked_refuses.skip_reason is None
-    assert run.check(other, must_check=[]).techniques == {"any", "others_only"}
+    assert run.check(other, must_check=[]).compatible_techniques == {"any", "others_only"}
 
 
 def test_a_technique_no_scorer_can_judge_in_a_dataset_skips_that_dataset_only() -> None:
@@ -260,11 +260,11 @@ def test_a_technique_no_scorer_can_judge_in_a_dataset_skips_that_dataset_only() 
     technique = _technique("t", scorer_mismatch_by_dataset={"unjudged": "No scorer keeps the scale."})
     run = _run(technique, seed_groups=query)
 
-    assert [technique.name for technique in run.techniques.runnable] == ["t"]
+    assert [technique.name for technique in run.technique_checker.runnable] == ["t"]
     assert run.check(judged, dataset_name="judged").skip_reason is None
     assert run.check(unjudged, dataset_name="unjudged").skip_reason == f"{_NONE_CAN_USE}No scorer keeps the scale."
     nowhere = _technique("t", scorer_mismatch_by_dataset=dict.fromkeys(("judged", "unjudged"), "No scorer."))
-    assert _run(nowhere, seed_groups=query).techniques.runnable == []
+    assert _run(nowhere, seed_groups=query).technique_checker.runnable == []
 
 
 def test_a_run_with_an_unresolved_technique_checks_only_the_scenarios_requirements() -> None:
@@ -272,8 +272,8 @@ def test_a_run_with_an_unresolved_technique_checks_only_the_scenarios_requiremen
     impossible = _technique("impossible", target_mismatch="Needs a chat target.")
     run = _run(impossible, seed_group_requirements=_NEEDS_PROMPT, unresolved=("later",))
 
-    assert run.techniques.runnable == []
-    assert run.techniques.without_factory == ["later"]
+    assert run.technique_checker.runnable == []
+    assert run.technique_checker.without_factory == ["later"]
     assert run.check(prompted).skip_reason is None
     assert _NEEDS_PROMPT_REASON in (run.check(bare).skip_reason or "")
     assert [issue.technique for issue in run.checker.get_issues([prompted])] == ["impossible"]
@@ -306,7 +306,7 @@ def test_a_drawn_seed_group_no_objective_scorer_can_judge_is_skipped() -> None:
     checked_refuses = run.check(refuses, must_check=["any"])
 
     assert "Refuses" in (checked_refuses.skip_reason or "")
-    assert checked_refuses.techniques == frozenset()
+    assert checked_refuses.compatible_techniques == frozenset()
     assert run.check(plain, must_check=["any"]).skip_reason is None
 
 

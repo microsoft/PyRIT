@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
 
 
 #: What the run's one seed group is saved under. It comes from no dataset.
@@ -188,7 +188,7 @@ class Execute(Scenario):
         ):
             raise ValueError("The local technique factory must match the one selected concrete technique")
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         components = [ScenarioRunSizeComponent(label="Selected technique", count=1)]
         if self.settings.include_baseline:
             components.append(ScenarioRunSizeComponent(label="Baseline", count=1, is_baseline=True))
@@ -226,14 +226,14 @@ class Execute(Scenario):
         local = cast("AttackTechniqueFactory | None", self.params.get("local_technique_factory"))
         return factories if local is None else {**factories, local.name: local}
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Refuse a technique that can't send the separate prompt, or would drop the stored conversation.
 
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, factory=self._with_history_converters(factory))
+        technique = super()._describe_technique(name, factory=self._with_history_converters(factory))
 
         def validate(seed_group: AttackSeedGroup) -> None:
             if self.params.get("prompt") is not None and not factory.supports_prompt:
@@ -291,7 +291,7 @@ class Execute(Scenario):
             technique_name=name,
             dataset_name=_DATASET_NAME,
             policy=context.incompatible_technique_policy,
-            validate_group=self._resolve_technique(name, factory=factory).seed_group_validator,
+            validate_group=self._describe_technique(name, factory=factory).seed_group_validator,
         )
         if not groups:
             raise IncompatibleTechniqueError(f"Technique '{name}' has no compatible seed group")

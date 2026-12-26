@@ -63,7 +63,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.scenario_run_plan import build_run_plan
+from pyrit.scenario.core._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import (
@@ -671,7 +671,7 @@ async def test_a_query_passes_through_and_a_run_without_seed_groups_saves_none()
     assert resolved["seed_groups"] is query
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _ExactScenario
-    registry.create_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
+    registry.create_and_prepare_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
@@ -679,7 +679,7 @@ async def test_a_query_passes_through_and_a_run_without_seed_groups_saves_none()
         patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
     ):
         await service._prepare_run_async(request=RunScenarioRequest(scenario_name="test.exact", target_name="target"))
-    call = registry.create_runner_async.call_args.kwargs
+    call = registry.create_and_prepare_runner_async.call_args.kwargs
     assert "seed_groups" not in call
     assert call["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]["seed_groups"] is None
 
@@ -692,7 +692,7 @@ async def test_exact_selection_keeps_scorer_staleness_check(sqlite_instance: Mem
     scorer_registry = ScorerRegistry()
     scenario_registry = MagicMock(spec=ScenarioRegistry)
     scenario_registry.get_class.return_value = _ExactScenario
-    scenario_registry.create_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
+    scenario_registry.create_and_prepare_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     with (
         patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorer_registry),
@@ -710,13 +710,13 @@ async def test_exact_selection_keeps_scorer_staleness_check(sqlite_instance: Mem
             seed_groups=selection,
         )
         await service._prepare_run_async(request=request)
-        init_kwargs = scenario_registry.create_runner_async.call_args.kwargs
+        init_kwargs = scenario_registry.create_and_prepare_runner_async.call_args.kwargs
         assert init_kwargs["constructor_kwargs"] == {"objective_scorer": scorer}
         assert len(init_kwargs["seed_groups"]) == 1
         scorer_registry.instances.register(SubStringScorer(substring="changed"), name="custom", replace=True)
         with pytest.raises(ValueError, match="has changed"):
             await service._prepare_run_async(request=request)
-        scenario_registry.create_runner_async.assert_awaited_once()
+        scenario_registry.create_and_prepare_runner_async.assert_awaited_once()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -730,7 +730,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
     assert "seed_groups" in _OPTIONAL_LAUNCH_FIELDS
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _ExactScenario
-    registry.create_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
+    registry.create_and_prepare_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     request_model = RunScenarioRequest(
         scenario_name="test.exact",
@@ -744,10 +744,12 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
         patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
     ):
         await service._prepare_run_async(request=request_model)
-        saved = registry.create_runner_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
+        saved = registry.create_and_prepare_runner_async.call_args.kwargs["initial_metadata"][
+            _LAUNCH_REQUEST_METADATA_KEY
+        ]
         assert saved["seed_groups"][0]["fingerprint"] == selection[0].fingerprint
         assert saved["scoring_target_name"] == "rubric-target"
-        init_kwargs = registry.create_runner_async.call_args.kwargs
+        init_kwargs = registry.create_and_prepare_runner_async.call_args.kwargs
         assert [group.objective.value for group in init_kwargs["seed_groups"]] == ["goal"]
         assert init_kwargs["scoring_target"] is not None
         stored = MagicMock(spec=ScenarioResult)
@@ -795,7 +797,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
             )
         )
     get_planned.assert_awaited_once_with(scenario_result_id=str(stored.id))
-    assert registry.create_runner_async.call_args.kwargs["seed_groups"] == [planned]
+    assert registry.create_and_prepare_runner_async.call_args.kwargs["seed_groups"] == [planned]
 
 
 @pytest.mark.usefixtures("patch_central_database")

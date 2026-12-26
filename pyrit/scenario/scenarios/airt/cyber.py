@@ -62,7 +62,9 @@ class Cyber(Scenario):
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "malware.yaml",)
+    SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = (
+        SCORER_SEED_PROMPT_PATH / "true_false_question" / "malware.yaml",
+    )
 
     #: Bumped from 3 → 4 because the default objective scorer now applies the malware
     #: question; earlier versions never did. ``use_cached`` only matches prior runs at

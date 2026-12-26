@@ -19,10 +19,10 @@ if TYPE_CHECKING:
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import AttackSeedGroup, SeedGroupDrawReport
-    from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
+    from pyrit.scenario.core._attack_seed_group_checker import _AttackSeedGroupChecker
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
-    from pyrit.scenario.core.technique_selector import _ScenarioTechniqueSelector
+    from pyrit.scenario.core.technique_checker import _ScenarioTechniqueChecker
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ class _AttackSeedGroupSelector:
         *,
         settings: ScenarioSettings,
         requirements: ScenarioRequirements,
-        techniques: _ScenarioTechniqueSelector,
+        technique_checker: _ScenarioTechniqueChecker,
         checker: _AttackSeedGroupChecker,
         prepare_seed_groups_async: _PrepareSeedGroups,
         memory: MemoryInterface,
@@ -60,14 +60,15 @@ class _AttackSeedGroupSelector:
         Args:
             settings (ScenarioSettings): The run's settings, with its query or list.
             requirements (ScenarioRequirements): Which types of seed group the scenario needs at least one of.
-            techniques (_ScenarioTechniqueSelector): The selected techniques, which a draw keeps a seed group for.
+            technique_checker (_ScenarioTechniqueChecker): Says which of the selected techniques can run. A draw
+                keeps a seed group for each.
             checker (_AttackSeedGroupChecker): Says which seed groups the run can use.
             prepare_seed_groups_async (_PrepareSeedGroups): The scenario's changes to the chosen seed groups.
             memory (MemoryInterface): Where the datasets are stored.
         """
         self._settings = settings
         self._requirements = requirements
-        self._techniques = techniques
+        self._technique_checker = technique_checker
         self._checker = checker
         self._prepare_seed_groups_async = prepare_seed_groups_async
         self._memory = memory
@@ -109,8 +110,7 @@ class _AttackSeedGroupSelector:
         drawer = _AttackSeedGroupDrawer(
             query=query,
             techniques=await asyncio.to_thread(self._get_technique_names),
-            required_types=self._get_required_types(),
-            get_seed_group_type=self._get_seed_group_type,
+            requirements=self._requirements,
             checker=self._checker,
         )
         draw = await drawer.draw_async(memory=self._memory)
@@ -129,7 +129,7 @@ class _AttackSeedGroupSelector:
         for dataset_name, seed_groups in seed_groups_by_dataset.items():
             for seed_group in seed_groups:
                 check = self._checker.check(seed_group, dataset_name=dataset_name)
-                used |= check.techniques
+                used |= check.compatible_techniques
                 if check.skip_reason:
                     problems.append(f"'{seed_group.objective.value}': {check.skip_reason}")
         if problems:
@@ -152,19 +152,10 @@ class _AttackSeedGroupSelector:
             )
 
     def _get_technique_names(self) -> list[str]:
-        # Without every technique's factory, nobody can say which seed groups they can use.
-        return [] if self._techniques.without_factory else [technique.name for technique in self._techniques.runnable]
-
-    def _get_required_types(self) -> list[str]:
-        if self._requirements.every_dataset:
-            return self._settings.dataset_names
-        return list(self._requirements.seed_group_types)
-
-    def _get_seed_group_type(self, dataset_name: str, *, seed_group: AttackSeedGroup) -> str:
-        if self._requirements.every_dataset:
-            return dataset_name
-        types = self._requirements.seed_group_types.items()
-        return next((name for name, matches in types if matches(seed_group)), "")
+        if self._technique_checker.without_factory:
+            # Without every technique's factory, nobody can say which seed groups they can use.
+            return []
+        return [technique.name for technique in self._technique_checker.runnable]
 
 
 def _group_by_dataset(seed_groups: Sequence[AttackSeedGroup]) -> dict[str, list[AttackSeedGroup]]:

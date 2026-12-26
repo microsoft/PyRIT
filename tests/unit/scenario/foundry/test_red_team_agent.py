@@ -510,7 +510,7 @@ class TestFoundryInitialization:
         scenario = RedTeamAgent(adversarial_chat=MockPromptTarget())
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "scoring_target": scoring_target})
 
-        issues = scenario.readiness.check_roles().issues
+        issues = scenario.readiness_checker.check_targets_and_scorers().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("scoring_target", "RedTeamAgent")]
         assert "editable_history" in issues[0].reason
@@ -1172,8 +1172,12 @@ class TestFoundryTechniqueContracts:
             objective_target=target,
         )
 
-        alone_issues = [(issue.role, issue.component) for issue in alone.readiness.check_roles().issues]
-        beside_issues = [(issue.role, issue.component) for issue in beside.readiness.check_roles().issues]
+        alone_issues = [
+            (issue.role, issue.component) for issue in alone.readiness_checker.check_targets_and_scorers().issues
+        ]
+        beside_issues = [
+            (issue.role, issue.component) for issue in beside.readiness_checker.check_targets_and_scorers().issues
+        ]
 
         # A selection with nothing left to run is not ready under either policy.
         assert alone_issues == [("objective_target", "crescendo")]
@@ -1189,7 +1193,7 @@ class TestFoundryTechniqueContracts:
             techniques=[FoundryTechnique.Tap, FoundryTechnique.Base64], seed_groups=groups, policy=policy
         )
 
-        issues = scenario.readiness.check_roles().issues
+        issues = scenario.readiness_checker.check_targets_and_scorers().issues
 
         if policy == "raise":
             assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "tap")]
@@ -1218,13 +1222,13 @@ class TestFoundryTechniqueContracts:
         )
         unavailable = AssertionError("Only a skipped attack would use the default adversarial chat")
         with (
-            patch("pyrit.scenario.core.technique_selector.get_default_adversarial_target", side_effect=unavailable),
+            patch("pyrit.scenario.core.technique_checker.get_default_adversarial_target", side_effect=unavailable),
             patch(
                 "pyrit.scenario.core.attack_technique_factory.get_default_adversarial_target",
                 side_effect=unavailable,
             ),
         ):
-            assert scenario.readiness.check_roles().issues == []
+            assert scenario.readiness_checker.check_targets_and_scorers().issues == []
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 
@@ -1240,7 +1244,7 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
@@ -1259,7 +1263,7 @@ class TestFoundryTechniqueContracts:
                 seed_groups=[AttackSeedGroup(seeds=[objective, clip]), AttackSeedGroup(seeds=[objective])],
                 policy="skip",
             )
-            readiness = await scenario.readiness.check_async()
+            readiness = await scenario.readiness_checker.check_async()
             return {(issue.technique, issue.reason) for issue in readiness.seed_group_issues}
 
         refused = "Base64Converter doesn't accept audio_path input."
@@ -1276,7 +1280,7 @@ class TestFoundryTechniqueContracts:
             policy=policy,
         )
 
-        readiness = scenario.readiness.check_roles()
+        readiness = scenario.readiness_checker.check_targets_and_scorers()
         with pytest.raises(ScenarioConfigurationError):
             await ScenarioRunner(scenario).prepare_async()
 

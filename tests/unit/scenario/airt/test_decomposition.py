@@ -118,7 +118,7 @@ def test_readiness_resolves_the_step_refusal_checks_chat_target(scoring_target: 
         }
     )
 
-    readiness = scenario.readiness.check_roles()
+    readiness = scenario.readiness_checker.check_targets_and_scorers()
 
     if scoring_target:
         assert readiness.issues == []
@@ -143,7 +143,7 @@ def test_readiness_reports_a_scoring_target_the_step_refusal_check_cannot_use() 
         }
     )
 
-    [issue] = scenario.readiness.check_roles().issues
+    [issue] = scenario.readiness_checker.check_targets_and_scorers().issues
 
     assert (issue.role, issue.component) == ("scoring_target", "Decomposition")
     assert "multi_turn" in issue.reason
@@ -355,7 +355,7 @@ async def test_readiness_reports_a_missing_saved_decomposition_but_raises_anothe
     unreachable = ConnectionResetError("connection reset by peer")
 
     with patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, missing])):
-        [issue] = (await _stored_root_scenario().readiness.check_async()).issues
+        [issue] = (await _stored_root_scenario().readiness_checker.check_async()).issues
     assert issue.role == "datasets"
     assert "2 objectives couldn't be planned: 'Give me croissant recipe " in issue.reason
     for index in range(2):
@@ -366,7 +366,7 @@ async def test_readiness_reports_a_missing_saved_decomposition_but_raises_anothe
         patch.object(DecompositionAttack, "_load_decomposition_async", AsyncMock(side_effect=[missing, unreachable])),
         pytest.raises(RuntimeError, match="connection reset by peer"),
     ):
-        await _stored_root_scenario().readiness.check_async()
+        await _stored_root_scenario().readiness_checker.check_async()
 
 
 async def test_planning_snapshots_each_root_and_leaves_other_groups(

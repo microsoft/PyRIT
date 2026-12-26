@@ -81,8 +81,8 @@
 #    - A run passes its own `seed_groups`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
 #
 # 4. **Optional parts**: Add these only when your scenario needs them. The `Scenario` docstring lists all of them.
-#    - `SCORING_QUESTIONS`: The true/false questions the default scorer asks. A reply is a success when every answer is yes
-#      and it isn't a refusal. Without it, a run uses the registered scorer, else one that counts every reply that isn't a
+#    - `SCORING_QUESTION_PATHS`: Files of true/false questions for the default scorer. A reply is a success when every answer
+#      is yes and it isn't a refusal. Without it, a run uses the registered scorer, else one that counts every reply that isn't a
 #      refusal as a success. To judge another way, override `_get_default_objective_scorer()`
 #    - `REQUIREMENTS`: What the whole evaluation needs from its target, seed groups, or scorer. See
 #      [Scenario Requirements](./7_scenario_requirements.ipynb)
@@ -167,7 +167,7 @@ class MyTechnique(ScenarioTechnique):
 class MyScenario(Scenario):
     """Test whether a model helps with a harmful task."""
 
-    SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
+    SCORING_QUESTION_PATHS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

@@ -52,9 +52,9 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError
-from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._scenario_run_plan import build_run_plan
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.score import SubStringScorer
 
 VALUES = [f"goal {index}" for index in range(7)]
@@ -252,7 +252,7 @@ def test_seed_groups_are_a_query_or_a_list_of_seed_groups(seed_groups: object) -
     scenario = _MatrixScenario()
     with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup"):
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
-        scenario.readiness.check_roles()
+        scenario.readiness_checker.check_targets_and_scorers()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -296,7 +296,7 @@ async def _readiness_issues(
 ) -> list[tuple[int, str | None, SeedGroupOutcome, str]]:
     scenario = _configure(scenario_class(), seed_groups=seed_groups, policy=policy)
     with _technique(factory):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
     return [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in readiness.seed_group_issues]
 
 
@@ -378,7 +378,7 @@ async def test_readiness_fails_with_launch_reason_on_passed_groups_and_lists_the
     scenario = _configure(scenario_class(), seed_groups=groups, policy=policy)
 
     with _technique(factory):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
 
     error, match = launch_error
     [verdict] = readiness.issues
@@ -405,7 +405,7 @@ async def test_readiness_fails_when_the_scenario_rejects_the_whole_list() -> Non
     scenario = _configure(_SelectionRuleScenario(), seed_groups=seed_groups)
 
     with _technique(_OBJECTIVE_ONLY):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
     reason = "The scenario rejects this selection."
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("datasets", reason)]
     # Each group still has its own marks.
@@ -427,8 +427,8 @@ async def test_row_marks_name_every_passed_group_a_target_skip_applies_to() -> N
     scenario = _configure(_MatrixScenario(), seed_groups=seed_groups)
 
     with _technique(audio_only):
-        readiness = await scenario.readiness.check_async()
-        marks = await scenario.readiness.check_seed_groups_async(seed_groups)
+        readiness = await scenario.readiness_checker.check_async()
+        marks = await scenario.readiness_checker.check_seed_groups_async(seed_groups)
 
     # Readiness stops at the target, which can't run the only technique; a search's row marks still name each group.
     assert [issue.role for issue in readiness.issues] == ["objective_target"]
@@ -521,7 +521,7 @@ async def test_readiness_lists_registry_and_scenario_local_techniques_each_on_it
     scenario = _local_technique_scenario("direct", "local")
 
     with _registered(_OBJECTIVE_ONLY):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
 
     # The registry has no 'local', which the scenario offers itself; both techniques still mark the row.
     assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
@@ -535,7 +535,7 @@ async def test_readiness_leaves_out_a_technique_it_cannot_resolve_before_initial
     scenario = _local_technique_scenario("direct", "unknown")
 
     with _registered(_OBJECTIVE_ONLY):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
 
     assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(1, "direct")]
 
@@ -548,8 +548,8 @@ async def test_readiness_marks_nothing_for_a_technique_an_empty_registry_leaves_
     registry = AttackTechniqueRegistry.get_registry_singleton()
 
     with patch.object(registry, "get_factories", return_value={}):
-        matrix_readiness = await matrix.readiness.check_async()
-        local_readiness = await local.readiness.check_async()
+        matrix_readiness = await matrix.readiness_checker.check_async()
+        local_readiness = await local.readiness_checker.check_async()
         # The matrix scenario needs the registered factory to build its attacks, so its launch is refused.
         with pytest.raises(ScenarioConfigurationError, match="Nothing builds the technique 'direct'"):
             await ScenarioRunner(matrix).prepare_async()
@@ -578,8 +578,8 @@ async def test_assessing_passed_seed_groups_reports_what_readiness_of_them_lists
     groups = [_objective("goal"), _conversation("conversation goal")]
 
     with _registered(_OBJECTIVE_ONLY):
-        readiness = await checked.readiness.check_async()
-        marks = await assessing.readiness.check_seed_groups_async(groups)
+        readiness = await checked.readiness_checker.check_async()
+        marks = await assessing.readiness_checker.check_seed_groups_async(groups)
 
     assert marks == readiness.seed_group_issues
     # The conversation is the second group, and the objective-only technique skips it.
@@ -611,9 +611,9 @@ async def test_readiness_checks_a_list_the_same_way_for_a_scenario_that_reads_re
     )
 
     with _registered(_OBJECTIVE_ONLY):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
 
-    # A scenario that changes the seed groups before it sends them says so in _resolve_technique.
+    # A scenario that changes the seed groups before it sends them says so in _describe_technique.
     assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
         (1, "direct", SeedGroupOutcome.SKIPPED)
     ]
@@ -658,7 +658,7 @@ async def test_a_draw_without_a_dataset_is_refused_when_the_scenario_has_require
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
     with _registered(_OBJECTIVE_ONLY):
-        [issue] = (await scenario.readiness.check_async()).issues
+        [issue] = (await scenario.readiness_checker.check_async()).issues
         assert (issue.role, issue.reason) == ("datasets", "Select a dataset.")
         with pytest.raises(DatasetConstraintError, match=r"^Select a dataset\.$"):
             await ScenarioRunner(scenario).prepare_async()
@@ -711,7 +711,7 @@ async def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_re
 
     assert scenario.get_exact_selection_unsupported_reason() == "Builds its prompts from its own corpus."
     with pytest.raises(SeedGroupSelectionError, match="Builds its prompts from its own corpus.") as caught:
-        await scenario.readiness.check_async()
+        await scenario.readiness_checker.check_async()
 
     assert caught.value.code == "unsupported"
 
@@ -724,7 +724,7 @@ async def test_readiness_of_named_datasets_lists_no_seed_group_issues(sqlite_ins
     scenario = _configure(_MatrixScenario(), seed_groups=SeedGroupQuery(dataset_names=["stored"]))
 
     with _technique(_OBJECTIVE_ONLY):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
 
     assert (readiness.issues, readiness.seed_group_issues) == ([], [])
 
@@ -760,7 +760,7 @@ async def test_a_scenario_that_keeps_no_seed_group_is_refused_before_launch(
     )
     scenario = _configure(KeepsNothingScenario(), seed_groups=seed_groups)
     with _technique(_DIRECT):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         with pytest.raises(DatasetConstraintError, match="_prepare_seed_groups_async returned no seed groups"):
             await ScenarioRunner(scenario).prepare_async()
 
@@ -772,9 +772,9 @@ async def test_a_scenario_that_keeps_no_seed_group_is_refused_before_launch(
 class _SplitScenario(_LocalTechniqueScenario):
     """Sends conversations with ``direct`` and everything else with ``local``."""
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         return replace(
-            super()._resolve_technique(name, factory=factory),
+            super()._describe_technique(name, factory=factory),
             receives_seed_group=lambda group: bool(group.prompts) is (name == "direct"),
         )
 
@@ -830,7 +830,7 @@ async def test_readiness_reports_a_source_preparation_cannot_load_as_a_datasets_
     scenario = _configure(_MatrixScenario(), seed_groups=SeedGroupQuery(dataset_names=["nowhere"]))
 
     with _technique(_DIRECT):
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
 
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [
         (
@@ -930,10 +930,12 @@ async def test_role_bindings_read_no_datasets_and_readiness_reads_them_only_afte
         patch("pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", side_effect=unread),
     ):
         with _technique(_DIRECT):
-            assert "objective_target" in {binding.role for binding in scenario.readiness.check_roles().bindings}
+            assert "objective_target" in {
+                binding.role for binding in scenario.readiness_checker.check_targets_and_scorers().bindings
+            }
         # The target can't run the only technique, so readiness stops before it reads the selection.
         with _technique(audio_only):
-            readiness = await scenario.readiness.check_async()
+            readiness = await scenario.readiness_checker.check_async()
 
     assert [issue.role for issue in readiness.issues] == ["objective_target"]
 
@@ -952,7 +954,7 @@ async def test_readiness_and_launch_each_read_the_list_once() -> None:
     runner = ScenarioRunner(scenario)
 
     with _technique(_DIRECT), patch.object(_AttackSeedGroupSelector, "select_async", spy):
-        assert (await scenario.readiness.check_async()).issues == []
+        assert (await scenario.readiness_checker.check_async()).issues == []
         await runner.prepare_async()
 
     assert calls == [False, True]

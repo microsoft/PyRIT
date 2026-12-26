@@ -44,8 +44,8 @@ from pyrit.models import (
 )
 from pyrit.scenario import AttackTechnique, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, Scenario, ScenarioTechnique
+from pyrit.scenario.core._scenario_run_plan import build_run_plan
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
-from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget, make_scenario_result
 

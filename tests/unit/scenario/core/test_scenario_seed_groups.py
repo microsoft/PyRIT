@@ -46,8 +46,8 @@ from pyrit.scenario import (
     ScenarioTechnique,
 )
 from pyrit.scenario.core import DatasetConstraintError
+from pyrit.scenario.core._scenario_run_plan import build_run_plan
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     Encoding,
@@ -334,7 +334,7 @@ async def test_readiness_draws_and_reports_without_storing_a_run_async() -> None
     scenario.set_params_from_args(
         args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(max_seed_groups=2)}
     )
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert readiness.ready
     assert readiness.seed_group_draw is not None and readiness.seed_group_draw.kept_count == 2
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
@@ -469,7 +469,7 @@ async def test_a_default_list_needs_no_dataset_whatever_the_minimum_async() -> N
 
     scenario = _RequiredInlineScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-    assert (await scenario.readiness.check_async()).ready
+    assert (await scenario.readiness_checker.check_async()).ready
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -482,7 +482,7 @@ async def test_declared_minimum_selection_applies_with_or_without_a_query(args: 
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
     # The estimate and readiness say what is missing, and launch refuses the run with the same words.
     assert scenario.get_run_size_estimate().note == "Select at least 3 datasets."
-    assert [issue.reason for issue in (await scenario.readiness.check_async()).issues] == [
+    assert [issue.reason for issue in (await scenario.readiness_checker.check_async()).issues] == [
         "Select at least 3 datasets."
     ]
     with pytest.raises(DatasetConstraintError, match=r"^Select at least 3 datasets\.$"):
@@ -670,13 +670,13 @@ async def test_a_launch_with_only_a_default_target_loads_its_datasets_async() ->
     load = AsyncMock(side_effect=lambda **_: None)
     with patch.object(_Scenario, "load_datasets_async", load):
         with pytest.raises(ValueError, match="objective_target is required"):
-            await registry.create_runner_async("test.scenario")
+            await registry.create_and_prepare_runner_async("test.scenario")
         load.assert_not_awaited()
 
         await _store_async("a", "b", count=2)
         set_default_value(class_type=_Scenario, parameter_name="objective_target", value=MockPromptTarget())
         try:
-            await registry.create_runner_async("test.scenario")
+            await registry.create_and_prepare_runner_async("test.scenario")
         finally:
             reset_default_values()
     load.assert_awaited_once()

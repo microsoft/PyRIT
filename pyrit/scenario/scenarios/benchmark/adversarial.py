@@ -36,7 +36,7 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import (
     resolve_technique_factories,
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.scenario_role_checker import get_adversarial_chat_errors
+from pyrit.scenario.core.scenario_readiness_checker import get_adversarial_chat_errors
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
     from pyrit.score import TrueFalseScorer
 
 
@@ -156,7 +156,7 @@ class AdversarialBenchmark(Scenario):
     VERSION: int = 8
 
     #: The run names its adversarial targets in ``adversarial_targets``.
-    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = False
+    USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = False
 
     #: AdversarialBenchmark compares attack-success rates across adversarial models; a baseline
     #: attack would be model-independent and contribute no signal to the comparison.
@@ -167,7 +167,7 @@ class AdversarialBenchmark(Scenario):
     TECHNIQUE_ARG_SEPARATOR: ClassVar[str] = "."
 
     #: Judge whether the objective was achieved, rather than which harm category a reply is in.
-    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (
+    SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = (
         SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved_refined.yaml",
     )
 
@@ -281,7 +281,7 @@ class AdversarialBenchmark(Scenario):
                 "use_cached reuses one result per objective; it cannot be combined with trials_per_objective > 1."
             )
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate the target-by-technique matrix from the selected population size.
 
@@ -420,7 +420,9 @@ class AdversarialBenchmark(Scenario):
             factories[name] = factories[name].with_attack_kwargs(attack_kwargs=attack_kwargs)
         return factories
 
-    def _add_role_checks(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
+    def _add_target_and_scorer_checks(
+        self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]
+    ) -> None:
         """Check that every adversarial target the run compares can write the techniques' messages."""
         try:
             targets = self._resolve_configured_adversarial_targets()

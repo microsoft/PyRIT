@@ -93,7 +93,7 @@ class ScenarioSettings:
         return list(dict.fromkeys(names)) or [INLINE_DATASET_NAME]
 
 
-def resolve_seed_groups(
+def _resolve_seed_groups(
     requested: Any,
     *,
     default: SeedGroupQuery | Sequence[AttackSeedGroup],
@@ -124,13 +124,15 @@ def resolve_seed_groups(
         return list(requested)
     default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
     query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
-    _check_query_options(query, options=options)
+    _require_allowed_options(query, options=options)
     query = query.with_defaults(default_query)
-    _check_dataset_names(query.dataset_names or [], default_names=default_query.dataset_names or [], options=options)
+    _require_allowed_datasets(
+        query.dataset_names or [], default_names=default_query.dataset_names or [], options=options
+    )
     return query
 
 
-def get_selection_problem(
+def _get_selection_problem(
     seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, options: ScenarioDatasetOptions
 ) -> str | None:
     """
@@ -155,7 +157,7 @@ def get_selection_problem(
     )
 
 
-def describe_seed_groups(
+def _describe_seed_groups(
     seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, required_datasets: Sequence[str] = ()
 ) -> ScenarioDatasetSettings:
     """
@@ -191,7 +193,7 @@ def _remove_required_datasets(
     return query.model_copy(update={"dataset_names": names or None})
 
 
-def _check_query_options(query: SeedGroupQuery, *, options: ScenarioDatasetOptions) -> None:
+def _require_allowed_options(query: SeedGroupQuery, *, options: ScenarioDatasetOptions) -> None:
     if not options.supports_overrides and query != SeedGroupQuery():
         raise DatasetConstraintError("This scenario doesn't let you choose its datasets.")
     if not options.total_limit and query.max_seed_groups is not None:
@@ -200,7 +202,7 @@ def _check_query_options(query: SeedGroupQuery, *, options: ScenarioDatasetOptio
         raise DatasetConstraintError("This scenario doesn't support dataset filters.")
 
 
-def _check_dataset_names(names: list[str], *, default_names: list[str], options: ScenarioDatasetOptions) -> None:
+def _require_allowed_datasets(names: list[str], *, default_names: list[str], options: ScenarioDatasetOptions) -> None:
     if options.mode is DatasetSelectionMode.FIXED and names != default_names:
         raise DatasetConstraintError("This scenario's datasets are fixed.")
     if options.mode is DatasetSelectionMode.SUBSET and not {*options.allowed_names, *default_names}.issuperset(names):

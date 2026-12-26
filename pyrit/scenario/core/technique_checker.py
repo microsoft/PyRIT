@@ -38,7 +38,7 @@ class ResolvedTechnique:
     """
     A selected technique as the scenario sends it.
 
-    ``Scenario._resolve_technique`` makes one from the technique's factory. A scenario that sends the technique
+    ``Scenario._describe_technique`` makes one from the technique's factory. A scenario that sends the technique
     another way overrides that method and changes the attributes that differ, with ``dataclasses.replace``.
 
     Attributes:
@@ -70,11 +70,11 @@ class ResolvedTechnique:
         return self.validate_seed_group or self.factory.get_seed_group_validator(added_converters=self.added_converters)
 
 
-class _ResolveTechnique(Protocol):
+class _DescribeTechnique(Protocol):
     def __call__(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique: ...
 
 
-class _ScenarioTechniqueSelector:
+class _ScenarioTechniqueChecker:
     """
     Says which of the selected techniques can run, and why the others can't.
 
@@ -86,32 +86,32 @@ class _ScenarioTechniqueSelector:
         self,
         *,
         settings: ScenarioSettings,
-        scorers: ObjectiveScorerSelector,
+        scorer_selector: ObjectiveScorerSelector,
         get_factories: Callable[[], Mapping[str, AttackTechniqueFactory]],
-        resolve_technique: _ResolveTechnique,
+        describe_technique: _DescribeTechnique,
         adversarial_chat: PromptTarget | None = None,
-        uses_adversarial_chat: bool | None = None,
+        uses_default_adversarial_chat: bool | None = None,
     ) -> None:
         """
-        Prepare the selection for one run.
+        Prepare the checks for one run.
 
         Args:
             settings (ScenarioSettings): The run's settings.
-            scorers (ObjectiveScorerSelector): Says which scorer can judge a technique.
+            scorer_selector (ObjectiveScorerSelector): Says which scorer can judge a technique.
             get_factories (Callable[[], Mapping[str, AttackTechniqueFactory]]): Returns the scenario's factories by
                 technique name. It is called on first use, because building them can read files.
-            resolve_technique (_ResolveTechnique): Says how the scenario sends a technique.
+            describe_technique (_DescribeTechnique): Says how the scenario sends a technique.
             adversarial_chat (PromptTarget | None): The chat the scenario was given to write adversarial messages.
                 None for the registered one, when something needs it.
-            uses_adversarial_chat (bool | None): Whether the scenario needs the registered one, whichever techniques
-                run. None leaves it to the techniques.
+            uses_default_adversarial_chat (bool | None): Whether the scenario needs the registered one, whichever
+                techniques run. None leaves it to the techniques.
         """
         self._settings = settings
-        self._scorers = scorers
+        self._scorer_selector = scorer_selector
         self._get_factories = get_factories
-        self._resolve_technique = resolve_technique
+        self._describe_technique = describe_technique
         self._supplied_adversarial_chat = adversarial_chat
-        self._uses_adversarial_chat = uses_adversarial_chat
+        self._uses_default_adversarial_chat = uses_default_adversarial_chat
         self._mismatches: dict[tuple[str, str], str | None] = {}
 
     @cached_property
@@ -123,7 +123,7 @@ class _ScenarioTechniqueSelector:
     def techniques(self) -> list[ResolvedTechnique]:
         """The selected techniques, in the order chosen, except those in ``without_factory``."""
         return [
-            self._resolve_technique(name, factory=self.factories[name])
+            self._describe_technique(name, factory=self.factories[name])
             for name in self._settings.technique_names
             if name in self.factories
         ]
@@ -159,7 +159,7 @@ class _ScenarioTechniqueSelector:
         """
         chat = self._supplied_adversarial_chat
         if chat is None:
-            needs_chat = self._uses_adversarial_chat
+            needs_chat = self._uses_default_adversarial_chat
             if needs_chat is None:
                 needs_chat = any(technique.uses_default_adversarial_target for technique in self.techniques_to_build)
             if not needs_chat:
@@ -206,10 +206,10 @@ class _ScenarioTechniqueSelector:
             reason = " ".join(scorer_errors)
         else:
             try:
-                self._scorers.select_for_technique(technique.factory, dataset_name=dataset_name)
+                self._scorer_selector.select_for_technique(technique.factory, dataset_name=dataset_name)
             except NoCompatibleScorerError as error:
                 try:
-                    self._scorers.select_for_dataset(dataset_name)
+                    self._scorer_selector.select_for_dataset(dataset_name)
                     reason = str(error)
                 except ValueError:
                     reason = None

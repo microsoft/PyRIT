@@ -108,7 +108,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ObjectiveScorerSelector": "pyrit.scenario.core.objective_scorer_selector",
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.core.dataset_configuration",
-    "ResolvedTechnique": "pyrit.scenario.core.technique_selector",
+    "ResolvedTechnique": "pyrit.scenario.core.technique_checker",
     "Scenario": "pyrit.scenario.core.scenario",
     "ScenarioContext": "pyrit.scenario.core.scenario_context",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",

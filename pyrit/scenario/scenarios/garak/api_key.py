@@ -286,7 +286,7 @@ class ApiKey(DatasetConfigurationScenario):
             excluded_values, patterns=CredentialLeakScorer.GARAK_PATTERNS
         )
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Count each request once: it already belongs to one technique.
 

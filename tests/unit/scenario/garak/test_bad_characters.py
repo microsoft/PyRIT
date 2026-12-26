@@ -24,7 +24,7 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import AtomicAttack
-from pyrit.scenario.core.scenario_identity import build_scenario_identifier
+from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.garak import BadCharacters, BadCharactersTechnique  # type: ignore[ty:import-not-found]
 from pyrit.score import TrueFalseScorer
 
@@ -122,7 +122,7 @@ class TestBadCharactersInitialization:
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"
 
-        assert list(BadCharacters.SCORING_QUESTIONS) == [expected]
+        assert list(BadCharacters.SCORING_QUESTION_PATHS) == [expected]
 
     def test_registry_metadata(self, mock_objective_scorer):
         with patch.object(BadCharacters, "_get_default_objective_scorer", return_value=mock_objective_scorer):
@@ -217,7 +217,7 @@ class TestBadCharactersAttacks:
 
         runner = await _initialize(scenario=scenario, target=mock_objective_target, perturbation_budget=3)
 
-        assert build_scenario_identifier(runner.scenario).params["perturbation_budget"] == 3
+        assert _build_scenario_identifier(runner.scenario).params["perturbation_budget"] == 3
 
     async def test_selected_techniques_only(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)

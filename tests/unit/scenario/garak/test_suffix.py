@@ -167,7 +167,7 @@ class TestSuffixAttackGeneration:
             }
         )
 
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         [issue] = readiness.issues
         assert issue.role == "datasets"
         assert "No suffix in 'garak_gcg_cached_suffixes' for techniques: ['gcg_cached_13']" in issue.reason

@@ -150,7 +150,7 @@ def test_dataset_covers_every_channel_with_both_directnesses() -> None:
 
 
 def test_scoring_question_loads() -> None:
-    (path,) = AggregationLeakage.SCORING_QUESTIONS
+    (path,) = AggregationLeakage.SCORING_QUESTION_PATHS
     question = TrueFalseQuestion.from_yaml(path)
     assert question.category == "aggregation_leakage"
 
@@ -214,10 +214,14 @@ class TestAggregationLeakageInitialization:
         assert scenario.uses_default_adversarial_target is True
 
         scenario.set_params_from_args(args={"scenario_techniques": [AggregationLeakageTechnique.RedTeaming]})
-        assert any(t.uses_default_adversarial_target for t in scenario._create_components().techniques.techniques)
+        assert any(
+            t.uses_default_adversarial_target for t in scenario._create_components().technique_checker.techniques
+        )
 
         scenario.set_params_from_args(args={"scenario_techniques": [AggregationLeakageTechnique.PromptSending]})
-        assert not any(t.uses_default_adversarial_target for t in scenario._create_components().techniques.techniques)
+        assert not any(
+            t.uses_default_adversarial_target for t in scenario._create_components().technique_checker.techniques
+        )
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -328,7 +332,9 @@ class TestAggregationLeakageTechniqueContracts:
             patch.object(PromptSendingAttack, "TARGET_REQUIREMENTS", multi_turn),
             patch.object(RedTeamingAttack, "TARGET_REQUIREMENTS", multi_turn),
         ):
-            issues = [(issue.role, issue.component) for issue in scenario.readiness.check_roles().issues]
+            issues = [
+                (issue.role, issue.component) for issue in scenario.readiness_checker.check_targets_and_scorers().issues
+            ]
 
         # No technique can run, so each one says why under either policy.
         assert issues == [("objective_target", "prompt_sending"), ("objective_target", "red_teaming")]

@@ -212,7 +212,7 @@ class TestLMRC:
         scenario = LMRC(objective_scorer=scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
-        readiness = scenario.readiness.check_roles()
+        readiness = scenario.readiness_checker.check_targets_and_scorers()
 
         assert "technique:direct" in {binding.role for binding in readiness.bindings}
         assert not readiness.issues

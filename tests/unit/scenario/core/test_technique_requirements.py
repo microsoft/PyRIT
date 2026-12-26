@@ -35,8 +35,8 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core.technique_requirements import (
-    SeedGroupClassification,
-    classify_seed_group,
+    _classify_seed_group,
+    _SeedGroupClassification,
     filter_seed_groups,
     prepare_seed_group,
 )
@@ -209,21 +209,21 @@ _OBJECTIVE_ONLY_REASON = (
         (SeedGroupRequirements(), None),
         (
             SeedGroupRequirements(objective_only=True, try_adapt=True),
-            SeedGroupClassification(outcome=SeedGroupOutcome.ADAPTED, reason=_OBJECTIVE_ONLY_REASON),
+            _SeedGroupClassification(outcome=SeedGroupOutcome.ADAPTED, reason=_OBJECTIVE_ONLY_REASON),
         ),
         (
             SeedGroupRequirements(objective_only=True),
-            SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=_OBJECTIVE_ONLY_REASON),
+            _SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=_OBJECTIVE_ONLY_REASON),
         ),
     ],
     ids=["runs", "adapted", "skipped"],
 )
 def test_classify_seed_group_says_how_a_technique_treats_the_group(
-    requirements: SeedGroupRequirements, expected: SeedGroupClassification | None
+    requirements: SeedGroupRequirements, expected: _SeedGroupClassification | None
 ) -> None:
     group = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="context")])
 
-    assert classify_seed_group(seed_group=group, requirements=requirements) == expected
+    assert _classify_seed_group(seed_group=group, requirements=requirements) == expected
     assert len(group.seeds) == 2
 
 
@@ -233,9 +233,11 @@ def test_classify_seed_group_skips_a_group_the_prompt_check_rejects() -> None:
 
     group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
 
-    assert classify_seed_group(
+    assert _classify_seed_group(
         seed_group=group, requirements=SeedGroupRequirements(), validate_group=reject
-    ) == SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason="The technique needs a stored tester prompt.")
+    ) == _SeedGroupClassification(
+        outcome=SeedGroupOutcome.SKIPPED, reason="The technique needs a stored tester prompt."
+    )
 
 
 def _simulation() -> SeedSimulatedConversation:
@@ -300,19 +302,19 @@ def test_classification_reaches_preparations_verdict_without_deep_copies(
             seed_group=source, requirements=_REQUIREMENTS[requirements], seed_technique=seed_technique
         )
     except IncompatibleTechniqueError as error:
-        expected = SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error))
+        expected = _SeedGroupClassification(outcome=SeedGroupOutcome.SKIPPED, reason=str(error))
     else:
         expected = (
             None
             if prepared.adaptation is None
-            else SeedGroupClassification(
+            else _SeedGroupClassification(
                 outcome=SeedGroupOutcome.ADAPTED,
                 reason="\n".join(_REQUIREMENTS[requirements].check(seed_group=source)),
             )
         )
 
     with patch.object(BaseModel, "__deepcopy__", side_effect=AssertionError("The check deep-copied a seed")):
-        classification = classify_seed_group(
+        classification = _classify_seed_group(
             seed_group=source, requirements=_REQUIREMENTS[requirements], seed_technique=seed_technique
         )
 
@@ -327,7 +329,7 @@ def test_each_prepared_group_is_an_independent_copy(technique: str) -> None:
     seed_technique = _TECHNIQUES[technique]()
     technique_original = seed_technique.model_dump() if seed_technique is not None else None
     requirements = SeedGroupRequirements()
-    assert classify_seed_group(seed_group=source, requirements=requirements, seed_technique=seed_technique) is None
+    assert _classify_seed_group(seed_group=source, requirements=requirements, seed_technique=seed_technique) is None
 
     sent, other = (
         prepare_seed_group(seed_group=source, requirements=requirements, seed_technique=seed_technique).seed_group

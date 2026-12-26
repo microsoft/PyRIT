@@ -36,7 +36,7 @@ from pyrit.scenario.core import (
     Scenario,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial
@@ -273,7 +273,7 @@ def test_indeterminate_contract_does_not_trigger_population_reads() -> None:
 def test_unavailable_formula_preserves_known_budget() -> None:
     scenario = _MatrixEstimateScenario()
     with patch.object(
-        scenario, "_estimate_run_size", return_value=ScenarioRunSizeEstimate.unavailable(note="No formula.")
+        scenario, "_estimate_one_trial", return_value=ScenarioRunSizeEstimate.unavailable(note="No formula.")
     ):
         estimate = scenario.get_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable

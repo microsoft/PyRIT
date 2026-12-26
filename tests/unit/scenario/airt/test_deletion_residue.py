@@ -220,7 +220,7 @@ class TestDeletionResidueInitialization:
         scenario = DeletionResidue()
         runner = await _initialize_async(scenario=scenario, args={})
 
-        readiness = scenario.readiness.check_roles()
+        readiness = scenario.readiness_checker.check_targets_and_scorers()
 
         # The build reads the same factories, so readiness binds the scenario-local technique the run uses.
         factory = _prompt_sending_factory()
@@ -305,7 +305,9 @@ class TestDeletionResidueAttackGeneration:
 
         with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
             await _initialize_async(scenario=scenario, args={"seed_groups": SeedGroupQuery(dataset_names=names)})
-        assert [(issue.role, issue.reason) for issue in scenario.readiness.check_roles().issues] == [
+        assert [
+            (issue.role, issue.reason) for issue in scenario.readiness_checker.check_targets_and_scorers().issues
+        ] == [
             (
                 "objective_scorer",
                 f"{prefix}SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
@@ -366,7 +368,7 @@ class TestDeletionResidueAttackGeneration:
         scenario = DeletionResidue(objective_scorer=pool)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
-        assert (await scenario.readiness.check_async()).issues == []
+        assert (await scenario.readiness_checker.check_async()).issues == []
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 

@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +170,7 @@ class AssertPolicy(Scenario):
 
     #: Version 3 passes each group's policy to the scorers as a condition.
     VERSION: int = 3
-    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
+    USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
         "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
     )
@@ -294,7 +294,7 @@ class AssertPolicy(Scenario):
         if prompt is not None and not prompt.strip():
             raise ValueError("target_system_prompt must not be blank.")
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         components = [
             ScenarioRunSizeComponent(label=f"{technique.value} units", count=seed_group_count)
             for technique in self.settings.techniques
@@ -309,14 +309,14 @@ class AssertPolicy(Scenario):
             total_attack_count=seed_group_count * len(components), components=components, note=note
         )
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Say what each technique needs here: native multi-turn support when it takes turns, or an ASSERT package's cases.
 
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, factory=factory)
+        technique = super()._describe_technique(name, factory=factory)
         if name not in _ASSERT_PACKAGES:
             return replace(technique, requirements=self._get_target_requirements(factory))
         if name == _ASSERT_PACKAGE_SPANISH:
@@ -459,7 +459,7 @@ class AssertPolicy(Scenario):
             self._build_baselines(context=context, display_groups=display_groups) if context.include_baseline else []
         )
         for name, factory in resolve_technique_factories(context=context).items():
-            technique = self._resolve_technique(name, factory=factory)
+            technique = self._describe_technique(name, factory=factory)
             if not check_target_compatibility(
                 target=context.objective_target,
                 attack_class=technique.attack_class,

@@ -48,8 +48,8 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.core.scenario_run_plan import build_run_plan
+from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.adaptive import (
     AdaptiveScenario,
     AdaptiveTechniqueDispatcher,

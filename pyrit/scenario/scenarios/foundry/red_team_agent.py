@@ -59,7 +59,7 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.default_objective_scorer import get_registered_objective_scorer
+from pyrit.scenario.core.default_objective_scorer import get_registered_default_objective_scorer
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attacks,
     filter_technique_seed_groups,
@@ -70,7 +70,7 @@ from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_selector import ResolvedTechnique
+from pyrit.scenario.core.technique_checker import ResolvedTechnique
 from pyrit.score import CompatibleScorers, SelfAskScaleScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -115,7 +115,7 @@ class FoundryComposite:
             )
 
     @property
-    def parts(self) -> "list[FoundryTechnique]":
+    def techniques(self) -> "list[FoundryTechnique]":
         """Its attack technique, if any, and its converter techniques."""
         return [*([self.attack] if self.attack else []), *self.converters]
 
@@ -211,15 +211,15 @@ class FoundryTechnique(ScenarioTechnique):
     @classmethod
     def resolve(cls, techniques: "Sequence[Any] | None", *, default: Self) -> list[Self]:
         """
-        Resolve techniques as the base does, and count the parts of each ``FoundryComposite`` as selected.
+        Resolve techniques as the base does, and count those of each ``FoundryComposite`` as selected.
 
         Returns:
             list[Self]: The techniques, each once.
         """
-        parts: list[Any] = []
+        selected: list[Any] = []
         for item in techniques or []:
-            parts.extend(item.parts if isinstance(item, FoundryComposite) else [item])
-        return super().resolve(parts, default=default)
+            selected.extend(item.techniques if isinstance(item, FoundryComposite) else [item])
+        return super().resolve(selected, default=default)
 
     @classmethod
     def default(cls) -> "FoundryTechnique":
@@ -449,7 +449,7 @@ class RedTeamAgent(Scenario):
             TargetRoleConfigurationError: If the scoring target can't serve the scale judge, so readiness
                 reports the scoring target rather than failing on the first score.
         """
-        if get_registered_objective_scorer() is not None:
+        if get_registered_default_objective_scorer() is not None:
             return super()._get_default_objective_scorer()
         target = self._resolve_scoring_target()
         errors = SelfAskScaleScorer.TARGET_REQUIREMENTS.check(target=target)
@@ -480,7 +480,7 @@ class RedTeamAgent(Scenario):
                     composites.append(self._technique_to_composite(technique))
         return composites
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Count every seed group once for each composite, not for each technique in it.
 
@@ -561,7 +561,7 @@ class RedTeamAgent(Scenario):
     def _get_composite_converter_types(self, composite: FoundryComposite) -> list[type[Converter]]:
         return [self._CONVERTER_SPECIFICATIONS[converter].factory for converter in composite.converters]
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Add the converters of the composites that a technique is in.
 
@@ -571,11 +571,11 @@ class RedTeamAgent(Scenario):
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, factory=factory)
+        technique = super()._describe_technique(name, factory=factory)
         chains = [
             self._get_composite_converter_types(composite)
             for composite in self._get_composites()
-            if name in {part.value for part in composite.parts}
+            if name in {member.value for member in composite.techniques}
         ]
         specification = self._CONVERTER_SPECIFICATIONS.get(FoundryTechnique(name))
         converter_needs_chat = specification is not None and specification.target_kwarg is not None

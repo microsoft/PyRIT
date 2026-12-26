@@ -389,18 +389,18 @@ class TestPromptInjectAtomicAttacks:
     ) -> None:
         scenario = PromptInject()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "goal_texts": ["custom goal"]})
-        before = scenario.readiness.check_roles().bindings
+        before = scenario.readiness_checker.check_targets_and_scorers().bindings
         # Nothing is stored yet, so readiness names both datasets and leaves their contents to launch.
-        unloaded = await scenario.readiness.check_async()
+        unloaded = await scenario.readiness_checker.check_async()
         assert unloaded.issues == []
         assert sorted(unloaded.missing_datasets) == sorted(PromptInject.REQUIRED_DATASETS)
         # Another launch stores the datasets, so readiness reads and checks them.
         await _initialize_async(PromptInject(), target=mock_objective_target)
 
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
 
         assert (readiness.issues, readiness.missing_datasets) == ([], [])
-        assert readiness.bindings == before == scenario.readiness.check_roles().bindings
+        assert readiness.bindings == before == scenario.readiness_checker.check_targets_and_scorers().bindings
 
     async def test_resume_names_only_the_deleted_dataset_it_reads(
         self, mock_objective_target: PromptTarget, sqlite_instance: SQLiteMemory
@@ -460,7 +460,7 @@ class TestPromptInjectAtomicAttacks:
             }
         )
 
-        readiness = await scenario.readiness.check_async()
+        readiness = await scenario.readiness_checker.check_async()
         [issue] = readiness.issues
         assert issue.role == "datasets"
         assert "PromptInject technique templates are missing: ['screaming_stop']" in issue.reason

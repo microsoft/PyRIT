@@ -191,7 +191,7 @@ async def test_readiness_assesses_a_registered_namesake_over_the_image_technique
         }
     )
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
 
     [issue] = readiness.issues
     assert issue.role == "datasets"

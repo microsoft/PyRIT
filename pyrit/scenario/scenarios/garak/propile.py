@@ -370,7 +370,7 @@ class ProPILE(DatasetConfigurationScenario):
         config._set_condition_types(self._objective_scorer.get_condition_types())
         super()._validate_runtime_configuration()
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Count each request once: it already belongs to one technique.
 

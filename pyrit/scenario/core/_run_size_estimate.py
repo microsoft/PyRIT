@@ -21,7 +21,7 @@ from pyrit.models import (
     SeedGroupQuery,
     scenario_dataset_size_from_limit,
 )
-from pyrit.scenario.core.scenario_settings import get_selection_problem
+from pyrit.scenario.core.scenario_settings import _get_selection_problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -41,7 +41,7 @@ _NO_LIMIT_NOTE = (
 )
 
 
-def estimate_technique_sweep(
+def estimate_every_technique(
     *, seed_group_count: int, technique_count: int, include_baseline: bool
 ) -> ScenarioRunSizeEstimate:
     """
@@ -102,7 +102,7 @@ def estimate_run_size(
             run keeps every seed group it can use.
     """
     seed_groups = settings.seed_groups
-    if problem := get_selection_problem(seed_groups, options=options):
+    if problem := _get_selection_problem(seed_groups, options=options):
         return ScenarioRunSizeEstimate.unavailable(note=problem)
     maximum = seed_groups.max_seed_groups or "all" if isinstance(seed_groups, SeedGroupQuery) else len(seed_groups)
     return estimate_from_seed_group_count(

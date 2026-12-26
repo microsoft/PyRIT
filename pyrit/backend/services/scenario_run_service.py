@@ -132,7 +132,7 @@ from pyrit.registry.instance_registry import (
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
 from pyrit.scenario import IncompatibleTechniquePolicy, Scenario, ScenarioRunner
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
-from pyrit.scenario.core.scenario_identity import get_run_params
+from pyrit.scenario.core.scenario_identity import get_run_params_from_identifier
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
@@ -782,7 +782,7 @@ class ScenarioRunService:
         ):
             raise ScenarioRunConflictError("The saved launch configuration is incomplete; resume was not started.")
         identifier = stored.scenario_identifier
-        custom_params = get_run_params(
+        custom_params = get_run_params_from_identifier(
             scenario_class,
             identity_params={
                 name: value
@@ -1997,7 +1997,7 @@ class ScenarioRunService:
         Build the scenario and prepare its run via the registry.
 
         Delegates the full create + set-parameters + prepare lifecycle to
-        ``ScenarioRegistry.create_runner_async`` so the registry owns
+        ``ScenarioRegistry.create_and_prepare_runner_async`` so the registry owns
         scenario creation and preparation. The run-specific common parameters
         are resolved before this method and forwarded as ``init_kwargs``.
         The saved launch record retains effective numeric values so resume does
@@ -2070,7 +2070,7 @@ class ScenarioRunService:
             launch_request["include_baseline"] = (
                 baseline if baseline is not None else scenario_class.BASELINE_ATTACK_POLICY.value == "enabled"
             )
-        return await scenario_registry.create_runner_async(
+        return await scenario_registry.create_and_prepare_runner_async(
             request.scenario_name,
             scenario_params=request.scenario_params or {},
             scenario_result_id=request.scenario_result_id or None,
@@ -2099,7 +2099,8 @@ class ScenarioRunService:
     ) -> dict[str, Any]:
         # The library's launch raises any readiness issue; this records only the roles it binds.
         references = {
-            f"{binding.role}_hash": binding.identifier.hash for binding in scenario.readiness.check_roles().bindings
+            f"{binding.role}_hash": binding.identifier.hash
+            for binding in scenario.readiness_checker.check_targets_and_scorers().bindings
         }
         if expected_references is not None and references != expected_references:
             raise ScenarioRunConflictError(

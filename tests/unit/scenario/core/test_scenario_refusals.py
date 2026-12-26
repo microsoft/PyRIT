@@ -133,7 +133,7 @@ class _DefaultScorerScenario(Scenario):
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         return _RefusalScenarioTechnique
 
-    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = Cyber.SCORING_QUESTIONS
+    SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = Cyber.SCORING_QUESTION_PATHS
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         return _unused_seed_groups()

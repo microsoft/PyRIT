@@ -78,7 +78,7 @@ class ScenarioContext:
         Raises:
             TypeError: If the run has a pool to choose from.
         """
-        scorer = self.objective_scorer_selector.scorer
+        scorer = self.objective_scorer_selector.scorer_or_pool
         if isinstance(scorer, CompatibleScorers):
             raise TypeError(
                 "The run has a pool of objective scorers. Choose one for each dataset or technique with "

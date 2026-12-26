@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
 
 # Metadata key under which the resolved jailbreak templates are persisted, so a resumed run
 # replays the exact same set even when a random sample was drawn.
@@ -349,7 +349,7 @@ class Jailbreak(Scenario):
             return None
         return not factory.requirements.check_target(target=target, attack_class=factory.attack_class)
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate every template with every delivery technique that the objective target supports.
 
@@ -430,14 +430,14 @@ class Jailbreak(Scenario):
             note=note,
         )
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Add the jailbreak template's converter to ``prompt_sending``, before the user's. The others use no converters.
 
         Returns:
             ResolvedTechnique: The technique.
         """
-        technique = super()._resolve_technique(name, factory=factory)
+        technique = super()._describe_technique(name, factory=factory)
         converters = (TextJailbreakConverter, *technique.added_converters) if name == _PROMPT_SENDING else ()
         return replace(technique, added_converters=converters)
 

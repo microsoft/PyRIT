@@ -13,7 +13,7 @@ from pyrit.models import (
     ScorerEvaluationIdentifier,
     config_hash,
 )
-from pyrit.scenario.core.scenario_parameters import COMMON_PARAMETER_NAMES
+from pyrit.scenario.core.scenario_parameters import _COMMON_PARAMETER_NAMES
 from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 _TRIALS = "trials_per_objective"
 
 
-def build_scenario_identifier(scenario: Scenario) -> ScenarioIdentifier:
+def _build_scenario_identifier(scenario: Scenario) -> ScenarioIdentifier:
     """
     Describe a configured run: the scenario, its version and parameters, the techniques, datasets, target and scorer.
 
@@ -41,7 +41,7 @@ def build_scenario_identifier(scenario: Scenario) -> ScenarioIdentifier:
     params = {
         parameter.name: scenario.params[parameter.name]
         for parameter in scenario.supported_parameters()
-        if parameter.name not in COMMON_PARAMETER_NAMES and not parameter.opaque and parameter.name in scenario.params
+        if parameter.name not in _COMMON_PARAMETER_NAMES and not parameter.opaque and parameter.name in scenario.params
     }
     if settings.trials_per_objective != 1:
         # A single trial is left out, as in the runs saved before trials existed.
@@ -58,7 +58,7 @@ def build_scenario_identifier(scenario: Scenario) -> ScenarioIdentifier:
     )
 
 
-def require_same_scenario(scenario: Scenario, *, stored_result: ScenarioResult) -> None:
+def _require_same_scenario(scenario: Scenario, *, stored_result: ScenarioResult) -> None:
     """
     Refuse to resume a run that a different scenario or configuration saved.
 
@@ -71,7 +71,7 @@ def require_same_scenario(scenario: Scenario, *, stored_result: ScenarioResult) 
     """
     # Hashed again, because a hash saved by an earlier version may count other things.
     stored_hash = ScenarioEvaluationIdentifier(stored_result.scenario_identifier).eval_hash
-    if stored_hash != ScenarioEvaluationIdentifier(build_scenario_identifier(scenario)).eval_hash:
+    if stored_hash != ScenarioEvaluationIdentifier(_build_scenario_identifier(scenario)).eval_hash:
         raise ValueError(
             f"Scenario result id '{stored_result.id}' does not match the current '{type(scenario).__name__}' "
             "configuration (a different scenario, or its version, techniques, datasets, parameters, or objective "
@@ -80,7 +80,9 @@ def require_same_scenario(scenario: Scenario, *, stored_result: ScenarioResult) 
         )
 
 
-def get_run_params(scenario_class: type[Scenario], *, identity_params: Mapping[str, Any]) -> dict[str, Any]:
+def get_run_params_from_identifier(
+    scenario_class: type[Scenario], *, identity_params: Mapping[str, Any]
+) -> dict[str, Any]:
     """
     Turn the parameters in a run's identifier back into the scenario's own parameters.
 
@@ -97,7 +99,7 @@ def get_run_params(scenario_class: type[Scenario], *, identity_params: Mapping[s
     return {_TRIALS: 1, **identity_params}
 
 
-def hash_role_bindings(bindings: Sequence[ScenarioRoleBinding]) -> dict[str, str]:
+def _hash_role_bindings(bindings: Sequence[ScenarioRoleBinding]) -> dict[str, str]:
     """
     Hash the targets, scorers, techniques and converters a run uses, to compare them when it resumes.
 

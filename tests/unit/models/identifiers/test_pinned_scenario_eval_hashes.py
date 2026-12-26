@@ -23,7 +23,7 @@ from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import Scenario, ScenarioRunner
 from pyrit.scenario.core import override_default_adversarial_target
-from pyrit.scenario.core.scenario_identity import build_scenario_identifier
+from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
 from pyrit.scenario.scenarios.airt import (
     AggregationLeakage,
@@ -278,7 +278,7 @@ _SCENARIOS: dict[str, Callable[[], Scenario]] = {
 
 def test_scenario_eval_hashes_match_pinned_values() -> None:
     hashes = {
-        name: ScenarioEvaluationIdentifier(build_scenario_identifier(build())).eval_hash
+        name: ScenarioEvaluationIdentifier(_build_scenario_identifier(build())).eval_hash
         for name, build in _SCENARIOS.items()
     }
     assert hashes == PINNED_SCENARIO_EVAL_HASHES

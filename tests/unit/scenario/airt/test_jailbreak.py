@@ -29,9 +29,9 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import AttackTechniqueFactory, IncompatibleTechniqueError, ScenarioRunner
 from pyrit.scenario.core import BaselineAttackPolicy
+from pyrit.scenario.core._scenario_run_plan import get_stored_run_plan
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.scenario_identity import build_scenario_identifier
-from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan
+from pyrit.scenario.core.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.scenarios.airt import (
     Jailbreak,
 )
@@ -163,7 +163,7 @@ def _patch_selected_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator
     with (
         _patch_seed_groups(seed_groups),
         patch(
-            "pyrit.scenario.core.attack_seed_group_selector._AttackSeedGroupSelector.select_async",
+            "pyrit.scenario.core._attack_seed_group_selector._AttackSeedGroupSelector.select_async",
             new_callable=AsyncMock,
             return_value={"harmbench": seed_groups},
         ),
@@ -399,7 +399,7 @@ class TestJailbreakInitialization:
             ) as find_missing,
         ):
             with pytest.raises(ValueError, match=message):
-                await scenario.readiness.check_async()
+                await scenario.readiness_checker.check_async()
             with pytest.raises(ValueError, match=message):
                 await ScenarioRunner(scenario).prepare_async()
         find_missing.assert_not_awaited()
@@ -680,7 +680,7 @@ class TestJailbreakAttackGeneration:
             assert [a.trial_index for a in runner.atomic_attacks] == [1, 2, 3]
             assert names == [f"{names[0].removesuffix('_trial_1')}_trial_{n}" for n in (1, 2, 3)]
             # The identity, which a rerun restores its parameters from, records only the trial count.
-            identity_params = build_scenario_identifier(runner.scenario).params
+            identity_params = _build_scenario_identifier(runner.scenario).params
             assert identity_params["trials_per_objective"] == 3
             assert "num_jailbreak_attempts" not in identity_params
 
@@ -1206,7 +1206,7 @@ class TestJailbreakMultiTurnDelivery:
         )
         unsupported_estimate = scenario.get_run_size_estimate()
         assert unsupported_estimate.estimated_attack_count == 0
-        [issue] = (await scenario.readiness.check_async()).issues
+        [issue] = (await scenario.readiness_checker.check_async()).issues
         assert (issue.role, issue.component) == ("objective_target", _JAILBREAK_MULTI_TURN)
         assert "incompatible with the objective target" in issue.reason
 

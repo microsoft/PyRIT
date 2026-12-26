@@ -137,7 +137,7 @@ async def test_a_listed_seed_group_nothing_can_run_is_refused_by_readiness_and_l
 
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="expected"))
     scenario.set_params_from_args(args={**resolved, "objective_target": MockPromptTarget()})
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
 
     assert any(message in issue.reason for issue in readiness.issues), readiness.issues
     with pytest.raises(DatasetConstraintError, match=message):

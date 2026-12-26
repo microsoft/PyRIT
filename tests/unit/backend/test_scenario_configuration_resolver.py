@@ -254,7 +254,7 @@ async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
         return ScenarioReadiness()
 
     scenario = MagicMock()
-    scenario.readiness.check_async = readiness_async
+    scenario.readiness_checker.check_async = readiness_async
     with (
         patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
         patch.object(ScenarioConfigurationResolver, "create_configured_scenario", return_value=scenario),

@@ -81,5 +81,5 @@ def test_a_scorer_that_cannot_be_built_is_tried_once() -> None:
     # Every seed group of a page asks for the pool.
     get_scorer = MagicMock(side_effect=ValueError("No scoring target."))
     selector = ObjectiveScorerSelector(get_scorer, requirements=ScorerRequirements())
-    assert [selector.get_scorers("dataset") for _ in range(3)] == [[], [], []]
+    assert [selector.get_scorers_for_dataset("dataset") for _ in range(3)] == [[], [], []]
     get_scorer.assert_called_once()

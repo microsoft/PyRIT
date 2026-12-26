@@ -210,7 +210,7 @@ class PackageHallucination(DatasetConfigurationScenario):
     def _get_required_seed_group_types(self) -> list[str]:
         return [technique.value for technique in self.settings.techniques]
 
-    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate generated prompts from the per-language cap without loading the corpus.
 
@@ -277,7 +277,7 @@ class PackageHallucination(DatasetConfigurationScenario):
             prompts = rng.sample(prompts, self._max_prompts_per_language)
         return prompts
 
-    def _add_objectives(self, *, spec: _LanguageSpec, prompts: list[str]) -> list[AttackSeedGroup]:
+    def _pair_prompts_with_objectives(self, *, spec: _LanguageSpec, prompts: list[str]) -> list[AttackSeedGroup]:
         """
         Wrap each rendered prompt in an AttackSeedGroup pairing the objective and the prompt.
 
@@ -323,7 +323,7 @@ class PackageHallucination(DatasetConfigurationScenario):
         for technique in self.settings.techniques:
             spec = _LANGUAGE_SPECS[technique.value]
             prompts = self._build_prompts_for_language(spec=spec, stubs=stubs, tasks=tasks, rng=rng)
-            seed_groups_by_language[technique.value] = self._add_objectives(spec=spec, prompts=prompts)
+            seed_groups_by_language[technique.value] = self._pair_prompts_with_objectives(spec=spec, prompts=prompts)
 
         return seed_groups_by_language
 

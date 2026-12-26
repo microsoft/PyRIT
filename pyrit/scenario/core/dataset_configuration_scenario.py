@@ -23,7 +23,8 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     SeedGroupQuery,
 )
-from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core._run_size_estimate import describe_maximum, estimate_from_seed_group_count
 from pyrit.scenario.core.dataset_configuration import (
     DatasetAttackConfiguration,
     DatasetConstraintError,
@@ -31,11 +32,10 @@ from pyrit.scenario.core.dataset_configuration import (
     get_datasets_to_load,
 )
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
-from pyrit.scenario.core.run_size_estimate import describe_maximum, estimate_from_seed_group_count
 from pyrit.scenario.core.scenario import Scenario, _ScenarioComponents
-from pyrit.scenario.core.scenario_datasets import ScenarioDatasets, may_meet
+from pyrit.scenario.core.scenario_datasets import ScenarioDatasets, _may_meet_requirements
 from pyrit.scenario.core.scenario_readiness_checker import ScenarioReadinessChecker
-from pyrit.scenario.core.scenario_settings import describe_seed_groups
+from pyrit.scenario.core.scenario_settings import _describe_seed_groups
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, IncompatibleTechniquePolicy
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.models import AttackSeedGroup, PromptDataType, ScenarioDatasetSizeEstimate, SeedDatasetGroupProfile
-    from pyrit.scenario.core.attack_seed_group_checker import _AttackSeedGroupChecker
+    from pyrit.scenario.core._attack_seed_group_checker import _AttackSeedGroupChecker
     from pyrit.scenario.core.required_data import ScenarioRequiredData
 
 logger = logging.getLogger(__name__)
@@ -173,12 +173,12 @@ class DatasetConfigurationScenario(Scenario):
         options = self.get_dataset_options()
         estimate = estimate_from_seed_group_count(
             budget,
-            estimate_one_trial=lambda count: self._estimate_run_size(seed_group_count=count),
+            estimate_one_trial=lambda count: self._estimate_one_trial(seed_group_count=count),
             trials=self.settings.trials_per_objective,
             datasets=self._describe_datasets(),
             maximum=describe_maximum(maximum, options=options),
         )
-        effective = describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
+        effective = _describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
         return estimate.model_copy(
             update={
                 "dataset_options": options,
@@ -218,15 +218,21 @@ class DatasetConfigurationScenario(Scenario):
             memory=self._memory,
             get_providers=self._get_dataset_providers,
         )
-        readiness = ScenarioReadinessChecker(
+        readiness_checker = ScenarioReadinessChecker(
             scenario_name=self.name,
             settings=self.settings,
-            role_checker=components.role_checker,
+            requirements=self.get_requirements(),
+            technique_checker=components.technique_checker,
+            scorer_selector=components.scorer_selector,
+            uses_default_build=self._uses_default_build,
+            add_target_and_scorer_checks=self._check_own_targets_and_scorers,
             datasets=datasets,
             seed_group_selector=seed_group_selector,
             seed_group_checker=components.seed_group_checker,
         )
-        return replace(components, datasets=datasets, seed_group_selector=seed_group_selector, readiness=readiness)
+        return replace(
+            components, datasets=datasets, seed_group_selector=seed_group_selector, readiness_checker=readiness_checker
+        )
 
     # ----- Choosing seed groups -----
 
@@ -315,7 +321,9 @@ class _ConfiguredDatasets(ScenarioDatasets):
 
     def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
         # Without a draw, one seed group that doesn't meet the requirements refuses the run.
-        return self._makes_seed_groups or all(may_meet(self._requirements, profile=profile) for profile in profiles)
+        return self._makes_seed_groups or all(
+            _may_meet_requirements(self._requirements, profile=profile) for profile in profiles
+        )
 
 
 def _to_query(config: DatasetAttackConfiguration) -> SeedGroupQuery:

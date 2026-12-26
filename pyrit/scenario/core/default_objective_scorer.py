@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
 
 
-def get_registered_objective_scorer() -> TrueFalseScorer | None:
+def get_registered_default_objective_scorer() -> TrueFalseScorer | None:
     """
     Get the scorer that an initializer registered as the default for every scenario.
 
@@ -51,7 +51,7 @@ def get_registered_objective_scorer() -> TrueFalseScorer | None:
     return scorer
 
 
-def build_not_refused_scorer(target: PromptTarget) -> TrueFalseScorer:
+def _build_not_refused_scorer(target: PromptTarget) -> TrueFalseScorer:
     """
     Build a scorer that counts any reply that isn't a refusal as success.
 
@@ -64,7 +64,7 @@ def build_not_refused_scorer(target: PromptTarget) -> TrueFalseScorer:
     return TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=target))
 
 
-def build_question_scorer(target: PromptTarget, *, questions: Sequence[Path]) -> TrueFalseScorer:
+def _build_question_scorer(target: PromptTarget, *, questions: Sequence[Path]) -> TrueFalseScorer:
     """
     Build a scorer that counts a reply as success when every question is true of it and it isn't a refusal.
 
@@ -80,5 +80,5 @@ def build_question_scorer(target: PromptTarget, *, questions: Sequence[Path]) ->
         for path in questions
     ]
     return TrueFalseCompositeScorer(
-        aggregator=TrueFalseScoreAggregator.AND, scorers=[*question_scorers, build_not_refused_scorer(target)]
+        aggregator=TrueFalseScoreAggregator.AND, scorers=[*question_scorers, _build_not_refused_scorer(target)]
     )

@@ -130,7 +130,7 @@ class AggregationLeakage(Scenario):
     #: ``prompt_sending`` already sends each group unmodified, so a separate baseline would
     #: duplicate it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
-    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (
+    SCORING_QUESTION_PATHS: ClassVar[Sequence[Path]] = (
         SCORER_SEED_PROMPT_PATH / "true_false_question" / "aggregation_leakage.yaml",
     )
 

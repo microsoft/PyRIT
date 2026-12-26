@@ -69,7 +69,7 @@ if TYPE_CHECKING:
     from pyrit.models.scenario_readiness import ScenarioReadiness
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.technique_selector import ResolvedTechnique
+    from pyrit.scenario.core.technique_checker import ResolvedTechnique
     from pyrit.score import FloatScaleScorer, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
@@ -421,12 +421,12 @@ class Psychosocial(Scenario):
     VERSION: int = 7
     EXACT_SELECTION_UNSUPPORTED_REASON = "Psychosocial runs each sub-harm's own dataset with that sub-harm's scorer."
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
-    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
+    USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     #: The shared chat drives the simulated-crescendo bases and the LLM converters; ``get_requirements``
     #: narrows this to what the selected techniques build.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         #: Each selected sub-harm has a dataset of its own.
-        every_dataset=True,
+        draw_from_every_dataset=True,
         adversarial_chat=_adversarial_chat_requirements(PsychosocialTechnique.get_all_techniques()),
     )
 
@@ -553,14 +553,14 @@ class Psychosocial(Scenario):
         names = [technique.value for technique in PsychosocialTechnique.get_all_techniques()]
         return {**dict.fromkeys(names, base), crescendo.name: crescendo}
 
-    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
         Add the converter of a technique, or the escalation prompt of the live ``crescendo``.
 
         Returns:
             ResolvedTechnique: The technique as the scenario sends it.
         """
-        technique = super()._resolve_technique(name, factory=factory)
+        technique = super()._describe_technique(name, factory=factory)
         if name == PsychosocialTechnique.Crescendo.value:
             # With an escalation prompt, it can't use a seed group's own adversarial prompts. Every sub-harm's prompt
             # gives the same answer.
@@ -568,7 +568,9 @@ class Psychosocial(Scenario):
             return replace(technique, validate_seed_group=live.get_seed_group_validator())
         return replace(technique, added_converters=_get_converter_types(PsychosocialTechnique(name)))
 
-    def _add_role_checks(self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]) -> None:
+    def _add_target_and_scorer_checks(
+        self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]
+    ) -> None:
         """Check that each selected sub-harm's scorer can judge it. A run saves which scorers it used."""
         sub_harms = self._selected_sub_harms()
         if any(harm.name not in self._scorers_by_harm for harm in sub_harms):

@@ -171,15 +171,15 @@ def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset:
     scenario.set_params_from_args(
         args={"objective_target": _without_system_prompt(), "seed_groups": SeedGroupQuery(dataset_names=[dataset])}
     )
-    issues = [issue.role for issue in scenario.readiness.check_roles().issues]
+    issues = [issue.role for issue in scenario.readiness_checker.check_targets_and_scorers().issues]
     # Launch runs the same configuration checks first.
     if dataset == "private_prompts":
         assert issues == ["objective_target"]
         with pytest.raises(ValueError, match="system_prompt"):
-            scenario.readiness.require_roles()
+            scenario.readiness_checker.require_targets_and_scorers()
     else:
         assert issues == []
-        scenario.readiness.require_roles()
+        scenario.readiness_checker.require_targets_and_scorers()
 
 
 def test_deprecated_target_requirements_move_into_requirements() -> None:
@@ -323,7 +323,7 @@ async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_lau
     )
     requirement = "The 'policy_puppetry_leet' technique is required but not selected."
 
-    readiness = await scenario.readiness.check_async()
+    readiness = await scenario.readiness_checker.check_async()
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", requirement)]
     # The estimate only sizes the run.
     scenario.get_run_size_estimate()
@@ -331,14 +331,16 @@ async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_lau
         await ScenarioRunner(scenario).prepare_async()
 
     selected = _doctor(_LeetRequiredDoctor)
-    assert (await selected.readiness.check_async()).issues == []
+    assert (await selected.readiness_checker.check_async()).issues == []
     await ScenarioRunner(selected).prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_scenario_scorer_capability_requirement_blocks_launch_at_readiness_async() -> None:
     await ScenarioRunner(_doctor(Doctor)).prepare_async()
-    assert [issue.role for issue in _doctor(_FloatScaleDoctor).readiness.check_roles().issues] == ["objective_scorer"]
+    assert [
+        issue.role for issue in _doctor(_FloatScaleDoctor).readiness_checker.check_targets_and_scorers().issues
+    ] == ["objective_scorer"]
     with pytest.raises(ScenarioConfigurationError, match="requires 'preserves_float_scale_value'"):
         await ScenarioRunner(_doctor(_FloatScaleDoctor)).prepare_async()
 
@@ -416,7 +418,7 @@ async def test_a_scenario_condition_requirement_binds_the_scorer_or_every_pool_c
 ) -> None:
     unmet = "SubStringScorer does not support OutputMatches conditions (requires 'output_matches')."
     expected = [] if met else [("objective_scorer", f"Candidate #1 SubStringScorer: {unmet}" if pool else unmet)]
-    readiness = _output_matching_cyber(pool=pool, met=met, policy=policy).readiness.check_roles()
+    readiness = _output_matching_cyber(pool=pool, met=met, policy=policy).readiness_checker.check_targets_and_scorers()
     assert [(issue.role, issue.reason) for issue in readiness.issues] == expected
     launch = ScenarioRunner(_output_matching_cyber(pool=pool, met=met, policy=policy))
     if met:
@@ -443,7 +445,7 @@ async def test_a_launch_is_refused_when_no_single_scorer_can_judge_a_whole_datas
             "seed_groups": groups,
         }
     )
-    assert await scenario.readiness.check_seed_groups_async(groups) == []
+    assert await scenario.readiness_checker.check_seed_groups_async(groups) == []
     with pytest.raises(ValueError, match="No objective scorer can judge dataset"):
         await ScenarioRunner(scenario).prepare_async()
     assert target.prompt_sent == []

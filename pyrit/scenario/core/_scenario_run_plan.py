@@ -82,7 +82,7 @@ def get_stored_run_plan(stored_result: ScenarioResult) -> ScenarioRunPlan:
     return plan
 
 
-def describe_changed_dataset(*, scenario_result_id: str, reason: str) -> str:
+def format_dataset_resume_error(*, scenario_result_id: str, reason: str) -> str:
     """
     Say why a run can't resume when a dataset its scenario reads is gone or changed.
 
@@ -100,7 +100,7 @@ def describe_changed_dataset(*, scenario_result_id: str, reason: str) -> str:
     )
 
 
-def restore_planned_attacks(
+def match_attacks_to_plan(
     *, atomic_attacks: Sequence[AtomicAttack], stored_plan: ScenarioRunPlan, scenario_result_id: str
 ) -> list[AtomicAttack]:
     """

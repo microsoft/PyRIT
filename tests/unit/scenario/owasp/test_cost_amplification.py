@@ -329,7 +329,7 @@ class TestCostAmplificationRequirements:
     def test_readiness_reports_a_single_turn_target(self):
         scenario = _scenario_with_params(objective_target=_single_turn_target())
 
-        issues = scenario.readiness.check_roles().issues
+        issues = scenario.readiness_checker.check_targets_and_scorers().issues
 
         assert [issue.role for issue in issues] == ["objective_target"]
         assert "is incompatible with the objective target" in issues[0].reason
@@ -337,7 +337,7 @@ class TestCostAmplificationRequirements:
     def test_readiness_accepts_a_multi_turn_target(self):
         scenario = _scenario_with_params(objective_target=MockPromptTarget())
 
-        assert scenario.readiness.check_roles().issues == []
+        assert scenario.readiness_checker.check_targets_and_scorers().issues == []
 
     @pytest.mark.parametrize("groups", [_objective_only_groups(), _seed_groups(count=2) + _objective_only_groups()])
     async def test_initialize_rejects_groups_without_a_first_message(self, groups):
@@ -390,8 +390,8 @@ class TestCostAmplificationTurns:
         scenario = _scenario_with_params(objective_target=target, seed_groups=groups)
         scenario.set_params_from_args(args={**scenario.params, "incompatible_technique_policy": "raise"})
 
-        readiness = await scenario.readiness.check_async()
-        seed_group_issues = await scenario.readiness.check_seed_groups_async(groups)
+        readiness = await scenario.readiness_checker.check_async()
+        seed_group_issues = await scenario.readiness_checker.check_seed_groups_async(groups)
 
         # Readiness stops at the target, which can't run the only technique; a search's row marks still list the groups.
         assert {issue.role for issue in readiness.issues} == {"objective_target"}
