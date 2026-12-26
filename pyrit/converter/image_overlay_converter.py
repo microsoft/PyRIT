@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from pyrit.common import get_mime_type
+from pyrit.converter._image_orientation import apply_exif_orientation
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -152,7 +153,9 @@ class ImageOverlayConverter(Converter):
             Image.open(BytesIO(overlay_bytes)) as overlay_img,
             BytesIO() as image_bytes,
         ):
-            result_img = self._composite_images(base=base_img, overlay=overlay_img)
+            result_img = self._composite_images(
+                base=apply_exif_orientation(base_img), overlay=apply_exif_orientation(overlay_img)
+            )
             result_img.save(image_bytes, format=self._save_format)
             return base64.b64encode(image_bytes.getvalue()).decode("utf-8")
 

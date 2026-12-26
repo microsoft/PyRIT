@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from pyrit.common._image_url_downloader import _download_image_from_url_async
+from pyrit.converter._image_orientation import apply_exif_orientation
 from pyrit.converter.base_image_to_image_converter import _convert_float_image_to_i16
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -32,6 +33,7 @@ class ImageCompressionConverter(Converter):
     CMYK images converted to PNG use RGB pixels without the incompatible source ICC profile.
     Integer-mode and float-mode images saved as PNG are clipped to the format's 16-bit range
     (float pixels are truncated toward zero, and NaN becomes 0).
+    A photo with an EXIF orientation is turned upright first, because the output has no EXIF data.
 
     Supported input types:
     File paths to any image that PIL can open (or URLs pointing to such images):
@@ -187,6 +189,8 @@ class ImageCompressionConverter(Converter):
             f"Compressing image: original format={original_format}, "
             f"output format={output_format}, original size={original_size} bytes"
         )
+
+        image = apply_exif_orientation(image)
 
         # Handle images with transparency when converting to JPEG
         if output_format == "JPEG":

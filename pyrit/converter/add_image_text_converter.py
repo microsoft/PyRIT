@@ -11,6 +11,7 @@ from PIL import Image
 from PIL.ImageFont import FreeTypeFont
 
 from pyrit.common import get_mime_type
+from pyrit.converter._image_orientation import apply_exif_orientation
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -91,7 +92,7 @@ class AddImageTextConverter(_BaseImageTextConverter):
         # doesn't do file I/O or image decode on each `convert_async` call.
         with Image.open(self._img_to_add) as img:
             img.load()
-            self._base_image = img.copy()
+            self._base_image = apply_exif_orientation(img).copy()
 
     def _build_identifier(self) -> ComponentIdentifier:
         """

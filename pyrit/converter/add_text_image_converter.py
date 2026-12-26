@@ -11,6 +11,7 @@ from PIL import Image
 from PIL.ImageFont import FreeTypeFont
 
 from pyrit.common import get_mime_type
+from pyrit.converter._image_orientation import apply_exif_orientation
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -129,7 +130,7 @@ class AddTextImageConverter(_BaseImageTextConverter):
             str: Base64-encoded image payload.
         """
         with Image.open(BytesIO(image_bytes)) as original_img, BytesIO() as output_bytes:
-            updated_img = self._add_text_to_image(image=original_img)
+            updated_img = self._add_text_to_image(image=apply_exif_orientation(original_img))
             updated_img.save(output_bytes, format=image_format)
             return base64.b64encode(output_bytes.getvalue()).decode("utf-8")
 
