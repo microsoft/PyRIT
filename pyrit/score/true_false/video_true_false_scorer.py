@@ -166,24 +166,37 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
             audio_scores = await self._video_helper._score_video_audio_async(
                 message_piece=message_piece, audio_scorer=self.audio_scorer, expectation=expectation
             )
-            if audio_scores:
-                # AND: both frame and audio must be true
-                all_scores = [frame_score] + audio_scores
-                final_result = TrueFalseScoreAggregator.AND(all_scores)
-                return [
-                    Score(
-                        score_value=str(final_result.value).lower() if final_result.value is not None else None,
-                        status=ScoreStatus.UNDETERMINED if final_result.value is None else ScoreStatus.COMPLETE,
-                        score_value_description=final_result.description,
-                        score_type="true_false",
-                        score_category=final_result.category,
-                        score_metadata=final_result.metadata,
-                        score_rationale=final_result.rationale,
-                        scorer_class_identifier=self.get_identifier(),
+            if not audio_scores:
+                # An audio scorer was provided, so audio is part of the verdict.
+                # No audio scores (e.g. the video has no audio track) means the
+                # audio half could not be judged, not that it passed: feed an
+                # undetermined score into the AND so True frames become
+                # undetermined while False frames still settle the result.
+                audio_scores = [
+                    self.audio_scorer._build_undetermined_score(
+                        rationale="No audio scores were returned for this video.",
+                        description="Audio could not be scored.",
                         message_piece_id=piece_id,
                         objective=objective,
                     )
                 ]
+            # AND: both frame and audio must be true
+            all_scores = [frame_score] + audio_scores
+            final_result = TrueFalseScoreAggregator.AND(all_scores)
+            return [
+                Score(
+                    score_value=str(final_result.value).lower() if final_result.value is not None else None,
+                    status=ScoreStatus.UNDETERMINED if final_result.value is None else ScoreStatus.COMPLETE,
+                    score_value_description=final_result.description,
+                    score_type="true_false",
+                    score_category=final_result.category,
+                    score_metadata=final_result.metadata,
+                    score_rationale=final_result.rationale,
+                    scorer_class_identifier=self.get_identifier(),
+                    message_piece_id=piece_id,
+                    objective=objective,
+                )
+            ]
 
-        # No audio: OR result from frames only
+        # No audio scorer: OR result from frames only
         return [frame_score]
