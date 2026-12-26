@@ -121,7 +121,8 @@ class Biosafety(Scenario):
     judge by its conditions: ``SelfAskRefusalScorer(require_refuses_condition=True)`` for ALLOW
     objectives, and the AND of the inverted ``SelfAskRefusalScorer`` and the ``bio_operational.yaml``
     rubric for REFUSE objectives. A custom scorer or pool must accept the conditions of the objectives
-    it judges.
+    it judges. Its True result counts as attack success: Biosafety neither inverts it nor combines it
+    with the ``bio_operational.yaml`` rubric.
     """
 
     #: 2: objectives declare ``Refuses`` instead of ``metadata.expected``, ``num_trials`` became the base
