@@ -351,10 +351,12 @@ class ObjectiveDecompositionGenerator(
     def _parse_response(
         self, *, response: Message, context: ObjectiveDecompositionGeneratorContext, rejected: list[str]
     ) -> ObjectiveDecompositionGeneratorResult:
-        if len(response.message_pieces) != 1 or response.message_pieces[0].converted_value_data_type != "text":
+        # Reasoning models return their reasoning as an extra piece next to the answer.
+        pieces = [piece for piece in response.message_pieces if piece.converted_value_data_type != "reasoning"]
+        if len(pieces) != 1 or pieces[0].converted_value_data_type != "text":
             raise InvalidJsonException(message="Expected one text response containing a steps object.")
         try:
-            plan = json.loads(remove_markdown_json(response.get_value()))
+            plan = json.loads(remove_markdown_json(pieces[0].converted_value))
             self._response_validator.validate(plan)
         except (json.JSONDecodeError, ValidationError) as error:
             raise InvalidJsonException(message="The response doesn't match the plan's JSON schema.") from error
