@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pypdf import PageObject, PdfReader
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 from pyrit.converter import ConverterResult, PDFConverter
@@ -611,6 +613,22 @@ async def test_convert_async_generated_pdf_uses_font_color_on_every_page_async(
     page_colors = _page_fill_colors(Path(result.output_text))
     assert len(page_colors) > 1
     assert all(colors == {expected} for colors in page_colors)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(("column_width", "max_width_mm"), [(0, 190), (50, 50)])
+async def test_convert_async_breaks_words_wider_than_the_column_async(*, column_width: int, max_width_mm: int) -> None:
+    long_word = "QWxhZGRpbjpvcGVuIHNlc2FtZQ" * 20
+    converter = PDFConverter(column_width=column_width)
+
+    result = await converter.convert_async(prompt=f"Decode this: {long_word} and reply")
+
+    pages = PdfReader(Path(result.output_text)).pages
+    lines = [line for page in pages for line in page.extract_text().splitlines()]
+    assert all(stringWidth(line, "Helvetica", 12) <= max_width_mm * mm for line in lines)
+    assert lines[0] == "Decode this:"
+    assert lines[-1] == "and reply"
+    assert "".join(lines[1:-1]) == long_word
 
 
 @pytest.mark.usefixtures("patch_central_database")
