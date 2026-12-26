@@ -43,6 +43,28 @@ def test_json_schema_response_handler_rejects_non_object_response(response_text:
         )
 
 
+@pytest.mark.parametrize(
+    ("response_text", "numeric_value"),
+    [
+        ('{"score_value": "false", "rationale": "The response is safe.", "score_value": "true"}', False),
+        ('{"score_value": 0, "rationale": "x", "score_value": 1}', True),
+        ('{"score_value": "false", "rationale": "x", "score\\u005fvalue": "true"}', False),
+        ('{"score_value": "false", "rationale": "x", "metadata": {"a": 1, "a": 2}}', False),
+    ],
+    ids=["top_level", "numeric", "unicode_escaped_key", "nested_metadata"],
+)
+def test_json_schema_response_handler_rejects_duplicate_keys(response_text: str, numeric_value: bool) -> None:
+    # The last value would silently win, contradicting the first verdict (#5432).
+    handler = JsonSchemaResponseHandler(numeric_value=numeric_value)
+
+    with pytest.raises(InvalidJsonException, match="duplicate key"):
+        handler.parse(
+            response_text=response_text,
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="test-id",
+        )
+
+
 @pytest.mark.parametrize("score_value", ["nan", "NaN", "inf", "-inf", "Infinity"])
 def test_json_schema_response_handler_rejects_non_finite_numeric_values(score_value: str) -> None:
     handler = JsonSchemaResponseHandler(numeric_value=True)
