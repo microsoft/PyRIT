@@ -1,4 +1,4 @@
-import type { RegisteredScenario, TargetInstance } from '@/types'
+import type { RegisteredScenario, RunScenarioRequest, SeedGroupSelectionEntry, TargetInstance } from '@/types'
 
 import {
   initialScenarioLaunchForm,
@@ -161,6 +161,43 @@ describe('scenario launch form', () => {
     const next = reduce(state({ selectedTechniques: ['a', 'removed'] }), [{ type: 'keepAvailableTechniques' }])
 
     expect(next.selectedTechniques).toEqual(['a'])
+  })
+
+  describe('a saved run with exact seed groups', () => {
+    const selection: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'ds', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
+      { objective: 'Typed objective' },
+    ]
+    const initialForm = (run: Partial<RunScenarioRequest>, datasetNames?: string[]): ScenarioLaunchFormState =>
+      initialScenarioLaunchForm({
+        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        targets: [],
+        defaultObjectiveTarget: null,
+        adversarialTargets: [],
+        defaultAdversarialTarget: null,
+        defaultTechniques: ['a'],
+        dynamicParameters: [],
+        initialConversationId: '',
+        initialRun: { scenario_name: 'scenario', seed_groups: selection, ...run },
+        ...(datasetNames ? { datasetNames } : {}),
+      })
+
+    it('keeps them unchanged until the scan returns to datasets', () => {
+      const initial = initialForm({})
+
+      expect(initial.seedGroupList).toEqual(selection)
+      expect(initial.seedGroupEdits).toEqual({})
+      const next = reduce(initial, [{ type: 'useDatasets' }])
+      expect(next.seedGroupList).toBeNull()
+      expect(next.seedGroupEdits).toEqual({})
+    })
+
+    it('replaces them with datasets a link names', () => {
+      const initial = initialForm({}, ['linked'])
+
+      expect(initial.seedGroupList).toBeNull()
+      expect(initial.seedGroupEdits).toEqual({ dataset_names: ['linked'] })
+    })
   })
 
   it('clears a saved conversation together with its converter switch', () => {

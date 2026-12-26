@@ -81,6 +81,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'clearTechniques', includesBaseline: boolean }
   | { type: 'setSeedGroupEdits', edits: SeedGroupQuery }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
+  | { type: 'useDatasets' }
   | { type: 'setMaxConcurrency', value: number }
   | { type: 'setMaxRetries', value: number }
   | { type: 'setParam', name: string, value: ParameterFormValue }
@@ -228,6 +229,8 @@ export function reduceScenarioLaunchForm(
       return { ...state, seedGroupEdits: action.edits, seedGroupList: null }
     case 'setDatasetProblems':
       return { ...state, datasetProblems: action.problems }
+    case 'useDatasets':
+      return { ...state, seedGroupEdits: {}, seedGroupList: null }
     case 'setMaxConcurrency':
       return { ...state, maxConcurrency: action.value }
     case 'setMaxRetries':

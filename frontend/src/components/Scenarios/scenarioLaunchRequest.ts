@@ -100,6 +100,13 @@ export function omittedLinkedDatasetsMessage(names: readonly string[]): string {
     : `The linked datasets ${labels} aren't stored datasets this scenario can use, so they weren't selected.`
 }
 
+/** What the form shows instead of the dataset table while exact seed groups replace the datasets. */
+export function exactSelectionSummary(count: number): string {
+  const seedGroups = count === 1 ? 'the 1 seed group' : `the ${count} seed groups`
+  return `This scan runs ${seedGroups} selected for the saved run. `
+    + "Dataset sources, limits, and filters don't apply."
+}
+
 /**
  * The scenario-specific parameters the launch form and the preset editor render, without the
  * common ones. Both forms share this one filter so a field hidden from one stays hidden from the other.
@@ -236,7 +243,7 @@ export function buildEstimateRequest({
   }
   const supportsSeedGroups = supportsParameter(scenario, 'seed_groups')
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  if (supportsSeedGroups) {
+  if (supportsSeedGroups && seedGroupList === null) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
   addProblem(null, linkedDatasetError)
@@ -282,8 +289,10 @@ export function buildEstimateRequest({
   if (scenario.uses_default_adversarial_target && adversarialTargetName) {
     request.adversarial_target_name = adversarialTargetName
   }
-  if (supportsSeedGroups && (seedGroupList !== null || Object.keys(seedGroupEdits).length > 0)) {
-    request.seed_groups = seedGroupList ?? seedGroupEdits
+  if (seedGroupList !== null) {
+    request.seed_groups = seedGroupList
+  } else if (supportsSeedGroups && Object.keys(seedGroupEdits).length > 0) {
+    request.seed_groups = seedGroupEdits
   }
   const sentPresetParams = Object.fromEntries(Object.entries(presetScenarioParams).filter(
     ([name]) => supportsPrependedConversation || !CONVERSATION_PARAMETER_NAMES.has(name),

@@ -2022,6 +2022,13 @@ export type SeedGroupSelectionEntry =
 /** A query that seed groups are drawn from, or a list of seed groups that all run. */
 export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
 
+/** One entry of an exact selection that the server can't use as given. */
+export interface SeedGroupSelectionProblem {
+  /** Position of the entry in `seed_groups`. */
+  index: number
+  detail: string
+}
+
 export interface SeedGroupDrawDatasetReport {
   name: string
   checked_count: number

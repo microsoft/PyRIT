@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstimateAdapter'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, toApiError } from '@/services/errors'
+import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
 import type {
   ScenarioRunEstimateResult,
   ScenarioRunEstimateState,
@@ -20,7 +20,14 @@ type SuccessfulEstimateResult = Extract<ScenarioRunEstimateResult, { status: 'av
 /** The backend answer for one request key. */
 type EstimateRequestState =
   | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult }
-  | { status: 'error', requestKey: string, error: string, httpStatus: number | null }
+  | {
+    status: 'error'
+    requestKey: string
+    error: string
+    httpStatus: number | null
+    /** Whether the server rejected the exact seed-group selection, including a 409 for a changed seed group. */
+    selectionRejected?: boolean
+  }
 
 interface UseScenarioRunEstimateInput {
   scenarioName: string
@@ -44,8 +51,10 @@ export interface ScenarioRunEstimate {
 }
 
 function isRejection(state: EstimateRequestState | null): boolean {
-  // A 400 or 422 rejects the configuration itself; the backend is working.
-  return state?.status === 'error' && (state.httpStatus === 400 || state.httpStatus === 422)
+  // A 400 or 422 rejects the configuration itself; the backend is working. So does a 409 for a selected seed group
+  // that changed after it was shown: only choosing the seed groups again fixes it, so that run can't launch.
+  return state?.status === 'error'
+    && (state.httpStatus === 400 || state.httpStatus === 422 || state.selectionRejected === true)
 }
 
 /**
@@ -96,8 +105,16 @@ export function useScenarioRunEstimate({
         .catch((err: unknown) => {
           if (isStale()) return
           const error = toApiError(err)
-          setRequestState({ status: 'error', requestKey, error: apiErrorMessage(error), httpStatus: error.status })
-          if (request.seed_groups && (error.status === 400 || error.status === 422)) {
+          setRequestState({
+            status: 'error',
+            requestKey,
+            error: apiErrorMessage(error),
+            httpStatus: error.status,
+            selectionRejected: seedGroupSelectionProblems(error) !== null,
+          })
+          // An exact list the server refused is never swapped for the scenario's defaults.
+          if (request.seed_groups && !Array.isArray(request.seed_groups)
+            && (error.status === 400 || error.status === 422)) {
             const defaultRequest = { ...request }
             delete defaultRequest.seed_groups
             // Keep invalid edits visible while refreshing parameter-aware allowed sources.
@@ -149,7 +166,9 @@ function estimateState({
     return current.result
   }
   if (current?.status === 'error') {
-    return lastGoodEstimate
+    // A rejected exact selection isn't a refresh failure: the last estimate counted seed groups that can't run
+    // as shown, and keeping it would hide the rejection and how to recover behind "Previous estimate".
+    return lastGoodEstimate && current.selectionRejected !== true
       ? {
           status: 'stale',
           estimate: lastGoodEstimate.estimate,

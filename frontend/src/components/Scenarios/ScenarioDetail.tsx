@@ -28,6 +28,7 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ConversationEditor, { type ConversationEditorHandle } from '@/components/Chat/ConversationEditor'
+import SelectedSeedGroupsList from '@/components/Datasets/SelectedSeedGroupsList'
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
@@ -39,7 +40,9 @@ import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
-import { readinessErrorMessage, readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
+import {
+  type ReadinessFailure, readinessErrorMessage, readinessRetryable, useReadinessCheck,
+} from '@/hooks/useReadinessCheck'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
 import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
 import ParameterField from '@/components/Parameters/ParameterField'
@@ -99,6 +102,7 @@ import {
   buildEstimateRequest,
   buildRunRequest,
   CONVERSATION_PARAMETER_NAMES,
+  exactSelectionSummary,
   acceptsAnyNamedDataset,
   type LaunchProblem,
   type LaunchProblemField,
@@ -704,27 +708,31 @@ function ScenarioLaunchForm({
     enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
-  const datasetsShown = seedGroupList === null
-    && (supportsDatasets || queriedDatasetNames({}, datasetDefaults).length > 0)
+  const datasetsShown = supportsDatasets || queriedDatasetNames({}, datasetDefaults).length > 0 || seedGroupList !== null
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,
   // because Retry may pass. As the last answer's issues are, the rejection is kept while the next edit is checked.
-  const answeredRejection = readiness.state === 'error' && !readinessRetryable(readiness)
-    ? readinessErrorMessage(readiness, 'this scan') : null
-  const [lastRejection, setLastRejection] = useState<string | null>(null)
+  const answeredRejection = readiness.state === 'error' && !readinessRetryable(readiness) ? readiness : null
+  const [lastRejection, setLastRejection] = useState<ReadinessFailure | null>(null)
   const readinessAnswered = readiness.state === 'ready' || readiness.state === 'error'
   if (readinessAnswered && lastRejection !== answeredRejection) {
     setLastRejection(answeredRejection)
   }
-  const readinessRejection = readinessAnswered ? answeredRejection : lastRejection
+  const rejection = readinessAnswered ? answeredRejection : lastRejection
+  const readinessRejection = rejection === null ? null : readinessErrorMessage(rejection, 'this scan')
+  // A refusal of the exact seed groups belongs to their list, and goes with it once the scan uses datasets.
+  const selectionProblems = rejection?.selectionProblems
+  const selectionRejection = seedGroupList !== null && selectionProblems ? readinessRejection : null
+  const otherRejection = selectionProblems ? null : readinessRejection
   const launchRequestResult = useMemo(
     () => withReadinessProblems(requestResult, [
       ...(readinessIssues === null ? [] : readinessProblems({
         scenario, issues: readinessIssues, targetName, datasetNames: selectedDatasetNames, datasetsShown,
       })),
-      ...(readinessRejection === null ? [] : [{ field: null, message: readinessRejection }]),
+      ...(selectionRejection === null ? [] : [{ field: 'datasets' as const, message: selectionRejection }]),
+      ...(otherRejection === null ? [] : [{ field: null, message: otherRejection }]),
     ]),
-    [requestResult, readinessIssues, readinessRejection, scenario, targetName, selectedDatasetNames, datasetsShown],
+    [requestResult, readinessIssues, selectionRejection, otherRejection, scenario, targetName, selectedDatasetNames, datasetsShown],
   )
   // The server loads these before it checks the selection, so readiness leaves their contents to launch.
   const missingDatasets = shownReadiness?.missing_datasets ?? []
@@ -909,7 +917,9 @@ function ScenarioLaunchForm({
   // A listed press with too few datasets also marks the picker, as the target field is marked.
   const datasetPickerError = launchProblems.length > 0 ? datasetSelectionMessage : null
   // The library's issues with the selected datasets show above them; the table shows its own setting problems.
-  const datasetIssues = listedAt('datasets', [datasetSelectionMessage, ...datasetProblems.map((problem) => problem.message)])
+  const datasetIssues = listedAt('datasets', [
+    datasetSelectionMessage, selectionRejection, ...datasetProblems.map((problem) => problem.message),
+  ])
 
   const beginConversation = async (parameterName: string, edit: boolean): Promise<void> => {
     if (conversationBusy || previewOpen || isSubmitting()) return
@@ -1263,13 +1273,15 @@ function ScenarioLaunchForm({
               <div className={styles.sectionHeader}>
                 <Text id="datasets-section-title" as="h2" aria-label="Datasets" size={400} weight="semibold">
                   <ContextualHelpLabel term="Datasets" labelProps={{ weight: 'semibold' }}>
-                    Seed groups used by this scan. Limits and filters control which seed groups are selected.
+                    {seedGroupList !== null
+                      ? 'Seed groups selected for the saved run. This scan runs each of them, without limits or filters.'
+                      : 'Seed groups used by this scan. Limits and filters control which seed groups are selected.'}
                   </ContextualHelpLabel>
                 </Text>
-                <DatasetActions
+                {seedGroupList === null && <DatasetActions
                   scenarioName={scenario.scenario_name}
                   canGenerate={acceptsAnyNamedDataset(scenario, datasetOptions)}
-                />
+                />}
               </div>
               {/* Shown beside the selection it changed, like the listing's loading, error and empty states. */}
               {omittedLinkedNames !== null && omittedLinkedNames.length > 0 && (
@@ -1286,7 +1298,25 @@ function ScenarioLaunchForm({
               {datasetIssues.map((issue) => (
                 <Text key={issue} block className={styles.errorText} data-testid="dataset-launch-issue">{issue}</Text>
               ))}
-              <ScenarioDatasetTable
+              {selectionRejection !== null && (
+                <Text block className={styles.errorText} data-testid="seed-group-selection-problem">
+                  {selectionRejection} To launch without these seed groups, choose Use datasets instead.
+                </Text>
+              )}
+              {seedGroupList !== null ? (
+                <MessageBar intent="info" data-testid="exact-seed-group-selection">
+                  <MessageBarBody>
+                    {exactSelectionSummary(seedGroupList.length)}
+                    <SelectedSeedGroupsList selection={seedGroupList} problems={selectionProblems} />
+                    <Button className={styles.touchTarget} type="button" disabled={submitting}
+                      onClick={() => {
+                        dispatch({ type: 'useDatasets' })
+                        // The button goes away with the list, so keep keyboard focus in the section.
+                        datasetSectionRef.current?.focus()
+                      }}>Use datasets instead</Button>
+                  </MessageBarBody>
+                </MessageBar>
+              ) : <ScenarioDatasetTable
                 request={seedGroupEdits} defaults={datasetDefaults}
                 options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
                 datasets={datasetMetadata.items} disabled={submitting}
@@ -1296,7 +1326,7 @@ function ScenarioLaunchForm({
                 compatibleOnly={compatibleDatasetsOnly} incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
                 required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setSeedGroupEdits} onValidationChange={setDatasetProblems}
-              />
+              />}
             </section>
             )}
 
@@ -1351,7 +1381,7 @@ function ScenarioLaunchForm({
 
             <ScenarioEstimateSection
               state={estimateState}
-              showDatasetSize={supportsDatasets}
+              showDatasetSize={supportsDatasets && seedGroupList === null}
               datasetSizeLabel={datasetSizeLabel}
               showTechniqueCount={supportsTechniques || supportsBaseline}
               techniqueCount={selectedTechniqueCount}
@@ -1430,7 +1460,8 @@ function ScenarioLaunchForm({
               names: supportsTechniques ? selectedTechniques : [],
             } : null}
             techniqueOverride={techniqueEditor.override}
-            datasets={supportsDatasets ? {
+            selectedSeedGroups={seedGroupList}
+            datasets={supportsDatasets && seedGroupList === null ? {
               names: previewDatasets.length > 0 ? previewDatasets : scenario.default_datasets,
               custom: previewDatasets.length > 0,
               sizeLabel: datasetSizeLabel,
