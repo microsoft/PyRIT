@@ -44,7 +44,8 @@ SeedUnion = Annotated[
 # dataset/group-level defaults don't bleed in and trip ``extra="forbid"``. ``sequence``
 # is not prompt-only: SeedSimulatedConversation defines it, so it is kept there and
 # stripped only for objectives. ``data_type`` exists on both non-prompt classes narrowed
-# to Literal["text"], so a non-text dataset default is stripped, explicit "text" kept.
+# to Literal["text"], so any non-"text" value (including an explicit None from a
+# dict/YAML round-trip) is stripped and the "text" default applies; explicit "text" kept.
 PROMPT_ONLY_SEED_KEYS = ("role", "parameters")
 
 
@@ -54,7 +55,7 @@ def strip_prompt_only_keys(seed: dict[str, Any]) -> None:
         seed.pop(prompt_only, None)
     if seed.get("seed_type") != "simulated_conversation":
         seed.pop("sequence", None)
-    if seed.get("data_type") not in (None, "text"):
+    if seed.get("data_type") != "text":
         seed.pop("data_type", None)
 
 

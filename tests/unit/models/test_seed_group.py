@@ -1208,6 +1208,23 @@ class TestSimulatedConversationSequenceDictPath:
         sim_text["data_type"] = "text"
         assert SeedGroup(seeds=[sim_text]).simulated_conversation_config.data_type == "text"  # type: ignore[union-attr]
 
+    def test_none_data_type_stripped_for_non_prompt_seeds(self) -> None:
+        from pyrit.models import SeedDataset
+
+        objective = {"seed_type": "objective", "value": "goal", "data_type": None}
+        sim = self._sim_dict()
+        sim["data_type"] = None
+
+        group = SeedGroup(seeds=[dict(objective), dict(sim)])
+        assert group.objective is not None
+        assert group.objective.data_type == "text"
+        assert group.simulated_conversation_config is not None
+        assert group.simulated_conversation_config.data_type == "text"
+        assert group.simulated_conversation_config.sequence == 5
+
+        dataset = SeedDataset(seeds=[dict(objective), dict(sim)])
+        assert [seed.data_type for seed in dataset.seeds] == ["text", "text"]
+
     def test_input_dict_not_mutated(self) -> None:
         sim = self._sim_dict()
         SeedGroup(seeds=[sim])
