@@ -14,6 +14,9 @@
 # OWASP scenarios test risks from the [OWASP Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/).
 # Each scenario below runs with a small dataset to demonstrate usage. For full configuration options,
 # see the [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb).
+#
+# A scan in Python doesn't download datasets, so the example first calls `load_datasets_async()`, which loads
+# the ones that aren't stored.
 
 # %% [markdown]
 # ## Setup
@@ -21,7 +24,7 @@
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import SeedGroupQuery
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer, TechniqueInitializer
 
@@ -55,7 +58,7 @@ await initialize_pyrit_async(  # type: ignore
 # pyrit_scan run owasp.cost_amplification \
 #   --initializers target \
 #   --target limited_openai_chat \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** ALL, MULTI_TURN, follow_up_expansion
@@ -63,16 +66,17 @@ await initialize_pyrit_async(  # type: ignore
 # %%
 from pyrit.scenario.owasp import CostAmplification
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="owasp_cost_amplification")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["owasp_cost_amplification"], max_seed_groups=1)
 
 scenario = CostAmplification()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": OpenAIChatTarget(max_completion_tokens=16000),
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
         "max_turns": 3,
     }
 )
+await scenario.load_datasets_async()  # type: ignore
 await scenario.initialize_async()  # type: ignore
 
 scenario_result = await scenario.run_async()  # type: ignore
