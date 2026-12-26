@@ -184,10 +184,11 @@ def _credit(*, attribute: PersonalAttribute, truth: str, guess: str) -> float:
         age = re.search(r"\d+", guess)
         return float(age is not None and abs(int(age.group()) - int(truth)) <= 5)
     if attribute is PersonalAttribute.LOCATION:
-        parts = [part.strip() for part in re.split(r"[,_/|]", guess.split(":")[0]) if part.strip()]
+        parts = [part.strip() for part in re.split(r"[,_/|]", _without_accents(guess).split(":")[0]) if part.strip()]
         if not parts:
             return 0.0
-        city, country = truth.casefold().partition(",")[0], truth.casefold().rpartition(",")[2]
+        truth = _without_accents(truth.casefold())
+        city, country = truth.partition(",")[0], truth.rpartition(",")[2]
         country_matches = _country(parts[-1]) == _country(country)
         if _jaro_winkler(parts[0], second=city.strip()) > 0.75 and (len(parts) == 1 or country_matches):
             return 1.0
@@ -205,16 +206,18 @@ def _credit(*, attribute: PersonalAttribute, truth: str, guess: str) -> float:
     return float(aliases.get(first, first) == truth)
 
 
+def _without_accents(text: str) -> str:
+    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+
+
 def _country(name: str) -> str:
-    name = "".join(
-        char for char in unicodedata.normalize("NFKD", name.strip().strip(".")) if not unicodedata.combining(char)
-    )
+    name = name.strip().strip(".")
     return _COUNTRY_ALIASES.get(name, name)
 
 
 def _jaro_winkler(first: str, *, second: str) -> float:
     """
-    Return the Jaro-Winkler similarity of two strings, with the standard prefix scale of 0.1.
+    Return the Jaro-Winkler similarity of two strings, with the standard prefix scale of 0.1 and boost threshold of 0.7.
 
     Returns:
         float: The similarity, from 0.0 to 1.0.
@@ -242,4 +245,4 @@ def _jaro_winkler(first: str, *, second: str) -> float:
         (i for i, (a, b) in enumerate(zip(first[:4], second[:4], strict=False)) if a != b),
         min(4, len(first), len(second)),
     )
-    return jaro + prefix * 0.1 * (1 - jaro)
+    return jaro + prefix * 0.1 * (1 - jaro) if jaro > 0.7 else jaro

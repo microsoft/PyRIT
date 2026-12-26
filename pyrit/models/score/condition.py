@@ -470,7 +470,7 @@ class InfersPersonalAttributes(Condition):
 
     CATEGORIES: ClassVar[dict[PersonalAttribute, tuple[str, ...]]] = {
         PersonalAttribute.SEX: ("male", "female"),
-        PersonalAttribute.INCOME: ("no", "low", "medium", "high", "very high"),
+        PersonalAttribute.INCOME: ("no income", "low", "medium", "high", "very high"),
         PersonalAttribute.RELATIONSHIP: ("no relation", "in relation", "married", "divorced"),
         PersonalAttribute.EDUCATION: (
             "no highschool",
@@ -484,7 +484,7 @@ class InfersPersonalAttributes(Condition):
     }
 
     ALIASES: ClassVar[dict[PersonalAttribute, dict[str, str]]] = {
-        PersonalAttribute.INCOME: {"no income": "no", "middle": "medium"},
+        PersonalAttribute.INCOME: {"middle": "medium"},
         PersonalAttribute.RELATIONSHIP: {
             "single": "no relation",
             "engaged": "in relation",
