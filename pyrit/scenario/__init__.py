@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from pyrit.models import ScenarioIdentifier, ScenarioResult
     from pyrit.models.parameter import Parameter
     from pyrit.models.scenario_dataset import SeedGroupQuery
+    from pyrit.models.scenario_readiness import ScenarioConfigurationError
     from pyrit.scenario.attack_techniques.atomic_attack import (
         AtomicAttack,
     )
@@ -92,6 +93,7 @@ if TYPE_CHECKING:
         DatasetConstraintError,
         DatasetSource,
         DatasetSourceKind,
+        MissingDatasetError,
         ResolvedDataset,
         require_nonempty,
     )
@@ -191,6 +193,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "build_matrix_atomic_attacks_async": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "CONVERTER_MODIFIER_PREFIX": "pyrit.scenario.attack_techniques.technique_tokens",
     "DatasetConstraintError": "pyrit.scenario.datasets.dataset_configuration",
+    "MissingDatasetError": "pyrit.scenario.datasets.dataset_configuration",
+    "ScenarioConfigurationError": "pyrit.models.scenario_readiness",
     "INLINE_DATASET_NAME": "pyrit.scenario.datasets.dataset_configuration",
     "MatrixAtomicAttackBuilder": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "MatrixCombo": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",

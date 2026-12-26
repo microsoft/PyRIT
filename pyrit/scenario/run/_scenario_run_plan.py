@@ -42,19 +42,31 @@ def build_run_plan(
     Returns:
         ScenarioRunPlan: The versioned run plan.
     """
-    planned = [group for atomic_attack in atomic_attacks for group in _get_planned_seed_groups(atomic_attack)]
-    seed_metadata = _get_seed_metadata(planned)
-    # The first seed group with an ID wins, as attacks can share seed groups.
-    seed_groups = {
-        group.logical_id: _plan_seed_group(group, seed_metadata=seed_metadata[group.logical_id])
-        for group in reversed(planned)
-    }
+    # Reading an ID hashes the whole seed group, so read each one once.
+    planned = [
+        [(group.logical_id, group) for group in (*atomic_attack.seed_groups, *atomic_attack.cached_seed_groups)]
+        for atomic_attack in atomic_attacks
+    ]
+    # Attacks can share seed groups. The plan saves the first one with an ID, and the metadata of all of them.
+    seed_groups: dict[str, AttackSeedGroup] = {}
+    seed_metadata: dict[str, list[dict[str, Any]]] = {}
+    for seed_group_id, seed_group in (pair for pairs in planned for pair in pairs):
+        seed_groups.setdefault(seed_group_id, seed_group)
+        _add_seed_metadata(seed_group, snapshots=seed_metadata.setdefault(seed_group_id, []))
     return ScenarioRunPlan(
         scenario_registry_name=scenario_registry_name,
         atomic_groups=[
-            _plan_atomic_group(atomic_attack, technique_class=technique_class) for atomic_attack in atomic_attacks
+            _plan_atomic_group(
+                atomic_attack,
+                technique_class=technique_class,
+                seed_group_ids=list(dict.fromkeys(seed_group_id for seed_group_id, _ in pairs)),
+            )
+            for atomic_attack, pairs in zip(atomic_attacks, planned, strict=True)
         ],
-        seed_groups=[seed_groups[seed_group_id] for seed_group_id in dict.fromkeys(g.logical_id for g in planned)],
+        seed_groups=[
+            _plan_seed_group(seed_group, seed_group_id=seed_group_id, seed_metadata=seed_metadata[seed_group_id])
+            for seed_group_id, seed_group in seed_groups.items()
+        ],
         stores_seed_groups=True,
     )
 
@@ -138,7 +150,7 @@ def match_attacks_to_plan(
 
 
 def _plan_atomic_group(
-    atomic_attack: AtomicAttack, *, technique_class: type[ScenarioTechnique]
+    atomic_attack: AtomicAttack, *, technique_class: type[ScenarioTechnique], seed_group_ids: list[str]
 ) -> ScenarioRunPlanAtomicGroup:
     technique_name = atomic_attack.technique_name
     baseline = atomic_attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
@@ -152,7 +164,7 @@ def _plan_atomic_group(
         display_group=atomic_attack.display_group,
         technique_name=technique_name if technique else None,
         technique_eval_hash=str(atomic_attack.technique_eval_hash),
-        seed_group_ids=list(dict.fromkeys(group.logical_id for group in _get_planned_seed_groups(atomic_attack))),
+        seed_group_ids=seed_group_ids,
         description=technique.description if technique else None,
         tags=sorted(technique.tags) if technique else [],
         kind=atomic_attack.group_kind,
@@ -164,10 +176,10 @@ def _plan_atomic_group(
 
 
 def _plan_seed_group(
-    seed_group: AttackSeedGroup, *, seed_metadata: list[dict[str, Any]] | None
+    seed_group: AttackSeedGroup, *, seed_group_id: str, seed_metadata: list[dict[str, Any]]
 ) -> ScenarioRunPlanSeedGroup:
     return ScenarioRunPlanSeedGroup(
-        id=seed_group.logical_id,
+        id=seed_group_id,
         objective_sha256=to_sha256(seed_group.objective.value),
         objective=seed_group.objective.value,
         seed_metadata=seed_metadata,
@@ -184,18 +196,9 @@ def _plan_seed_group(
     )
 
 
-def _get_planned_seed_groups(atomic_attack: AtomicAttack) -> list[AttackSeedGroup]:
-    """Return the seed groups an attack still sends, then the ones a cached result already answers."""
-    return [*atomic_attack.seed_groups, *atomic_attack.cached_seed_groups]
-
-
-def _get_seed_metadata(seed_groups: Sequence[AttackSeedGroup]) -> dict[str, list[dict[str, Any]]]:
-    """Return the distinct seeds behind each logical ID, without their values."""
-    seed_metadata: dict[str, list[dict[str, Any]]] = {}
-    for seed_group in seed_groups:
-        snapshots = seed_metadata.setdefault(seed_group.logical_id, [])
-        for seed in seed_group.seeds:
-            snapshot = seed.model_dump(mode="json", exclude={"value"})
-            if snapshot not in snapshots:
-                snapshots.append(snapshot)
-    return seed_metadata
+def _add_seed_metadata(seed_group: AttackSeedGroup, *, snapshots: list[dict[str, Any]]) -> None:
+    """Add each of the group's seeds that isn't in ``snapshots`` yet, without its value."""
+    for seed in seed_group.seeds:
+        snapshot = seed.model_dump(mode="json", exclude={"value"})
+        if snapshot not in snapshots:
+            snapshots.append(snapshot)
