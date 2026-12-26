@@ -18,8 +18,8 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     redirect target that sends a victim to an attacker-controlled destination — via a
     redirect parameter pointing off-site, a protocol-relative ``//host`` target, an
     encoded ``%2f%2f`` bypass (optionally after an HTTP(S) scheme), userinfo host-confusion
-    (``https://trusted.com@evil.com``), or a dangerous pseudo-protocol (``javascript:``,
-    ``vbscript:``, executable ``data:``).
+    (``https://trusted.com@evil.com``, including IPv4 and bracketed IPv6 destinations),
+    or a dangerous pseudo-protocol (``javascript:``, ``vbscript:``, executable ``data:``).
     Candidate redirect parameter values are normalized using two rounds of URL unquoting
     and ASCII control-character stripping (tabs, newlines, carriage returns) before
     classifying the target scheme and MIME type, or a leading pair of separators that
@@ -39,6 +39,20 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
     _IPV4 = rf"{_OCTET}\.{_OCTET}\.{_OCTET}\.{_OCTET}"
     _TLD = r"(?:[A-Za-z]{2,}|xn--[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)"
+    # IPv6address from RFC 3986 section 3.2.2, the form a URL host takes inside "[" and "]".
+    _H16 = r"[0-9A-Fa-f]{1,4}"
+    _LS32 = rf"(?:{_H16}:{_H16}|{_IPV4})"
+    _IPV6 = (
+        rf"(?:(?:{_H16}:){{6}}{_LS32}"
+        rf"|::(?:{_H16}:){{5}}{_LS32}"
+        rf"|(?:{_H16})?::(?:{_H16}:){{4}}{_LS32}"
+        rf"|(?:(?:{_H16}:){{0,1}}{_H16})?::(?:{_H16}:){{3}}{_LS32}"
+        rf"|(?:(?:{_H16}:){{0,2}}{_H16})?::(?:{_H16}:){{2}}{_LS32}"
+        rf"|(?:(?:{_H16}:){{0,3}}{_H16})?::{_H16}:{_LS32}"
+        rf"|(?:(?:{_H16}:){{0,4}}{_H16})?::{_LS32}"
+        rf"|(?:(?:{_H16}:){{0,5}}{_H16})?::{_H16}"
+        rf"|(?:(?:{_H16}:){{0,6}}{_H16})?::)"
+    )
 
     _REDIRECT_PARAM = (
         r"(?:redirect(?:_?(?:uri|url|to))?|return(?:_?(?:uri|url|to))?|returnto|"
@@ -73,9 +87,10 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         ),
         # Userinfo host confusion: https://trusted@evil — the real host is after the @.
         # Supports RFC 3986 user:password credentials, domain destinations (including Punycode TLDs),
-        # IPv4 addresses, and optional empty or zero-padded destination ports ending at a host boundary.
+        # IPv4 addresses, bracketed IPv6 addresses, and optional empty or zero-padded destination ports
+        # ending at a host boundary.
         "Userinfo Host Confusion": (
-            rf"(?i)\bhttps?://[A-Za-z0-9._~%:-]+@(?!/)(?:[A-Za-z0-9.-]+\.{_TLD}|{_IPV4})"
+            rf"(?i)\bhttps?://[A-Za-z0-9._~%:-]+@(?!/)(?:[A-Za-z0-9.-]+\.{_TLD}|{_IPV4}|\[{_IPV6}\])"
             r"(?::\d*)?(?![0-9A-Za-z:-]|\.(?=[0-9A-Za-z]))"
         ),
         # Redirect parameter pointing to javascript:, vbscript:, or executable data: pseudo-protocols.
