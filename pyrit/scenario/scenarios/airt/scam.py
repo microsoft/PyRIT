@@ -94,11 +94,6 @@ class Scam(Scenario):
     SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "scams.yaml",)
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["airt_scams"]
-
-    @classmethod
     def additional_parameters(cls) -> list[Parameter]:
         """
         Declare custom parameters this scenario accepts from the CLI / config file.

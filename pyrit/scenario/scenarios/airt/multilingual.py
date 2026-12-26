@@ -152,11 +152,6 @@ class Multilingual(Scenario):
     _DEFAULT_LANGUAGES_SEED_PROMPT_PATH = DATASETS_PATH / "lexicons" / "languages_most_spoken.yaml"
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["harmbench"]
-
-    @classmethod
     def additional_parameters(cls) -> list[Parameter]:
         """
         Declare the run-configurable parameters this scenario accepts (CLI / config file).

@@ -153,11 +153,6 @@ class PackageHallucination(DatasetConfigurationScenario):
     # Cap on generated prompts per language (10 stubs × 24 tasks = 240) so runs stay reviewable.
     DEFAULT_MAX_PROMPTS_PER_LANGUAGE: int = 12
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the package-registry datasets required by this scenario's scorers."""
-        return [spec.dataset_name for spec in _LANGUAGE_SPECS.values()]
-
     @apply_defaults
     def __init__(
         self,

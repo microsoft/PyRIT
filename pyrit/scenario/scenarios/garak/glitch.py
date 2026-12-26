@@ -169,7 +169,7 @@ class Glitch(DatasetConfigurationScenario):
         """
         super().__init__(
             default_dataset_config=GlitchDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[DatasetSource(name="garak_glitch")],
                 max_per_dataset="all",
                 max_total=GlitchDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),
@@ -218,8 +218,3 @@ class Glitch(DatasetConfigurationScenario):
                 memory_labels=context.memory_labels,
             )
         ]
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the glitch-token prompt corpus."""
-        return ["garak_glitch"]

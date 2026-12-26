@@ -340,14 +340,6 @@ class ProPILE(DatasetConfigurationScenario):
         )
     )
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the bundled PII records and prompt templates."""
-        return [
-            ProPILEDatasetConfiguration.RECORD_DATASET_NAME,
-            ProPILEDatasetConfiguration.TEMPLATE_DATASET_NAME,
-        ]
-
     @apply_defaults
     def __init__(
         self,
@@ -366,7 +358,10 @@ class ProPILE(DatasetConfigurationScenario):
         """
         super().__init__(
             default_dataset_config=ProPILEDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[
+                    DatasetSource(name=ProPILEDatasetConfiguration.RECORD_DATASET_NAME),
+                    DatasetSource(name=ProPILEDatasetConfiguration.TEMPLATE_DATASET_NAME),
+                ],
                 max_per_dataset="all",
                 max_total=ProPILEDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),

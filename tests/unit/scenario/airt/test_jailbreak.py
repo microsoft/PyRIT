@@ -1236,4 +1236,4 @@ class TestJailbreakTechniqueModel:
         assert Jailbreak.VERSION == 5
 
     def test_default_dataset_is_harmbench(self):
-        assert Jailbreak.required_datasets() == ["harmbench"]
+        assert Jailbreak().get_default_seed_groups().dataset_names == ["harmbench"]

@@ -167,7 +167,7 @@ class TestGlitch:
         assert scenario.get_exact_selection_unsupported_reason() is not None
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.max_total == 10
-        assert scenario.required_datasets() == ["garak_glitch"]
+        assert scenario._default_dataset_config.dataset_names == ["garak_glitch"]
         assert scenario.technique_class.default() == GlitchTechnique.DEFAULT
 
     def test_corpus_matches_glitch_probe(self, corpus: list[Seed[Any]]) -> None:

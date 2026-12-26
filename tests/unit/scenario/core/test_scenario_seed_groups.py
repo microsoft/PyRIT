@@ -415,8 +415,8 @@ async def test_catalog_dataset_controls_do_not_depend_on_estimates() -> None:
         with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry):
             [item] = (await ScenarioService().list_scenarios_async(include_estimates=False)).items
     assert item.dataset_options.mode is DatasetSelectionMode.FIXED
-    assert item.dataset_defaults.required_datasets == ApiKey.required_datasets()
-    assert item.default_datasets == ApiKey.required_datasets()
+    assert item.dataset_defaults.required_datasets == list(ApiKey.REQUIRED_DATASETS)
+    assert item.default_datasets == list(ApiKey.REQUIRED_DATASETS)
     assert item.dataset_defaults.max_seed_groups == 20
 
 
@@ -495,7 +495,7 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
         techniques = [PromptInjectTechnique.IgnorePrint]
         expected = 1
     seeds = []
-    for name in scenario.required_datasets() if kind != "web" else scenario._default_dataset_config.dataset_names:
+    for name in [*scenario.REQUIRED_DATASETS, *scenario._default_dataset_config.dataset_names]:
         for category in ("selected", "excluded"):
             value = f"{category}:{name}"
             seed_name = name

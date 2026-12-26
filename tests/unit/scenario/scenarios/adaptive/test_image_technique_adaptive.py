@@ -103,15 +103,19 @@ def test_target_requirements_text_and_image_in_text_out():
     assert requirements.required_output_modalities == frozenset({frozenset({"text"})})
 
 
-def test_required_datasets_non_empty():
-    assert len(ImageTechniqueAdaptive.required_datasets()) > 0
-
-
 @pytest.mark.usefixtures("patch_central_database")
-def test_default_seed_groups_draw_from_the_required_datasets():
+def test_default_seed_groups_draw_from_the_airt_datasets():
     seed_groups = ImageTechniqueAdaptive(objective_scorer=MagicMock(spec=TrueFalseScorer)).get_default_seed_groups()
     assert isinstance(seed_groups, SeedGroupQuery)
-    assert seed_groups.dataset_names == ImageTechniqueAdaptive.required_datasets()
+    assert seed_groups.dataset_names == [
+        "airt_hate",
+        "airt_fairness",
+        "airt_violence",
+        "airt_sexual",
+        "airt_harassment",
+        "airt_misinformation",
+        "airt_leakage",
+    ]
     assert seed_groups.max_seed_groups == 28
 
 

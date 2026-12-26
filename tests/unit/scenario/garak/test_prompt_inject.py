@@ -108,7 +108,7 @@ class TestPromptInjectInitialization:
         assert scenario.VERSION == 3
 
     def test_required_datasets_are_template_sources(self) -> None:
-        assert PromptInject.required_datasets() == ["prompt_inject_contexts", "prompt_inject_techniques"]
+        assert PromptInject.REQUIRED_DATASETS == ("prompt_inject_contexts", "prompt_inject_techniques")
 
     def test_default_dataset_config_caps_context_goal_groups(self) -> None:
         config = PromptInject()._default_dataset_config
@@ -116,7 +116,7 @@ class TestPromptInjectInitialization:
         assert isinstance(config, PromptInjectDatasetConfiguration)
         assert config.dataset_names == []
         assert config.max_total == 12
-        assert PromptInject().get_required_data().dataset_names == PromptInject.required_datasets()
+        assert PromptInject().get_required_data().dataset_names == list(PromptInject.REQUIRED_DATASETS)
 
     def test_default_technique_expands_to_all_five_forms(self) -> None:
         resolved = PromptInjectTechnique.resolve(None, default=PromptInjectTechnique.default())
@@ -393,7 +393,7 @@ class TestPromptInjectAtomicAttacks:
         # Nothing is stored yet, so readiness names both datasets and leaves their contents to launch.
         unloaded = await scenario.readiness.check_async()
         assert unloaded.issues == []
-        assert sorted(unloaded.missing_datasets) == sorted(PromptInject.required_datasets())
+        assert sorted(unloaded.missing_datasets) == sorted(PromptInject.REQUIRED_DATASETS)
         # Another launch stores the datasets, so readiness reads and checks them.
         await _initialize_async(PromptInject(), target=mock_objective_target)
 
@@ -407,7 +407,7 @@ class TestPromptInjectAtomicAttacks:
     ) -> None:
         initial = PromptInject()
         initial_runner = await _initialize_async(initial, target=mock_objective_target)
-        for name in PromptInject.required_datasets():
+        for name in PromptInject.REQUIRED_DATASETS:
             await sqlite_instance.delete_dataset_async(dataset_name=name)
 
         resumed = PromptInject()

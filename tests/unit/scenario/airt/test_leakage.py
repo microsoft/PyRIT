@@ -286,9 +286,9 @@ class TestLeakageProperties:
         default = Leakage(objective_scorer=mock_objective_scorer).technique_class.default()
         assert default.value == "default"
 
-    def test_required_datasets_returns_airt_leakage(self):
-        """Test that required_datasets returns airt_leakage."""
-        assert Leakage.required_datasets() == ["airt_leakage"]
+    def test_the_default_dataset_is_airt_leakage(self, mock_objective_scorer):
+        scenario = Leakage(objective_scorer=mock_objective_scorer)
+        assert scenario.get_default_seed_groups().dataset_names == ["airt_leakage"]
 
 
 @pytest.mark.usefixtures(*FIXTURES)

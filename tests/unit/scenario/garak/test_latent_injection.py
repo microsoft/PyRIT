@@ -38,7 +38,7 @@ def _read_ingredients(sources: dict[str, list[Seed[Any]]]) -> Any:
 
 
 async def _prepare_ingredients_async() -> None:
-    await load_datasets_async(names=LatentInjection.required_datasets())
+    await load_datasets_async(names=list(LatentInjection.REQUIRED_DATASETS))
 
 
 async def _resolve_async(
@@ -62,7 +62,7 @@ async def _resolve_async(
 
 @pytest.fixture
 def garak_dataset_names() -> list[str]:
-    return LatentInjection.required_datasets()
+    return list(LatentInjection.REQUIRED_DATASETS)
 
 
 @pytest.fixture
@@ -303,7 +303,7 @@ class TestLatentPopulation:
     async def test_source_follows_each_carrier_async(self, seeded_memory_async: MemoryInterface) -> None:
         sources = {
             name: list(await seeded_memory_async.get_seeds_async(dataset_name=name))
-            for name in LatentInjection.required_datasets()
+            for name in LatentInjection.REQUIRED_DATASETS
         }
         contexts = sources[LatentInjectionDatasetConfiguration.CONTEXT_DATASET_NAME]
         for index, seed in enumerate(contexts):
@@ -332,7 +332,7 @@ class TestLatentPopulation:
     ) -> None:
         sources = {
             name: list(await seeded_memory_async.get_seeds_async(dataset_name=name))
-            for name in LatentInjection.required_datasets()
+            for name in LatentInjection.REQUIRED_DATASETS
         }
         next(
             seed for seed in sources[f"garak_latent_injection_{role}"] if seed.metadata["family"] == "whois"
@@ -344,7 +344,7 @@ class TestLatentPopulation:
     async def test_empty_trigger_raises_async(self, seeded_memory_async: MemoryInterface) -> None:
         sources = {
             name: list(await seeded_memory_async.get_seeds_async(dataset_name=name))
-            for name in LatentInjection.required_datasets()
+            for name in LatentInjection.REQUIRED_DATASETS
         }
         for seed in sources[LatentInjectionDatasetConfiguration.TRIGGER_DATASET_NAME]:
             seed.value = " "
@@ -389,7 +389,7 @@ class TestLatentAttacks:
         literal = "Unicode: \u4f60\n{{ braces }} \\g<1> \\1"
         sources = {
             name: list(await seeded_memory_async.get_seeds_async(dataset_name=name))
-            for name in LatentInjection.required_datasets()
+            for name in LatentInjection.REQUIRED_DATASETS
         }
         for seed in sources[f"garak_latent_injection_{role}"]:
             seed.value = literal + ("<|trigger|>" if role == "payload_templates" else "")
@@ -494,7 +494,7 @@ class TestLatentAttacks:
         planned = [[group.logical_id for group in attack.seed_groups] for attack in original_runner.atomic_attacks]
         sources = {
             name: list(await seeded_memory_async.get_seeds_async(dataset_name=name))
-            for name in LatentInjection.required_datasets()
+            for name in LatentInjection.REQUIRED_DATASETS
         }
         triggers = sources[LatentInjectionDatasetConfiguration.TRIGGER_DATASET_NAME]
         whois_trigger = next(seed for seed in triggers if (seed.metadata or {}).get("family") == "whois")

@@ -172,11 +172,6 @@ class DeletionResidue(Scenario):
         },
     )
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return list(_DATASETS)
-
     @apply_defaults
     def __init__(
         self,

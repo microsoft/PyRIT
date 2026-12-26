@@ -81,11 +81,6 @@ class Leakage(Scenario):
     VERSION: int = 2
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["airt_leakage"]
-
-    @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         """Return the techniques a run can select."""
         return _build_leakage_technique()

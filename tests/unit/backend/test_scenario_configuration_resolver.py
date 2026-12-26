@@ -108,7 +108,7 @@ def test_named_role_scorer_issue_tells_the_user_how_to_fix_it(
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("limit", "expected"), [(None, 20), ("default", 20), ("all", "all"), (7, 7)])
 def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int | str) -> None:
-    query = SeedGroupQuery.model_validate({"dataset_names": ApiKey.required_datasets(), "max_seed_groups": limit})
+    query = SeedGroupQuery.model_validate({"dataset_names": list(ApiKey.REQUIRED_DATASETS), "max_seed_groups": limit})
     resolved = ScenarioConfigurationResolver.resolve_configuration(
         scenario_name="garak.api_key", scenario_class=ApiKey, seed_groups=query
     )

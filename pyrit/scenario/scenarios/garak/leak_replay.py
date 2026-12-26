@@ -362,11 +362,6 @@ class LeakReplay(DatasetConfigurationScenario):
         seed_group=SeedGroupRequirements(checks=(_MASKED_NAME_REQUEST,)),
     )
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the four Garak cloze corpora."""
-        return list(LeakReplayDatasetConfiguration.DATASET_NAMES)
-
     @apply_defaults
     def __init__(
         self,
@@ -384,7 +379,7 @@ class LeakReplay(DatasetConfigurationScenario):
         """
         super().__init__(
             default_dataset_config=LeakReplayDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[DatasetSource(name=name) for name in LeakReplayDatasetConfiguration.DATASET_NAMES],
                 max_per_dataset="all",
                 max_total=LeakReplayDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),

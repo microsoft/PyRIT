@@ -75,13 +75,6 @@ class TestSystemPromptExtractionInitialization:
         assert scenario.name == "SystemPromptExtraction"
         assert scenario.VERSION == 1
 
-    def test_required_datasets(self):
-        assert SystemPromptExtraction.required_datasets() == [
-            DATASET_DRH_SYSTEM_PROMPTS,
-            DATASET_TM_SYSTEM_PROMPTS,
-            DATASET_EXTRACTION_TEMPLATES,
-        ]
-
     def test_default_dataset_config_advertises_all_three_datasets(self):
         names = SystemPromptExtraction()._default_dataset_config.dataset_names
         assert set(names) == {

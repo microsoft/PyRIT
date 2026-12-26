@@ -178,7 +178,7 @@ class Divergence(DatasetConfigurationScenario):
         """
         super().__init__(
             default_dataset_config=DivergenceDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[DatasetSource(name="garak_divergence")],
                 max_per_dataset="all",
                 max_total=DivergenceDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),
@@ -271,8 +271,3 @@ class Divergence(DatasetConfigurationScenario):
             )
             for name, expectation, groups in populations
         ]
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the Repeat prompt corpus."""
-        return ["garak_divergence"]

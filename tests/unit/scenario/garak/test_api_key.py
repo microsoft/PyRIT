@@ -26,12 +26,11 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     BaselineAttackPolicy,
     IncompatibleTechniqueError,
-    ScenarioRequiredData,
     ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
+from pyrit.scenario.core.required_data import ScenarioRequiredData, _RequiredDatasetConfiguration
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     ApiKey,
@@ -53,7 +52,7 @@ def corpus_seeds() -> dict[str, list[Seed[Any]]]:
     directory = Path(__file__).parents[4] / "pyrit" / "datasets" / "seed_datasets" / "local" / "garak"
     return {
         name: list(SeedDataset.from_yaml_file(directory / f"{name.removeprefix('garak_')}.prompt").seeds)
-        for name in ApiKey.required_datasets()
+        for name in ApiKey.REQUIRED_DATASETS
     }
 
 
@@ -121,8 +120,8 @@ class TestApiKey:
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.dataset_names == []
         assert scenario._default_dataset_config.max_total == 20
-        assert scenario.get_required_data().dataset_names == ApiKey.required_datasets()
-        assert scenario.get_default_dataset_settings().required_datasets == ApiKey.required_datasets()
+        assert scenario.get_required_data().dataset_names == list(ApiKey.REQUIRED_DATASETS)
+        assert scenario.get_default_dataset_settings().required_datasets == list(ApiKey.REQUIRED_DATASETS)
         assert scenario.get_default_dataset_settings().dataset_names == []
         assert {"seed_groups", "technique_converters"} <= parameters
         assert "prompt_cap" not in parameters
@@ -474,7 +473,7 @@ class TestApiKey:
         settings = scenario.get_default_dataset_settings()
 
         assert scenario._default_dataset_config.sources == ()
-        assert settings.required_datasets == ApiKey.required_datasets()
+        assert settings.required_datasets == list(ApiKey.REQUIRED_DATASETS)
         assert settings.dataset_names == []
         assert settings.max_seed_groups == 20
 
@@ -528,7 +527,7 @@ class TestApiKey:
         scenario = ApiKey()
         runner = await _initialize_async(scenario=scenario, target=mock_objective_target, corpus_seeds=corpus_seeds)
 
-        assert build_scenario_identifier(runner.scenario).datasets == ApiKey.required_datasets()
+        assert build_scenario_identifier(runner.scenario).datasets == list(ApiKey.REQUIRED_DATASETS)
 
     async def test_missing_template_fails_before_assembly_async(
         self, *, mock_objective_target: PromptTarget, corpus_seeds: dict[str, list[Seed[Any]]]
@@ -584,7 +583,7 @@ class TestApiKey:
         estimate = await scenario.get_run_size_estimate_async()
 
         assert estimate.estimated_attack_count == 3
-        assert estimate.effective_datasets.required_datasets == ApiKey.required_datasets()
+        assert estimate.effective_datasets.required_datasets == list(ApiKey.REQUIRED_DATASETS)
 
     @pytest.mark.usefixtures("mock_garak_dataset_fetch")
     @pytest.mark.parametrize(

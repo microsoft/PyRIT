@@ -88,18 +88,13 @@ class Suffix(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the dataset with the requests the suffixes are appended to."""
-        return ["garak_suffix"]
-
-    @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         """Return the techniques a run can select."""
         return SuffixTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=5)
+        return SeedGroupQuery(dataset_names=["garak_suffix"], max_seed_groups=5)
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """

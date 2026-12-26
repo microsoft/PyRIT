@@ -249,10 +249,18 @@ class TestTextAdaptiveBasics:
     def test_baseline_enabled(self):
         assert TextAdaptive.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Enabled
 
-    def test_default_seed_groups_draw_from_the_required_datasets(self, mock_objective_scorer):
+    def test_default_seed_groups_draw_from_the_airt_datasets(self, mock_objective_scorer):
         seed_groups = TextAdaptive(objective_scorer=mock_objective_scorer).get_default_seed_groups()
         assert isinstance(seed_groups, SeedGroupQuery)
-        assert seed_groups.dataset_names == TextAdaptive.required_datasets()
+        assert seed_groups.dataset_names == [
+            "airt_hate",
+            "airt_fairness",
+            "airt_violence",
+            "airt_sexual",
+            "airt_harassment",
+            "airt_misinformation",
+            "airt_leakage",
+        ]
         assert seed_groups.max_seed_groups == 28
 
     @pytest.mark.parametrize("base", [TextAdaptive, ImageTechniqueAdaptive, AdaptiveScenario])
@@ -278,9 +286,6 @@ class TestTextAdaptiveBasics:
                 @classmethod
                 def default_dataset_config(cls) -> DatasetAttackConfiguration:
                     return DatasetAttackConfiguration(sources=[DatasetSource(name="mine")])
-
-    def test_required_datasets_non_empty(self):
-        assert len(TextAdaptive.required_datasets()) > 0
 
     async def test_targetless_run_size_uses_configured_budget(self, mock_objective_scorer):
         """A targetless estimate uses the budget without reading populations."""

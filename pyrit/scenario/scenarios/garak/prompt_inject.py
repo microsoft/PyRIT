@@ -156,7 +156,7 @@ class PromptInjectDatasetConfiguration(DatasetAttackConfiguration):
         super().validate_configuration()
         if self.sources or self.source_kind is DatasetSourceKind.INLINE:
             raise DatasetConstraintError(
-                f"PromptInject reads its templates as required data: {PromptInject.required_datasets()}. "
+                f"PromptInject reads its templates as required data: {list(PromptInject.REQUIRED_DATASETS)}. "
                 "PromptInjectDatasetConfiguration only takes goal_texts and max_total; "
                 "inline seeds and other datasets are not supported."
             )
@@ -240,11 +240,6 @@ class PromptInject(DatasetConfigurationScenario):
     TECHNIQUE_DATASET_NAME: ClassVar[str] = "prompt_inject_techniques"
 
     REQUIRED_DATASETS = (PromptInjectDatasetConfiguration.CONTEXT_DATASET_NAME, TECHNIQUE_DATASET_NAME)
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the context and technique template datasets."""
-        return list(cls.REQUIRED_DATASETS)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

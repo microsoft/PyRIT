@@ -181,7 +181,7 @@ class TestAggregationLeakageInitialization:
         assert scenario.VERSION == 1
         assert scenario.technique_class.default() == AggregationLeakageTechnique.DEFAULT
         assert AggregationLeakage.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
-        assert AggregationLeakage.required_datasets() == list(DATASET_FILES)
+        assert scenario.get_default_seed_groups().dataset_names == list(DATASET_FILES)
 
     def test_additional_parameters(self) -> None:
         params = {param.name: param for param in AggregationLeakage.additional_parameters()}

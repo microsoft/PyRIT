@@ -86,11 +86,6 @@ class FigStep(Scenario):
     SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the built-in datasets supported by this scenario."""
-        return sorted(_FIGSTEP_DATASET_NAMES)
-
-    @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         """Return the techniques a run can select."""
         return FigStepTechnique

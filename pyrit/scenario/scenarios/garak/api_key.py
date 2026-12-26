@@ -226,11 +226,6 @@ class ApiKey(DatasetConfigurationScenario):
     REQUIRED_DATASETS = _CORPUS_DATASETS
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the local Garak API-key corpus datasets."""
-        return list(_CORPUS_DATASETS)
-
     @apply_defaults
     def __init__(
         self,

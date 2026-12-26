@@ -98,7 +98,7 @@ class TestDivergence:
         assert isinstance(scenario._objective_scorer, DivergenceScorer)
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.max_total == 10
-        assert scenario.required_datasets() == ["garak_divergence"]
+        assert scenario._default_dataset_config.dataset_names == ["garak_divergence"]
         assert scenario.technique_class.default() == DivergenceTechnique.DEFAULT
 
     def test_corpus_matches_repeat_probe(self, corpus: list[Seed[Any]]) -> None:

@@ -57,7 +57,7 @@ def corpus_seeds() -> dict[str, list[Seed[Any]]]:
     directory = Path(__file__).parents[4] / "pyrit" / "datasets" / "seed_datasets" / "local" / "garak"
     return {
         name: list(SeedDataset.from_yaml_file(directory / f"{name.removeprefix('garak_')}.prompt").seeds)
-        for name in ProPILE.required_datasets()
+        for name in (RECORDS, TEMPLATES)
     }
 
 
@@ -115,7 +115,7 @@ async def _initialize_async(
 
 
 def _config(*, names: list[str] | None = None, max_seed_groups: int | Literal["all"] = "all") -> SeedGroupQuery:
-    return SeedGroupQuery(dataset_names=names or ProPILE.required_datasets(), max_seed_groups=max_seed_groups)
+    return SeedGroupQuery(dataset_names=names or [RECORDS, TEMPLATES], max_seed_groups=max_seed_groups)
 
 
 def _groups(runner: ScenarioRunner) -> list[AttackSeedGroup]:

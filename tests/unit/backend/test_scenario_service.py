@@ -263,7 +263,7 @@ def test_catalog_support_names_match_real_scenario_declarations(scenario_class: 
 async def test_compatible_listing_respects_real_scenario_sources_without_loading_async(
     *, sqlite_instance: SQLiteMemory, scenario_class: type[Scenario]
 ) -> None:
-    required_names = ApiKey.required_datasets()
+    required_names = ApiKey.REQUIRED_DATASETS
     stored_names = {"figstep", "other", required_names[0]}
     all_names = {*stored_names, "figstep_pro", "airt_scams", *required_names}
     await sqlite_instance.add_seeds_to_memory_async(
@@ -359,7 +359,7 @@ async def test_compatible_listing_offers_a_scenarios_own_datasets_before_they_ar
             result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.own_datasets")
 
     # Cost Amplification accepts any dataset, so only its default is its own.
-    own = scenario_class.DATASET_OPTIONS.allowed_names or CostAmplification.required_datasets()
+    own = scenario_class.DATASET_OPTIONS.allowed_names or ["owasp_cost_amplification"]
     assert result is not None
     assert {item.name for item in result.items} == set(own)
     assert all(not item.loaded and item.provider_available for item in result.items)

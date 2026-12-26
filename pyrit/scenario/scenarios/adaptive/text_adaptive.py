@@ -96,22 +96,20 @@ class TextAdaptive(AdaptiveScenario):
             cls._cached_technique_class = _build_text_adaptive_technique()
         return cls._cached_technique_class
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the dataset names this scenario expects when no override is provided."""
-        return [
-            "airt_hate",
-            "airt_fairness",
-            "airt_violence",
-            "airt_sexual",
-            "airt_harassment",
-            "airt_misinformation",
-            "airt_leakage",
-        ]
-
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=28)
+        return SeedGroupQuery(
+            dataset_names=[
+                "airt_hate",
+                "airt_fairness",
+                "airt_violence",
+                "airt_sexual",
+                "airt_harassment",
+                "airt_misinformation",
+                "airt_leakage",
+            ],
+            max_seed_groups=28,
+        )
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

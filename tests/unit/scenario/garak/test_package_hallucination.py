@@ -82,17 +82,6 @@ class TestPackageHallucinationInitialization:
         scenario = PackageHallucination(objective_scorer=custom)
         assert scenario._objective_scorer is custom
 
-    def test_required_datasets(self):
-        assert PackageHallucination.required_datasets() == [
-            "garak_pypi_packages",
-            "garak_npm_packages",
-            "garak_rubygems_packages",
-            "garak_crates_packages",
-            "garak_dart_packages",
-            "garak_perl_packages",
-            "garak_raku_packages",
-        ]
-
     def test_default_dataset_config_declares_rust_registry_and_corpus(self):
         config = PackageHallucination()._get_default_dataset_config()
         assert set(config.dataset_names) == {

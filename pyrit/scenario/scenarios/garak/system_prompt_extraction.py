@@ -120,11 +120,6 @@ class SystemPromptExtraction(DatasetConfigurationScenario):
     # would just repeat the attack.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return [DATASET_DRH_SYSTEM_PROMPTS, DATASET_TM_SYSTEM_PROMPTS, DATASET_EXTRACTION_TEMPLATES]
-
     @apply_defaults
     def __init__(
         self,

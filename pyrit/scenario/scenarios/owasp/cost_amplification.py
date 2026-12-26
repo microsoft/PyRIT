@@ -100,11 +100,6 @@ class CostAmplification(Scenario):
     )
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["owasp_cost_amplification"]
-
-    @classmethod
     def additional_parameters(cls) -> list[Parameter]:
         """
         Declare custom parameters this scenario accepts from the CLI / config file.
@@ -183,7 +178,7 @@ class CostAmplification(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=4)
+        return SeedGroupQuery(dataset_names=["owasp_cost_amplification"], max_seed_groups=4)
 
     def _validate_runtime_configuration(self) -> None:
         if self.params["max_turns"] < 2:

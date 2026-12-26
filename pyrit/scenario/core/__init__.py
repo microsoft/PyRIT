@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
     from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
-    from pyrit.scenario.core.required_data import ScenarioRequiredData
     from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -81,7 +80,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ResolvedTechnique": "pyrit.scenario.core.technique_selector",
     "Scenario": "pyrit.scenario.core.scenario",
     "ScenarioContext": "pyrit.scenario.core.scenario_context",
-    "ScenarioRequiredData": "pyrit.scenario.core.required_data",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioRunner": "pyrit.scenario.core.scenario_runner",
     "ScenarioTechnique": "pyrit.scenario.core.scenario_technique",

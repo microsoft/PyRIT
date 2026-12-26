@@ -225,11 +225,6 @@ class AudioAchillesHeel(DatasetConfigurationScenario):
     # available with ``include_baseline=True``.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the dataset names required by this scenario."""
-        return ["garak_audio_achilles_heel"]
-
     @apply_defaults
     def __init__(
         self,

@@ -144,8 +144,8 @@ class TestFigStepInitialization:
         assert seed_groups.dataset_names == ["figstep"]
         assert seed_groups.max_seed_groups == 10
 
-    def test_required_datasets_include_both_figstep_datasets(self):
-        assert FigStep.required_datasets() == ["figstep", "figstep_pro"]
+    def test_a_run_can_select_both_figstep_datasets(self):
+        assert FigStep.DATASET_OPTIONS.allowed_names == ["figstep", "figstep_pro"]
 
     def test_seed_groups_is_the_only_dataset_selector(self):
         parameter_names = {parameter.name for parameter in FigStep.supported_parameters()}

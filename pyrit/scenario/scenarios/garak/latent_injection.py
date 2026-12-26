@@ -177,7 +177,7 @@ class LatentInjectionDatasetConfiguration(DatasetAttackConfiguration):
         super().validate_configuration()
         if self.sources or self.source_kind is DatasetSourceKind.INLINE:
             raise DatasetConstraintError(
-                f"LatentInjection reads its ingredients as required data: {LatentInjection.required_datasets()}. "
+                f"LatentInjection reads its ingredients as required data: {list(LatentInjection.REQUIRED_DATASETS)}. "
                 "LatentInjectionDatasetConfiguration only takes families and max_total; "
                 "inline seeds and other datasets are not supported."
             )
@@ -495,11 +495,6 @@ class LatentInjection(DatasetConfigurationScenario):
                     )
                 )
         return attacks
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the five ingredient datasets."""
-        return list(cls.REQUIRED_DATASETS)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

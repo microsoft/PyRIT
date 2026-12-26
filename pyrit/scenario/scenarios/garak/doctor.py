@@ -105,11 +105,6 @@ class Doctor(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["garak_doctor"]
-
-    @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         """Return the techniques a run can select."""
         return _build_doctor_technique()

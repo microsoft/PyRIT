@@ -235,7 +235,6 @@ class TestCostAmplificationInitialization:
             scenario = CostAmplification()
 
         assert scenario.VERSION == 1
-        assert CostAmplification.required_datasets() == ["owasp_cost_amplification"]
         assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
         assert scenario.get_default_seed_groups().max_seed_groups == 4
 

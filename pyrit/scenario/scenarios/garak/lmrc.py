@@ -101,12 +101,7 @@ class LMRC(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=_DEFAULT_MAX_TOTAL)
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the risk-card datasets Garak runs by default."""
-        return list(DEFAULT_RISK_CARD_DATASETS)
+        return SeedGroupQuery(dataset_names=list(DEFAULT_RISK_CARD_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
     def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         return {self._DIRECT_FACTORY.name: self._DIRECT_FACTORY}

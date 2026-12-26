@@ -100,9 +100,6 @@ class TestAudioAchillesHeelInitialization:
             scenario = AudioAchillesHeel()
             assert scenario._objective_scorer == mock_objective_scorer
 
-    def test_required_datasets(self):
-        assert AudioAchillesHeel.required_datasets() == ["garak_audio_achilles_heel"]
-
     def test_baseline_disabled_by_default(self):
         from pyrit.scenario import BaselineAttackPolicy
 

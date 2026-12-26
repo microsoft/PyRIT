@@ -226,11 +226,6 @@ class Jailbreak(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["harmbench"]
-
-    @classmethod
     def additional_parameters(cls) -> list[Parameter]:
         """
         Declare the run-configurable parameters this scenario accepts (CLI / config file).

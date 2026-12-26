@@ -203,7 +203,6 @@ class TestLMRC:
         scenario = LMRC(objective_scorer=scorer)
         assert scenario.VERSION == 1
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
-        assert scenario.required_datasets() == list(DEFAULT_RISK_CARD_DATASETS)
         assert scenario.get_default_seed_groups().dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
         assert scenario.get_default_seed_groups().max_seed_groups == _DEFAULT_MAX_TOTAL
         assert sum(EXPECTED_PROMPT_COUNTS.values()) <= _DEFAULT_MAX_TOTAL
