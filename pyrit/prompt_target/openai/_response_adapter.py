@@ -119,6 +119,25 @@ class ChatCompletionsResponseAdapter(OpenAIResponseAdapter[ChatCompletion]):
 class CompletionsResponseAdapter(OpenAIResponseAdapter[Any]):
     """Response behavior for the legacy OpenAI Completions wire format."""
 
+    def is_content_filtered(self, *, response: Any) -> bool:
+        """Return whether the first choice's ``finish_reason`` reports a content filter."""
+        return is_content_filter_response(response)
+
+    def extract_partial_content(self, *, response: Any) -> str | None:
+        """
+        Extract text emitted before a content filter stopped generation.
+
+        Args:
+            response (Any): The provider response.
+
+        Returns:
+            str | None: The first choice's partial text, if present.
+        """
+        try:
+            return _read_response_text(response.choices[0].text)
+        except (AttributeError, IndexError):
+            return None
+
     def capture_metadata(self, *, response: Any, pieces: list[MessagePiece]) -> None:
         """Capture call-level usage and each choice's finish reason."""
         capture_token_usage(pieces=pieces, response=response)

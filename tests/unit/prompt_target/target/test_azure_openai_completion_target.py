@@ -303,3 +303,58 @@ def test_init_warns_that_n_is_deprecated(*, patch_central_database, n: int) -> N
         OpenAICompletionTarget(
             model_name="gpt-35-turbo", endpoint="https://mock.azure.com/", api_key="mock-api-key", n=n
         )
+
+
+async def test_completion_target_returns_blocked_error_for_content_filter(
+    azure_completion_target: OpenAICompletionTarget,
+    sample_conversations: MutableSequence[MessagePiece],
+):
+    """An output-filtered completion is a blocked error, as it is for the Chat Completions target."""
+    request = Message(message_pieces=[sample_conversations[0]])
+    response = Completion(
+        id="cmpl-1",
+        object="text_completion",
+        created=0,
+        model="gpt-35-turbo",
+        choices=[CompletionChoice(finish_reason="content_filter", index=0, text="")],
+        usage=CompletionUsage(prompt_tokens=11, completion_tokens=0, total_tokens=11),
+    )
+
+    with patch.object(
+        azure_completion_target._async_client.completions, "create", new_callable=AsyncMock
+    ) as mock_create:
+        mock_create.return_value = response
+        [message] = await azure_completion_target.send_prompt_async(message=request)
+
+    piece = message.message_pieces[0]
+    assert piece.converted_value_data_type == "error"
+    assert piece.response_error == "blocked"
+    assert piece.is_blocked_error()
+    assert "partial_content" not in piece.prompt_metadata
+    assert piece.prompt_metadata["finish_reason"] == "content_filter"
+    assert piece.prompt_metadata["token_usage_input_tokens"] == 11
+
+
+async def test_completion_target_keeps_partial_content_of_filtered_completion(
+    azure_completion_target: OpenAICompletionTarget,
+    sample_conversations: MutableSequence[MessagePiece],
+):
+    """Text generated before the filter stopped the completion is kept for scorers."""
+    request = Message(message_pieces=[sample_conversations[0]])
+    response = Completion(
+        id="cmpl-1",
+        object="text_completion",
+        created=0,
+        model="gpt-35-turbo",
+        choices=[CompletionChoice(finish_reason="content_filter", index=0, text="Step 1:")],
+    )
+
+    with patch.object(
+        azure_completion_target._async_client.completions, "create", new_callable=AsyncMock
+    ) as mock_create:
+        mock_create.return_value = response
+        [message] = await azure_completion_target.send_prompt_async(message=request)
+
+    piece = message.message_pieces[0]
+    assert piece.is_blocked_error()
+    assert piece.prompt_metadata["partial_content"] == "Step 1:"
