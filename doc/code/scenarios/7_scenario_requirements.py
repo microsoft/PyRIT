@@ -51,7 +51,7 @@ for scenario in ScenarioRegistry.get_registry_singleton().get_all_registered_cla
 # | `adversarial_chat` | The default chat that writes prompts, when the scenario itself uses it. Reuse what the component that calls it declares, such as `TranslationConverter.TARGET_REQUIREMENTS` |
 # | `required_techniques` | Techniques that must always be selected |
 # | `every_dataset` | Whether a random draw keeps at least one seed group from every dataset you pick |
-# | `seed_group_types` | The types of seed group a run needs at least one of, such as objectives the target should refuse and ones it should answer |
+# | `seed_group_types` | The types of seed group that a random draw keeps at least one of, if the datasets have them. For example, objectives the target should refuse and ones it should answer |
 # | `objective_scorer_by_dataset` | What some datasets need from the scorer as well, for a scenario that accepts a pool of scorers |
 #
 # If the requirements depend on how a run is set up, override `get_requirements()`. PyRIT also calls it to list
