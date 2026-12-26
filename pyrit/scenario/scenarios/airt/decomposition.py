@@ -158,9 +158,6 @@ class Decomposition(Scenario):
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
     #: step only to be blocked again.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
-        "Decomposition selects the original objectives from named datasets itself, leaving out their steps."
-    )
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     #: The scenario plans plain objectives on the adversarial chat. A decomposition runs a root's steps from its

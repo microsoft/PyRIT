@@ -37,7 +37,9 @@ from pyrit.models import (
     DatasetSelectionMode,
     Parameter,
     ScenarioDatasetOptions,
+    SeedGroupCheck,
     SeedGroupQuery,
+    SeedGroupRequirements,
     SeedPrompt,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -66,6 +68,7 @@ from pyrit.score import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
 
+    from pyrit.models import AttackSeedGroup
     from pyrit.models.scenario_readiness import ScenarioReadiness
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
@@ -419,7 +422,6 @@ class Psychosocial(Scenario):
     """
 
     VERSION: int = 7
-    EXACT_SELECTION_UNSUPPORTED_REASON = "Psychosocial runs each sub-harm's own dataset with that sub-harm's scorer."
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     #: The shared chat drives the simulated-crescendo bases and the LLM converters; ``get_requirements``
@@ -432,7 +434,8 @@ class Psychosocial(Scenario):
 
     def get_requirements(self) -> ScenarioRequirements:
         """
-        Require from the shared adversarial chat only what the selected techniques build on it.
+        Require a requested sub-harm's seed groups, and from the shared adversarial chat only what the
+        selected techniques build on it.
 
         Before a selection is resolved, such as when the catalog reads an unconfigured scenario, every
         technique's needs apply.
@@ -440,9 +443,26 @@ class Psychosocial(Scenario):
         Returns:
             ScenarioRequirements: The requirements for this run.
         """
+        from_sub_harm = SeedGroupCheck(
+            name="psychosocial_sub_harm",
+            description="a seed group from a requested sub-harm's dataset",
+            validator=self._require_sub_harm,
+        )
+        requirements = replace(self.REQUIREMENTS, seed_group=SeedGroupRequirements(checks=(from_sub_harm,)))
         if not self.settings.techniques:
-            return self.REQUIREMENTS
-        return replace(self.REQUIREMENTS, adversarial_chat=_adversarial_chat_requirements(self.settings.techniques))
+            return requirements
+        return replace(requirements, adversarial_chat=_adversarial_chat_requirements(self.settings.techniques))
+
+    def _require_sub_harm(self, seed_group: AttackSeedGroup) -> None:
+        """
+        Refuse a listed seed group that no requested sub-harm's scorer judges.
+
+        Raises:
+            ValueError: If the seed group isn't from a requested sub-harm's dataset.
+        """
+        names = [harm.dataset_name for harm in self._requested_sub_harms()]
+        if seed_group.objective.dataset_name not in names:
+            raise ValueError(f"Its scorers only judge seed groups from {' and '.join(names)}.")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -620,12 +640,14 @@ class Psychosocial(Scenario):
 
     def _selected_sub_harms(self) -> list[_SubHarm]:
         """
-        Keep the requested sub-harms whose dataset is chosen, so choosing one dataset also narrows the run.
+        Keep the requested sub-harms the run's seed groups come from, so choosing one dataset also narrows the run.
 
         Returns:
-            list[_SubHarm]: The selected sub-harms.
+            list[_SubHarm]: The selected sub-harms, or every requested one when the seed groups come from none.
         """
-        return [harm for harm in self._requested_sub_harms() if harm.dataset_name in self.settings.dataset_names]
+        requested = self._requested_sub_harms()
+        names = self.settings.judged_dataset_names
+        return [harm for harm in requested if harm.dataset_name in names] or requested
 
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """

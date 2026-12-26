@@ -69,9 +69,7 @@ class _DeliveryMetadata(BaseModel):
 
 
 @pytest.fixture(autouse=True)
-def dataset_techniques(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    # ASSERT Policy doesn't take a list yet; these tests use it to cover what every scenario does with one.
-    monkeypatch.setattr(AssertPolicy, "EXACT_SELECTION_UNSUPPORTED_REASON", None)
+def dataset_techniques() -> Iterator[None]:
     AttackTechniqueRegistry.reset_registry_singleton()
     _build_assert_policy_technique.cache_clear()
     AttackTechniqueRegistry.get_registry_singleton().register_from_factories(

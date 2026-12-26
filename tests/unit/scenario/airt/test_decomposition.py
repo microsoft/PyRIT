@@ -22,8 +22,8 @@ from pyrit.models import (
     DecompositionPath,
     DecompositionSnapshot,
     SeedGroupDrawReport,
+    SeedGroupOutcome,
     SeedGroupQuery,
-    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
@@ -250,16 +250,39 @@ async def test_the_draw_skips_steps_and_counts_only_original_objectives_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_run_needs_a_dataset_and_refuses_a_list_async() -> None:
+async def test_a_run_without_a_list_needs_a_dataset_async() -> None:
     scenario = _scenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
     with pytest.raises(DatasetConstraintError, match="at least 1|Select a dataset"):
         await ScenarioRunner(scenario).prepare_async()
 
+
+async def test_a_list_runs_its_original_objectives_and_refuses_a_step_async(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_root_async(sqlite_instance)
+    groups = [AttackSeedGroup(seeds=[seed]) for seed in await sqlite_instance.get_seeds_async(dataset_name=DATASET)]
+    [root] = [group for group in groups if group.objective.parent_objective_id is None]
+    [step, *_] = [group for group in groups if group.objective.parent_objective_id is not None]
+
     scenario = _scenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [_root_group(DATASET)]})
-    with pytest.raises(SeedGroupSelectionError, match="original objectives from named datasets"):
-        await ScenarioRunner(scenario).prepare_async()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [root]})
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert {attack.display_group for attack in runner.atomic_attacks} == {
+        "baseline",
+        "steps_in_one_prompt",
+        "decomposition",
+    }
+    assert {group.objective.id for attack in runner.atomic_attacks for group in attack.seed_groups} == {
+        root.objective.id
+    }
+
+    scenario = _scenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [root, step]})
+    [issue] = (await scenario.readiness_checker.check_async()).seed_group_issues
+    assert (issue.index, issue.outcome) == (1, SeedGroupOutcome.REJECTED)
+    assert "step of another objective" in issue.reason
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -41,7 +41,6 @@ from pyrit.models import (
     ScenarioRunSizeEstimateRequest,
     SeedGroupDrawReport,
     SeedGroupQuery,
-    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
     StoredSeedGroupReference,
@@ -327,7 +326,7 @@ async def test_a_group_without_assert_metadata_is_skipped_with_its_reason_async(
     assert "the objective has no 'assert_generation' metadata" in str(caught.value)
 
 
-async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(harness: _Harness) -> None:
+async def test_a_query_and_a_list_run_the_same_stored_group_async(harness: _Harness) -> None:
     await _store_async(name="assert_exact", result=_result(include_adversarial_prompt=False, group_count=1))
     memory = CentralMemory.get_memory_instance()
     seeds = await memory.get_seeds_async(dataset_name="assert_exact")
@@ -352,12 +351,12 @@ async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(
             registry_name="exact_assert", identifier_hash=scorer.get_identifier().hash
         ),
     )
-    with (
-        patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorers),
-        pytest.raises(SeedGroupSelectionError, match="unsupported"),
-    ):
-        await ScenarioService().estimate_scenario_run_size_async(scenario_name="foundry.assert_policy", request=request)
-    # ASSERT Policy runs its datasets instead, and a query draws the same stored group.
+    with patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorers):
+        estimate = await ScenarioService().estimate_scenario_run_size_async(
+            scenario_name="foundry.assert_policy", request=request
+        )
+    assert estimate is not None
+    assert estimate.total_attack_count == 1
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
     scenario.set_params_from_args(args={**_datasets("assert_exact", max_seed_groups=1), **_prompt_case()})
     estimate = scenario.get_run_size_estimate()
@@ -368,6 +367,12 @@ async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(
     assert group.objective.id == next(member.id for member in members if member.seed_type == "objective")
     assert len(group.seeds) == len(members)
     assert runner.scenario._objective_scorer is scorer
+    # The run's own seed group, passed as a list, builds the same attack.
+    listed = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
+    runner = await harness.initialize_async(listed, seed_groups=[group], **_prompt_case())
+    [listed_attack] = runner.atomic_attacks
+    assert listed_attack.technique_eval_hash == attack.technique_eval_hash
+    assert [item.objective.id for item in listed_attack.seed_groups] == [group.objective.id]
 
 
 async def test_each_unit_passes_its_group_policy_to_the_default_judge_async(harness: _Harness) -> None:
