@@ -384,7 +384,7 @@ def _image_group(objective: str, value: str, *, mime_type: str | None = None) ->
 def _run_registry(*, error: Exception | None = None) -> MagicMock:
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _SeedGroupScenario
-    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner), side_effect=error)
+    registry.create_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner), side_effect=error)
     return registry
 
 
@@ -401,7 +401,7 @@ async def _prepare_async(*, registry: MagicMock, selection: list[SeedGroupSelect
 
 
 def _saved_media_values(registry: MagicMock) -> list[str]:
-    saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
+    saved = registry.create_runner_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
     return [media["value"] for group in saved["seed_groups"] for turn in group["turns"] for media in turn["media"]]
 
 
@@ -434,7 +434,7 @@ async def test_launch_saves_typed_media_to_results_storage(sqlite_instance: Memo
     assert not stored.startswith(STAGED_UPLOAD_PREFIX)
     assert Path(stored).read_bytes() == PNG
     assert Path(stored) in _media_files(sqlite_instance)
-    (group,) = registry.create_and_initialize_async.call_args.kwargs["seed_groups"]
+    (group,) = registry.create_runner_async.call_args.kwargs["seed_groups"]
     assert [(prompt.value, prompt.data_type) for prompt in group.prompts] == [("look", "text"), (stored, "image_path")]
 
 
@@ -451,7 +451,7 @@ async def _saved_typed_media_run_async(tmp_path: Path) -> tuple[MagicMock, str]:
     stored = MagicMock(spec=ScenarioResult)
     stored.id = uuid4()
     # The saved launch request goes through JSON, as the stored run's metadata does.
-    saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
+    saved = registry.create_runner_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
     stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: json.loads(json.dumps(saved))}
     stored.scenario_identifier = MagicMock(techniques=["direct"], datasets=None, params={})
     stored.labels = {}
@@ -509,8 +509,8 @@ async def test_resume_runs_its_stored_seed_groups_after_the_saved_media_file_is_
         )
 
     # Resume runs the seed groups stored with the run, so it never checks the saved media again.
-    resume_registry.create_and_initialize_async.assert_awaited_once()
-    assert resume_registry.create_and_initialize_async.call_args.kwargs["seed_groups"] == []
+    resume_registry.create_runner_async.assert_awaited_once()
+    assert resume_registry.create_runner_async.call_args.kwargs["seed_groups"] == []
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -586,7 +586,7 @@ async def test_launch_refuses_a_typed_media_url_under_local_results_storage(sqli
     # A URL would be sent as is and fail only when an attack reads it.
     assert [(problem.index, problem.code) for problem in caught.value.problems] == [(1, "media_unavailable")]
     assert "Upload the file instead" in str(caught.value)
-    registry.create_and_initialize_async.assert_not_called()
+    registry.create_runner_async.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -615,7 +615,7 @@ async def test_launch_keeps_a_blob_media_url_only_while_its_file_exists(
     if exists:
         assert _saved_media_values(registry) == [url]
     else:
-        registry.create_and_initialize_async.assert_not_called()
+        registry.create_runner_async.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -650,7 +650,7 @@ async def test_launch_refuses_an_api_media_reference_it_cannot_use_without_writi
 
     assert [(problem.index, problem.code) for problem in caught.value.problems] == [(0, "media_unavailable")]
     assert {path for path in results.rglob("*") if path.is_file()} == files_before
-    registry.create_and_initialize_async.assert_not_called()
+    registry.create_runner_async.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -679,7 +679,7 @@ async def test_launch_names_the_typed_row_whose_stored_file_it_cannot_use(
     assert [(problem.index, problem.code) for problem in caught.value.problems] == [(1, "media_unavailable")]
     assert detail in str(caught.value)
     assert str(path) not in str(caught.value)
-    registry.create_and_initialize_async.assert_not_called()
+    registry.create_runner_async.assert_not_called()
 
 
 async def _store_two_datasets(memory: MemoryInterface) -> dict[str, list[Seed[Any]]]:

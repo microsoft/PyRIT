@@ -287,7 +287,7 @@ class TestTextAdaptiveBasics:
                 def default_dataset_config(cls) -> DatasetAttackConfiguration:
                     return DatasetAttackConfiguration(sources=[DatasetSource(name="mine")])
 
-    async def test_targetless_run_size_uses_configured_budget(self, mock_objective_scorer):
+    def test_targetless_run_size_uses_configured_budget(self, mock_objective_scorer):
         """A targetless estimate uses the budget without reading populations."""
         scenario = TextAdaptive(objective_scorer=mock_objective_scorer)
         scenario.set_params_from_args(args={"include_baseline": True})
@@ -298,13 +298,13 @@ class TestTextAdaptiveBasics:
             new_callable=AsyncMock,
             side_effect=AssertionError("Preview resolved datasets"),
         ):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
 
         assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups * 2
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count is None
 
-    async def test_dataset_cap_estimate_does_not_build_compatibility_dispatcher(
+    def test_dataset_cap_estimate_does_not_build_compatibility_dispatcher(
         self,
         mock_objective_scorer,
         mock_objective_target,
@@ -325,7 +325,7 @@ class TestTextAdaptiveBasics:
                 "pyrit.scenario.scenarios.adaptive.adaptive_scenario.AdaptiveTechniqueDispatcher"
             ) as mock_dispatcher_class,
         ):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
             mock_dispatcher_class.assert_not_called()
 
         assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups * 2

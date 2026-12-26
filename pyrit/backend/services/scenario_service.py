@@ -31,6 +31,7 @@ from pyrit.backend.services.seed_group_selection import (
     ResolvedStoredSeedGroup,
     build_selected_seed_groups,
 )
+from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.models import (
     ScenarioExactSelection,
     ScenarioRunSizeEstimate,
@@ -619,7 +620,7 @@ class ScenarioService:
         cache_key: _EstimateCacheKey,
     ) -> ScenarioRunSizeEstimate:
         """
-        Construct and estimate one scenario on the owning event loop.
+        Construct and estimate one scenario in a worker thread, so a slow one doesn't block the server.
 
         Returns:
             ScenarioRunSizeEstimate: Scenario-owned estimate.
@@ -727,7 +728,7 @@ class ScenarioService:
             construction_complete.set()
         if execution_timed_out.is_set():
             raise asyncio.CancelledError
-        return await scenario.get_default_run_size_estimate_async()
+        return await run_legacy_sync_async(scenario.get_default_run_size_estimate)
 
     def _clear_estimate_task(self, *, task: _EstimateTask, cache_key: _EstimateCacheKey) -> None:
         """Remove a completed single-flight task without disturbing a replacement."""
@@ -792,7 +793,7 @@ class ScenarioService:
         request: ScenarioRunSizeEstimateRequest,
     ) -> ScenarioRunSizeEstimate:
         """
-        Resolve and estimate one request on the owning event loop.
+        Resolve one request on the owning event loop, and estimate it in a worker thread.
 
         Returns:
             ScenarioRunSizeEstimate: Request-specific scenario estimate.

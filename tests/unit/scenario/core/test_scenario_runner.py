@@ -150,12 +150,12 @@ def test_a_scenario_is_configured_before_its_runner_is_created() -> None:
 async def test_a_scenario_with_a_run_still_answers_questions_async() -> None:
     scenario = _RecordingScenario()
     _configure(scenario, target=MockPromptTarget())
-    before = await scenario.get_run_size_estimate_async()
+    before = scenario.get_run_size_estimate()
     await ScenarioRunner(scenario).run_async()
 
     assert (await scenario.readiness.check_async()).issues == []
-    assert await scenario.get_run_size_estimate_async() == before
-    assert await scenario.get_default_run_size_estimate_async() is not None
+    assert scenario.get_run_size_estimate() == before
+    assert scenario.get_default_run_size_estimate() is not None
     assert await scenario.datasets.find_missing_async() == []
 
 

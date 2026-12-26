@@ -713,7 +713,7 @@ class TestExecute:
         scenario = _scenario(scorer=scorer, scenario_techniques=selection)
         with pytest.raises(ValueError, match="at most 1 concrete technique"):
             if preview:
-                await scenario.get_run_size_estimate_async()
+                scenario.get_run_size_estimate()
             else:
                 await ScenarioRunner(scenario).prepare_async()
 
@@ -780,13 +780,13 @@ class TestExecute:
     @pytest.mark.parametrize("objective", ["", " \n\t"])
     async def test_blank_objective_rejected_at_initialize_async(self, scorer: MagicMock, objective: str) -> None:
         scenario = _scenario(scorer=scorer, objective=objective)
-        assert (await scenario.get_run_size_estimate_async()).estimated_attack_count == 1
+        assert scenario.get_run_size_estimate().estimated_attack_count == 1
         with pytest.raises(ValueError, match="non-blank objective"):
             await ScenarioRunner(scenario).prepare_async()
 
     @pytest.mark.parametrize("baseline", [False, True])
     @pytest.mark.parametrize("retries", [0, 2])
-    async def test_estimate_without_history_or_dataset_reads_async(
+    def test_estimate_without_history_or_dataset_reads(
         self, *, scorer: MagicMock, baseline: bool, retries: int
     ) -> None:
         scenario = _scenario(
@@ -805,21 +805,21 @@ class TestExecute:
                 side_effect=AssertionError("Read dataset"),
             ),
         ):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
         assert estimate.estimated_attack_count == 1 + int(baseline)
         assert estimate.dataset_size == BoundedDatasetSize(value=1)
         assert f"Up to {retries + 1}" in estimate.note
 
-    async def test_default_preview_without_objective_async(self, scorer: MagicMock) -> None:
+    def test_default_preview_without_objective(self, scorer: MagicMock) -> None:
         scenario = Execute(objective_scorer=scorer)
-        assert (await scenario.get_default_run_size_estimate_async()).estimated_attack_count == 1
+        assert scenario.get_default_run_size_estimate().estimated_attack_count == 1
         with pytest.raises(ValueError, match="required.*objective"):
             scenario.set_params_from_args(args={})
 
-    async def test_negative_retry_count_rejected_in_preview_async(self, scorer: MagicMock) -> None:
+    def test_negative_retry_count_rejected_in_preview(self, scorer: MagicMock) -> None:
         scenario = _scenario(scorer=scorer, retries_on_objective_failure=-1)
         with pytest.raises(ValueError, match="nonnegative"):
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
 
     @pytest.mark.parametrize("retries", [0, 2])
     async def test_build_paths_apply_converters_categories_and_baseline_async(

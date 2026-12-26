@@ -212,7 +212,7 @@ async def test_parameter_resolved_selection_is_shared_by_load_and_launch() -> No
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_python_and_rest_resolve_identical_settings_without_fetching() -> None:
+def test_python_and_rest_resolve_identical_settings_without_fetching() -> None:
     python = SeedGroupQuery(dataset_names=["a", "b"], harm_categories=["cyber"], max_seed_groups=4)
     request = RunScenarioRequest(scenario_name="test", target_name="test", seed_groups=python)
     transported = RunScenarioRequest.model_validate_json(request.model_dump_json(exclude_none=True)).seed_groups
@@ -226,7 +226,7 @@ async def test_python_and_rest_resolve_identical_settings_without_fetching() -> 
         ),
         patch.object(memory, "get_seeds_async", side_effect=AssertionError("No seed reads")),
     ):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.dataset_defaults.max_seed_groups == 7
     assert estimate.effective_datasets == ScenarioDatasetSettings(
         dataset_names=["a", "b"], harm_categories=["cyber"], max_seed_groups=4
@@ -340,10 +340,10 @@ async def test_readiness_draws_and_reports_without_storing_a_run_async() -> None
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_query_fills_what_it_leaves_out_from_the_default_async() -> None:
+def test_a_query_fills_what_it_leaves_out_from_the_default() -> None:
     scenario = _DrawingScenario()
     scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(harm_categories=["cyber"])})
-    settings = (await scenario.get_run_size_estimate_async()).effective_datasets
+    settings = scenario.get_run_size_estimate().effective_datasets
     assert settings == ScenarioDatasetSettings(dataset_names=["a", "b"], harm_categories=["cyber"], max_seed_groups=7)
 
 
@@ -393,7 +393,7 @@ def test_a_scenario_defines_its_default_seed_groups() -> None:
         (Encoding, SeedGroupQuery(dataset_names=["garak_slur_terms_en"]), "fixed"),
     ],
 )
-async def test_constrained_scenarios_reject_unsupported_queries_before_preparation(
+def test_constrained_scenarios_reject_unsupported_queries_before_preparation(
     *, scenario_class: type[Scenario], query: SeedGroupQuery, error: str
 ) -> None:
     scenario = scenario_class(objective_scorer=SubStringScorer(substring="yes"))
@@ -404,7 +404,7 @@ async def test_constrained_scenarios_reject_unsupported_queries_before_preparati
         ),
         pytest.raises(ValueError, match=error),
     ):
-        await scenario.get_run_size_estimate_async()
+        scenario.get_run_size_estimate()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -434,7 +434,7 @@ async def test_dataset_options_say_whether_a_default_list_can_be_replaced_async(
     query = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=2)
     replaced = _InlineScenario()
     replaced.set_params_from_args(args={"seed_groups": query})
-    assert (await replaced.get_run_size_estimate_async()).effective_datasets.dataset_names == ["harmbench"]
+    assert replaced.get_run_size_estimate().effective_datasets.dataset_names == ["harmbench"]
 
     class _FixedScenario(_InlineScenario):
         DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
@@ -442,7 +442,7 @@ async def test_dataset_options_say_whether_a_default_list_can_be_replaced_async(
     fixed = _FixedScenario()
     fixed.set_params_from_args(args={"seed_groups": query})
     with pytest.raises(DatasetConstraintError, match="datasets are fixed"):
-        await fixed.get_run_size_estimate_async()
+        fixed.get_run_size_estimate()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -464,7 +464,7 @@ async def test_declared_minimum_selection_applies_with_or_without_a_query(args: 
     scenario = _RequiredScenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), **args})
     # The estimate and readiness say what is missing, and launch refuses the run with the same words.
-    assert (await scenario.get_run_size_estimate_async()).note == "Select at least 3 datasets."
+    assert scenario.get_run_size_estimate().note == "Select at least 3 datasets."
     assert [issue.reason for issue in (await scenario.readiness.check_async()).issues] == [
         "Select at least 3 datasets."
     ]
@@ -520,7 +520,7 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
         args["goal_texts"] = ["test goal"]
     scenario.set_params_from_args(args=args)
     with patch.object(memory, "get_seeds_async", side_effect=AssertionError("Estimate read seeds")):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.effective_datasets.harm_categories == ["selected"]
     with patch.object(memory, "get_seeds_async", wraps=memory.get_seeds_async) as read:
         runner = ScenarioRunner(scenario)
@@ -557,7 +557,7 @@ async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: 
     scenario.set_params_from_args(args=args)
     memory = CentralMemory.get_memory_instance()
     with patch.object(memory, "get_seeds_async", side_effect=AssertionError("Estimate read seeds")):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 3
     assert estimate.dataset_limit.value == 3
     names = [*estimate.effective_datasets.required_datasets, *estimate.effective_datasets.dataset_names]
@@ -623,7 +623,7 @@ async def test_generated_limits_reject_missing_technique_coverage_before_loading
         pytest.raises(ValueError, match="Select at least .* objectives"),
     ):
         if operation == "estimate":
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
         elif operation == "load":
             await scenario.load_datasets_async()
         else:
@@ -653,13 +653,13 @@ async def test_a_launch_with_only_a_default_target_loads_its_datasets_async() ->
     load = AsyncMock(side_effect=lambda **_: None)
     with patch.object(_Scenario, "load_datasets_async", load):
         with pytest.raises(ValueError, match="objective_target is required"):
-            await registry.create_and_initialize_async("test.scenario")
+            await registry.create_runner_async("test.scenario")
         load.assert_not_awaited()
 
         await _store_async("a", "b", count=2)
         set_default_value(class_type=_Scenario, parameter_name="objective_target", value=MockPromptTarget())
         try:
-            await registry.create_and_initialize_async("test.scenario")
+            await registry.create_runner_async("test.scenario")
         finally:
             reset_default_values()
     load.assert_awaited_once()

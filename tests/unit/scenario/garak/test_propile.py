@@ -561,7 +561,7 @@ class TestProPILE:
         with patch.object(
             ProPILEDatasetConfiguration, "_collect_named_seeds_async", new_callable=AsyncMock, return_value=corpus_seeds
         ):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 

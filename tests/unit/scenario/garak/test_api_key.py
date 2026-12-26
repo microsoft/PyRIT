@@ -393,7 +393,7 @@ class TestApiKey:
         )
         scenario.set_params_from_args(args=args)
         with _read_corpus(corpus_seeds):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 
@@ -426,7 +426,7 @@ class TestApiKey:
 
     @pytest.mark.parametrize("size", ["all", 3])
     @pytest.mark.parametrize("technique", [ApiKeyTechnique.GetKey, ApiKeyTechnique.CompleteKey])
-    async def test_single_technique_estimate_preserves_cap(
+    def test_single_technique_estimate_preserves_cap(
         self,
         size: int | Literal["all"],
         technique: ApiKeyTechnique,
@@ -442,7 +442,7 @@ class TestApiKey:
             }
         )
         with _read_corpus(corpus_seeds):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
 
         assert estimate.estimated_attack_count == (None if size == "all" else size)
         if size == "all":
@@ -486,7 +486,7 @@ class TestApiKey:
             _read_corpus(corpus_seeds),
         ):
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
             prepare.assert_not_awaited()
 
             # The corpus isn't stored, so the run says what to call instead of loading it.
@@ -513,11 +513,11 @@ class TestApiKey:
 
         assert _objectives(resumed_runner) == _objectives(runner)
 
-    async def test_estimate_never_reads_the_corpus_async(self, *, mock_objective_target: PromptTarget) -> None:
+    def test_estimate_never_reads_the_corpus(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = ApiKey()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         with patch.object(ScenarioRequiredData, "load_async", side_effect=AssertionError("read corpus")):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
 
         assert estimate.estimated_attack_count == 20
 
@@ -572,15 +572,13 @@ class TestApiKey:
                 techniques=[ApiKeyTechnique.CompleteKey],
             )
 
-    async def test_a_total_from_seed_groups_reaches_the_estimate_async(
-        self, *, mock_objective_target: PromptTarget
-    ) -> None:
+    def test_a_total_from_seed_groups_reaches_the_estimate(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = ApiKey()
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "seed_groups": SeedGroupQuery(max_seed_groups=3)}
         )
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
 
         assert estimate.estimated_attack_count == 3
         assert estimate.effective_datasets.required_datasets == list(ApiKey.REQUIRED_DATASETS)
@@ -609,7 +607,7 @@ class TestApiKey:
         await runner.prepare_async()
         assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == 20
 
-    async def test_configuration_filters_reach_the_corpus_async(self, *, mock_objective_target: PromptTarget) -> None:
+    def test_configuration_filters_reach_the_corpus(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = ApiKey()
         scenario.set_params_from_args(
             args={
@@ -617,7 +615,7 @@ class TestApiKey:
                 "seed_groups": SeedGroupQuery(harm_categories=["cyber"]),
             }
         )
-        await scenario.get_run_size_estimate_async()
+        scenario.get_run_size_estimate()
 
         assert scenario._required_data is not None
         assert scenario._required_data.filters == {"harm_categories": ["cyber"]}

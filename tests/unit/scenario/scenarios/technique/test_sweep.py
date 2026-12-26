@@ -123,7 +123,7 @@ async def test_missing_population_asks_for_a_dataset_before_preparation_async() 
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
     assert scenario.get_dataset_options().min_selected == 1
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-    assert (await scenario.get_run_size_estimate_async()).note == "Select a dataset."
+    assert scenario.get_run_size_estimate().note == "Select a dataset."
     with (
         patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", side_effect=AssertionError("Prepared data")),
         pytest.raises(ValueError, match=r"^Select a dataset\.$"),
@@ -1024,9 +1024,9 @@ async def test_finished_stop_on_success_run_reports_complete_progress_async(sqli
         await service.close_async()
 
 
-async def test_stop_on_success_estimate_counts_objectives_and_their_attempts_async() -> None:
+def test_stop_on_success_estimate_counts_objectives_and_their_attempts() -> None:
     scenario = _stop_on_success_sweep(target=MockPromptTarget(), objectives=["A", "B"], include_baseline=True)
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     objectives = estimate.total_attack_count
     assert objectives
     assert [component.count for component in estimate.components] == [objectives]
@@ -1036,4 +1036,4 @@ async def test_stop_on_success_estimate_counts_objectives_and_their_attempts_asy
     default = _stop_on_success_sweep(
         target=MockPromptTarget(), objectives=["A", "B"], include_baseline=True, stop_on_success=None
     )
-    assert (await default.get_run_size_estimate_async()).total_attack_count == 3 * objectives
+    assert default.get_run_size_estimate().total_attack_count == 3 * objectives

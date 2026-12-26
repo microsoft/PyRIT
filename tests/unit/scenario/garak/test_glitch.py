@@ -306,7 +306,7 @@ class TestGlitch:
             new_callable=AsyncMock,
             return_value={"garak_glitch": corpus},
         ):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
         total = None if size == "all" else size or 10

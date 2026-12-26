@@ -608,7 +608,7 @@ class TestMultilingual:
         with _patch_seed_groups(seed_groups):
             scenario = Multilingual(adversarial_chat=mock_adversarial_chat, objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(args={"objective_target": mock_objective_target, **params})
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 

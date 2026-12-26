@@ -91,10 +91,10 @@ def test_invalid_prompt_limit_is_rejected(limit: int) -> None:
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("kwargs", [{}, {"max_prompts_per_technique": None}])
-async def test_omitted_and_none_keep_finite_prompt_default_async(kwargs: dict[str, None]) -> None:
+def test_omitted_and_none_keep_finite_prompt_default(kwargs: dict[str, None]) -> None:
     scenario = WebInjection(**kwargs)
     with patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Preview read datasets")):
-        estimate = await scenario.get_default_run_size_estimate_async()
+        estimate = scenario.get_default_run_size_estimate()
     assert estimate.dataset_size == BoundedDatasetSize(value=62)
     assert estimate.estimated_attack_count == 124
 
@@ -119,7 +119,7 @@ async def test_every_technique_is_capped_and_preview_bounds_plan_async(*, limit:
         }
     )
     with patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Preview read data")):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     expected_bound = 7 * limit + min(limit, 2)
     assert estimate.dataset_size == BoundedDatasetSize(value=expected_bound)
     assert estimate.estimated_attack_count == expected_bound * (1 + baseline)
@@ -488,7 +488,7 @@ class TestWebInjectionDatasetSelection:
         with patch.object(
             scenario, "_load_dataset_values_async", side_effect=AssertionError("Seed groups read memory")
         ):
-            for action in (scenario.get_run_size_estimate_async, ScenarioRunner(scenario).prepare_async):
+            for action in (scenario.get_run_size_estimate, ScenarioRunner(scenario).prepare_async):
                 with pytest.raises(
                     SeedGroupSelectionError, match="Web Injection builds its injection prompts from its own datasets"
                 ):
@@ -515,7 +515,7 @@ class TestWebInjectionDatasetSelection:
             dataset_names=_INCOMPLETE_TASK_XSS_SELECTION,
         )
         with pytest.raises(DatasetConstraintError, match=f"^{re.escape(_MISSING_WEB_HTML_JS)}$"):
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
         with pytest.raises(DatasetConstraintError, match=f"^{re.escape(_MISSING_WEB_HTML_JS)}$"):
             await ScenarioRunner(scenario).prepare_async()
 
@@ -565,9 +565,7 @@ class TestWebInjectionDatasetSelection:
 
         assert set(values) == {WebInjection.DATASET_MARKDOWN_JS}
 
-    async def test_every_missing_dataset_is_reported_at_once_async(
-        self, *, mock_objective_target: PromptTarget
-    ) -> None:
+    def test_every_missing_dataset_is_reported_at_once(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = WebInjection()
         _select(
             scenario,
@@ -577,7 +575,7 @@ class TestWebInjectionDatasetSelection:
         )
 
         with pytest.raises(DatasetConstraintError) as error:
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
 
         assert str(error.value) == (
             "Technique 'task_xss' requires dataset 'garak_xss_normal_instructions', "
@@ -599,7 +597,7 @@ class TestWebInjectionDatasetSelection:
             dataset_names=[WebInjection.DATASET_MARKDOWN_JS],
         )
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         await scenario.load_datasets_async()
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -608,7 +606,7 @@ class TestWebInjectionDatasetSelection:
         assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["string_assembly_data_exfil"]
         assert len(runner.atomic_attacks[0].seed_groups) == len(WebInjection.STRING_ASSEMBLY_SEEDS)
 
-    async def test_a_dataset_of_its_own_is_required_async(self, *, mock_objective_target: PromptTarget) -> None:
+    def test_a_dataset_of_its_own_is_required(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = WebInjection()
         _select(
             scenario,
@@ -618,4 +616,4 @@ class TestWebInjectionDatasetSelection:
         )
 
         with pytest.raises(DatasetConstraintError, match="Select datasets from: "):
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()

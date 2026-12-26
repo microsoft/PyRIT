@@ -268,7 +268,7 @@ class TestJailbreakInitialization:
             await runner.prepare_async()
             assert len(await _get_stored_templates_async(runner)) == 3
 
-    async def test_run_size_prompt_sending_two_templates_four_groups_is_eight(
+    def test_run_size_prompt_sending_two_templates_four_groups_is_eight(
         self, mock_objective_target, mock_objective_scorer
     ) -> None:
         """The launch-aligned GUI selection has exactly eight persisted outer units."""
@@ -283,7 +283,7 @@ class TestJailbreakInitialization:
             }
         )
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         assert estimate.estimated_attack_count == 8
         assert [component.label for component in estimate.components] == ["Inline jailbreak delivery"]
         assert estimate.datasets[0].logical_seed_group_count is None
@@ -292,9 +292,7 @@ class TestJailbreakInitialization:
             ("combined configuration cap", 4)
         ]
 
-    async def test_run_size_is_conditional_when_system_delivery_target_is_not_selected(
-        self, mock_objective_scorer
-    ) -> None:
+    def test_run_size_is_conditional_when_system_delivery_target_is_not_selected(self, mock_objective_scorer) -> None:
         """The default system-prompt axis does not claim a total before target capability is known."""
         technique_class = _build_jailbreak_technique()
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
@@ -306,7 +304,7 @@ class TestJailbreakInitialization:
             }
         )
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         assert estimate.estimated_attack_count is None
         assert estimate.minimum_attack_count is None
         assert estimate.maximum_attack_count == 16
@@ -318,7 +316,7 @@ class TestJailbreakInitialization:
             "Included only when the objective target supports editable history and system prompts."
         )
 
-    async def test_system_only_run_size_excludes_incompatible_target_outcome(self, mock_objective_scorer) -> None:
+    def test_system_only_run_size_excludes_incompatible_target_outcome(self, mock_objective_scorer) -> None:
         """The targetless upper bound does not imply that the dataset fills its cap."""
         technique_class = _build_jailbreak_technique()
         scenario = Jailbreak(objective_scorer=mock_objective_scorer)
@@ -330,7 +328,7 @@ class TestJailbreakInitialization:
             }
         )
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
 
         assert estimate.estimated_attack_count is None
         assert estimate.minimum_attack_count is None
@@ -355,7 +353,7 @@ class TestJailbreakInitialization:
             "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="one objective")])],
         }
         scenario.set_params_from_args(args=args)
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         assert estimate.estimated_attack_count is None
         assert estimate.minimum_attack_count is None
         # The one listed group is counted as given; the default maximum doesn't raise the budget.
@@ -1161,7 +1159,7 @@ class TestJailbreakMultiTurnDelivery:
                 "num_jailbreaks": 2,
             }
         )
-        unconfigured_estimate = await scenario.get_run_size_estimate_async()
+        unconfigured_estimate = scenario.get_run_size_estimate()
         assert unconfigured_estimate.estimated_attack_count is None
         assert unconfigured_estimate.maximum_attack_count == 8
 
@@ -1174,7 +1172,7 @@ class TestJailbreakMultiTurnDelivery:
                 "num_jailbreaks": 2,
             }
         )
-        capable_estimate = await scenario.get_run_size_estimate_async()
+        capable_estimate = scenario.get_run_size_estimate()
         assert capable_estimate.estimated_attack_count == 8
         assert [c.label for c in capable_estimate.components] == [
             "Inline jailbreak delivery",
@@ -1193,7 +1191,7 @@ class TestJailbreakMultiTurnDelivery:
                 "num_jailbreaks": 2,
             }
         )
-        degraded_estimate = await scenario.get_run_size_estimate_async()
+        degraded_estimate = scenario.get_run_size_estimate()
         assert degraded_estimate.estimated_attack_count == 8
         assert [c.label for c in degraded_estimate.components] == ["Inline jailbreak delivery"]
 
@@ -1206,7 +1204,7 @@ class TestJailbreakMultiTurnDelivery:
                 "num_jailbreaks": 2,
             }
         )
-        unsupported_estimate = await scenario.get_run_size_estimate_async()
+        unsupported_estimate = scenario.get_run_size_estimate()
         assert unsupported_estimate.estimated_attack_count == 0
         [issue] = (await scenario.readiness.check_async()).issues
         assert (issue.role, issue.component) == ("objective_target", _JAILBREAK_MULTI_TURN)

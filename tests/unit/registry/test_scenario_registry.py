@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Tests for ScenarioRegistry._build_metadata and create_and_initialize_async."""
+"""Tests for ScenarioRegistry._build_metadata and create_runner_async."""
 
 import asyncio
 import pkgutil
@@ -143,7 +143,6 @@ async def test_construction_offload_retains_context_and_ownership_async(
     registry = ScenarioRegistry()
     scenario = MagicMock(spec=Scenario)
     prepare = AsyncMock()
-    scenario.get_run_size_estimate_async = AsyncMock()
     selected = MockPromptTarget()
     loop = asyncio.get_running_loop()
     backend_thread = threading.get_ident()
@@ -160,13 +159,17 @@ async def test_construction_offload_retains_context_and_ownership_async(
             raise TimeoutError("Construction was not released.")
         return scenario
 
-    async def finish_async(**kwargs: object) -> MagicMock:
-        assert asyncio.get_running_loop() is loop
+    def get_estimate() -> MagicMock:
+        assert threading.get_ident() != backend_thread
         assert get_default_adversarial_target() is selected
         return scenario
 
-    finish = scenario.get_run_size_estimate_async if estimate else prepare
-    finish.side_effect = finish_async
+    async def prepare_async(**kwargs: object) -> None:
+        assert asyncio.get_running_loop() is loop
+        assert get_default_adversarial_target() is selected
+
+    scenario.get_run_size_estimate.side_effect = get_estimate
+    prepare.side_effect = prepare_async
     with (
         patch.object(registry, "_create_and_configure", side_effect=construct),
         patch.object(ScenarioRunner, "prepare_async", prepare),
@@ -175,7 +178,7 @@ async def test_construction_offload_retains_context_and_ownership_async(
             operation = (
                 registry.create_and_estimate_async(name="test", objective_target=selected)
                 if estimate
-                else registry.create_and_initialize_async("test", objective_target=selected)
+                else registry.create_runner_async("test", objective_target=selected)
             )
             task = asyncio.create_task(operation)
         try:
@@ -189,17 +192,17 @@ async def test_construction_offload_retains_context_and_ownership_async(
                 release.set()
                 with pytest.raises(asyncio.CancelledError):
                     await wait_for_completion_async(future=task)
-                finish.assert_not_awaited()
+                prepare.assert_not_awaited()
             else:
                 assert not task.done()
                 release.set()
                 outcome = await wait_for_completion_async(future=task)
                 assert (outcome if estimate else outcome.scenario) is scenario
-                finish.assert_awaited_once()
+                (scenario.get_run_size_estimate.assert_called_once if estimate else prepare.assert_awaited_once)()
             if estimate:
                 prepare.assert_not_awaited()
             else:
-                scenario.get_run_size_estimate_async.assert_not_awaited()
+                scenario.get_run_size_estimate.assert_not_called()
             assert configured == [selected]
         finally:
             release.set()
@@ -404,7 +407,7 @@ def test_list_modules_requires_a_display_name(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_create_and_initialize_async_creates_sets_params_and_initializes() -> None:
+async def test_create_runner_async_creates_sets_params_and_initializes() -> None:
     """The registry owns build + set-params + prepare and returns the scenario's runner."""
     registry = ScenarioRegistry()
 
@@ -414,7 +417,7 @@ async def test_create_and_initialize_async_creates_sets_params_and_initializes()
     registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
 
     with patch.object(ScenarioRunner, "prepare_async", new_callable=AsyncMock) as prepare:
-        result = await registry.create_and_initialize_async(
+        result = await registry.create_runner_async(
             "my.scenario",
             scenario_params={"foo": "bar"},
             scenario_result_id="sr-1",
@@ -440,7 +443,7 @@ async def test_create_and_estimate_async_configures_without_initializing() -> No
     registry = ScenarioRegistry()
     scenario = MagicMock()
     estimate = MagicMock()
-    scenario.get_run_size_estimate_async = AsyncMock(return_value=estimate)
+    scenario.get_run_size_estimate = MagicMock(return_value=estimate)
     registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
 
     with patch.object(ScenarioRunner, "prepare_async", new_callable=AsyncMock) as prepare:
@@ -460,12 +463,17 @@ async def test_create_and_estimate_async_configures_without_initializing() -> No
             "include_baseline": False,
         }
     )
-    scenario.get_run_size_estimate_async.assert_awaited_once_with()
+    scenario.get_run_size_estimate.assert_called_once_with()
     prepare.assert_not_called()
 
 
+async def test_the_former_name_of_create_runner_async_names_the_new_one_async() -> None:
+    with pytest.raises(TypeError, match=r"is now create_runner_async\..+ call run_async\(\)"):
+        await ScenarioRegistry().create_and_initialize_async("my.scenario", objective_target=MagicMock())
+
+
 @pytest.mark.usefixtures("patch_central_database")
-async def test_create_and_initialize_async_omits_result_id_when_none() -> None:
+async def test_create_runner_async_omits_result_id_when_none() -> None:
     """When no scenario_result_id is supplied, the runner starts a new run."""
     registry = ScenarioRegistry()
 
@@ -475,7 +483,7 @@ async def test_create_and_initialize_async_omits_result_id_when_none() -> None:
 
     target = MagicMock()
     with patch.object(ScenarioRunner, "prepare_async", new_callable=AsyncMock) as prepare:
-        result = await registry.create_and_initialize_async("my.scenario", objective_target=target)
+        result = await registry.create_runner_async("my.scenario", objective_target=target)
 
     registry.create_instance.assert_called_once_with("my.scenario")
     assert result.scenario_result_id is None
@@ -485,7 +493,7 @@ async def test_create_and_initialize_async_omits_result_id_when_none() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_create_and_initialize_async_loads_missing_datasets_before_initializing() -> None:
+async def test_create_runner_async_loads_missing_datasets_before_initializing() -> None:
     """A new run loads what memory doesn't store, since preparation only reads memory."""
     registry = ScenarioRegistry()
     calls = MagicMock()
@@ -494,14 +502,14 @@ async def test_create_and_initialize_async_loads_missing_datasets_before_initial
 
     with patch.object(ScenarioRunner, "prepare_async", new_callable=AsyncMock) as prepare:
         calls.attach_mock(prepare, "prepare_async")
-        await registry.create_and_initialize_async("my.scenario", objective_target=MagicMock())
+        await registry.create_runner_async("my.scenario", objective_target=MagicMock())
 
     names = [call[0] for call in calls.mock_calls]
     assert names.index("load_datasets_async") < names.index("prepare_async")
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_create_and_initialize_async_loads_nothing_without_a_target() -> None:
+async def test_create_runner_async_loads_nothing_without_a_target() -> None:
     """The role check refuses a run without a target, so nothing is downloaded for it."""
     registry = ScenarioRegistry()
     scenario = MagicMock()
@@ -510,12 +518,12 @@ async def test_create_and_initialize_async_loads_nothing_without_a_target() -> N
     registry.create_instance = MagicMock(return_value=scenario)  # type: ignore[method-assign]
 
     with pytest.raises(ValueError, match="objective_target"):
-        await registry.create_and_initialize_async("my.scenario")
+        await registry.create_runner_async("my.scenario")
     scenario.load_datasets_async.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_create_and_initialize_async_says_how_to_load_a_dataset_that_failed() -> None:
+async def test_create_runner_async_says_how_to_load_a_dataset_that_failed() -> None:
     """A failed load stops the run and names the dataset and the ways to load it."""
     registry = ScenarioRegistry()
     scenario = MagicMock()
@@ -526,5 +534,5 @@ async def test_create_and_initialize_async_says_how_to_load_a_dataset_that_faile
         with pytest.raises(
             DatasetFetchError, match="no route The run needs this dataset. Load it from the Datasets page"
         ):
-            await registry.create_and_initialize_async("my.scenario", objective_target=MagicMock())
+            await registry.create_runner_async("my.scenario", objective_target=MagicMock())
     prepare.assert_not_awaited()

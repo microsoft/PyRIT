@@ -156,7 +156,7 @@ class DatasetConfigurationScenario(Scenario):
         if maximum != "all" and maximum < minimum:
             raise ValueError(f"Select at least {minimum} objectives, or select fewer techniques.")
 
-    async def get_run_size_estimate_async(self) -> ScenarioRunSizeEstimate:
+    def get_run_size_estimate(self) -> ScenarioRunSizeEstimate:
         """
         Estimate how many atomic attacks the configured run has, from the configuration's limits.
 
@@ -165,7 +165,7 @@ class DatasetConfigurationScenario(Scenario):
         """
         self._resolve_settings()
         if not isinstance(self.settings.seed_groups, SeedGroupQuery):
-            return await super().get_run_size_estimate_async()
+            return super().get_run_size_estimate()
         maximum = self._dataset_config.max_total
         budget = self._get_seed_group_budget()
         if maximum != "all" and isinstance(budget, BoundedDatasetSize):

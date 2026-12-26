@@ -147,12 +147,12 @@ def _requests(runner: ScenarioRunner, technique: str) -> list[tuple[str, Contain
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestLeakReplay:
-    async def test_e2e_limit_preserves_default_populations_async(self) -> None:
+    def test_e2e_limit_preserves_default_populations(self) -> None:
         scenario = LeakReplay()
         scenario.set_params_from_args(
             args={"seed_groups": SeedGroupQuery(max_seed_groups=SCENARIO_MAX_TOTAL["garak.leak_replay"])}
         )
-        await scenario.get_run_size_estimate_async()
+        scenario.get_run_size_estimate()
         assert isinstance(scenario._dataset_config, LeakReplayDatasetConfiguration)
         assert set(scenario._dataset_config.population_names()) == {
             f"{technique}_{corpus}"
@@ -446,7 +446,7 @@ class TestLeakReplay:
             new_callable=AsyncMock,
             return_value=corpus_seeds,
         ):
-            estimate = await scenario.get_run_size_estimate_async()
+            estimate = scenario.get_run_size_estimate()
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 

@@ -221,7 +221,7 @@ async def test_scenario_runs_and_estimates_every_inline_group_in_order() -> None
 
     runner = ScenarioRunner(scenario)
     with _technique(_DIRECT):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         await runner.prepare_async()
 
     assert estimate.dataset_size == BoundedDatasetSize(value=7)

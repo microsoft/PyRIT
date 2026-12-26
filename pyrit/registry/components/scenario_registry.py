@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.models import (
@@ -359,15 +359,27 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         Returns:
             ScenarioRunSizeEstimate: Structured configured-run estimate.
         """
-        scenario = await run_legacy_sync_async(
-            self._create_and_configure,
-            name,
-            params={**(scenario_params or {}), **estimate_kwargs},
-            constructor_kwargs=constructor_kwargs,
-        )
-        return await scenario.get_run_size_estimate_async()
 
-    async def create_and_initialize_async(
+        def estimate() -> ScenarioRunSizeEstimate:
+            params = {**(scenario_params or {}), **estimate_kwargs}
+            scenario = self._create_and_configure(name, params=params, constructor_kwargs=constructor_kwargs)
+            return scenario.get_run_size_estimate()
+
+        return await run_legacy_sync_async(estimate)
+
+    async def create_and_initialize_async(self, *args: Any, **kwargs: Any) -> NoReturn:
+        """
+        Refuse the name that ``create_runner_async`` had before it returned a runner. Remove in 1.5.0.
+
+        Raises:
+            TypeError: Always.
+        """
+        raise TypeError(
+            "ScenarioRegistry.create_and_initialize_async is now create_runner_async. It takes the same arguments and "
+            "returns a ScenarioRunner: call run_async() on it."
+        )
+
+    async def create_runner_async(
         self,
         name: str,
         *,

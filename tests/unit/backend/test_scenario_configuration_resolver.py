@@ -189,7 +189,7 @@ def test_resolve_adversarial_target_rejects_invalid_selection_without_changing_s
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("scenario_class", [SystemPromptExtraction, WebInjection, PackageHallucination])
 @pytest.mark.parametrize("limit", [12, "all"])
-async def test_total_limit_reaches_generated_objective_selection(
+def test_total_limit_reaches_generated_objective_selection(
     *, scenario_class: type[Scenario], limit: int | Literal["all"]
 ) -> None:
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
@@ -198,13 +198,13 @@ async def test_total_limit_reaches_generated_objective_selection(
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.effective_datasets.max_seed_groups == limit
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("scenario_class", [SystemPromptExtraction, WebInjection, PackageHallucination])
-async def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenario]) -> None:
+def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenario]) -> None:
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
         names = scenario_class().get_default_dataset_settings().dataset_names
         resolved = ScenarioConfigurationResolver.resolve_configuration(
@@ -212,7 +212,7 @@ async def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenari
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.effective_datasets.dataset_names == names
 
 

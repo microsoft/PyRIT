@@ -516,7 +516,7 @@ async def test_a_maximum_below_the_selected_datasets_raises_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_default_run_size_estimate_covers_every_group_async() -> None:
+def test_default_run_size_estimate_covers_every_group() -> None:
     # The bounded default must match the datasets; the fake RAG test shows the run uses every group.
-    estimate = await DeletionResidue().get_default_run_size_estimate_async()
+    estimate = DeletionResidue().get_default_run_size_estimate()
     assert (estimate.total_attack_count or estimate.maximum_attack_count) == 48

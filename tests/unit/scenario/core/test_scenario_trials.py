@@ -226,10 +226,10 @@ async def test_trials_must_be_positive_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
-async def test_estimate_repeats_every_component_per_trial_async() -> None:
+def test_estimate_repeats_every_component_per_trial() -> None:
     target = MockPromptTarget()
-    single = await _make_scenario(target=target, trials=None).get_run_size_estimate_async()
-    estimate = await _make_scenario(target=target, trials=3).get_run_size_estimate_async()
+    single = _make_scenario(target=target, trials=None).get_run_size_estimate()
+    estimate = _make_scenario(target=target, trials=3).get_run_size_estimate()
 
     assert estimate.estimated_attack_count == 3 * single.estimated_attack_count
     assert [component.count for component in estimate.components] == [

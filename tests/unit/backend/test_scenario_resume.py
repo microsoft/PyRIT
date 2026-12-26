@@ -873,7 +873,7 @@ async def test_shutdown_cancels_stuck_launch_and_preserves_timeout_async(
 
 async def _create_failed_run_async(*, target: MockPromptTarget, legacy: bool) -> ScenarioResult:
     registry = ScenarioRegistry.get_registry_singleton()
-    runner = await registry.create_and_initialize_async(
+    runner = await registry.create_runner_async(
         _SCENARIO_NAME,
         objective_target=target,
         max_concurrency=1,

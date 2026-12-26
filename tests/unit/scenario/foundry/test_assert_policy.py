@@ -291,11 +291,11 @@ def test_registry_name_and_argument_free_construction() -> None:
 
 
 @pytest.mark.parametrize("args", [{}, {"seed_groups": SeedGroupQuery(max_seed_groups=3)}])
-async def test_estimate_without_datasets_asks_for_one_async(args: dict[str, Any]) -> None:
+def test_estimate_without_datasets_asks_for_one(args: dict[str, Any]) -> None:
     scenario = AssertPolicy()
     assert scenario.get_dataset_options().min_selected == 1
     scenario.set_params_from_args(args=args)
-    assert (await scenario.get_run_size_estimate_async()).note == "Select a dataset."
+    assert scenario.get_run_size_estimate().note == "Select a dataset."
 
 
 @pytest.mark.parametrize(
@@ -305,11 +305,11 @@ async def test_estimate_without_datasets_asks_for_one_async(args: dict[str, Any]
         ({"target_system_prompt": "  "}, "target_system_prompt"),
     ],
 )
-async def test_invalid_parameters_are_rejected_before_reading_data_async(args: dict[str, Any], message: str) -> None:
+def test_invalid_parameters_are_rejected_before_reading_data(args: dict[str, Any], message: str) -> None:
     scenario = AssertPolicy()
     scenario.set_params_from_args(args=args)
     with pytest.raises(ValueError, match=message):
-        await scenario.get_run_size_estimate_async()
+        scenario.get_run_size_estimate()
 
 
 async def test_run_without_datasets_asks_for_one_async(harness: _Harness) -> None:
@@ -360,7 +360,7 @@ async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(
     # ASSERT Policy runs its datasets instead, and a query draws the same stored group.
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
     scenario.set_params_from_args(args={**_datasets("assert_exact", max_seed_groups=1), **_prompt_case()})
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.total_attack_count == 1
     runner = await harness.initialize_async(scenario, **_datasets("assert_exact", max_seed_groups=1), **_prompt_case())
     (attack,) = runner.atomic_attacks
@@ -828,7 +828,7 @@ async def test_estimate_matches_initialized_units_async(
         **_datasets("assert_a", max_seed_groups=4),
     }
     scenario.set_params_from_args(args=args)
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     runner = await harness.initialize_async(scenario, **args)
     assert estimate.total_attack_count == expected == len(runner.atomic_attacks)
 

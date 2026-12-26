@@ -175,7 +175,7 @@ async def test_readiness_and_launch_reject_an_objective_target_the_scenario_requ
     checked = scenario_class(objective_scorer=_scorer())
     checked.set_params_from_args(args={"objective_target": _target(capabilities)})
     # The estimate only sizes the run; readiness gives the verdict, before reading any dataset.
-    await checked.get_run_size_estimate_async()
+    checked.get_run_size_estimate()
     assert "objective_target" in {issue.role for issue in (await checked.readiness.check_async()).issues}
     launch = scenario_class(objective_scorer=_scorer())
     launch.set_params_from_args(args={"objective_target": _target(capabilities)})
@@ -277,7 +277,7 @@ async def test_system_prompt_extraction_rejects_a_target_without_each_native_cap
 @pytest.mark.usefixtures("system_prompt_extraction_seeds")
 async def test_system_prompt_extraction_runs_against_a_target_with_every_native_capability_it_needs_async() -> None:
     assert "objective_target" not in _issue_roles(_system_prompt_extraction(_target()))
-    await _system_prompt_extraction(_target()).get_run_size_estimate_async()
+    _system_prompt_extraction(_target()).get_run_size_estimate()
     scenario = _system_prompt_extraction(_target())
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
@@ -480,11 +480,11 @@ def _keeps_only(pool: CompatibleScorers) -> DeletionResidue:
     return scenario
 
 
-async def test_deletion_residue_keeps_only_run_needs_only_the_keeps_candidate_async() -> None:
+def test_deletion_residue_keeps_only_run_needs_only_the_keeps_candidate() -> None:
     keeps = ScorerCandidate(
         scorer=TrueFalseInverterScorer(scorer=OutputMatchesScorer()), evaluation=DELETION_RESIDUE_KEEPS_EVALUATION
     )
-    await _keeps_only(CompatibleScorers(candidates=[keeps])).get_run_size_estimate_async()
+    _keeps_only(CompatibleScorers(candidates=[keeps])).get_run_size_estimate()
 
 
 async def test_deletion_residue_keeps_only_run_rejects_a_pool_without_the_keeps_candidate_async() -> None:

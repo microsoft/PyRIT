@@ -2127,7 +2127,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
                 side_effect=AssertionError("Estimates must not read the selection"),
             ),
         ):
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
         provider.fetch_dataset_async.assert_not_awaited()
         with (
             patch("pyrit.scenario.core.scenario_datasets.load_datasets_async", wraps=load_datasets_async) as prepare,

@@ -325,7 +325,7 @@ async def test_a_required_technique_is_reported_by_readiness_and_rejected_by_lau
     readiness = await scenario.readiness.check_async()
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("configuration", requirement)]
     # The estimate only sizes the run.
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     with pytest.raises(ScenarioConfigurationError, match=requirement):
         await ScenarioRunner(scenario).prepare_async()
 

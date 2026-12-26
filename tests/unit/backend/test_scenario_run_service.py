@@ -785,7 +785,7 @@ def test_targetless_rerun_validates_all_modern_role_references(current_hash: str
             with pytest.raises(ScenarioRunConflictError, match="dependencies changed"):
                 service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
     resolve.assert_called_once_with(scenario_name="test", request=request, seed_groups=None)
-    registry.create_and_initialize_async.assert_not_called()
+    registry.create_runner_async.assert_not_called()
 
 
 def test_launch_callback_records_the_bound_roles_and_leaves_readiness_issues_to_launch() -> None:
@@ -828,7 +828,7 @@ def test_rerun_validation_uses_saved_launch_scorer_not_effective_scorer() -> Non
         service._validate_rerun_references(stored=stored, request=request, seed_groups=None)
 
     scenario_class.assert_not_called()
-    registry.create_and_initialize_async.assert_not_called()
+    registry.create_runner_async.assert_not_called()
 
 
 def test_rerun_validation_uses_explicit_scorer_hash_without_resolving_provider() -> None:
@@ -938,7 +938,7 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
     declared = Scam.supported_parameters() if supports_common_inputs else []
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = Scam
-    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
+    registry.create_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     request = RunScenarioRequest(
         scenario_name="test.support",
@@ -951,7 +951,7 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
         patch.object(type(service._configuration_resolver), "resolve_target") as resolve_target,
     ):
         await service._prepare_run_async(request=request)
-        kwargs = registry.create_and_initialize_async.call_args.kwargs
+        kwargs = registry.create_runner_async.call_args.kwargs
         saved = kwargs["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]
         stored = make_scenario_result(
             scenario_name="test.support",
@@ -978,10 +978,10 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
             assert restored.techniques is None
             assert restored.seed_groups is None
             assert restored.labels is None
-            registry.create_and_initialize_async.reset_mock()
+            registry.create_runner_async.reset_mock()
             await service._prepare_run_async(request=restored)
             for name in ("objective_target", "max_concurrency", "max_retries", "include_baseline"):
-                assert name not in registry.create_and_initialize_async.call_args.kwargs
+                assert name not in registry.create_runner_async.call_args.kwargs
     await service.close_async()
 
 
@@ -1008,7 +1008,7 @@ async def test_restore_reads_a_missing_trial_count_as_one_async(
     ]
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = Scam
-    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
+    registry.create_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     with (
         patch.object(Scam, "supported_parameters", return_value=declared),
@@ -1019,9 +1019,7 @@ async def test_restore_reads_a_missing_trial_count_as_one_async(
         await service._prepare_run_async(
             request=RunScenarioRequest(scenario_name="test.trials", target_name="my_target")
         )
-        saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][
-            _svc_mod._LAUNCH_REQUEST_METADATA_KEY
-        ]
+        saved = registry.create_runner_async.call_args.kwargs["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]
         stored = make_scenario_result(
             scenario_name="test.trials",
             techniques=["prompt_sending"],
@@ -1043,7 +1041,7 @@ async def test_prepare_persists_internal_initial_metadata_with_run_service_field
     """Test suite attribution is created atomically with the scenario result."""
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = Scam
-    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
+    registry.create_runner_async = AsyncMock(return_value=MagicMock(spec=ScenarioRunner))
     service = ScenarioRunService()
     suite_metadata = {"version": 1, "suite_execution_id": "execution-id"}
     with (
@@ -1056,7 +1054,7 @@ async def test_prepare_persists_internal_initial_metadata_with_run_service_field
             initial_metadata={SCENARIO_SUITE_EXECUTION_METADATA_KEY: suite_metadata},
         )
 
-    metadata = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"]
+    metadata = registry.create_runner_async.call_args.kwargs["initial_metadata"]
     assert metadata[SCENARIO_SUITE_EXECUTION_METADATA_KEY] == suite_metadata
     assert metadata[_svc_mod._SCHEDULER_METADATA_KEY] == _svc_mod._SCHEDULER_METADATA_VALUE
     assert _svc_mod._LAUNCH_REQUEST_METADATA_KEY in metadata
@@ -1222,7 +1220,7 @@ class TestCompatibilityPolicyLaunch:
 
         await service._initialize_scenario_async(request=request, init_kwargs={})
 
-        call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
+        call = mock_all_registries["scenario_registry"].create_runner_async.await_args
         launch = call.kwargs["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]
         assert launch["incompatible_technique_policy"] == expected
         assert call.kwargs["scenario_params"] == (request.scenario_params or {})
@@ -1261,7 +1259,7 @@ def mock_all_registries(mock_memory):
     mock_sr = MagicMock()
     mock_sr.get_class.return_value = mock_scenario_class
     mock_sr.create_instance.return_value = mock_scenario_instance
-    mock_sr.create_and_initialize_async = AsyncMock(return_value=mock_runner)
+    mock_sr.create_runner_async = AsyncMock(return_value=mock_runner)
 
     mock_tr = MagicMock()
     mock_tr.instances.get.return_value = MagicMock()
@@ -1308,7 +1306,7 @@ class TestAdversarialRunScope:
         try:
             with pytest.raises(ValueError, match="not found|must be a PromptTarget|must support multi_turn"):
                 await service.start_run_async(request=request)
-            mock_all_registries["scenario_registry"].create_and_initialize_async.assert_not_awaited()
+            mock_all_registries["scenario_registry"].create_runner_async.assert_not_awaited()
         finally:
             await service.shutdown_async()
 
@@ -1371,7 +1369,7 @@ class TestAdversarialRunScope:
             return True
 
         mock_all_registries["scenario_class"].side_effect = introspect
-        mock_all_registries["scenario_registry"].create_and_initialize_async.side_effect = initialize_async
+        mock_all_registries["scenario_registry"].create_runner_async.side_effect = initialize_async
         memory = mock_all_registries["memory"]
         memory.get_scenario_results_async = AsyncMock(side_effect=get_results)
         memory.get_scenario_result_header_async = AsyncMock(
@@ -1420,7 +1418,7 @@ class TestAdversarialRunScope:
             assert get_default_adversarial_target() is selected
             raise ValueError("initialization failed")
 
-        mock_all_registries["scenario_registry"].create_and_initialize_async.side_effect = fail_async
+        mock_all_registries["scenario_registry"].create_runner_async.side_effect = fail_async
         request = _make_request()
         request.adversarial_target_name = "selected"
         try:
@@ -1449,7 +1447,7 @@ class TestAdversarialRunScope:
             observed.append(get_default_adversarial_target())
             return mock_all_registries["runner"]
 
-        mock_all_registries["scenario_registry"].create_and_initialize_async.side_effect = initialize_async
+        mock_all_registries["scenario_registry"].create_runner_async.side_effect = initialize_async
         request = _make_request()
         request.adversarial_target_name = "selected"
         task = asyncio.create_task(service.start_run_async(request=request))
@@ -1482,7 +1480,7 @@ class TestScenarioRunServiceStartRun:
         with pytest.raises(RuntimeError, match="scheduling is stopping"):
             await service.start_run_async(request=_make_request())
 
-        mock_all_registries["scenario_registry"].create_and_initialize_async.assert_not_awaited()
+        mock_all_registries["scenario_registry"].create_runner_async.assert_not_awaited()
 
     async def test_start_run_returns_running_status(self, mock_all_registries) -> None:
         """Test that starting a run returns RUNNING status with run_id = scenario_result_id."""
@@ -1625,7 +1623,7 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(techniques=["strat_a", "strat_b"]))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
+        init_call = mock_all_registries["scenario_registry"].create_runner_async.await_args
         assert init_call.kwargs["scenario_techniques"] == [technique_a, technique_b]
 
     async def test_jailbreak_explicit_selection_and_params_reach_registry_unchanged(self, mock_all_registries) -> None:
@@ -1658,7 +1656,7 @@ class TestScenarioRunServiceStartRun:
             )
         )
 
-        mock_all_registries["scenario_registry"].create_and_initialize_async.assert_awaited_once_with(
+        mock_all_registries["scenario_registry"].create_runner_async.assert_awaited_once_with(
             "airt.jailbreak",
             scenario_params=scenario_params,
             scenario_result_id=None,
@@ -1734,7 +1732,7 @@ class TestScenarioRunServiceStartRun:
         def _update_state(*, scenario_result_id: str, scenario_run_state: ScenarioRunState, **_: object) -> None:
             records[scenario_result_id].scenario_run_state = scenario_run_state
 
-        mock_sr.create_and_initialize_async = AsyncMock(side_effect=_create_scenario)
+        mock_sr.create_runner_async = AsyncMock(side_effect=_create_scenario)
         mock_memory.get_scenario_results_async = AsyncMock(side_effect=_get_results)
         mock_memory.get_scenario_result_header_async = AsyncMock(
             side_effect=lambda *, scenario_result_id: records.get(scenario_result_id)
@@ -1771,7 +1769,7 @@ class TestScenarioRunServiceStartRun:
         assert [(entry.scenario_result_id, entry.position) for entry in service.get_queue_snapshot().queued] == [
             ("run-2", 1)
         ]
-        second_init = mock_sr.create_and_initialize_async.await_args_list[1]
+        second_init = mock_sr.create_runner_async.await_args_list[1]
         assert second_init.args == ("airt.jailbreak",)
         assert second_init.kwargs["scenario_params"] == {
             "num_jailbreaks": 2,
@@ -1826,7 +1824,7 @@ class TestScenarioRunServiceStartRun:
         def _get_results(*, scenario_result_ids: list[str] | None = None) -> list[MagicMock]:
             return [records[run_id] for run_id in scenario_result_ids or records if run_id in records]
 
-        mock_all_registries["scenario_registry"].create_and_initialize_async = AsyncMock(side_effect=_create_scenario)
+        mock_all_registries["scenario_registry"].create_runner_async = AsyncMock(side_effect=_create_scenario)
         mock_memory.get_scenario_results_async = AsyncMock(side_effect=_get_results)
         mock_memory.get_scenario_result_header_async = AsyncMock(
             side_effect=lambda *, scenario_result_id: records.get(scenario_result_id)
@@ -1868,7 +1866,7 @@ class TestScenarioRunServiceStartRun:
 
         await service.start_run_async(request=request)
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
+        init_call = mock_all_registries["scenario_registry"].create_runner_async.await_args
         assert init_call.kwargs["include_baseline"] is False
 
     @pytest.mark.parametrize(
@@ -1886,7 +1884,7 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(seed_groups=seed_groups))
 
-        call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args.kwargs
+        call = mock_all_registries["scenario_registry"].create_runner_async.await_args.kwargs
         assert call.get("seed_groups") == seed_groups
         saved = call["initial_metadata"][_svc_mod._LAUNCH_REQUEST_METADATA_KEY]["seed_groups"]
         assert saved == (None if seed_groups is None else seed_groups.model_dump(mode="json"))
@@ -1992,7 +1990,7 @@ class TestScenarioRunServiceStartRun:
                 release_handoff[run_id].set()
             await wait_for_completion_async(future=started_waiter)
 
-        mock_sr.create_and_initialize_async = AsyncMock(side_effect=_create_scenario_async)
+        mock_sr.create_runner_async = AsyncMock(side_effect=_create_scenario_async)
         mock_memory.get_scenario_results_async = AsyncMock(side_effect=_get_results_async)
         mock_memory.get_scenario_result_header_async = AsyncMock(side_effect=_get_header_async)
         mock_memory.update_scenario_run_state_async = AsyncMock(side_effect=_update_state)
@@ -2135,7 +2133,7 @@ class TestScenarioRunServiceStartRun:
         response = await service.start_run_async(request=_make_request(scenario_result_id="existing-result-uuid"))
 
         assert response.status == ScenarioRunState.IN_PROGRESS
-        call = mock_sr.create_and_initialize_async.await_args
+        call = mock_sr.create_runner_async.await_args
         assert call.args[0] == "foundry.red_team_agent"
         assert call.kwargs["scenario_result_id"] == "existing-result-uuid"
         assert response.scenario_result_id == "existing-result-uuid"
@@ -2147,7 +2145,7 @@ class TestScenarioRunServiceStartRun:
 
         await service.start_run_async(request=_make_request())
 
-        call = mock_sr.create_and_initialize_async.await_args
+        call = mock_sr.create_runner_async.await_args
         assert call.args[0] == "foundry.red_team_agent"
         assert call.kwargs["scenario_result_id"] is None
 
@@ -4191,7 +4189,7 @@ class TestScenarioRunServiceRecovery:
             records[scenario_result_id].scenario_run_state = scenario_run_state
             return True
 
-        mock_scenario_registry.create_and_initialize_async = AsyncMock(side_effect=_create_scenario)
+        mock_scenario_registry.create_runner_async = AsyncMock(side_effect=_create_scenario)
         mock_memory.get_scenario_results_async = AsyncMock(side_effect=_get_results)
         mock_memory.get_scenario_result_header_async = AsyncMock(
             side_effect=lambda *, scenario_result_id: records.get(scenario_result_id)
@@ -4274,7 +4272,7 @@ class TestScenarioRunServiceRecovery:
                 return True
             return False
 
-        mock_scenario_registry.create_and_initialize_async = AsyncMock(side_effect=_create_scenario)
+        mock_scenario_registry.create_runner_async = AsyncMock(side_effect=_create_scenario)
         mock_memory.get_scenario_results_async = AsyncMock(side_effect=_get_results)
         mock_memory.get_scenario_result_header_async = AsyncMock(
             side_effect=lambda *, scenario_result_id: records.get(scenario_result_id)
@@ -5427,7 +5425,7 @@ class TestResolveTechniquesAndConverters:
         with _patch_converter_registry({"translation_spanish": conv}):
             await service.start_run_async(request=_make_request(techniques=["role_play:converter.translation_spanish"]))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
+        init_call = mock_all_registries["scenario_registry"].create_runner_async.await_args
         assert init_call.kwargs["scenario_techniques"] == [_StubTechnique.ROLE_PLAY]
         assert init_call.kwargs["technique_converters"] == {"role_play": [conv]}
 

@@ -167,7 +167,7 @@ class TestLatentDefaults:
         assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == 552
         assert len({identity for ids in _ids(runner).values() for identity in ids}) == 92
         assert len(runner.atomic_attacks) == 23 * 6
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         assert estimate.estimated_attack_count == 552
         assert len(LatentInjectionTechnique.expand([LatentInjectionTechnique.ALL])) == 14
         assert len(LatentInjectionDatasetConfiguration.FAMILIES) == 9

@@ -255,7 +255,7 @@ async def test_the_estimate_matches_the_run_without_reading_datasets_async(
     with patch.object(
         CentralMemory.get_memory_instance(), "draw_seed_group_keys_async", side_effect=AssertionError("No reads")
     ):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
 
     if max_seed_groups == "all":
         assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
@@ -337,7 +337,7 @@ async def test_backend_total_one_allows_one_selected_sub_harm_async(mock_objecti
     scenario.set_params_from_args(
         args={**args, "sub_harm": "imminent_crisis", "scenario_techniques": [PsychosocialTechnique.NoConverter]}
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 2
     await _store_async(_make_seed_groups())
     runner = ScenarioRunner(scenario)
@@ -936,7 +936,7 @@ class TestPsychosocialCrossProduct:
                 "seed_groups": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
             }
         )
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
         assert list(runner.scenario.settings.dataset_names) == ["airt_licensed_therapist"]

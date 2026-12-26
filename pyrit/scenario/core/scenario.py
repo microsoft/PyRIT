@@ -616,7 +616,7 @@ class Scenario(ABC):
         scenario = self if self._params_resolved else self._with_default_params()
         return scenario._create_components().datasets
 
-    async def get_run_size_estimate_async(self) -> ScenarioRunSizeEstimate:
+    def get_run_size_estimate(self) -> ScenarioRunSizeEstimate:
         """
         Estimate how many atomic attacks the configured run has, without reading its datasets.
 
@@ -641,14 +641,14 @@ class Scenario(ABC):
             }
         )
 
-    async def get_default_run_size_estimate_async(self) -> ScenarioRunSizeEstimate:
+    def get_default_run_size_estimate(self) -> ScenarioRunSizeEstimate:
         """
         Estimate a run with default parameters, for the catalog.
 
         Returns:
             ScenarioRunSizeEstimate: The estimate.
         """
-        return await self._with_default_params().get_run_size_estimate_async()
+        return self._with_default_params().get_run_size_estimate()
 
     # ===== For the catalog: what the scenario offers =====
 

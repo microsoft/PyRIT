@@ -376,10 +376,10 @@ class TestCostAmplificationRequirements:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestCostAmplificationTurns:
-    async def test_run_size_estimate_states_the_turn_budget(self):
+    def test_run_size_estimate_states_the_turn_budget(self):
         scenario = _scenario_with_params(objective_target=MockPromptTarget(), seed_groups=_seed_groups(2), max_turns=4)
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
 
         assert "up to 4 objective target replies and 3 adversarial chat messages" in estimate.note
 

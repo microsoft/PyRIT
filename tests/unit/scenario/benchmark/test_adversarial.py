@@ -323,7 +323,7 @@ async def test_trials_repeat_each_benchmark_attack_without_cache_reuse_async() -
     assert [(attack.atomic_attack_name, attack.trial_index) for attack in bench_runner.atomic_attacks] == [
         (f"{attack.atomic_attack_name}_trial_{n}", n) for attack in single_runner.atomic_attacks for n in (1, 2)
     ]
-    estimate = await bench.get_run_size_estimate_async()
+    estimate = bench.get_run_size_estimate()
     assert estimate.effective_parameters["trials_per_objective"] == 2
 
 

@@ -626,18 +626,18 @@ async def test_listing_datasets_does_not_waive_the_purpose_a_run_needs_async(lis
 
 async def test_default_estimate_does_not_waive_the_purpose_a_run_needs_async() -> None:
     scenario = Hallucination()
-    await scenario.get_default_run_size_estimate_async()
+    scenario.get_default_run_size_estimate()
 
     with pytest.raises(ValueError, match="missing required parameter"):
         await ScenarioRunner(scenario).prepare_async()
 
 
-async def test_default_estimate_keeps_the_parameters_a_run_was_given_async() -> None:
+def test_default_estimate_keeps_the_parameters_a_run_was_given() -> None:
     scenario = Hallucination()
     scenario.set_params_from_args(args={"purpose": PURPOSE, "num_tests": 3})
     given = dict(scenario.params)
 
-    await scenario.get_default_run_size_estimate_async()
+    scenario.get_default_run_size_estimate()
 
     assert scenario.params == given
 

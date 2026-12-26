@@ -201,7 +201,7 @@ async def test_default_assert_package_and_baseline_have_independent_coverage_asy
         *make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=False)).seed_groups,
     ]
     scenario = _package_scenario(groups=groups)
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     runner = await _prepare_async(scenario)
     assert _units_by_technique(runner) == {"assert_package": 4, "baseline": 4}
 
@@ -211,7 +211,7 @@ async def test_default_package_accepts_native_prompt_cases_without_requiring_tes
         make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=False)).seed_groups
     )
     scenario = _package_scenario(groups=groups)
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     runner = await _prepare_async(scenario)
     assert _units_by_technique(runner) == {"assert_package": 2, "baseline": 2}
     assert all(isinstance(attack.attack_technique.attack, PromptSendingAttack) for attack in runner.atomic_attacks)
@@ -227,7 +227,7 @@ async def test_package_assessment_does_not_bind_unused_stored_prompt_slots_async
     group.adversarial_prompts = prompts
     group.objective.metadata = {**(group.objective.metadata or {}), **prompts.to_metadata()}
     scenario = _package_scenario(groups=groups)
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     runner = await _prepare_async(scenario)
     assert len(runner.atomic_attacks) == 2
 
@@ -258,7 +258,7 @@ async def test_imported_groups_and_disjoint_techniques_are_assessed_independentl
     groups = _groups()
     original = [group.model_dump() for group in groups]
     scenario = _scenario(seed_groups=groups)
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     assert [group.model_dump() for group in groups] == original
     runner = await _prepare_async(scenario)
     assert _units_by_technique(runner) == {"objective_only": 1, "user_prompt": 2, "baseline": 2}
@@ -341,7 +341,7 @@ async def test_optional_baseline_skips_cases_without_a_user_prompt_under_raise_a
     # The default package runs every case; only the baseline lacks the tester-only case's user prompt.
     scenario = _package_scenario(groups=_groups())
     scenario.set_params_from_args(args={**scenario.params, "incompatible_technique_policy": "raise"})
-    await scenario.get_run_size_estimate_async()
+    scenario.get_run_size_estimate()
     runner = await _prepare_async(scenario)
     assert _units_by_technique(runner) == {"assert_package": 3, "baseline": 2}
 
@@ -547,7 +547,7 @@ class _AssembledPolicy(AssertPolicy):
 
 
 @pytest.mark.parametrize("scenario_class", [AssertPolicy, _AssembledPolicy], ids=["selection", "required_data"])
-async def test_estimate_reads_no_datasets_async(scenario_class: type[AssertPolicy]) -> None:
+def test_estimate_reads_no_datasets(scenario_class: type[AssertPolicy]) -> None:
     scenario = scenario_class()
     scenario.set_params_from_args(
         args={
@@ -562,7 +562,7 @@ async def test_estimate_reads_no_datasets_async(scenario_class: type[AssertPolic
         ) as read_groups,
         patch.object(CentralMemory.get_memory_instance(), "draw_seed_group_keys_async", new_callable=AsyncMock) as draw,
     ):
-        await scenario.get_run_size_estimate_async()
+        scenario.get_run_size_estimate()
     resolve.assert_not_awaited()
     read_groups.assert_not_awaited()
     draw.assert_not_awaited()
@@ -982,7 +982,7 @@ async def test_seed_checks_apply_when_a_technique_has_no_registered_factory_asyn
             with pytest.raises(DatasetConstraintError, match="assert_generation"):
                 await _prepare_async(scenario)
             return
-        await scenario.get_run_size_estimate_async()
+        scenario.get_run_size_estimate()
         runner = await _prepare_async(scenario)
     assert {group.objective.value for attack in runner.atomic_attacks for group in attack.seed_groups} == {
         group.objective.value for group in groups

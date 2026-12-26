@@ -1997,7 +1997,7 @@ class ScenarioRunService:
         Build the scenario and prepare its run via the registry.
 
         Delegates the full create + set-parameters + prepare lifecycle to
-        ``ScenarioRegistry.create_and_initialize_async`` so the registry owns
+        ``ScenarioRegistry.create_runner_async`` so the registry owns
         scenario creation and preparation. The run-specific common parameters
         are resolved before this method and forwarded as ``init_kwargs``.
         The saved launch record retains effective numeric values so resume does
@@ -2070,7 +2070,7 @@ class ScenarioRunService:
             launch_request["include_baseline"] = (
                 baseline if baseline is not None else scenario_class.BASELINE_ATTACK_POLICY.value == "enabled"
             )
-        return await scenario_registry.create_and_initialize_async(
+        return await scenario_registry.create_runner_async(
             request.scenario_name,
             scenario_params=request.scenario_params or {},
             scenario_result_id=request.scenario_result_id or None,

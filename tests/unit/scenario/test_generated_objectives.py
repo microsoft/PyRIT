@@ -116,7 +116,7 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
         patch.object(SeedDatasetProvider, "get_providers_by_name_async", side_effect=AssertionError("No lookup")),
     ):
         # A preview neither generates nor stores; loading the dataset is its own step.
-        await scenario.get_run_size_estimate_async()
+        scenario.get_run_size_estimate()
         generate.assert_not_called()
         assert not await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
         await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})

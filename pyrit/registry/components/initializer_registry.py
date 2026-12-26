@@ -242,7 +242,7 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         """
         Build and parameterize an initializer in one call.
 
-        Parallels ``ScenarioRegistry.create_and_initialize_async`` (which takes
+        Parallels ``ScenarioRegistry.create_runner_async`` (which takes
         ``scenario_params``): the registry — not the caller — owns the
         build → set-params → validate lifecycle. Unlike scenarios,
         ``initialize_async`` is invoked later by the PyRIT init flow, so this stops

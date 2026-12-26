@@ -319,7 +319,7 @@ async def test_run_size_estimate_matches_the_units_the_run_builds(
         }
     )
 
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
 
