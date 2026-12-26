@@ -75,3 +75,11 @@ def test_is_frozen():
     context = make_scenario_context()
     with pytest.raises(AttributeError):
         context.objective_target = MagicMock(spec=PromptTarget)
+
+
+def test_a_scorer_that_cannot_be_built_is_tried_once() -> None:
+    # Every seed group of a page asks for the pool.
+    get_scorer = MagicMock(side_effect=ValueError("No scoring target."))
+    selector = ObjectiveScorerSelector(get_scorer, requirements=ScorerRequirements())
+    assert [selector.get_scorers("dataset") for _ in range(3)] == [[], [], []]
+    get_scorer.assert_called_once()

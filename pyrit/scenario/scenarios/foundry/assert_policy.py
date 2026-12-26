@@ -170,6 +170,7 @@ class AssertPolicy(Scenario):
 
     #: Version 3 passes each group's policy to the scorers as a condition.
     VERSION: int = 3
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
         "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
     )
@@ -222,8 +223,7 @@ class AssertPolicy(Scenario):
         super().__init__(
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
-            uses_default_adversarial_target=adversarial_chat is None,
-            adversarial_target=adversarial_chat,
+            adversarial_chat=adversarial_chat,
         )
 
     @classmethod

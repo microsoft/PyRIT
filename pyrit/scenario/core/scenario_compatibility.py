@@ -4,7 +4,7 @@
 """
 Tell the author of a scenario written for an earlier PyRIT version what changed, when the class is defined.
 
-Remove in 1.5.0, with ``Scenario.__new__`` and the ``default_dataset_config`` parameter. The two ``TARGET_REQUIREMENTS``
+Remove in 1.5.0, with ``Scenario.__new__`` and the ``removed_arguments`` parameter. The two ``TARGET_REQUIREMENTS``
 members go in 1.4.0.
 """
 
@@ -18,6 +18,8 @@ from pyrit.common import print_deprecation_message
 from pyrit.prompt_target import TargetRequirements
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pyrit.scenario.core.scenario import Scenario
 
 #: What a scenario could override in PyRIT 1.2, and what to write now.
@@ -48,6 +50,8 @@ _REPLACED_MEMBERS: dict[str, str] = {
     ),
     "_validate_stored_scenario": "_add_role_checks: a resumed run must have the same bindings",
     "default_dataset_config": "get_default_seed_groups",
+    "get_default_run_size_estimate_async": "_estimate_run_size",
+    "get_run_size_estimate_async": "_estimate_run_size",
     "initialize_async": "_prepare_seed_groups_async or _build_atomic_attacks_async",
     "name": "super().__init__(name=...)",
     "run_async": "_build_atomic_attacks_async",
@@ -91,6 +95,17 @@ _DEFAULT_SEED_GROUPS_ADVICE = (
     "choose any. It replaced default_dataset_config."
 )
 
+#: The arguments of ``Scenario`` in PyRIT 1.2 that it no longer takes.
+_REMOVED_ARGUMENTS: dict[str, str] = {
+    "adversarial_target": "The argument adversarial_target is now adversarial_chat.",
+    "default_dataset_config": _DEFAULT_SEED_GROUPS_ADVICE,
+    "technique_class": _TECHNIQUE_CLASS_ADVICE,
+    "uses_default_adversarial_target": (
+        "When every run uses an adversarial chat, set the class attribute USES_ADVERSARIAL_CHAT = True."
+    ),
+    "version": "The version is now the class attribute VERSION.",
+}
+
 
 def require_scenario_definition(scenario_class: type[Scenario]) -> None:
     """
@@ -108,17 +123,21 @@ def require_scenario_definition(scenario_class: type[Scenario]) -> None:
         raise TypeError(f"{scenario_class.__name__} has no default seed groups. {_DEFAULT_SEED_GROUPS_ADVICE}")
 
 
-def refuse_default_dataset_config(scenario_class: type[Scenario]) -> None:
+def refuse_removed_arguments(arguments: Mapping[str, object], *, scenario_class: type[Scenario]) -> None:
     """
-    Refuse the constructor argument that ``get_default_seed_groups`` replaced.
+    Refuse the constructor arguments that ``Scenario`` doesn't take, and say what replaced those of PyRIT 1.2.
 
     Args:
+        arguments (Mapping[str, object]): The arguments.
         scenario_class (type[Scenario]): The class of the scenario being created.
 
     Raises:
-        TypeError: Always.
+        TypeError: If there are any.
     """
-    raise TypeError(f"{scenario_class.__name__} passes default_dataset_config. {_DEFAULT_SEED_GROUPS_ADVICE}")
+    if not arguments:
+        return
+    advice = [_REMOVED_ARGUMENTS[name] for name in arguments if name in _REMOVED_ARGUMENTS]
+    raise TypeError(" ".join([f"{scenario_class.__name__} got unexpected arguments {sorted(arguments)}.", *advice]))
 
 
 def check_replaced_members(scenario_class: type[Scenario], *, base: type[Scenario]) -> None:

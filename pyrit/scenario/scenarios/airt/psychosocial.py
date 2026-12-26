@@ -247,21 +247,6 @@ class PsychosocialTechnique(ScenarioTechnique):
     # Optional live multi-turn Crescendo (real adversarial turns). ``all`` only.
     Crescendo = ("crescendo", set())
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """
-        Return the tags that mark aggregate members (expanded during resolution).
-
-        Returns:
-            set[str]: Aggregate tags for this technique enum.
-        """
-        return super().get_aggregate_tags() | {"default", "tone", "language", "persuasion", "deterministic"}
-
-    @classmethod
-    def default(cls) -> PsychosocialTechnique:
-        """Return the curated ``DEFAULT`` aggregate used when the caller selects nothing."""
-        return cls.DEFAULT
-
 
 # LLM-backed converters rewrite through an adversarial chat target (built at attack time).
 _LLM_CONVERTERS: dict[PsychosocialTechnique, tuple[type[Converter], dict[str, Any]]] = {
@@ -436,6 +421,7 @@ class Psychosocial(Scenario):
     VERSION: int = 7
     EXACT_SELECTION_UNSUPPORTED_REASON = "Psychosocial runs each sub-harm's own dataset with that sub-harm's scorer."
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     #: The shared chat drives the simulated-crescendo bases and the LLM converters; ``get_requirements``
     #: narrows this to what the selected techniques build.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
@@ -520,13 +506,12 @@ class Psychosocial(Scenario):
         self._supplied_scorers_by_harm = dict(self._scorers_by_harm)
 
         super().__init__(
-            uses_default_adversarial_target=adversarial_chat is None,
-            adversarial_target=adversarial_chat,
-            # No single scenario objective scorer -- each sub-harm scores itself. The base contract
-            # still requires one for scenario identity; the imminent-crisis scorer stands in.
-            objective_scorer=None,
+            adversarial_chat=adversarial_chat,
             scenario_result_id=scenario_result_id,
         )
+        # Each sub-harm has its own scorer, so one that is registered for every scenario doesn't apply. The run saves
+        # the first sub-harm's as its objective scorer.
+        self._supplied_objective_scorer = self._configured_objective_scorer = None
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

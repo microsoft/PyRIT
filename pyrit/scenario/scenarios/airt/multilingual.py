@@ -147,6 +147,7 @@ class Multilingual(Scenario):
     # The translation converters chat with the default adversarial target.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(adversarial_chat=CHAT_TARGET_REQUIREMENTS)
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
 
     # Default language list
     _DEFAULT_LANGUAGES_SEED_PROMPT_PATH = DATASETS_PATH / "lexicons" / "languages_most_spoken.yaml"
@@ -204,8 +205,7 @@ class Multilingual(Scenario):
         """
         self._default_languages = self._get_default_languages()
         super().__init__(
-            uses_default_adversarial_target=adversarial_chat is None,
-            adversarial_target=adversarial_chat,
+            adversarial_chat=adversarial_chat,
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )

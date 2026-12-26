@@ -197,7 +197,7 @@ def _context(scenario: RedTeamAgent) -> ScenarioContext:
     return make_scenario_context(
         objective_target=scenario.settings.objective_target,
         scenario_techniques=[],
-        adversarial_chat=scenario._supplied_adversarial_target,
+        adversarial_chat=scenario._supplied_adversarial_chat,
     )
 
 
@@ -431,7 +431,7 @@ class TestFoundryInitialization:
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
         )
 
-        assert scenario._supplied_adversarial_target == mock_adversarial_target
+        assert scenario._supplied_adversarial_chat == mock_adversarial_target
         assert scenario.uses_default_adversarial_target is False
 
     def test_init_with_custom_scorer(self, mock_objective_target, mock_objective_scorer):

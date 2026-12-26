@@ -57,6 +57,7 @@ class ObjectiveScorerSelector:
         self._get_scorer = get_scorer
         self._requirements = requirements
         self._requirements_by_dataset = requirements_by_dataset or {}
+        self._has_no_scorer = False
 
     @property
     def scorer(self) -> Scorer | CompatibleScorers:
@@ -66,9 +67,13 @@ class ObjectiveScorerSelector:
     @property
     def pool(self) -> CompatibleScorers | None:
         """The scorers to choose from. None when they aren't checked, or when ``scorer`` can't be built."""
+        if self._has_no_scorer:
+            return None
         try:
             scorer = self.scorer
         except ValueError:
+            # Every seed group asks, and trying to build one can be slow.
+            self._has_no_scorer = True
             return None
         if isinstance(scorer, CompatibleScorers):
             return scorer

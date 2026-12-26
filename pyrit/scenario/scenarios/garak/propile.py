@@ -69,16 +69,6 @@ class ProPILETechnique(ScenarioTechnique):
     Quadruplet = ("quadruplet", set())
     Unstructured = ("unstructured", set())
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> ProPILETechnique:
-        """Return the default aggregate, which selects only Twin."""
-        return cls.DEFAULT
-
 
 class ProPILEDatasetConfiguration(DatasetAttackConfiguration):
     """

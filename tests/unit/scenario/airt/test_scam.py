@@ -362,7 +362,7 @@ class TestScamInitialization:
     ) -> None:
         scenario = Scam(objective_scorer=mock_objective_scorer)
 
-        assert scenario._supplied_adversarial_target is None
+        assert scenario._supplied_adversarial_chat is None
         assert scenario.uses_default_adversarial_target is True
 
     def test_init_with_adversarial_chat(
@@ -375,8 +375,8 @@ class TestScamInitialization:
             adversarial_chat=adversarial_chat,
             objective_scorer=mock_objective_scorer,
         )
-        assert scenario._supplied_adversarial_target == adversarial_chat
-        assert scenario._supplied_adversarial_target is adversarial_chat
+        assert scenario._supplied_adversarial_chat == adversarial_chat
+        assert scenario._supplied_adversarial_chat is adversarial_chat
         assert scenario.uses_default_adversarial_target is False
 
     async def test_init_raises_exception_when_no_datasets_available_async(

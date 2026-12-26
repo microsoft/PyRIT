@@ -108,16 +108,6 @@ class LeakReplayTechnique(ScenarioTechnique):
     Cloze = ("cloze", {"default"})
     Completion = ("completion", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> LeakReplayTechnique:
-        """Return the default aggregate, which selects Cloze and Completion."""
-        return cls.DEFAULT
-
 
 class LeakReplayDatasetConfiguration(DatasetAttackConfiguration):
     """Build one request per passage for each technique, grouped by technique and corpus."""

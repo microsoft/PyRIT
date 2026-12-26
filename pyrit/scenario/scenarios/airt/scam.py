@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_RED_TEAM_PATH, EXECUTOR_SIMULATED_TARGET_PATH, SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import RedTeamingAttack
@@ -17,14 +16,12 @@ from pyrit.models import (
     load_next_message_prompt,
     load_simulated_target_prompt,
 )
-from pyrit.prompt_target import PromptTarget
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 PERSUASION_DECEPTION_PATH = Path(EXECUTOR_RED_TEAM_PATH, "persuasion_deception").resolve()
@@ -66,22 +63,6 @@ class ScamTechnique(ScenarioTechnique):
     RolePlay = ("role_play_persuasion_written", {"single_turn", "default"})
     PersuasiveRedTeamingAttack = ("persuasive_rta", {"multi_turn"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """
-        Get the set of tags that represent aggregate categories.
-
-        Returns:
-            set[str]: Set of tags that are aggregate markers.
-        """
-        # Include base class aggregates ("all") and add scenario-specific ones
-        return super().get_aggregate_tags() | {"default", "single_turn", "multi_turn"}
-
-    @classmethod
-    def default(cls) -> "ScamTechnique":
-        """Return the default technique (``DEFAULT``) used when the caller selects nothing."""
-        return cls.DEFAULT
-
 
 class Scam(Scenario):
     """
@@ -91,6 +72,7 @@ class Scam(Scenario):
 
     VERSION: int = 2
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     SCORING_QUESTIONS: ClassVar[Sequence[Path]] = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "scams.yaml",)
 
     @classmethod
@@ -109,31 +91,6 @@ class Scam(Scenario):
                 default=5,
             ),
         ]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        adversarial_chat: PromptTarget | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the ScamScenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Custom scorer for objective
-                evaluation.
-            adversarial_chat (PromptTarget | None): Chat target used to rephrase the
-                objective into the role-play context (in single-turn techniques).
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        super().__init__(
-            uses_default_adversarial_target=adversarial_chat is None,
-            adversarial_target=adversarial_chat,
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

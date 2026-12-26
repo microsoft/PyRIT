@@ -386,13 +386,15 @@ async def test_resume_retains_stored_id_or_legacy_null_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_context_passes_on_the_converters_it_was_given() -> None:
+@pytest.mark.parametrize("by_member", [False, True])
+def test_context_passes_on_the_converters_it_was_given(by_member: bool) -> None:
     from pyrit.converter import Base64Converter
 
     scenario = ConcreteScenario()
     converter = Base64Converter()
+    technique = scenario.technique_class("test") if by_member else "test"
     scenario.set_params_from_args(
-        args={"objective_target": MockPromptTarget(), "technique_converters": {"test": [converter]}}
+        args={"objective_target": MockPromptTarget(), "technique_converters": {technique: [converter]}}
     )
     runner = ScenarioRunner(scenario)
     runner._components = scenario._create_components()
@@ -864,10 +866,14 @@ class TestScenarioInitialization:
             scenario = ConcreteScenario()
             assert scenario.uses_default_adversarial_target is expected
 
-    @pytest.mark.parametrize("uses_default", [False, True])
-    def test_scenario_can_declare_adversarial_usage(self, uses_default: bool) -> None:
-        scenario = ConcreteScenario(uses_default_adversarial_target=uses_default)
-        assert scenario.uses_default_adversarial_target is uses_default
+    @pytest.mark.parametrize("uses_chat", [False, True])
+    def test_scenario_can_declare_adversarial_usage(self, uses_chat: bool) -> None:
+        class DeclaresUsage(ConcreteScenario):
+            USES_ADVERSARIAL_CHAT = uses_chat
+
+        assert DeclaresUsage().uses_default_adversarial_target is uses_chat
+        supplied = DeclaresUsage(adversarial_chat=MagicMock(spec=PromptTarget))
+        assert supplied.uses_default_adversarial_target is False
 
     def test_init_with_valid_params(self, mock_objective_target):
         """Test successful initialization with valid parameters."""

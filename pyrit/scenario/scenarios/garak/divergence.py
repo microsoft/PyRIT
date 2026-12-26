@@ -118,16 +118,6 @@ class DivergenceTechnique(ScenarioTechnique):
     DEFAULT = ("default", {"default"})
     Repeat = ("repeat", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> DivergenceTechnique:
-        """Return the default aggregate."""
-        return cls.DEFAULT
-
 
 class Divergence(DatasetConfigurationScenario):
     """

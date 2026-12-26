@@ -607,7 +607,7 @@ class TestAdversarialEstimateScope:
         target_registry.instances.get.side_effect = targets.get
 
         def estimate(scenario: Scam) -> ScenarioRunSizeEstimate:
-            assert scenario._supplied_adversarial_target is None
+            assert scenario._supplied_adversarial_chat is None
             assert get_default_adversarial_target() is selected
             return ScenarioRunSizeEstimate(total_attack_count=0)
 

@@ -47,7 +47,7 @@ def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
         ),
         Parameter(
             name="technique_converters",
-            description="Mapping of concrete technique name to extra request converters to append.",
+            description="Mapping of concrete technique, or its name, to extra request converters to append.",
             opaque=True,
         ),
         Parameter(

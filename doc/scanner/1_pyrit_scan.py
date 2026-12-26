@@ -217,8 +217,9 @@ class MyCustomTechnique(ScenarioTechnique):
     """Techniques for my custom scenario."""
 
     ALL = ("all", {"all"})
-    ManyShot = ("many_shot", set[str]())
-    RolePlay = ("role_play_movie_script", set[str]())
+    # The value of each technique is the name of a registered one
+    ManyShot = "many_shot"
+    RolePlay = "role_play_movie_script"
 
 
 class MyCustomScenario(Scenario):

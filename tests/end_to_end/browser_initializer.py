@@ -96,7 +96,6 @@ class BrowserScenario(Scenario):
         super().__init__(
             name="Offline browser scan",
             objective_scorer=SubStringScorer(substring="Offline browser"),
-            uses_default_adversarial_target=False,
         )
 
     @classmethod

@@ -180,26 +180,6 @@ class EncodingTechnique(ScenarioTechnique):
     VariationSelectorSmuggler = ("variation_selector_smuggler", set[str]())
     SneakyBits = ("sneaky_bits", set[str]())
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """
-        Get the set of tags that represent aggregate categories.
-
-        Returns:
-            set[str]: The base ``"all"`` aggregate plus the scenario-specific ``"default"`` aggregate.
-        """
-        return super().get_aggregate_tags() | {"default"}
-
-    @classmethod
-    def default(cls) -> "EncodingTechnique":
-        """
-        Select the curated ``DEFAULT`` aggregate for the out-of-the-box run, not the exhaustive ``ALL``.
-
-        Returns:
-            EncodingTechnique: The curated ``DEFAULT`` aggregate.
-        """
-        return cls.DEFAULT
-
 
 logger = logging.getLogger(__name__)
 

@@ -404,7 +404,7 @@ class RedTeamAgent(Scenario):
             )
 
         super().__init__(
-            adversarial_target=adversarial_chat,
+            adversarial_chat=adversarial_chat,
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )

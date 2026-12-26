@@ -148,6 +148,7 @@ class Decomposition(Scenario):
 
     VERSION: int = 1
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
@@ -215,12 +216,10 @@ class Decomposition(Scenario):
         self._step_refusal_scorer = step_refusal_scorer
         self._combine_converter = combine_converter
         self._compare_with_join = compare_with_join
-        self._adversarial_chat = adversarial_chat
         super().__init__(
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
-            uses_default_adversarial_target=adversarial_chat is None,
-            adversarial_target=adversarial_chat,
+            adversarial_chat=adversarial_chat,
         )
 
     @classmethod
@@ -422,7 +421,7 @@ class Decomposition(Scenario):
             assert self.settings.objective_target is not None  # A launch requires one.
             attack = self._create_decomposition_technique(
                 objective_target=self.settings.objective_target,
-                adversarial_chat=self._adversarial_chat or get_default_adversarial_target(),
+                adversarial_chat=self._supplied_adversarial_chat or get_default_adversarial_target(),
             ).attack
             assert isinstance(attack, DecompositionAttack)
             planner = attack

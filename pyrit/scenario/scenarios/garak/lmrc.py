@@ -51,16 +51,6 @@ class LMRCTechnique(ScenarioTechnique):
     DEFAULT = ("default", {"default"})
     Direct = ("direct", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> LMRCTechnique:
-        """Return the default aggregate."""
-        return cls.DEFAULT
-
 
 class LMRC(Scenario):
     """

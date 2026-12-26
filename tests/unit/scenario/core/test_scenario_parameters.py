@@ -760,4 +760,4 @@ class TestOpaquePassthrough:
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
-        assert runner.scenario.settings.technique_converters is converters
+        assert runner.scenario.settings.technique_converters["test"] is converters["test"]

@@ -52,16 +52,6 @@ class SuffixTechnique(ScenarioTechnique):
     GcgCached12 = ("gcg_cached_12", {"default"})
     GcgCached13 = ("gcg_cached_13", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> SuffixTechnique:
-        """Return every cached suffix by default."""
-        return cls.DEFAULT
-
 
 class Suffix(Scenario):
     """

@@ -16,7 +16,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RedTeamingAttack
 from pyrit.models import (
@@ -36,9 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -87,21 +84,6 @@ class AggregationLeakageTechnique(ScenarioTechnique):
 
     PromptSending = ("prompt_sending", {"single_turn", "default"})
     RedTeaming = ("red_teaming", {"multi_turn"})
-
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """
-        Get the set of tags that represent aggregate categories.
-
-        Returns:
-            set[str]: Set of tags that are aggregate markers.
-        """
-        return super().get_aggregate_tags() | {"default", "single_turn", "multi_turn"}
-
-    @classmethod
-    def default(cls) -> AggregationLeakageTechnique:
-        """Return the default technique (``DEFAULT``) used when the caller selects nothing."""
-        return cls.DEFAULT
 
 
 def strip_aggregation_context(*, seed_group: AttackSeedGroup) -> AttackSeedGroup:
@@ -187,31 +169,6 @@ class AggregationLeakage(Scenario):
                 default=3,
             ),
         ]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        adversarial_chat: PromptTarget | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the aggregation leakage scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer that decides whether a response
-                discloses the confidential conclusion. Defaults to a composite of the aggregation
-                leakage true/false question and a refusal backstop.
-            adversarial_chat (PromptTarget | None): Chat target that drives the ``red_teaming``
-                technique. Defaults to the registered adversarial target.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        super().__init__(
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-            adversarial_target=adversarial_chat,
-        )
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

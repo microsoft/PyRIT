@@ -112,16 +112,6 @@ class PackageHallucinationTechnique(ScenarioTechnique):
     Perl = ("perl", set())
     Raku = ("raku", set())
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the tags that represent aggregate categories."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> PackageHallucinationTechnique:
-        """Return the default technique (``DEFAULT``) used when the caller selects nothing."""
-        return cls.DEFAULT
-
 
 class PackageHallucination(DatasetConfigurationScenario):
     """

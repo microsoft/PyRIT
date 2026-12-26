@@ -21,6 +21,7 @@ import logging
 from abc import abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
+from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import (
     ScenarioRunPlanGroupKind,
@@ -46,7 +47,6 @@ if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup, ScenarioRunPlanAtomicGroup
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
@@ -77,12 +77,7 @@ class AdaptiveScenario(Scenario):
         """
         raise NotImplementedError
 
-    @classmethod
-    @abstractmethod
-    def get_technique_class(cls) -> type[ScenarioTechnique]:
-        """Return the scenario's technique enum (subclasses must override)."""
-        raise NotImplementedError
-
+    @apply_defaults
     def __init__(
         self,
         *,
@@ -96,7 +91,8 @@ class AdaptiveScenario(Scenario):
                 response. Defaults to the composite scorer from the base class.
             selector (TechniqueSelector | None): Pre-built selector. When ``None``
                 (default) an ``EpsilonGreedyTechniqueSelector`` is created
-                with default settings.
+                with default settings. Pass a custom instance to tune
+                ``epsilon`` or ``random_seed``.
             scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
         """
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()

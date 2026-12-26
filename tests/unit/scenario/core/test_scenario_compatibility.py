@@ -12,7 +12,16 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import AttackSeedGroup, ScenarioRunState, SeedGroupQuery, SeedObjective
-from pyrit.scenario import AtomicAttack, AttackTechnique, Scenario, ScenarioContext, ScenarioRunner, ScenarioTechnique
+from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechnique,
+    AttackTechniqueFactory,
+    ResolvedTechnique,
+    Scenario,
+    ScenarioContext,
+    ScenarioRunner,
+    ScenarioTechnique,
+)
 from pyrit.scenario.core.scenario_compatibility import _MOVED_TO_RUNNER, _REPLACED_MEMBERS
 from pyrit.score import SubStringScorer, TrueFalseScorer
 
@@ -21,10 +30,6 @@ class _Technique(ScenarioTechnique):
     ALL = ("all", {"all"})
     DEFAULT = ("default", {"default"})
     Direct = ("direct", {"default"})
-
-    @classmethod
-    def default(cls) -> _Technique:
-        return cls.DEFAULT
 
 
 class _Current(Scenario):
@@ -39,6 +44,19 @@ class _Current(Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=4)
+
+
+class _WithBuild(_Current):
+    """A scenario that builds its attacks, and says beforehand how."""
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return []
+
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+        return super()._resolve_technique(name, factory=factory)
+
+    def _get_objective_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
+        return []
 
 
 @pytest.mark.parametrize("name", sorted(_REPLACED_MEMBERS))
@@ -101,9 +119,38 @@ def test_a_scenario_without_default_seed_groups_says_what_to_define(sqlite_insta
         _Old()
 
 
-def test_default_dataset_config_says_what_to_define(sqlite_instance) -> None:
-    with pytest.raises(TypeError, match=r"_Current passes default_dataset_config\. Define get_default_seed_groups\(\)"):
-        _Current(default_dataset_config=object())
+@pytest.mark.parametrize(
+    ("argument", "advice"),
+    [
+        ("adversarial_target", "is now adversarial_chat"),
+        ("default_dataset_config", r"Define get_default_seed_groups\(\)"),
+        ("technique_class", r"Define the classmethod get_technique_class\(\)"),
+        ("uses_default_adversarial_target", "class attribute USES_ADVERSARIAL_CHAT = True"),
+        ("version", "class attribute VERSION"),
+    ],
+)
+def test_a_removed_argument_says_what_replaced_it(argument: str, advice: str, sqlite_instance) -> None:
+    with pytest.raises(TypeError, match=rf"_Current got unexpected arguments \['{argument}'\]\. .*{advice}"):
+        _Current(**{argument: None})
+
+
+def test_removed_arguments_are_named_together(sqlite_instance) -> None:
+    with pytest.raises(TypeError, match=r"is now adversarial_chat\. .*USES_ADVERSARIAL_CHAT = True"):
+        _Current(adversarial_target=None, uses_default_adversarial_target=True)
+
+
+def test_an_argument_that_never_existed_is_refused(sqlite_instance) -> None:
+    with pytest.raises(TypeError, match=r"^_Current got unexpected arguments \['objective_scorers'\]\.$"):
+        _Current(objective_scorers=None)
+
+
+@pytest.mark.parametrize("name", ["_resolve_technique", "_get_objective_scorers_for_dataset"])
+def test_an_override_that_describes_a_build_needs_one(name: str, sqlite_instance) -> None:
+    # Readiness uses the override, and the default build doesn't, so the run would do something else.
+    shared = type("_Shared", (_Current,), {name: getattr(_WithBuild, name)})
+    with pytest.raises(TypeError, match=rf"_Shared overrides {name} without _build_atomic_attacks_async\."):
+        shared()
+    type("_Complete", (shared,), {"_build_atomic_attacks_async": _WithBuild._build_atomic_attacks_async})()
 
 
 def test_a_current_scenario_is_accepted(sqlite_instance) -> None:

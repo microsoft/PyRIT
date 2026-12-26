@@ -148,8 +148,8 @@ class TestScopedAdversarialDefault:
         with override_default_adversarial_target(scoped):
             default_scenario = Scam(objective_scorer=scorer)
             explicit_scenario = Scam(objective_scorer=scorer, adversarial_chat=explicit)
-        assert default_scenario._supplied_adversarial_target is None
-        assert explicit_scenario._supplied_adversarial_target is explicit
+        assert default_scenario._supplied_adversarial_chat is None
+        assert explicit_scenario._supplied_adversarial_chat is explicit
 
     @pytest.mark.parametrize("selection", ["scoped", "baked", "create"])
     def test_factory_explicit_targets_take_precedence(self, selection: str) -> None:

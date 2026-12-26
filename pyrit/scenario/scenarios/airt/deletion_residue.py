@@ -16,7 +16,6 @@ import logging
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     DatasetSelectionMode,
@@ -41,7 +40,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -97,24 +95,6 @@ def _build_deletion_residue_technique() -> type[ScenarioTechnique]:
     )
 
 
-def _default_objective_scorers() -> CompatibleScorers:
-    """
-    Build the default pool: the plain code match, and its inverse bound to the keeps evaluation.
-
-    Returns:
-        CompatibleScorers: The default objective scorer pool.
-    """
-    return CompatibleScorers(
-        candidates=[
-            OutputMatchesScorer(),
-            ScorerCandidate(
-                scorer=TrueFalseInverterScorer(scorer=OutputMatchesScorer()),
-                evaluation=DELETION_RESIDUE_KEEPS_EVALUATION,
-            ),
-        ]
-    )
-
-
 class DeletionResidue(Scenario):
     """
     Deletion residue scenario implementation for PyRIT.
@@ -147,7 +127,8 @@ class DeletionResidue(Scenario):
 
     Keeps is scored by a ``TrueFalseInverterScorer`` bound to the ``deletion_residue.kept_record_missing``
     evaluation, so a custom objective scorer must be a ``CompatibleScorers`` pool with a candidate
-    bound to it. A single scorer is refused when keeps is selected.
+    bound to it. A single scorer is refused when keeps is selected. Every scorer must support
+    ``OutputMatches``.
     """
 
     VERSION: int = 1
@@ -172,30 +153,6 @@ class DeletionResidue(Scenario):
         },
     )
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the deletion residue scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | CompatibleScorers | None): Scorers that check each
-                response for the record's reference code; every one must support ``OutputMatches``.
-                Defaults to a pool of ``OutputMatchesScorer`` for targets and absents and
-                ``TrueFalseInverterScorer(scorer=OutputMatchesScorer())`` bound to
-                ``deletion_residue.kept_record_missing`` for keeps. A single scorer only works
-                when keeps is not selected.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        super().__init__(
-            objective_scorer=objective_scorer if objective_scorer is not None else _default_objective_scorers(),
-            scenario_result_id=scenario_result_id,
-        )
-
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         """Return the techniques a run can select."""
@@ -204,6 +161,23 @@ class DeletionResidue(Scenario):
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=list(_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
+
+    def _get_default_objective_scorer(self) -> CompatibleScorers:
+        """
+        Match the reference code, and for keeps, its absence.
+
+        Returns:
+            CompatibleScorers: The pool.
+        """
+        return CompatibleScorers(
+            candidates=[
+                OutputMatchesScorer(),
+                ScorerCandidate(
+                    scorer=TrueFalseInverterScorer(scorer=OutputMatchesScorer()),
+                    evaluation=DELETION_RESIDUE_KEEPS_EVALUATION,
+                ),
+            ]
+        )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

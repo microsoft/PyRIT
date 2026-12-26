@@ -123,9 +123,8 @@ class _ScenarioRoleChecker:
                 component=name,
                 reason=f"Nothing builds the technique '{name}': no registered technique has that name.",
                 remediation=(
-                    "Correct the name, or register the technique. PyRIT's own need await TechniqueInitializer()"
-                    ".initialize_async() from pyrit.setup.initializers.techniques, and a scenario returns its own from "
-                    "_get_technique_factories."
+                    "Correct the name, register the technique (for PyRIT's own, await TechniqueInitializer()"
+                    ".initialize_async()), or return its factory from _get_technique_factories."
                 ),
             )
         for name in self._settings.technique_names:

@@ -66,9 +66,9 @@
 #
 # 1. **Technique Enum**: Create a `ScenarioTechnique` enum that defines the available attack techniques for your scenario.
 #    - Each enum member represents an **attack technique** (the *how* of an attack)
-#    - Each member is defined as `(value, tags)` where value is a string and tags is a set of strings
-#    - Include an `ALL` aggregate technique that expands to all available techniques
-#    - The default technique (what runs when the caller selects nothing) is owned by the catalog, not the scenario: override the `default()` classmethod to return the default member (omit it to fall back to `ALL`)
+#    - A member's value is the name of a registered technique, such as `many_shot`, or of one your scenario returns from `_get_technique_factories`. Its tags, if it has any, come after it: `(value, tags)`
+#    - A member whose only tag is its own value is a group, which selects every technique with that tag. Always include `ALL`, which selects them all
+#    - A run that selects nothing uses `DEFAULT`, or `ALL` if there is no `DEFAULT`
 #
 # 2. **Scenario Class**: Extend `Scenario` and implement `get_technique_class()` and `get_default_seed_groups()`.
 #    - `get_technique_class` is a class method that returns the technique enum
@@ -89,8 +89,8 @@
 #    - `REQUIRED_DATASETS`: Datasets that every run reads in full, such as a list of suffixes. Read one with
 #      `await self._read_required_seeds_async(name)`
 #    - `_prepare_seed_groups_async`: Changes the seed groups a run chose
-#    - A constructor, only for inputs of its own. Use the `@apply_defaults` decorator, take keyword arguments only, and make
-#      them optional
+#    - A constructor, only for inputs besides `objective_scorer` and `adversarial_chat`. Use the `@apply_defaults`
+#      decorator, take keyword arguments only, and make them optional
 #
 # 5. **Running**: Set run inputs with `scenario.set_params_from_args(args={...})`, then call
 #    `await ScenarioRunner(scenario).run_async()`. `await runner.prepare_async()` builds the atomic
@@ -157,17 +157,9 @@ class MyTechnique(ScenarioTechnique):
     ALL = ("all", {"all"})
     DEFAULT = ("default", {"default"})
     SINGLE_TURN = ("single_turn", {"single_turn"})
-    # Technique members represent attack techniques
+    # The value of each technique is the name of a registered one
     Flip = ("flip", {"single_turn", "default"})
     RolePlay = ("role_play_movie_script", {"single_turn"})
-
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        return {"all", "default", "single_turn"}
-
-    @classmethod
-    def default(cls) -> "MyTechnique":
-        return cls.DEFAULT
 
 
 class MyScenario(Scenario):

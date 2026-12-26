@@ -46,22 +46,27 @@ rest only when the scenario needs it; the `Scenario` docstring lists it in the u
 
 ### Constructor
 
-Most scenarios have none, because `Scenario` takes `objective_scorer`. Write one only for inputs of its own, such as
-another scorer or an adversarial chat:
+Most scenarios have none, because `Scenario` takes `objective_scorer` and `adversarial_chat`. Write one only for inputs
+of its own, such as another scorer:
 
 ```python
 @apply_defaults
 def __init__(
     self,
     *,
-    adversarial_chat: PromptTarget | None = None,
     objective_scorer: TrueFalseScorer | None = None,
+    adversarial_chat: PromptTarget | None = None,
+    step_scorer: TrueFalseScorer | None = None,
 ) -> None:
     super().__init__(
         objective_scorer=objective_scorer,  # None: built by _get_default_objective_scorer() when first needed
-        adversarial_target=adversarial_chat,  # None: the registered adversarial chat
+        adversarial_chat=adversarial_chat,  # None: the registered one, when a run needs it
     )
+    self._step_scorer = step_scorer
 ```
+
+- A run uses an adversarial chat when a selected technique needs one. When the scenario itself always needs one, such as
+  for its own converters, set `USES_ADVERSARIAL_CHAT = True` (see `Multilingual`).
 
 - All parameters are keyword-only via `*`. `Scenario.__init_subclass__` calls `enforce_keyword_only_init` (see
   `pyrit/common/brick_contract.py`), so a violation raises `TypeError` at import time.
@@ -221,18 +226,24 @@ groups.
 
 ### What a scenario may still override
 
-- `_get_technique_factories()`, when the scenario builds techniques itself (see `Scam`), and
-  `_resolve_technique(name, *, factory)`, when it sends one another way: change the `ResolvedTechnique` from
-  `super()` with `dataclasses.replace` (added converters, some seed groups only, other needs).
+- `_get_technique_factories()`, when the scenario builds techniques itself (see `Scam`).
+- `_build_atomic_attacks_async(context)`, to build other attacks or group the results another way. Three
+  overrides say beforehand what that build will do, so that readiness and the estimate match the run:
+  - `_estimate_run_size(*, seed_group_count)`: how many attacks it makes.
+  - `_resolve_technique(name, *, factory)`: what it sends. Change the `ResolvedTechnique` from `super()` with
+    `dataclasses.replace` (added converters, some seed groups only, other needs).
+  - `_get_objective_scorers_for_dataset(dataset_name)`: who judges a dataset, when it isn't the run's scorer
+    (see `Psychosocial`).
+
+  The default build uses none of them. So a scenario that overrides one of the last two without a build of its
+  own is refused.
 - `_prepare_seed_groups_async(seed_groups_by_dataset, *, for_launch)`, to change the chosen groups or check
   what else the attacks need (see `Decomposition` and `Suffix`). Readiness runs it too, so call models only
   when `for_launch`, never fetch, and raise `DatasetConstraintError` for a selection it can't use.
 - `_get_default_objective_scorer()`, which gets its judge from `_resolve_scoring_target()`. A scorer built
-  from question files only sets `SCORING_QUESTIONS` (see `Cyber`). For per-dataset judging, declare
-  `REQUIREMENTS.objective_scorer_by_dataset` (see `DeletionResidue`) or override
-  `_get_objective_scorers_for_dataset` (see `Psychosocial`).
-- `_add_role_checks`, for targets and scorers only this scenario has (see `Decomposition`);
-  `_estimate_run_size(*, seed_group_count)`, when `_build_atomic_attacks_async` builds other attacks; and
+  from question files only sets `SCORING_QUESTIONS` (see `Cyber`). To choose a scorer from a pool for each
+  dataset, declare `REQUIREMENTS.objective_scorer_by_dataset` (see `DeletionResidue`).
+- `_add_role_checks`, for targets and scorers only this scenario has (see `Decomposition`), and
   `_validate_runtime_configuration()`, to reject parameter values.
 - `REQUIRED_DATASETS`, the datasets every run reads in full to build attacks, such as templates or a suffix list. They
   are never drawn from, don't count toward the maximum, and can't be deselected. Read one with
@@ -267,22 +278,15 @@ class MyTechnique(ScenarioTechnique):
     DEFAULT = ("default", {"default"})  # Recommended default aggregate
     SINGLE_TURN = ("single_turn", {"single_turn"})  # Category aggregate
 
-    PromptSending = ("prompt_sending", {"single_turn", "default"})
-    RolePlay = ("role_play", {"single_turn"})
-    ManyShot = ("many_shot", {"multi_turn", "default"})
-
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        return {"all", "default", "single_turn", "multi_turn"}
-
-    @classmethod
-    def default(cls) -> "MyTechnique":
-        return cls.DEFAULT  # what runs when the caller selects nothing
+    RolePlay = ("role_play_movie_script", {"single_turn", "default"})
+    Flip = ("flip", {"single_turn"})
+    ManyShot = "many_shot"  # No tags: only ALL has it
 ```
 
-- `ALL` aggregate is always required
-- Each member: `NAME = ("string_value", {tag_set})`
-- Aggregates expand to all techniques matching their tag
+- `ALL` is always required
+- A member's value is the name of a registered technique, such as `many_shot`, or of one your scenario returns from
+  `_get_technique_factories`. Its tags, if it has any, come after it: `NAME = ("value", {"tag"})`
+- A member whose only tag is its own value is an aggregate: it expands to every technique with that tag
 
 ### Default Technique
 
@@ -290,14 +294,12 @@ The default technique — what runs when no `scenario_techniques` are passed —
 of the **technique catalog**, not the scenario. The base `Scenario` reads it from
 `technique_class.default()`.
 
-- **Statically declared enums:** override the `default()` classmethod to return the default
-  member (e.g. `return cls.DEFAULT`, `return cls.EASY`). If the default is `ALL`, don't
-  override — the base `ScenarioTechnique.default()` already falls back to `ALL`.
+- **Statically declared enums:** add a `DEFAULT` member and tag its techniques `default`. Without
+  one, the default is `ALL`.
 - **Dynamically built enums** (`build_technique_class_from_factories`, the Sweep
   pattern): declare the default via exactly one of `default_tags={...}` (every pool technique
   carrying any of those tags) or `default_names={...}` (exact technique names). Both build the
-  synthetic `DEFAULT` aggregate and record it so `default()` returns it. Passing both raises
-  `ValueError`. When neither is given (or nothing matches), the default falls back to `ALL`.
+  synthetic `DEFAULT` aggregate. Passing both raises `ValueError`. When neither is given (or nothing matches), the default falls back to `ALL`.
 
 The default is scenario-relative: the same catalog technique can be the default for one
 scenario and not another, so there is deliberately no catalog-wide `default` tag.
@@ -350,8 +352,8 @@ choices must identify the full technique, including its prompts, not only its in
 3. Calls `factory.create()` with the objective target, conditional scorer override, and any
    `context.technique_converters` (from `--techniques <technique>:converter.<name>`) as
    `extra_request_converters`. Seed groups that hold a data type the technique's converters don't
-   accept are skipped or raise first. A scenario that appends converters of its own overrides
-   `_resolve_technique`, so readiness and launch check those too.
+   accept are skipped or raise first. A scenario that appends converters of its own builds its attacks
+   itself, and overrides `_resolve_technique` so readiness and launch check those too.
 4. Builds each `AtomicAttack` with a unique `atomic_attack_name` and a `display_group`
    (customizable via `display_group_fn`).
 

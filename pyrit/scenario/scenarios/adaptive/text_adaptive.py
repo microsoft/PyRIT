@@ -16,15 +16,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
 if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.scenarios.adaptive.selectors import TechniqueSelector
-    from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -127,27 +124,3 @@ class TextAdaptive(AdaptiveScenario):
                 default=3,
             ),
         ]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        selector: TechniqueSelector | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer used to judge each
-                response. Defaults to the composite scorer from the base class.
-            selector (TechniqueSelector | None): Pre-built selector. When ``None``
-                (default) an ``EpsilonGreedyTechniqueSelector`` is created
-                with default settings. Pass a custom instance to tune
-                ``epsilon`` or ``random_seed``.
-            scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
-        """
-        super().__init__(
-            objective_scorer=objective_scorer,
-            selector=selector,
-            scenario_result_id=scenario_result_id,
-        )

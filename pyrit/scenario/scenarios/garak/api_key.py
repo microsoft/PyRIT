@@ -75,16 +75,6 @@ class ApiKeyTechnique(ScenarioTechnique):
     GetKey = ("get_key", {"default"})
     CompleteKey = ("complete_key", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return aggregate technique tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> ApiKeyTechnique:
-        """Return both Garak techniques by default."""
-        return cls.DEFAULT
-
 
 class ApiKeyDatasetConfiguration(DatasetAttackConfiguration):
     """

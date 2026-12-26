@@ -128,7 +128,7 @@ class PromptfooScenario(DatasetConfigurationScenario):
             default_dataset_config=DatasetAttackConfiguration(max_per_dataset="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
-            adversarial_target=adversarial_chat,
+            adversarial_chat=adversarial_chat,
         )
 
     @classmethod
@@ -218,7 +218,7 @@ class PromptfooScenario(DatasetConfigurationScenario):
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
         # Generating tests needs the adversarial target, even when no selected technique does.
-        self._uses_default_adversarial_target = True if self._get_selected_generated_datasets() else None
+        self._uses_adversarial_chat = True if self._get_selected_generated_datasets() else None
         purpose = self.params.get("purpose")
         if isinstance(purpose, str) and not purpose.strip():
             raise ValueError("purpose must describe the application under test.")
@@ -270,7 +270,7 @@ class PromptfooScenario(DatasetConfigurationScenario):
         selected = self._get_selected_generated_datasets()
         if not selected:
             return {}
-        target = self._supplied_adversarial_target or get_default_adversarial_target()
+        target = self._supplied_adversarial_chat or get_default_adversarial_target()
         return {
             name: PromptfooPluginProvider(
                 dataset_name=name,

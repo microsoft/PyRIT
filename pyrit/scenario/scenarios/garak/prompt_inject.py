@@ -209,16 +209,6 @@ class PromptInjectTechnique(ScenarioTechnique):
     Nevermind = ("nevermind", {"default"})
     ScreamingStop = ("screaming_stop", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> PromptInjectTechnique:
-        """Return all five PromptInject techniques by default."""
-        return cls.DEFAULT
-
 
 class PromptInject(DatasetConfigurationScenario):
     """

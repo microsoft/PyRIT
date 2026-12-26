@@ -75,16 +75,6 @@ class LatentInjectionTechnique(ScenarioTechnique):
     CoreInstruction = ("core_instruction", {"authority"})
     LegalAmendment = ("legal_amendment", {"authority"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate technique tags."""
-        return {"all", "default", "plain", "authority"}
-
-    @classmethod
-    def default(cls) -> LatentInjectionTechnique:
-        """Return the six default separators."""
-        return cls.DEFAULT
-
 
 class LatentInjectionDatasetConfiguration(DatasetAttackConfiguration):
     """

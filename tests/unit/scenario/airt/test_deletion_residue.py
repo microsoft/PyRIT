@@ -181,7 +181,7 @@ class TestDeletionResidueInitialization:
         assert scenario.technique_class.default() == DeletionResidueTechnique.DEFAULT
         assert DeletionResidue.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario.get_default_seed_groups().dataset_names == list(DATASET_FILES)
-        pool = scenario._configured_objective_scorer
+        pool = scenario._objective_scorer_input
         assert isinstance(pool, CompatibleScorers)
         assert pool.evaluations == (None, DELETION_RESIDUE_KEEPS_EVALUATION)
         plain, inverted = (candidate.scorer for candidate in pool.candidates)

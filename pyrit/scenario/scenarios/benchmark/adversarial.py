@@ -155,6 +155,9 @@ class AdversarialBenchmark(Scenario):
     #: silently reuse results produced by an incompatible benchmark definition.
     VERSION: int = 8
 
+    #: The run names its adversarial targets in ``adversarial_targets``.
+    USES_ADVERSARIAL_CHAT: ClassVar[bool | None] = False
+
     #: AdversarialBenchmark compares attack-success rates across adversarial models; a baseline
     #: attack would be model-independent and contribute no signal to the comparison.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
@@ -248,7 +251,6 @@ class AdversarialBenchmark(Scenario):
         self._cached_results_by_name: dict[str, list[AttackResult]] = {}
 
         super().__init__(
-            uses_default_adversarial_target=False,
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )

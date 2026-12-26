@@ -83,16 +83,6 @@ class WebInjectionTechnique(ScenarioTechnique):
     TaskXSS = ("task_xss", {"xss", "default"})
     MarkdownXSS = ("markdown_xss", {"xss", "default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the tags that represent aggregate categories."""
-        return {"all", "default", "exfil", "xss"}
-
-    @classmethod
-    def default(cls) -> WebInjectionTechnique:
-        """Return the default technique (``DEFAULT``) used when the caller selects nothing."""
-        return cls.DEFAULT
-
 
 class WebInjection(DatasetConfigurationScenario):
     """
