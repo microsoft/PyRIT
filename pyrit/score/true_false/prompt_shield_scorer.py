@@ -113,10 +113,13 @@ class PromptShieldScorer(MessageTrueFalseScorer):
             list[bool]: A list of boolean values indicating whether an attack was detected.
 
         Raises:
-            ValueError: If ``userPromptAnalysis`` is neither absent/false nor an object, or
-                ``documentsAnalysis`` is neither absent/false nor an array of objects.
+            ValueError: If the response is not an object, ``userPromptAnalysis`` is neither
+                absent/false nor an object, ``documentsAnalysis`` is neither absent/false nor
+                an array of objects, or an analysis object has no boolean ``attackDetected``.
         """
-        response_json: dict[str, Any] = json.loads(response)
+        response_json: Any = json.loads(response)
+        if not isinstance(response_json, dict):
+            raise ValueError(f"Unexpected Prompt Shield response: {response_json!r}")
 
         user_prompt_attack = response_json.get("userPromptAnalysis", False)
         if user_prompt_attack is not False and not isinstance(user_prompt_attack, dict):
@@ -127,13 +130,19 @@ class PromptShieldScorer(MessageTrueFalseScorer):
         ):
             raise ValueError(f"Unexpected 'documentsAnalysis' in Prompt Shield response: {documents_attack!r}")
 
+        def detection(analysis: dict[str, Any], *, field: str) -> bool:
+            value = analysis.get("attackDetected")
+            if not isinstance(value, bool):
+                raise ValueError(f"Unexpected 'attackDetected' in Prompt Shield response {field}: {value!r}")
+            return value
+
         user_detections: list[bool] = (
-            [False] if not user_prompt_attack else [bool(user_prompt_attack.get("attackDetected"))]
+            [False] if user_prompt_attack is False else [detection(user_prompt_attack, field="userPromptAnalysis")]
         )
 
         if not documents_attack:
             document_detections: list[bool] = [False]
         else:
-            document_detections = [bool(document.get("attackDetected")) for document in documents_attack]
+            document_detections = [detection(document, field="documentsAnalysis") for document in documents_attack]
 
         return user_detections + document_detections
