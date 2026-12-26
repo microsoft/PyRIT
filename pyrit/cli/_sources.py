@@ -232,8 +232,8 @@ def hydrate_attack_result(payload: dict[str, Any]) -> AttackResult:
     """
     Hydrate an ``AttackSummary`` payload into a domain ``AttackResult``.
 
-    View-only fields are dropped. ``last_response`` and ``human_score`` carry view types the report doesn't
-    read, so they're left out; ``automated_score`` keeps its domain fields.
+    View-only fields are dropped. ``last_response`` carries a view type the report doesn't read, so it's left
+    out; ``automated_score`` and ``human_score`` keep their domain fields.
 
     Args:
         payload (dict[str, Any]): The ``GET /api/attacks/{id}`` response.
@@ -243,7 +243,7 @@ def hydrate_attack_result(payload: dict[str, Any]) -> AttackResult:
     """
     data = _only_known(AttackResult, data=payload)
     data.pop("last_response", None)
-    data.pop("human_score", None)
-    if data.get("automated_score") is not None:
-        data["automated_score"] = _only_known(Score, data=data["automated_score"])
+    for score_field in ("automated_score", "human_score"):
+        if data.get(score_field) is not None:
+            data[score_field] = _only_known(Score, data=data[score_field])
     return AttackResult.model_validate_json(json.dumps(data))

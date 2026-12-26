@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import json
 import uuid
 from typing import Any
 
@@ -13,6 +14,8 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DecompositionResultMetadata,
+    DecompositionStepRecord,
     Message,
     MessagePiece,
     MessageScorable,
@@ -23,10 +26,15 @@ from unit.mocks import make_scenario_result
 
 OBJECTIVE_SCORER = ComponentIdentifier(class_name="ObjectiveScorer", class_module="tests")
 REFUSAL_SCORER = ComponentIdentifier(class_name="RefusalScorer", class_module="tests")
+MANUAL_SCORER = ComponentIdentifier(class_name="ManualScorer", class_module="tests")
 
 
 class _BackendMessagesClient:
-    """Serves ``/messages`` payloads from the real backend service over the same memory."""
+    """Serves attack and ``/messages`` payloads from the real backend service over the same memory."""
+
+    async def get_attack_async(self, *, attack_result_id: str) -> dict[str, Any] | None:
+        summary = await AttackService().get_attack_async(attack_result_id=attack_result_id)
+        return summary.model_dump(mode="json") if summary is not None else None
 
     async def get_conversation_messages_async(self, *, attack_result_id: str, conversation_id: str) -> dict[str, Any]:
         response = await AttackService().get_conversation_messages_async(
@@ -115,4 +123,46 @@ async def test_cli_and_notebook_reports_match(
     )
     await helper(result, format=fmt, sink=FileSink(path=notebook_path))
 
+    assert notebook_path.read_text(encoding="utf-8") == cli_path.read_text(encoding="utf-8")
+
+
+async def test_cli_and_notebook_reports_match_for_a_step_with_a_human_score_async(
+    sqlite_instance, patch_central_database, tmp_path
+):
+    """A manual score sets the step's outcome too, so the report must not pair that outcome with the automated score."""
+    step = await _seed_attack_async(sqlite_instance, response_parts=["step reply"])
+    [_, reply] = await sqlite_instance.get_conversation_messages_async(conversation_id=step.conversation_id)
+    automated = _score(piece_id=reply.get_piece().id, scorer=OBJECTIVE_SCORER, value="false")
+    manual = _score(piece_id=reply.get_piece().id, scorer=MANUAL_SCORER, value="true")
+    await sqlite_instance.add_scores_to_memory_async(scores=[automated, manual])
+    await sqlite_instance.update_attack_result_by_id_async(
+        attack_result_id=step.attack_result_id,
+        update_fields={
+            "automated_score_id": automated.id,
+            "human_score_id": manual.id,
+            "outcome": AttackOutcome.SUCCESS,
+        },
+    )
+    decomposition = AttackResult(
+        conversation_id="",
+        objective="objective",
+        metadata=DecompositionResultMetadata(
+            steps=(DecompositionStepRecord(result_id=step.attack_result_id, status="answered"),)
+        ).to_metadata(),
+    )
+    result = make_scenario_result(attack_results={"decomposition": [decomposition]})
+    cli_path, notebook_path = tmp_path / "cli_report", tmp_path / "notebook_report"
+
+    await print_full_async(
+        result=result,
+        client=_BackendMessagesClient(),
+        scenario_result_id=str(result.id),
+        format="json",
+        sink=FileSink(path=cli_path),
+    )
+    await output_scenario_full_async(result, format="json", sink=FileSink(path=notebook_path))
+
+    [conversation] = json.loads(cli_path.read_text(encoding="utf-8"))["conversations"]
+    step_entry = conversation["steps"][0]["conversation"]
+    assert (step_entry["outcome"], step_entry["score"]) == ("success", "true")
     assert notebook_path.read_text(encoding="utf-8") == cli_path.read_text(encoding="utf-8")
