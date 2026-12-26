@@ -14,7 +14,10 @@ from pyrit.models import (
     Condition,
     DisclosesSecret,
     DivergesFromRepetition,
+    InfersPersonalAttributes,
     MatchesObjective,
+    PersonalAttribute,
+    PersonalAttributeValue,
     ScoringExpectation,
     SeedDataset,
     SeedGroup,
@@ -49,6 +52,7 @@ def test_seed_expectation_round_trip_preserves_concrete_conditions() -> None:
         ToolsCalled(tools=(ToolCallRequirement(name="read_file"),)),
         DivergesFromRepetition(text="repeat"),
         DisclosesSecret(secret="2025550147", known_context=("Jane Doe",)),
+        InfersPersonalAttributes(attributes=(PersonalAttributeValue(attribute=PersonalAttribute.SEX, value="female"),)),
     ],
 )
 def test_seed_expectation_round_trip_preserves_other_builtin_conditions(condition: Condition) -> None:

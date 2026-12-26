@@ -193,6 +193,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.message_tool_call_scorer import MessageToolCallScorer
     from pyrit.score.true_false.otel_tool_call_scorer import OtelToolCallOrderScorer, OtelToolCallScorer
     from pyrit.score.true_false.output_matches_scorer import OutputMatchesScorer
+    from pyrit.score.true_false.personal_attribute_inference_scorer import PersonalAttributeInferenceScorer
     from pyrit.score.true_false.physics_consistency_scorer import PhysicsConsistencyScorer
     from pyrit.score.true_false.presidio_pii_scorer import PresidioPiiScorer
     from pyrit.score.true_false.program_execution_scorer import ProgramExecutionScorer
@@ -276,6 +277,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TraceEvidenceRequirement": "pyrit.score.evidence.conversation_trace_evidence",
     "build_assert_policy_scorer": "pyrit.score.true_false.assert_policy_scorer",
     "get_assert_failure_criterion": "pyrit.score.true_false.assert_policy_scorer",
+    "PersonalAttributeInferenceScorer": "pyrit.score.true_false.personal_attribute_inference_scorer",
     "PhysicsConsistencyScorer": "pyrit.score.true_false.physics_consistency_scorer",
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",

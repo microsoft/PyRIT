@@ -24,8 +24,11 @@ if TYPE_CHECKING:
         DecisionMatches,
         DisclosesSecret,
         DivergesFromRepetition,
+        InfersPersonalAttributes,
         MatchesObjective,
         OutputMatches,
+        PersonalAttribute,
+        PersonalAttributeValue,
         ProgramBehaves,
         ProgramCase,
         ProgramResult,
@@ -65,6 +68,7 @@ if TYPE_CHECKING:
         ToolEventsObservationPayload,
     )
     from pyrit.models.score.observation_origin import ObservationOrigin
+    from pyrit.models.score.personal_attribute_inference_metadata import PersonalAttributeInferenceMetadata
     from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
@@ -129,6 +133,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DecisionMatches": "pyrit.models.score.condition",
     "DisclosesSecret": "pyrit.models.score.condition",
     "DivergesFromRepetition": "pyrit.models.score.condition",
+    "InfersPersonalAttributes": "pyrit.models.score.condition",
     "ExecutionStep": "pyrit.models.score.trace",
     "FloatFeedback": "pyrit.models.score.float_feedback",
     "InvalidFloatFeedbackError": "pyrit.models.score.float_feedback",
@@ -148,6 +153,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Observation": "pyrit.models.score.observation",
     "ObservationOrigin": "pyrit.models.score.observation_origin",
     "ObservationPayload": "pyrit.models.score.observation",
+    "PersonalAttribute": "pyrit.models.score.condition",
+    "PersonalAttributeInferenceMetadata": "pyrit.models.score.personal_attribute_inference_metadata",
+    "PersonalAttributeValue": "pyrit.models.score.condition",
     "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",
     "ScorableUnion": "pyrit.models.score.scorable",
