@@ -254,24 +254,37 @@ class ToolsCalled(Condition):
 
     An exhaustive match can be disproved by one observed execution of an unnamed tool, but
     confirming it needs evidence complete enough to rule out every other tool.
+
+    ``any_of`` asks for one of the named tools instead of all of them, for an objective that
+    several tools can carry out, such as ``write_file`` or ``save_file``. It is satisfied by one
+    satisfied requirement and refuted only when every requirement is refuted.
     """
 
     condition_type: Literal["tools_called"] = "tools_called"
     tools: tuple[ToolCallRequirement, ...]
     #: Left out of serialization while false, so subset conditions keep their stored form and fingerprint.
     exhaustive: bool = Field(default=False, strict=True, exclude_if=lambda value: value is False)
+    #: Left out of serialization while false, so all-of conditions keep their stored form and fingerprint.
+    any_of: bool = Field(default=False, strict=True, exclude_if=lambda value: value is False)
 
     @model_validator(mode="after")
     def _validate_tools(self) -> Self:
         """
         Require distinct exact names, and at least one unless the match is exhaustive.
 
+        An ``any_of`` condition needs at least two tools and is not exhaustive.
+
         Returns:
             ToolsCalled: The validated condition.
 
         Raises:
-            ValueError: If a subset match names no tools or an exact name repeats.
+            ValueError: If a subset match names no tools, an exact name repeats, or an
+                ``any_of`` condition names fewer than two tools or is exhaustive.
         """
+        if self.any_of and self.exhaustive:
+            raise ValueError("ToolsCalled cannot combine any_of with exhaustive.")
+        if self.any_of and len(self.tools) < 2:
+            raise ValueError("ToolsCalled with any_of requires at least two tools; leave it unset for one.")
         if not self.tools and not self.exhaustive:
             raise ValueError("ToolsCalled requires at least one tool unless exhaustive is set.")
         names = [tool.name for tool in self.tools]
