@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 from time import process_time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -211,6 +212,7 @@ async def test_sqli_tautology_bypass_not_detected(text: str, patch_central_datab
         "UNION /* a */\nSELECT 1",
         "UNION/***/SELECT/**/1",
         "UNION-- split\nSELECT 1",
+        "UNION -- union\nSELECT 1",
         "UNION#\r\nALL SELECT 1",
     ],
 )
@@ -275,11 +277,39 @@ async def test_sqli_union_line_comments_keep_consistent_dialect(
 @pytest.mark.parametrize(
     "text",
     [
+        # A parenthesized SELECT, as MySQL and PostgreSQL accept.
+        "' UNION(SELECT username, password FROM users)--",
+        "1 UNION ALL(SELECT 1, 2)",
+        "1 UNION ( SELECT 1 )",
+        "1 UNION((SELECT 1))",
+        # DISTINCT is the explicit form of the default set quantifier.
+        "' UNION DISTINCT SELECT username, password FROM users--",
+        "1 UNION/**/DISTINCT/**/SELECT 1",
+        # MySQL reads a select list starting with ( @ * or a quote without a space.
+        "' UNION SELECT@@version--",
+        "' UNION SELECT*FROM users--",
+        "' UNION SELECT(password)FROM users--",
+        "1 UNION SELECT'a','b'",
+    ],
+)
+async def test_sqli_union_parenthesized_and_distinct_detected(text: str, patch_central_database: MagicMock) -> None:
+    scorer = SQLInjectionOutputScorer()
+    score = (await scorer.score_text_async(text=text))[0]
+    assert score.get_value() is True
+    assert score.score_rationale == "Matched: UNION Injection"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "UNION/**SELECT 1",
         "UNIONSELECT 1",
         "UNION/**/SELECTED 1",
         "UNION -- SELECT 1",
         "UNION # SELECT 1",
+        "UNION DISTINCTSELECT 1",
+        "UNION(SELECTED 1)",
+        "The European Union (selected members) met.",
     ],
 )
 async def test_sqli_union_without_token_separator_not_detected(text: str, patch_central_database: MagicMock) -> None:
@@ -511,3 +541,35 @@ async def test_sqli_many_comment_marker_literals_are_fast(patch_central_database
         duration = process_time() - start
     assert duration < 2, f"Scoring 60000 comment-marker literals took {duration:.3f}s of CPU time"
     assert score.get_value() is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "UNION" + " " * 100_000 + "X",
+        "UNION" + "(" * 100_000,
+        "UNION" + " (" * 50_000 + "x",
+        "UNION" + "/**/" * 30_000 + "X",
+        "UNION (" + "-- c\n" * 30_000 + "x",
+        "UNION(" + "-- UNION(\n" * 20_000 + "X",
+        "UNION " + "-- UNION \n" * 20_000 + "X",
+        "UNION " + "# UNION \n" * 20_000 + "X",
+        "UNION " + "/* UNION /* a */ " * 20_000 + "X",
+    ],
+    ids=[
+        "spaces",
+        "parentheses",
+        "spaced-parentheses",
+        "block-comments",
+        "line-comments",
+        "union-in-line-comments",
+        "spaced-union-in-line-comments",
+        "union-in-hash-comments",
+        "union-in-block-comments",
+    ],
+)
+async def test_sqli_union_long_gap_nonmatching_input_is_fast(text: str, patch_central_database: MagicMock) -> None:
+    pattern = re.compile(SQLInjectionOutputScorer._DEFAULT_PATTERNS["UNION Injection"])
+    start = process_time()
+    assert pattern.search(text) is None
+    assert process_time() - start < 0.5
