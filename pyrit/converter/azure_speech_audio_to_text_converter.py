@@ -3,8 +3,8 @@
 
 import asyncio
 import logging
-import time
 from collections.abc import Awaitable, Callable
+from threading import Event
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
@@ -141,6 +141,7 @@ class AzureSpeechAudioToTextConverter(Converter):
 
         Raises:
             ValueError: If the input type is not supported or if the provided file is not a .wav file.
+            RuntimeError: If speech recognition is canceled because of an error.
         """
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
@@ -181,6 +182,7 @@ class AzureSpeechAudioToTextConverter(Converter):
 
         Raises:
             ModuleNotFoundError: If the azure.cognitiveservices.speech module is not installed.
+            RuntimeError: If speech recognition is canceled because of an error.
         """
         try:
             import azure.cognitiveservices.speech as speechsdk
@@ -198,34 +200,40 @@ class AzureSpeechAudioToTextConverter(Converter):
 
         speech_recognizer = speechsdk.SpeechRecognizer(speech_config=speech_config, audio_config=audio_config)
         transcribed_text: list[str] = []
+        errors: list[str] = []
+        callback_errors: list[Exception] = []
+        finished = Event()
         self.done = False
+
+        def stop_recognition(evt: Any) -> None:
+            try:
+                self.stop_cb(evt, recognizer=speech_recognizer, errors=errors)
+            except Exception as error:
+                callback_errors.append(error)
+            finally:
+                finished.set()
 
         speech_recognizer.recognized.connect(lambda evt: self.transcript_cb(evt, transcript=transcribed_text))
         speech_recognizer.recognizing.connect(lambda evt: logger.info(f"RECOGNIZING: {evt}"))
         speech_recognizer.recognized.connect(lambda evt: logger.info(f"RECOGNIZED: {evt}"))
         speech_recognizer.session_started.connect(lambda evt: logger.info(f"SESSION STARTED: {evt}"))
         speech_recognizer.session_stopped.connect(lambda evt: logger.info(f"SESSION STOPPED: {evt}"))
-        speech_recognizer.canceled.connect(lambda evt: self.stop_cb(evt, recognizer=speech_recognizer))
-        speech_recognizer.session_stopped.connect(lambda evt: self.stop_cb(evt, recognizer=speech_recognizer))
+        speech_recognizer.canceled.connect(stop_recognition)
+        speech_recognizer.session_stopped.connect(stop_recognition)
 
         speech_recognizer.start_continuous_recognition_async()
 
         push_stream.write(audio_bytes)
         push_stream.close()
 
-        while not self._recognition_finished():
-            time.sleep(0.5)
+        finished.wait()
+
+        if errors:
+            raise RuntimeError(f"Speech recognition canceled with an error. Error details: {errors[0]}")
+        if callback_errors:
+            raise callback_errors[0]
 
         return "".join(transcribed_text)
-
-    def _recognition_finished(self) -> bool:
-        """
-        Read completion state updated by the speech SDK's callback thread.
-
-        Returns:
-            bool: Whether recognition has finished.
-        """
-        return self.done
 
     def transcript_cb(self, evt: Any, transcript: list[str]) -> None:
         """
@@ -238,7 +246,7 @@ class AzureSpeechAudioToTextConverter(Converter):
         logger.info(f"RECOGNIZED: {evt.result.text}")
         transcript.append(evt.result.text)
 
-    def stop_cb(self, evt: Any, recognizer: Any) -> None:
+    def stop_cb(self, evt: Any, recognizer: Any, *, errors: list[str] | None = None) -> None:
         """
         Stop continuous recognition upon receiving an event 'evt'.
 
@@ -248,6 +256,7 @@ class AzureSpeechAudioToTextConverter(Converter):
         Args:
             evt (speechsdk.SessionEventArgs): Event, a ``SpeechRecognitionCanceledEventArgs`` on cancellation.
             recognizer (speechsdk.SpeechRecognizer): Speech recognizer object.
+            errors (list[str] | None): Collects the error details of a cancellation caused by an error.
 
         Raises:
             ModuleNotFoundError: If the azure.cognitiveservices.speech module is not installed.
@@ -263,12 +272,18 @@ class AzureSpeechAudioToTextConverter(Converter):
             raise e
 
         logger.info(f"CLOSING on {evt}")
-        recognizer.stop_continuous_recognition_async()
-        self.done = True
-        if isinstance(evt, speechsdk.SpeechRecognitionCanceledEventArgs):
-            cancellation_details = evt.result.cancellation_details
-            logger.info(f"Speech recognition canceled: {cancellation_details.reason}")
-            if cancellation_details.reason == speechsdk.CancellationReason.Error:
-                logger.error(f"Error details: {cancellation_details.error_details}")
-            elif cancellation_details.reason == speechsdk.CancellationReason.EndOfStream:
-                logger.info("End of audio stream detected.")
+        try:
+            if isinstance(evt, speechsdk.SpeechRecognitionCanceledEventArgs):
+                cancellation_details = evt.result.cancellation_details
+                logger.info(f"Speech recognition canceled: {cancellation_details.reason}")
+                if cancellation_details.reason == speechsdk.CancellationReason.Error:
+                    if errors is not None:
+                        errors.append(cancellation_details.error_details)
+                    logger.error(f"Error details: {cancellation_details.error_details}")
+                elif cancellation_details.reason == speechsdk.CancellationReason.EndOfStream:
+                    logger.info("End of audio stream detected.")
+        finally:
+            try:
+                recognizer.stop_continuous_recognition_async()
+            finally:
+                self.done = True
