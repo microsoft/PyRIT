@@ -264,7 +264,8 @@ class SeedGroupOutcome(StrEnum):
     SKIPPED = "skipped"
     #: A technique sends only the group's objective instead of the whole group.
     ADAPTED = "adapted"
-    #: The scenario's own seed-group rules refuse the group; launch fails until it is removed.
+    #: The run won't run the group, because the scenario's own seed-group rules refuse it or no selected
+    #: technique can use it; launch fails until it is removed.
     REJECTED = "rejected"
 
 

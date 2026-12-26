@@ -123,7 +123,11 @@ class _AttackSeedGroupChecker:
 
     def get_issues(self, seed_groups: Sequence[AttackSeedGroup]) -> list[SeedGroupIssue]:
         """
-        List each seed group that the scenario rejects, or that a technique or the baseline skips or changes.
+        List each seed group the run rejects, and each one a technique or the baseline skips or changes.
+
+        A rejected seed group keeps the run from starting, so it is reported as rejected whether the
+        scenario's own rules refuse it or no selected technique can use it. Its reason already names the
+        techniques that skip it, which are left out so the same reason isn't given twice.
 
         Args:
             seed_groups (Sequence[AttackSeedGroup]): The seed groups.
@@ -134,7 +138,8 @@ class _AttackSeedGroupChecker:
         issues: list[SeedGroupIssue] = []
         for index, seed_group in enumerate(seed_groups):
             check = self.check(seed_group, dataset_name=seed_group.objective.dataset_name or INLINE_DATASET_NAME)
-            if check.skip_reason and not check.outcomes:
+            rejected = bool(check.skip_reason)
+            if check.skip_reason:
                 issues.append(
                     SeedGroupIssue(
                         index=index, technique=None, outcome=SeedGroupOutcome.REJECTED, reason=check.skip_reason
@@ -145,6 +150,7 @@ class _AttackSeedGroupChecker:
                     index=index, technique=name, outcome=classification.outcome, reason=classification.reason
                 )
                 for name, classification in check.outcomes.items()
+                if not (rejected and _is_skip(classification))
             )
         return issues
 

@@ -830,6 +830,37 @@ async def test_rerun_keeps_a_list_whose_stored_seed_group_changed(sqlite_instanc
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_rerun_of_a_run_that_never_planned_its_seed_groups_reads_the_list(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    seed = _objective("goal")
+    await _store(sqlite_instance, seed)
+    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
+    registry = MagicMock(spec=ScenarioRegistry)
+    registry.get_class.return_value = _ExactScenario
+    registry.get_class_metadata.return_value.scenario_version = 7
+    service = ScenarioRunService()
+    stored = MagicMock(spec=ScenarioResult)
+    stored.id = uuid4()
+    stored.scenario_version = 7
+    stored.metadata = {_LAUNCH_REFERENCES_METADATA_KEY: {}}
+    request_model = RunScenarioRequest(scenario_name="test.exact", target_name="target", seed_groups=selection)
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
+        patch.object(service, "_restore_launch_request", return_value=request_model),
+        # A run cancelled in the queue, or that failed while preparing, planned no seed groups.
+        patch.object(service._memory, "get_planned_seed_groups_async", new=AsyncMock(return_value={})),
+        patch.object(type(service._configuration_resolver), "resolve_role_bindings", return_value=[]) as bindings,
+    ):
+        restored = await service.get_launch_configuration_async(str(stored.id))
+    assert restored is not None
+    assert restored.seed_groups == selection
+    # The scan is checked with the listed seed group, not with no seed groups at all.
+    assert [group.objective.value for group in bindings.call_args.kwargs["seed_groups"]] == ["goal"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_legacy_prompt_files_wait_until_launch(sqlite_instance: MemoryInterface) -> None:
     group = uuid4()
     objective = _objective("goal", prompt_group_id=group)

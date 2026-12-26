@@ -21,6 +21,7 @@ from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
     ScenarioRunSizeEstimateRequest,
     Seed,
+    SeedGroupOutcome,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -142,6 +143,23 @@ async def test_a_listed_seed_group_nothing_can_run_is_refused_by_readiness_and_l
     with pytest.raises(DatasetConstraintError, match=message):
         await _initialize(resolved)
     assert await sqlite_instance.get_scenario_results_async() == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_listed_seed_group_nothing_can_run_is_marked_rejected_for_its_row(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    group, lone = await _conversation_and_objective(sqlite_instance)
+    resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", group_ids=[group, lone])
+
+    scenario = RapidResponse(objective_scorer=SubStringScorer(substring="expected"))
+    scenario.set_params_from_args(args={**resolved, "objective_target": MockPromptTarget()})
+    issues = await scenario.readiness_checker.check_seed_groups_async(resolved["seed_groups"])
+
+    assert [(issue.index, issue.technique, issue.outcome) for issue in issues] == [
+        (0, None, SeedGroupOutcome.REJECTED)
+    ]
+    assert "No selected technique can use it." in issues[0].reason
 
 
 @pytest.mark.usefixtures("patch_central_database")

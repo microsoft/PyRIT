@@ -391,7 +391,11 @@ dataset name) and `group_id`, so a 409 names all the changed and deleted rows at
 Resume keeps the saved list: to continue a run, omit `seed_groups` or send the
 saved list; anything else returns 400 `conflicting_mode`. It runs the seed groups stored
 with the run without reading the selected rows again, so editing or deleting a selected
-row after launch doesn't stop it. A run saved with an exact list before this change
+row after launch doesn't stop it. Rerun
+(`GET /api/scenarios/runs/{id}/launch-configuration`) returns the saved list as it was sent,
+so the form opens with it and readiness names the rows that changed. A run that never
+started, so has no stored seed groups, reads its rows again and returns 409 `stale` for one
+that changed. A run saved with an exact list before this change
 can't be resumed or rerun: resume, rerun, and a run API continuation return 409
 instead of running the scenario's default datasets.
 Run, estimate, readiness, and dataset-load requests return 422 for a field they don't define, instead of ignoring it.
