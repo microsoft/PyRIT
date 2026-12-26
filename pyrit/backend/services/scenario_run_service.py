@@ -548,11 +548,13 @@ class ScenarioRunService:
         if not isinstance(technique_class, type):
             return [local_factory] if local_factory is not None else []
         if configured_techniques is None:
-            selectors = (
-                [technique_class(token.partition(":")[0]) for token in request.techniques]
-                if request.techniques
-                else None
-            )
+            selectors = None
+            if request.techniques:
+                selectors, _ = ScenarioConfigurationResolver.resolve_techniques_and_converters(
+                    tokens=request.techniques,
+                    technique_class=technique_class,
+                    scenario_name=request.scenario_name,
+                )
             configured_techniques = technique_class.resolve(selectors, default=technique_class.default())
         else:
             configured_techniques = technique_class.resolve(configured_techniques, default=technique_class.default())

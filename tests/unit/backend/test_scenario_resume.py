@@ -1367,7 +1367,7 @@ async def test_a_run_saved_with_a_removed_technique_opens_and_says_what_to_selec
     monkeypatch.setattr(_OfflineTechnique, "__removed_techniques__", {"old": "Select the dataset 'new' instead."})
 
     assert await service.get_run_async(scenario_result_id=str(stored.id)) is not None
-    with pytest.raises(ScenarioRunConflictError, match="Select the dataset 'new' instead"):
+    with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
         await service.get_launch_configuration_async(str(stored.id))
     with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
         await service.resume_run_async(scenario_result_id=str(stored.id))
