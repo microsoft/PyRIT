@@ -370,3 +370,25 @@ async def test_single_judge_differing_from_the_run_scorer_is_named_under_the_hea
 
     assert "Overall Success Rate: 100%" in out
     assert f"• Objective Scorer: JudgeB ({_JUDGE_B.hash[:12]}), recorded" in out
+
+
+async def test_single_scorer_summary_counts_the_outcomes_behind_each_rate(printer, capsys):
+    undetermined = AttackOutcome.UNDETERMINED
+    result = make_judged_scenario_result(
+        groups=[
+            ("control", None, _JUDGE_A, [undetermined]),
+            ("attack", None, _JUDGE_A, [undetermined, undetermined, AttackOutcome.FAILURE]),
+        ],
+        objective_scorer_identifier=_JUDGE_A,
+        baseline_groups={"control"},
+    )
+
+    await printer.write_async(result)
+    summary, groups = capsys.readouterr().out.split("Per-Group Breakdown")
+    overall, baseline = summary.split("Baseline Statistics")
+
+    assert "Overall Success Rate: 0%" in overall
+    assert "• Outcomes: 0 succeeded, 1 failed, 2 undetermined, 0 errors" in overall
+    assert "Outcomes: 0 succeeded, 0 failed, 1 undetermined, 0 errors" in baseline
+    assert "• Outcomes: 0 succeeded, 0 failed, 1 undetermined, 0 errors" in groups.split("Group: attack")[0]
+    assert "• Outcomes: 0 succeeded, 1 failed, 2 undetermined, 0 errors" in groups.split("Group: attack")[1]

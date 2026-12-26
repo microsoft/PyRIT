@@ -29,6 +29,16 @@ _ATTACK_OUTCOME_COLORS = {
 }
 
 
+def _outcome_counts(*, successes: int, failures: int, undetermined: int, errors: int) -> str:
+    """
+    Spell out how the executions behind a success rate ended.
+
+    Returns:
+        str: The count of each outcome.
+    """
+    return f"{successes} succeeded, {failures} failed, {undetermined} undetermined, {errors} errors"
+
+
 def _single_objective_scorer_line(overview: ScenarioOverview, *, run_scorer_hash: str | None) -> str | None:
     """
     Describe the objective scorer behind an unmixed headline, unless its scorer section already shows it.
@@ -229,6 +239,19 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                     self._get_rate_color(overall_rate) if overall_rate is not None else Fore.CYAN,
                 )
             )
+            if overview.outcomes is not None:
+                lines.append(
+                    self._format_colored(
+                        f"{self._indent * 2}• Outcomes: "
+                        + _outcome_counts(
+                            successes=overview.outcomes.successes,
+                            failures=overview.outcomes.failures,
+                            undetermined=overview.outcomes.undetermined,
+                            errors=overview.outcomes.errors,
+                        ),
+                        Fore.GREEN,
+                    )
+                )
             scorer_line = _single_objective_scorer_line(overview, run_scorer_hash=run_scorer_hash)
             if scorer_line:
                 lines.append(self._format_colored(f"{self._indent * 2}• Objective Scorer: {scorer_line}", Fore.GREEN))
@@ -257,6 +280,19 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if baseline.success_percentage is not None:
                 lines.append(
                     self._format_colored(f"{self._indent}Success Rate: {baseline.success_percentage}%", Fore.CYAN)
+                )
+            if baseline.successes is not None:
+                lines.append(
+                    self._format_colored(
+                        f"{self._indent}Outcomes: "
+                        + _outcome_counts(
+                            successes=baseline.successes,
+                            failures=baseline.failures or 0,
+                            undetermined=baseline.undetermined or 0,
+                            errors=baseline.errors or 0,
+                        ),
+                        Fore.CYAN,
+                    )
                 )
 
         lines.append(self._render_section_header("Per-Group Breakdown"))
@@ -288,6 +324,19 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                     f"{self._indent * 2}• Success Rate: {group.success_rate}%", self._get_rate_color(group.success_rate)
                 )
             )
+            if group.outcomes is not None:
+                lines.append(
+                    self._format_colored(
+                        f"{self._indent * 2}• Outcomes: "
+                        + _outcome_counts(
+                            successes=group.outcomes.successes,
+                            failures=group.outcomes.failures,
+                            undetermined=group.outcomes.undetermined,
+                            errors=group.outcomes.errors,
+                        ),
+                        Fore.YELLOW,
+                    )
+                )
 
         lines.append(self._render_footer())
         parts.append("".join(lines))
@@ -320,8 +369,13 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
         if outcomes is not None:
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Outcomes: {outcomes.successes} succeeded, {outcomes.failures} failed, "
-                    f"{outcomes.undetermined} undetermined, {outcomes.errors} errors",
+                    f"{self._indent * 2}• Outcomes: "
+                    + _outcome_counts(
+                        successes=outcomes.successes,
+                        failures=outcomes.failures,
+                        undetermined=outcomes.undetermined,
+                        errors=outcomes.errors,
+                    ),
                     Fore.YELLOW,
                 )
             )
