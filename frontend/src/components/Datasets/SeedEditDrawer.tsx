@@ -49,24 +49,30 @@ import SeedMedia from './SeedMedia'
 import { useSeedEditDrawerStyles } from './SeedEditDrawer.styles'
 
 const ROLES: readonly ChatMessageRole[] = ['user', 'assistant', 'system', 'developer', 'tool', 'simulated_assistant', 'simulated_tool']
+/** What a seed group typed for one scan takes (`SeedGroupInput`). */
+const TYPED_ROLES: readonly ChatMessageRole[] = ['user', 'assistant', 'system']
+const TYPED_FILES = 'image/*,audio/*'
 const MEDIA_KINDS: Partial<Record<string, string>> = { image_path: 'image', audio_path: 'audio', video_path: 'video' }
 const KEEPS_OBJECTIVE = "A stored group keeps its one objective, so this card can't be removed; edit its text instead."
 
 interface SeedEditDrawerProps {
-  readonly datasetName: string
-  /** Whether the dataset has stored rows; an add to one that hasn't creates it. */
-  readonly stored: boolean
-  /** Whether a provider could load the dataset, which an add that creates it gives up. */
-  readonly providerAvailable: boolean
+  /** The row's dataset; left out for a seed group typed for one scan. */
+  readonly dataset?: {
+    readonly name: string
+    /** Whether the dataset has stored rows; an add to one that hasn't creates it. */
+    readonly stored: boolean
+    /** Whether a provider could load the dataset, which an add that creates it gives up. */
+    readonly providerAvailable: boolean
+  }
   /** The open editor; null when closed. */
   readonly state: RowEditorState | null
   /** Harm categories the dataset already uses. */
   readonly harmCategories: readonly string[]
   readonly onChange: (draft: RowDraft) => void
-  readonly onResolve: (conflict: DraftConflict, useTheirs: boolean) => void
+  readonly onResolve?: (conflict: DraftConflict, useTheirs: boolean) => void
   readonly onSave: () => void
   readonly onClose: () => void
-  readonly onDelete: () => void
+  readonly onDelete?: () => void
 }
 
 function sectionTitle(section: RowSection<DraftSeed>): string {
@@ -75,15 +81,15 @@ function sectionTitle(section: RowSection<DraftSeed>): string {
   return section.turn != null ? `Turn ${section.turn}` : 'Prompt'
 }
 
-function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict[]; onResolve: SeedEditDrawerProps['onResolve'] }) {
+function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict[]; onResolve?: SeedEditDrawerProps['onResolve'] }) {
   const styles = useSeedEditDrawerStyles()
   return conflicts.map((conflict) => (
     <div key={conflict.message} className={styles.conflict} role="status">
       <strong>{conflict.message}</strong>
       {conflict.theirs != null ? <p className={styles.conflictValue}>{conflict.theirs}</p> : null}
       <div className={styles.actions}>
-        <Button className={styles.touchTarget} size="small" onClick={() => { onResolve(conflict, true) }}>Use theirs</Button>
-        <Button className={styles.touchTarget} size="small" appearance="subtle" onClick={() => { onResolve(conflict, false) }}>Keep mine</Button>
+        <Button className={styles.touchTarget} size="small" onClick={() => { onResolve?.(conflict, true) }}>Use theirs</Button>
+        <Button className={styles.touchTarget} size="small" appearance="subtle" onClick={() => { onResolve?.(conflict, false) }}>Keep mine</Button>
       </div>
     </div>
   ))
@@ -94,9 +100,7 @@ function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict
  * harm categories that apply to every seed in it. The row's state comes from `useDatasetEditor`.
  */
 export default function SeedEditDrawer({
-  datasetName,
-  stored,
-  providerAvailable,
+  dataset,
   state,
   harmCategories,
   onChange,
@@ -149,7 +153,7 @@ export default function SeedEditDrawer({
   const growProps = canGrow ? {} : { disabledFocusable: true, 'aria-describedby': reasonId }
   const conflictsFor = (section: string): DraftConflict[] => state?.conflicts.filter((item) => item.section === section) ?? []
   const hasObjective = sections.some((section) => section.kind === 'objective')
-  let title = `Add to ${datasetName}`
+  let title = dataset ? `Add to ${dataset.name}` : 'New seed group'
   if (state?.mode === 'edit') title = hasObjective || !draft ? 'Edit objective' : 'Edit prompt'
 
   const mediaSeed = (row: RowDraft, seed: DraftSeed) => {
@@ -239,7 +243,7 @@ export default function SeedEditDrawer({
                 if (data.optionValue) onChange(withRole(row, sequence, data.optionValue as ChatMessageRole))
               }}
             >
-              {ROLES.map((item) => <Option key={item} value={item}>{roleLabel(item)}</Option>)}
+              {(dataset ? ROLES : TYPED_ROLES).map((item) => <Option key={item} value={item}>{roleLabel(item)}</Option>)}
             </Dropdown>
           ) : null}
           {section.kind === 'turn' ? (
@@ -285,11 +289,11 @@ export default function SeedEditDrawer({
     const harmOptions = [...new Set([...harmCategories, ...draft.harm])].sort().map((value) => ({ value, label: value }))
     body = (
       <>
-        {state?.mode === 'add' && !stored ? (
+        {state?.mode === 'add' && dataset?.stored === false ? (
           <MessageBar intent="info" layout="multiline">
             <MessageBarBody>
-              {`${datasetName} isn't stored yet, so this row creates it.`}
-              {providerAvailable ? " Once stored, Load dataset no longer applies, so the source's rows won't load here; load it first to keep them." : ''}
+              {`${dataset.name} isn't stored yet, so this row creates it.`}
+              {dataset.providerAvailable ? " Once stored, Load dataset no longer applies, so the source's rows won't load here; load it first to keep them." : ''}
             </MessageBarBody>
           </MessageBar>
         ) : null}
@@ -332,6 +336,7 @@ export default function SeedEditDrawer({
         <input
           ref={fileInput}
           type="file"
+          accept={dataset ? undefined : TYPED_FILES}
           hidden
           aria-hidden
           tabIndex={-1}
