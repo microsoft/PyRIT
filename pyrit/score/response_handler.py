@@ -190,6 +190,11 @@ def _build_unvalidated_score(
         # strip it defensively on the same grounds.
         normalized_md = FloatFeedback.remove_from(normalized_md)
 
+    for text_key in (description_output_key, rationale_output_key):
+        text_value = parsed_response.get(text_key)
+        if text_value is not None and not isinstance(text_value, str):
+            raise InvalidJsonException(message=f"{text_key!r} must be a string")
+
     return UnvalidatedScore(
         raw_score_value=str(parsed_response[score_value_output_key]),
         score_value_description=parsed_response.get(description_output_key, ""),
