@@ -140,13 +140,11 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: make ty
 
-  # Main job runs only if pre-commit succeeded
   main-job:
     strategy:
       fail-fast: false
       matrix:
-        # disable macOS unit tests in merge queue, enable otherwise
-        os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         package_name: ["pyrit"]
         package_extras: ["dev", "dev_all"]
@@ -208,3 +206,93 @@ jobs:
         with:
           check_name: Pytest (${{ matrix.python }}, ${{ matrix.package_extras }})
           files: '**/test-*.xml'
+
+  # Non-blocking macOS unit tests; skipped in merge queue and excluded from build-and-test-gate.
+  main-job-macos:
+    if: github.event_name != 'merge_group'
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        package_extras: ["dev", "dev_all"]
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: uv.lock
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+
+      - name: Install PyRIT with uv
+        shell: bash
+        run: |
+          if [ "${{ matrix.package_extras }}" = "dev_all" ]; then
+            uv sync --extra all
+          else
+            uv sync
+          fi
+
+      - name: Run unit tests
+        run: make unit-test-junit
+
+      - name: Upload JUnit results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: junit-results-${{ runner.os }}-${{ matrix.python }}-${{ matrix.package_extras }}
+          path: junit/test-results.xml
+          if-no-files-found: ignore
+
+  # Single required check for this workflow; edit `needs` to manage gated jobs as IaC.
+  # Must fail (never skip) on cancellation because GitHub treats skipped required checks as passing.
+  build-and-test-gate:
+    name: Build and Test Gate
+    needs:
+      - pre-commit
+      - main-job
+      # - sqlserver-migrations
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify required jobs succeeded
+        if: ${{ always() }}
+        shell: python3 {0}
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          if not isinstance(needs, dict):
+              print("::error::Gate failed (invalid needs payload).")
+              sys.exit(1)
+
+          results = {name: (info.get("result") if isinstance(info, dict) else None) for name, info in needs.items()}
+          for name, result in results.items():
+              print(f"{name}: {result}")
+
+          failed = {name: result for name, result in results.items() if result != "success"}
+          if not results or failed:
+              print(f"::error::Gate failed (failed={failed or 'none'}).")
+              sys.exit(1)
+
+      - name: Fail if workflow was cancelled
+        if: ${{ cancelled() }}
+        shell: bash
+        run: |
+          echo "::error::Gate failed because the workflow run was cancelled."
+          exit 1
