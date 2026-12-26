@@ -8,6 +8,9 @@ test('Analytics is downloaded only when clicked', async ({ page }) => {
   // open Home
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible()
+  // wait for the early downloads to finish
+  await expect.poll(() => files.join(), { timeout: 15000 }).toContain('TargetConfig')
+  await page.waitForTimeout(3000)
   expect(files.join()).not.toContain('AnalyticsPage')
 
   // click Analytics
