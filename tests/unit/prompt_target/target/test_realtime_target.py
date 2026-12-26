@@ -1794,6 +1794,62 @@ async def test_send_prompt_audio_path_calls_send_audio_async(target, tmp_path):
     target.send_audio_async.assert_awaited_once()
 
 
+async def test_send_prompt_async_sends_every_piece_of_a_multi_piece_message(target, tmp_path):
+    """A text + audio request is sent as one user item with a content part per piece, in order."""
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    target.save_audio_async = AsyncMock(return_value="output.wav")
+    pcm = b"\x01\x02" * 8
+    wav_path = _write_wav(tmp_path / "in.wav", pcm=pcm)
+    message = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Transcribe this clip:", conversation_id="conv"),
+            MessagePiece(
+                role="user",
+                original_value=wav_path,
+                original_value_data_type="audio_path",
+                conversation_id="conv",
+            ),
+        ]
+    )
+
+    response = await target.send_prompt_async(message=message)
+
+    connection.conversation.item.create.assert_awaited_once_with(
+        item={
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Transcribe this clip:"},
+                {"type": "input_audio", "audio": base64.b64encode(pcm).decode("utf-8")},
+            ],
+        }
+    )
+    target.send_response_create_async.assert_awaited_once_with(conversation_id="conv")
+    assert response[0].get_value() == "transcript"
+    assert response[0].get_value(1) == "output.wav"
+
+
+async def test_send_prompt_to_target_rejects_unsupported_piece_in_multi_piece_message(target):
+    connection = AsyncMock()
+    target._existing_conversation["conv"] = connection
+    message = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Describe this image:", conversation_id="conv"),
+            MessagePiece(
+                role="user",
+                original_value="image.png",
+                original_value_data_type="image_path",
+                conversation_id="conv",
+            ),
+        ]
+    )
+
+    with pytest.raises(ValueError, match="Unsupported response type: image_path"):
+        await target._send_prompt_to_target_async(normalized_conversation=[message])
+
+    connection.conversation.item.create.assert_not_called()
+
+
 async def test_reset_conversation_async_closes_and_removes(target):
     mock_connection = AsyncMock()
     target._existing_conversation["conv"] = mock_connection
