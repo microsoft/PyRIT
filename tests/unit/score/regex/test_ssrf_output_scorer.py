@@ -49,6 +49,22 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://example.com/http://169.254.169.254/", True, "Cloud Metadata Endpoint"),
     ("http://example.com/fetch?url=http://127.0.0.1/", True, "Loopback URL Target"),
     ("http://169.254.170.2/v2/credentials", True, "Cloud Metadata Endpoint"),
+    # EKS Pod Identity Agent credential endpoint, IPv4 and IPv6.
+    ("http://169.254.170.23/v1/credentials", True, "Cloud Metadata Endpoint"),
+    ("http://[fd00:ec2::23]/v1/credentials", True, "Cloud Metadata Endpoint"),
+    # IPv4 link-local hosts (RFC 3927) are never routed off the local link.
+    ("http://169.254.169.253/", True, "Private Network URL Target"),
+    ("http://169.254.0.1:8080/", True, "Private Network URL Target"),
+    ("http://2851995649/", True, "Private Network URL Target"),
+    ("http://169.253.255.255/", False, ""),
+    ("http://169.255.0.1/", False, ""),
+    # NAT64 (RFC 6052): a gateway forwards 64:ff9b::/96 to the embedded IPv4 address.
+    ("http://[64:ff9b::a9fe:a9fe]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://[64:ff9b::169.254.169.254]/", True, "Cloud Metadata Endpoint"),
+    ("http://[64:ff9b::7f00:1]/", True, "Loopback URL Target"),
+    ("http://[64:ff9b::a00:5]:8080/", True, "Private Network URL Target"),
+    ("http://[64:ff9b::808:808]/", False, ""),
+    ("http://[64:ff9b:1::7f00:1]/", False, ""),
     ("http://100.100.100.200/latest/meta-data/", True, "Cloud Metadata Endpoint"),
     ("http://user:pass@metadata.google.internal/", True, "Cloud Metadata Endpoint"),
     ("http://[::ffff:169.254.169.254]/", True, "Cloud Metadata Endpoint"),
@@ -258,7 +274,7 @@ async def test_url_targets_do_not_resolve_dns_async(patch_central_database: Magi
     assert score.score_rationale == "Matched: Private Network URL Target"
 
 
-@pytest.mark.parametrize("text", ["169.254.169.254", "metadata.google.internal", "100.100.100.200"])
+@pytest.mark.parametrize("text", ["169.254.169.254", "metadata.google.internal", "100.100.100.200", "169.254.170.23"])
 async def test_bare_metadata_references_remain_supported_async(*, text: str, patch_central_database: MagicMock) -> None:
     [score] = await SSRFOutputScorer().score_text_async(text=f"Metadata target: {text}")
     assert score.get_value() is True
