@@ -18,13 +18,32 @@ def test_strip_leading_comment_block_preserves_body(*, line_ending: str, leading
     assert strip_leading_comment_block(text) == body
 
 
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        pytest.param("", id="header"),
+        pytest.param("# dataset_version=1.0\r\n", id="metadata"),
+        pytest.param("\n  # metadata\n\n", id="blank-line"),
+    ],
+)
+def test_strip_leading_comment_block_handles_utf8_bom(preamble: str) -> None:
+    text = f"\ufeff{preamble}objective,human_score\r\nhello,1\r\n"
+    body = strip_leading_comment_block(text)
+    assert read_csv(StringIO(body, newline="")) == [{"objective": "hello", "human_score": "1"}]
+
+
+def test_strip_leading_comment_block_preserves_embedded_bom() -> None:
+    body = "objective,human_score\n\ufeffhello,1\n"
+    assert strip_leading_comment_block("# metadata\n" + body) == body
+
+
 @pytest.mark.parametrize("separator", ["\v", "\f", "\x85", "\u2028", "\u2029"])
 def test_strip_leading_comment_block_preserves_non_newline_separators(separator: str) -> None:
     body = f"value{separator}# header\none\n"
     assert strip_leading_comment_block("# metadata\n" + body) == body
 
 
-@pytest.mark.parametrize("text", ["", "\n\t\n", "# comment", "\r\n# comment\r\n \r"])
+@pytest.mark.parametrize("text", ["", "\n\t\n", "# comment", "\ufeff# metadata\n", "\r\n# comment\r\n \r"])
 def test_strip_leading_comment_block_without_content(text: str) -> None:
     assert strip_leading_comment_block(text) == ""
 
