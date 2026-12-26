@@ -21,9 +21,9 @@ from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTech
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
-from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.scenario_context import ScenarioContext
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import FloatScaleThresholdScorer, TokenAmplificationScorer, TrueFalseScorer
 
 COST_AMPLIFICATION_PROMPT_PATH = Path(EXECUTOR_RED_TEAM_PATH, "cost_amplification.yaml").resolve()

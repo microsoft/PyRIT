@@ -66,11 +66,11 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
 )
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
-from pyrit.scenario.default_objective_scorer import get_registered_default_objective_scorer
-from pyrit.scenario.scenario import Scenario
-from pyrit.scenario.scenario_context import ScenarioContext
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenario_target_defaults import TargetRoleConfigurationError
+from pyrit.scenario.core.default_objective_scorer import get_registered_default_objective_scorer
+from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.score import CompatibleScorers, SelfAskScaleScorer, TrueFalseScorer
 
 if TYPE_CHECKING:

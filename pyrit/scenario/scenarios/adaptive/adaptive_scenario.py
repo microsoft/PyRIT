@@ -37,7 +37,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     check_target_compatibility,
     filter_seed_groups,
 )
-from pyrit.scenario.scenario import Scenario
+from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.scenarios.adaptive.dispatcher import AdaptiveTechniqueDispatcher, TechniqueBundle
 from pyrit.scenario.scenarios.adaptive.selectors import EpsilonGreedyTechniqueSelector, TechniqueSelector
 
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
     from pyrit.models import AttackSeedGroup, ScenarioRunPlanAtomicGroup
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)

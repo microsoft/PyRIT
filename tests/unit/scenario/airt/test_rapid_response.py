@@ -241,14 +241,14 @@ class TestRapidResponseBasic:
     def test_get_technique_class(self, mock_objective_scorer):
         strat = _technique_class()
         with patch(
-            "pyrit.scenario.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
+            "pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
         ):
             assert RapidResponse().technique_class is strat
 
     def test_get_default_technique_returns_default(self, mock_objective_scorer):
         strat = _technique_class()
         with patch(
-            "pyrit.scenario.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
+            "pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
         ):
             default = RapidResponse().technique_class.default()
         assert default == strat.DEFAULT
@@ -260,7 +260,7 @@ class TestRapidResponseBasic:
             dataset_names=[f"airt_{category}" for category in ALL_HARM_CATEGORIES], max_seed_groups=28
         )
 
-    @patch("pyrit.scenario.scenario.Scenario._get_default_objective_scorer")
+    @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     def test_initialization_minimal(self, mock_get_scorer, mock_objective_scorer):
         mock_get_scorer.return_value = mock_objective_scorer
         scenario = RapidResponse()
@@ -272,7 +272,7 @@ class TestRapidResponseBasic:
         )
         assert scenario._objective_scorer == mock_objective_scorer
 
-    @patch("pyrit.scenario.scenario.Scenario._get_default_objective_scorer")
+    @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     async def test_initialization_defaults_to_light_technique(
         self,
         mock_get_scorer,
@@ -303,7 +303,7 @@ class TestRapidResponseBasic:
         ):
             await ScenarioRunner(scenario).prepare_async()
 
-    @patch("pyrit.scenario.scenario.Scenario._get_default_objective_scorer")
+    @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     async def test_memory_labels_stored(
         self,
         mock_get_scorer,

@@ -42,7 +42,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     filter_seed_groups,
     prepare_seed_group,
 )
-from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
 #: What the run's one seed group is saved under. It comes from no dataset.

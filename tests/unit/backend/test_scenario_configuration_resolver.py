@@ -24,8 +24,8 @@ from pyrit.scenario import (
     Scenario,
     get_default_adversarial_target,
     override_default_adversarial_target,
-    scenario_target_defaults,
 )
+from pyrit.scenario.core import scenario_target_defaults
 from pyrit.scenario.scenarios.airt import Jailbreak
 from pyrit.scenario.scenarios.garak import (
     ApiKey,

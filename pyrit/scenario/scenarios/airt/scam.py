@@ -23,8 +23,8 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     resolve_technique_factories,
 )
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.scenario import Scenario
-from pyrit.scenario.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_context import ScenarioContext
 
 logger = logging.getLogger(__name__)
 PERSUASION_DECEPTION_PATH = Path(EXECUTOR_RED_TEAM_PATH, "persuasion_deception").resolve()

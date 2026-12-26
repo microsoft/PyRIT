@@ -51,11 +51,11 @@ from pyrit.scenario import (
     override_default_adversarial_target,
 )
 from pyrit.scenario.attack_techniques.technique_checker import _ScenarioTechniqueChecker
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
 from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
-from pyrit.scenario.scenario_settings import ScenarioSettings
 from pyrit.scenario.scenarios.airt import Multilingual, Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique

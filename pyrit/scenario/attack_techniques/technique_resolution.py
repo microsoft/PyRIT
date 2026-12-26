@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
 class TechniqueResolutionError(ValueError):

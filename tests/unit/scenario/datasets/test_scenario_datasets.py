@@ -17,9 +17,9 @@ from pyrit.models import (
     SeedGroupRequirements,
 )
 from pyrit.scenario import DatasetAttackConfiguration
-from pyrit.scenario.dataset_configuration_scenario import _ConfiguredDatasets
+from pyrit.scenario.core.dataset_configuration_scenario import _ConfiguredDatasets
+from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
-from pyrit.scenario.scenario_settings import ScenarioSettings
 
 
 def _profile(*, has_user_prompt: bool) -> SeedDatasetGroupProfile:

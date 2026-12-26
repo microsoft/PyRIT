@@ -46,7 +46,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.garak import (
     ApiKey,

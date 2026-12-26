@@ -14,7 +14,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniquePolicy,
     describe_target_incompatibility,
 )
-from pyrit.scenario.scenario_target_defaults import (
+from pyrit.scenario.core.scenario_target_defaults import (
     TargetRoleConfigurationError,
     validate_default_adversarial_target,
 )
@@ -26,12 +26,12 @@ if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup, SeedGroupIssue
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique, _ScenarioTechniqueChecker
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+    from pyrit.scenario.core.scenario_settings import ScenarioSettings
     from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
     from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
     from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
-    from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
-    from pyrit.scenario.scenario_requirements import ScenarioRequirements
-    from pyrit.scenario.scenario_settings import ScenarioSettings
 
 
 class _AddTargetAndScorerChecks(Protocol):

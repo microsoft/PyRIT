@@ -28,8 +28,8 @@ from pyrit.models import (
     SeedPrompt,
     group_seeds_into_attack_groups,
 )
+from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
-from pyrit.scenario.scenario_settings import ScenarioSettings
 from unit.assert_mocks import make_assert_config, make_assert_result
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")

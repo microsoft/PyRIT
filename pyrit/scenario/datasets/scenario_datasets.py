@@ -17,12 +17,12 @@ from pyrit.models import (
     SeedGroupQuery,
     SeedGroupRequirements,
 )
+from pyrit.scenario.core.scenario_settings import _get_selection_problem
 from pyrit.scenario.datasets.dataset_configuration import (
     DatasetConstraintError,
     MissingDatasetError,
     provider_errors_as_constraint_errors,
 )
-from pyrit.scenario.scenario_settings import _get_selection_problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
     from pyrit.models import SeedDatasetGroupProfile
-    from pyrit.scenario.scenario_settings import ScenarioSettings
+    from pyrit.scenario.core.scenario_settings import ScenarioSettings
 
 logger = logging.getLogger(__name__)
 

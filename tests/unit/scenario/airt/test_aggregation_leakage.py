@@ -203,7 +203,7 @@ class TestAggregationLeakageInitialization:
         # Construction must not build the provider-backed default scorer (catalog discovery).
         assert scenario._configured_objective_scorer is None
 
-        with patch("pyrit.scenario.scenario.get_default_scorer_target", return_value=MockPromptTarget()):
+        with patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=MockPromptTarget()):
             runner = await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
         assert isinstance(runner.scenario._objective_scorer, TrueFalseCompositeScorer)

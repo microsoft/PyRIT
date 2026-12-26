@@ -73,7 +73,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     TechniqueRequirements,
     validate_request_converters,
 )
-from pyrit.scenario.scenario_target_defaults import get_default_adversarial_target
+from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence

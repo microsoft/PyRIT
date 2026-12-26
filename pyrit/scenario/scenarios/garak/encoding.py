@@ -66,13 +66,13 @@ from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.datasets.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetSource,
 )
-from pyrit.scenario.scenario_context import ScenarioContext
 from pyrit.score import DecodingScorer, TrueFalseScorer
 
 

@@ -26,12 +26,12 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     split_seed_groups,
 )
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.scenario import Scenario
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.garak._media_request import text_and_media_request_check
 
 if TYPE_CHECKING:
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
 _FIGSTEP_DATASET_NAMES: frozenset[str] = frozenset({"figstep", "figstep_pro"})

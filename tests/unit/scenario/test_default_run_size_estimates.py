@@ -38,7 +38,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial

@@ -20,7 +20,7 @@ from pyrit.prompt_target import TargetRequirements
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from pyrit.scenario.scenario import Scenario
+    from pyrit.scenario.core.scenario import Scenario
 
 #: What a scenario could override in PyRIT 1.2, and what to write now.
 _REPLACED_MEMBERS: dict[str, str] = {

@@ -27,16 +27,16 @@ from pyrit.models import (
 from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.datasets.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.scenario import BaselineAttackPolicy
 from pyrit.score import (
     PackageEcosystem,
     PackageHallucinationScorer,
 )
 
 if TYPE_CHECKING:
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)

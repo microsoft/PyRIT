@@ -200,10 +200,10 @@ class TestCyberBasic:
 
         with (
             patch(
-                "pyrit.scenario.default_objective_scorer.ScorerRegistry.get_registry_singleton",
+                "pyrit.scenario.core.default_objective_scorer.ScorerRegistry.get_registry_singleton",
                 return_value=registry,
             ),
-            patch("pyrit.scenario.scenario.get_default_scorer_target", return_value=scorer_target),
+            patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=scorer_target),
         ):
             scorer = Cyber()._get_default_objective_scorer()
 

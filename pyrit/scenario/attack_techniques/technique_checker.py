@@ -13,7 +13,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniquePolicy,
     describe_target_incompatibility,
 )
-from pyrit.scenario.scenario_target_defaults import (
+from pyrit.scenario.core.scenario_target_defaults import (
     get_default_adversarial_target,
     validate_default_adversarial_target,
 )
@@ -28,8 +28,8 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
-    from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
-    from pyrit.scenario.scenario_settings import ScenarioSettings
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
+    from pyrit.scenario.core.scenario_settings import ScenarioSettings
 
 
 def _accept_seed_group(seed_group: AttackSeedGroup) -> bool:

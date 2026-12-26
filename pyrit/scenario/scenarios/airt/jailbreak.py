@@ -34,13 +34,13 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     TechniqueRequirements,
     check_target_compatibility,
 )
-from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 
 if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 # Metadata key under which the resolved jailbreak templates are persisted, so a resumed run
 # replays the exact same set even when a random sample was drawn.

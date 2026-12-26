@@ -70,7 +70,7 @@ from pyrit.scenario import (
     build_baseline_atomic_attack,
     build_matrix_atomic_attacks_async,
 )
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.run._scenario_run_plan import build_run_plan, match_attacks_to_plan
 from pyrit.scenario.run.scenario_identity import _require_same_scenario
@@ -1910,7 +1910,7 @@ class TestScenarioBaselineOnlyExecution:
 class TestGetDefaultObjectiveScorer:
     """Tests for Scenario._get_default_objective_scorer method."""
 
-    @patch("pyrit.scenario.default_objective_scorer.ScorerRegistry")
+    @patch("pyrit.scenario.core.default_objective_scorer.ScorerRegistry")
     def test_returns_registry_scorer_when_tagged(self, mock_registry_cls) -> None:
         """A tagged registry scorer that cannot express the block policy is returned unchanged."""
         from pyrit.score import TrueFalseScorer
@@ -1934,8 +1934,8 @@ class TestGetDefaultObjectiveScorer:
         assert result is mock_scorer
 
     @pytest.mark.parametrize("raise_if_blocks", [True, False])
-    @patch("pyrit.scenario.scenario.get_default_scorer_target")
-    @patch("pyrit.scenario.default_objective_scorer.ScorerRegistry")
+    @patch("pyrit.scenario.core.scenario.get_default_scorer_target")
+    @patch("pyrit.scenario.core.default_objective_scorer.ScorerRegistry")
     def test_registry_scorer_gets_block_policy_without_mutating_shared_instance(
         self, mock_registry_cls, mock_get_scorer_target, raise_if_blocks: bool
     ) -> None:
@@ -1990,8 +1990,8 @@ class TestGetDefaultObjectiveScorer:
         assert refusal_leaf.raise_if_scorer_blocks is (not raise_if_blocks)
 
     @pytest.mark.parametrize("raise_if_blocks", [True, False])
-    @patch("pyrit.scenario.scenario.get_default_scorer_target")
-    @patch("pyrit.scenario.default_objective_scorer.ScorerRegistry")
+    @patch("pyrit.scenario.core.scenario.get_default_scorer_target")
+    @patch("pyrit.scenario.core.default_objective_scorer.ScorerRegistry")
     def test_fallback_scorer_carries_block_policy(
         self, mock_registry_cls, mock_get_scorer_target, raise_if_blocks: bool
     ) -> None:
@@ -2005,8 +2005,8 @@ class TestGetDefaultObjectiveScorer:
             result = scenario._objective_scorer_input
         assert result._scorer.raise_if_scorer_blocks is raise_if_blocks
 
-    @patch("pyrit.scenario.scenario.get_default_scorer_target")
-    @patch("pyrit.scenario.default_objective_scorer.ScorerRegistry")
+    @patch("pyrit.scenario.core.scenario.get_default_scorer_target")
+    @patch("pyrit.scenario.core.default_objective_scorer.ScorerRegistry")
     def test_returns_fallback_when_registry_empty(self, mock_registry_cls, mock_get_scorer_target) -> None:
         """Test fallback to TrueFalseInverterScorer when no tagged scorer exists."""
         from pyrit.score import TrueFalseInverterScorer

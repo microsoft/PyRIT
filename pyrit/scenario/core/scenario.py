@@ -32,33 +32,33 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry.resolution import resolve_declared_params
-from pyrit.scenario._scenario_migration import (
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
+from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique, _ScenarioTechniqueChecker
+from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
+from pyrit.scenario.attack_techniques.technique_resolution import merge_technique_factories
+from pyrit.scenario.core._scenario_migration import (
     _DeprecatedTargetRequirements,
     move_target_requirements,
     refuse_missing_methods,
     refuse_removed_arguments,
     refuse_replaced_members,
 )
-from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
-from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique, _ScenarioTechniqueChecker
-from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.scenario.attack_techniques.technique_resolution import merge_technique_factories
-from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
-from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
-from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
-from pyrit.scenario.default_objective_scorer import (
+from pyrit.scenario.core.default_objective_scorer import (
     _build_not_refused_scorer,
     _build_question_scorer,
     get_registered_default_objective_scorer,
 )
-from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
+from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
+from pyrit.scenario.core.scenario_parameters import _resolve_objective_target, get_common_parameters
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_settings import ScenarioSettings, _describe_seed_groups, _resolve_seed_groups
+from pyrit.scenario.core.scenario_target_defaults import get_default_scorer_target
+from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
+from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.run._run_size_estimate import estimate_every_technique, estimate_run_size
 from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
-from pyrit.scenario.scenario_parameters import _resolve_objective_target, get_common_parameters
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenario_settings import ScenarioSettings, _describe_seed_groups, _resolve_seed_groups
-from pyrit.scenario.scenario_target_defaults import get_default_scorer_target
 from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -71,8 +71,8 @@ if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.run.scenario_runner import ScenarioRunner
-    from pyrit.scenario.scenario_context import ScenarioContext
 
 logger = logging.getLogger(__name__)
 

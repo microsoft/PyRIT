@@ -95,7 +95,7 @@ def mock_runtime_env():
     ):
         with (
             override_default_adversarial_target(MockPromptTarget()),
-            patch("pyrit.scenario.scenario.get_default_scorer_target", return_value=MockPromptTarget()),
+            patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=MockPromptTarget()),
         ):
             yield
 

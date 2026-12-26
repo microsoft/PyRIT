@@ -95,10 +95,10 @@ from pyrit.scenario import (
     ScenarioRunner,
     TechniqueRequirements,
 )
+from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.run._scenario_run_progress import copy_cached_results_async
-from pyrit.scenario.scenario_settings import ScenarioSettings
 from pyrit.scenario.scenarios.benchmark import (
     AdversarialBenchmark,
 )
@@ -392,10 +392,10 @@ class TestAdversarialBenchmarkMetadata:
 
         with (
             patch(
-                "pyrit.scenario.default_objective_scorer.ScorerRegistry.get_registry_singleton",
+                "pyrit.scenario.core.default_objective_scorer.ScorerRegistry.get_registry_singleton",
                 return_value=registry,
             ),
-            patch("pyrit.scenario.scenario.get_default_scorer_target", return_value=scorer_target),
+            patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=scorer_target),
         ):
             scorer = bench._objective_scorer
 

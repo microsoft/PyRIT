@@ -21,8 +21,8 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
+from pyrit.scenario.core.scenario_parameters import get_common_parameters
 from pyrit.scenario.run import scenario_identity
-from pyrit.scenario.scenario_parameters import get_common_parameters
 from pyrit.score import Scorer
 
 _TEST_SCORER_ID = ComponentIdentifier(class_name="MockScorer", class_module="tests.unit.scenarios")

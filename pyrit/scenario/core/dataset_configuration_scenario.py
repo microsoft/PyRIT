@@ -27,6 +27,8 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
 )
+from pyrit.scenario.core.scenario import Scenario, _ScenarioComponents
+from pyrit.scenario.core.scenario_settings import _describe_seed_groups
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.datasets.dataset_configuration import (
     DatasetAttackConfiguration,
@@ -38,8 +40,6 @@ from pyrit.scenario.datasets.dataset_sampling import sample_with_coverage
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets, _may_meet_requirements
 from pyrit.scenario.run._run_size_estimate import describe_maximum, estimate_from_seed_group_count
 from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
-from pyrit.scenario.scenario import Scenario, _ScenarioComponents
-from pyrit.scenario.scenario_settings import _describe_seed_groups
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

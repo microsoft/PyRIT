@@ -29,6 +29,8 @@ from pyrit.models.scenario_readiness import SCENARIO_ROLE_REFERENCES_METADATA_KE
 from pyrit.prompt_target import ensure_targets_healthy_async, health_checkpoint, target_health_checks_enabled
 from pyrit.registry import RegistryMetadata
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniqueError
+from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError, MissingDatasetError
 from pyrit.scenario.run._scenario_run_operation import resolve_run_operation_async
 from pyrit.scenario.run._scenario_run_pass import _ScenarioRunPass
@@ -44,8 +46,6 @@ from pyrit.scenario.run.scenario_identity import (
     _hash_role_bindings,
     _require_same_scenario,
 )
-from pyrit.scenario.scenario_context import ScenarioContext
-from pyrit.scenario.scenario_target_defaults import override_default_adversarial_target
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping
@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.models import AttackSeedGroup
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
-    from pyrit.scenario.scenario import Scenario, _ScenarioComponents
+    from pyrit.scenario.core.scenario import Scenario, _ScenarioComponents
 
 logger = logging.getLogger(__name__)
 

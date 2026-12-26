@@ -30,7 +30,8 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.datasets.dataset_configuration import (
     DatasetAttackConfiguration,
     DatasetConstraintError,
@@ -39,14 +40,13 @@ from pyrit.scenario.datasets.dataset_configuration import (
     ResolvedDataset,
 )
 from pyrit.scenario.datasets.required_data import ScenarioRequiredData
-from pyrit.scenario.scenario import BaselineAttackPolicy
 from pyrit.score import CredentialLeakScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from typing import Literal
 
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 DATASET_SERVICES = "garak_api_key_services"

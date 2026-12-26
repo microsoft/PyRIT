@@ -43,15 +43,15 @@ from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_baseline_atomic_attacks
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.datasets.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.scenario import BaselineAttackPolicy
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.garak._media_request import text_and_media_request_check
 
 if TYPE_CHECKING:
     from pyrit.models import PromptDataType
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)

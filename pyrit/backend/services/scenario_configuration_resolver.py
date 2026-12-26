@@ -15,7 +15,7 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, Scenario
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario import override_default_adversarial_target, resolve_technique_tokens
-from pyrit.scenario.scenario_target_defaults import validate_default_adversarial_target
+from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:

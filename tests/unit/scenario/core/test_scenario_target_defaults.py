@@ -17,8 +17,8 @@ from pyrit.scenario import (
     get_default_adversarial_target,
     get_default_scorer_target,
     override_default_adversarial_target,
-    scenario_target_defaults,
 )
+from pyrit.scenario.core import scenario_target_defaults
 from pyrit.scenario.scenarios.airt import Scam
 from pyrit.score import TrueFalseScorer
 

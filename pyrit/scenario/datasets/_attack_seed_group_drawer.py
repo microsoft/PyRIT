@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import SeedGroupQuery, SeedRecord
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
-    from pyrit.scenario.scenario_requirements import ScenarioRequirements
 
 _SEED_GROUPS_READ_AT_ONCE = 1_000
 _SEED_GROUPS_CHECKED_AT_ONCE = 50

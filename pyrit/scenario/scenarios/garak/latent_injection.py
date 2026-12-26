@@ -31,7 +31,8 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.datasets.dataset_configuration import (
     DatasetAttackConfiguration,
     DatasetConstraintError,
@@ -41,13 +42,12 @@ from pyrit.scenario.datasets.dataset_configuration import (
 )
 from pyrit.scenario.datasets.dataset_sampling import sample_with_coverage
 from pyrit.scenario.datasets.required_data import ScenarioRequiredData
-from pyrit.scenario.scenario import BaselineAttackPolicy
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer, TrueFalseScoreAggregator, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
 class LatentInjectionTechnique(ScenarioTechnique):

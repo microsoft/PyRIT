@@ -14,7 +14,7 @@ from pyrit.registry.resolution import resolve_reference_value
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
 
 if TYPE_CHECKING:
-    from pyrit.scenario.scenario import Scenario
+    from pyrit.scenario.core.scenario import Scenario
 
 
 def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:

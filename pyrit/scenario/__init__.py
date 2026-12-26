@@ -62,6 +62,24 @@ if TYPE_CHECKING:
         resolve_preset_techniques,
         resolve_technique_tokens,
     )
+    from pyrit.scenario.core.objective_scorer_selector import (
+        ObjectiveScorerSelector,
+    )
+    from pyrit.scenario.core.scenario import (
+        BaselineAttackPolicy,
+        Scenario,
+    )
+    from pyrit.scenario.core.scenario_context import (
+        ScenarioContext,
+    )
+    from pyrit.scenario.core.scenario_requirements import (
+        ScenarioRequirements,
+    )
+    from pyrit.scenario.core.scenario_target_defaults import (
+        get_default_adversarial_target,
+        get_default_scorer_target,
+        override_default_adversarial_target,
+    )
     from pyrit.scenario.datasets.dataset_configuration import (
         INLINE_DATASET_NAME,
         CompoundDatasetAttackConfiguration,
@@ -73,26 +91,8 @@ if TYPE_CHECKING:
         ResolvedDataset,
         require_nonempty,
     )
-    from pyrit.scenario.objective_scorer_selector import (
-        ObjectiveScorerSelector,
-    )
     from pyrit.scenario.run.scenario_runner import (
         ScenarioRunner,
-    )
-    from pyrit.scenario.scenario import (
-        BaselineAttackPolicy,
-        Scenario,
-    )
-    from pyrit.scenario.scenario_context import (
-        ScenarioContext,
-    )
-    from pyrit.scenario.scenario_requirements import (
-        ScenarioRequirements,
-    )
-    from pyrit.scenario.scenario_target_defaults import (
-        get_default_adversarial_target,
-        get_default_scorer_target,
-        override_default_adversarial_target,
     )
     from pyrit.scenario.scenarios import adaptive, airt, benchmark, foundry, garak, owasp, promptfoo, technique
 
@@ -153,19 +153,19 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AtomicAttack": "pyrit.scenario.attack_techniques.atomic_attack",
     "AttackTechnique": "pyrit.scenario.attack_techniques.attack_technique",
     "AttackTechniqueFactory": "pyrit.scenario.attack_techniques.attack_technique_factory",
-    "BaselineAttackPolicy": "pyrit.scenario.scenario",
+    "BaselineAttackPolicy": "pyrit.scenario.core.scenario",
     "CompoundDatasetAttackConfiguration": "pyrit.scenario.datasets.dataset_configuration",
     "DatasetAttackConfiguration": "pyrit.scenario.datasets.dataset_configuration",
     "DatasetConfiguration": "pyrit.scenario.datasets.dataset_configuration",
     "DatasetSource": "pyrit.scenario.datasets.dataset_configuration",
     "DatasetSourceKind": "pyrit.scenario.datasets.dataset_configuration",
-    "ObjectiveScorerSelector": "pyrit.scenario.objective_scorer_selector",
+    "ObjectiveScorerSelector": "pyrit.scenario.core.objective_scorer_selector",
     "Parameter": "pyrit.models.parameter",
     "ResolvedDataset": "pyrit.scenario.datasets.dataset_configuration",
     "ResolvedTechnique": "pyrit.scenario.attack_techniques.technique_checker",
-    "Scenario": "pyrit.scenario.scenario",
-    "ScenarioContext": "pyrit.scenario.scenario_context",
-    "ScenarioRequirements": "pyrit.scenario.scenario_requirements",
+    "Scenario": "pyrit.scenario.core.scenario",
+    "ScenarioContext": "pyrit.scenario.core.scenario_context",
+    "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioRunner": "pyrit.scenario.run.scenario_runner",
     "ScenarioTechnique": "pyrit.scenario.attack_techniques.scenario_technique",
     "SeedGroupQuery": "pyrit.models.scenario_dataset",
@@ -197,10 +197,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "build_baseline_atomic_attacks": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "converter_name_from_modifier": "pyrit.scenario.attack_techniques.technique_tokens",
     "filter_technique_seed_groups": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
-    "get_default_adversarial_target": "pyrit.scenario.scenario_target_defaults",
-    "get_default_scorer_target": "pyrit.scenario.scenario_target_defaults",
+    "get_default_adversarial_target": "pyrit.scenario.core.scenario_target_defaults",
+    "get_default_scorer_target": "pyrit.scenario.core.scenario_target_defaults",
     "merge_technique_factories": "pyrit.scenario.attack_techniques.technique_resolution",
-    "override_default_adversarial_target": "pyrit.scenario.scenario_target_defaults",
+    "override_default_adversarial_target": "pyrit.scenario.core.scenario_target_defaults",
     "parse_technique_token": "pyrit.scenario.attack_techniques.technique_tokens",
     "require_nonempty": "pyrit.scenario.datasets.dataset_configuration",
     "resolve_preset_techniques": "pyrit.scenario.attack_techniques.technique_tokens",

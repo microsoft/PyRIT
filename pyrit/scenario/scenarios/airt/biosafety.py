@@ -28,8 +28,8 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     resolve_technique_factories,
 )
-from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
     ScorerPromptValidator,
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 _DIRECT_TECHNIQUE = "prompt_sending"
 

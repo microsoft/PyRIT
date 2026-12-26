@@ -13,14 +13,14 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
-from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
 from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer
 
 if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)

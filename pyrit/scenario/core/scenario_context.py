@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.score import TrueFalseScorer
 
 

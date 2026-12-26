@@ -19,7 +19,7 @@ from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.scenario import Scenario
+from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter

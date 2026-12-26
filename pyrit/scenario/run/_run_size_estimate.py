@@ -21,14 +21,14 @@ from pyrit.models import (
     SeedGroupQuery,
     scenario_dataset_size_from_limit,
 )
-from pyrit.scenario.scenario_settings import _get_selection_problem
+from pyrit.scenario.core.scenario_settings import _get_selection_problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from pyrit.models import AttackSeedGroup, ScenarioDatasetOptions, ScenarioDatasetSizeEstimate
     from pyrit.models.dataset_limit import ResolvedDatasetLimit
-    from pyrit.scenario.scenario_settings import ScenarioSettings
+    from pyrit.scenario.core.scenario_settings import ScenarioSettings
 
 _SOURCE_NOTE = (
     "Approximate count based on configured limits, without reading datasets. "

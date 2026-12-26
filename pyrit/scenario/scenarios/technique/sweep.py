@@ -34,8 +34,8 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     resolve_technique_factories,
 )
 from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
-from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
-from pyrit.scenario.scenario import Scenario
+from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
+from pyrit.scenario.core.scenario import Scenario
 from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
     from pyrit.executor.attack import SequentialChildAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)

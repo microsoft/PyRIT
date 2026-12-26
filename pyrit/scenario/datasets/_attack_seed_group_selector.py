@@ -23,9 +23,9 @@ if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
     from pyrit.models import AttackSeedGroup, SeedGroupDrawReport
     from pyrit.scenario.attack_techniques.technique_checker import _ScenarioTechniqueChecker
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+    from pyrit.scenario.core.scenario_settings import ScenarioSettings
     from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
-    from pyrit.scenario.scenario_requirements import ScenarioRequirements
-    from pyrit.scenario.scenario_settings import ScenarioSettings
 
 logger = logging.getLogger(__name__)
 

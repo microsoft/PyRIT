@@ -13,7 +13,7 @@ from pyrit.models import (
     ScorerEvaluationIdentifier,
     config_hash,
 )
-from pyrit.scenario.scenario_parameters import _COMMON_PARAMETER_NAMES
+from pyrit.scenario.core.scenario_parameters import _COMMON_PARAMETER_NAMES
 from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from pyrit.models import ComponentIdentifier, ScenarioResult
     from pyrit.models.scenario_readiness import ScenarioRoleBinding
-    from pyrit.scenario.scenario import Scenario
+    from pyrit.scenario.core.scenario import Scenario
 
 _TRIALS = "trials_per_objective"
 

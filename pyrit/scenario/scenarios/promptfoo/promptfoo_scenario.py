@@ -19,11 +19,11 @@ from pyrit.models import BoundedDatasetSize, Parameter, SatisfiesRubric, SeedGro
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 from pyrit.scenario.datasets.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.scenario import BaselineAttackPolicy
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenario_target_defaults import get_default_adversarial_target
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,

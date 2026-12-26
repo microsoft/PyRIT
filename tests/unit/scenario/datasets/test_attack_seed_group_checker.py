@@ -31,9 +31,9 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.attack_techniques.technique_checker import _ScenarioTechniqueChecker
+from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker, _SeedGroupCheck
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.scenario_settings import ScenarioSettings
 from pyrit.score import SubStringScorer
 
 _NEEDS_PROMPT = SeedGroupRequirements(required_user_prompt=True)

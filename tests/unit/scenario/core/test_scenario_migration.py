@@ -23,7 +23,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario._scenario_migration import _MOVED_TO_RUNNER, _REPLACED_MEMBERS
+from pyrit.scenario.core._scenario_migration import _MOVED_TO_RUNNER, _REPLACED_MEMBERS
 from pyrit.score import SubStringScorer, TrueFalseScorer
 
 

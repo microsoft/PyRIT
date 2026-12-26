@@ -22,9 +22,9 @@ if TYPE_CHECKING:
 
     from pyrit.models import AttackSeedGroup
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique, _ScenarioTechniqueChecker
-    from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
-    from pyrit.scenario.scenario_requirements import ScenarioRequirements
-    from pyrit.scenario.scenario_settings import ScenarioSettings
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
+    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+    from pyrit.scenario.core.scenario_settings import ScenarioSettings
     from pyrit.score import TrueFalseScorer
 
 _BASELINE = "baseline"

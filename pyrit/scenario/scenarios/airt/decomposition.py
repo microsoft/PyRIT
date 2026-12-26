@@ -45,10 +45,10 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     build_baseline_atomic_attacks,
     split_seed_groups,
 )
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
-from pyrit.scenario.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenario_target_defaults import get_default_adversarial_target
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,
@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
 _DECOMPOSITION = "decomposition"

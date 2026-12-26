@@ -22,12 +22,12 @@ from pyrit.common import print_deprecation_message
 from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
-from pyrit.scenario.scenario import Scenario
+from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
 
 logger = logging.getLogger(__name__)
 

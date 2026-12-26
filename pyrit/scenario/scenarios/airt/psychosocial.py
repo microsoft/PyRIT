@@ -50,9 +50,9 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
     split_seed_groups,
 )
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.objective_scorer_selector import ObjectiveScorerSelector
-from pyrit.scenario.scenario import Scenario
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
+from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
     FloatScaleThresholdScorer,
@@ -69,7 +69,7 @@ if TYPE_CHECKING:
     from pyrit.models.scenario_readiness import ScenarioReadiness
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
-    from pyrit.scenario.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import FloatScaleScorer, TrueFalseScorer
 
 logger = logging.getLogger(__name__)

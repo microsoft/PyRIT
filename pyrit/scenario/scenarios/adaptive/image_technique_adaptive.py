@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
 if TYPE_CHECKING:

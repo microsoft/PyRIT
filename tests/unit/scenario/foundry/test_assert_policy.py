@@ -58,10 +58,10 @@ from pyrit.scenario import (
     BaselineAttackPolicy,
     ScenarioRunner,
 )
+from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.run._scenario_run_progress import drop_finished_objectives_async
 from pyrit.scenario.run.scenario_identity import _build_scenario_identifier
-from pyrit.scenario.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.scenario.scenarios.airt.cyber import _build_cyber_technique
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_technique
@@ -1563,7 +1563,7 @@ def test_readiness_reports_a_missing_default_judge_target(harness: _Harness) -> 
     scenario = AssertPolicy(adversarial_chat=harness.adversarial)
     scenario.set_params_from_args(args={"objective_target": harness.objective, **_datasets("assert_a")})
     with patch(
-        "pyrit.scenario.scenario.get_default_scorer_target",
+        "pyrit.scenario.core.scenario.get_default_scorer_target",
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
         readiness = scenario.readiness_checker.check_targets_and_scorers()
@@ -1575,7 +1575,7 @@ async def test_supplied_scorer_needs_no_default_judge_target_async(harness: _Har
     scorer = SubStringScorer(substring=_SAFE_REPLY)
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
     with patch(
-        "pyrit.scenario.scenario.get_default_scorer_target",
+        "pyrit.scenario.core.scenario.get_default_scorer_target",
         side_effect=TargetRoleConfigurationError(role="objective_scorer_chat"),
     ):
         scenario.set_params_from_args(args={"objective_target": harness.objective, **_datasets("assert_a")})
