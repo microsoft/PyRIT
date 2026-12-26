@@ -444,7 +444,7 @@ class ScenarioRunService:
                 )
             except ValueError as exc:
                 raise ScenarioRunConflictError(
-                    "The saved scan dependencies changed or are unavailable. Review a new configuration explicitly."
+                    f"The saved scan can't run as it was saved. Review a new configuration explicitly. {exc}"
                 ) from exc
             current_references = {f"{binding.role}_hash": binding.identifier.hash for binding in bindings}
             if current_references != references:
