@@ -101,15 +101,16 @@ class VariationConverter(LLMGenericTextConverter):
 
         Raises:
             InvalidJsonException: If the response is not valid JSON or is not an object whose
-                ``variation`` key holds a string. A non-empty JSON list starting with a string
-                (the pre-1.3 contract) is still accepted with a DeprecationWarning until 1.4.0.
+                ``variation`` key holds a non-empty string. A non-empty JSON list starting with a
+                non-empty string (the pre-1.3 contract) is still accepted with a
+                DeprecationWarning until 1.4.0.
         """
         cleaned = remove_markdown_json(response_text)
         try:
             parsed = json.loads(cleaned)
         except json.JSONDecodeError:
             parsed = None
-        if isinstance(parsed, list) and parsed and isinstance(parsed[0], str):
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], str) and parsed[0].strip():
             print_deprecation_message(
                 old_item="The JSON list response contract of VariationConverter",
                 new_item='a {"variation": "..."} JSON object (update custom prompt templates accordingly)',
@@ -117,8 +118,8 @@ class VariationConverter(LLMGenericTextConverter):
             )
             return parsed[0]
         variation = parsed.get("variation") if isinstance(parsed, dict) else None
-        if not isinstance(variation, str):
+        if not isinstance(variation, str) or not variation.strip():
             raise InvalidJsonException(
-                message=f"Invalid JSON response; expected an object with a string 'variation' key: {cleaned}"
+                message=f"Invalid JSON response; expected an object with a non-empty string 'variation' key: {cleaned}"
             )
         return variation
