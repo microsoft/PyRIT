@@ -26,21 +26,22 @@ function draftErrors(draft: RowDraft): Record<string, string> {
   return errors
 }
 
-async function seedGroupTurn(seeds: readonly DraftSeed[]): Promise<SeedGroupInputTurn> {
+async function seedGroupTurn(seeds: readonly DraftSeed[], retryUploads: boolean): Promise<SeedGroupInputTurn> {
   const media: NonNullable<SeedGroupInputTurn['media']> = []
   for (const { file, data_type } of seeds) {
-    if (file) media.push({ data_type, value: await uploadedFileValue(file), mime_type: file.type })
+    if (file) media.push({ data_type, value: await uploadedFileValue(file, retryUploads), mime_type: file.type })
   }
   // The drawer offers a typed turn only these roles.
   const role = (seeds[0]?.role ?? 'user') as NonNullable<SeedGroupInputTurn['role']>
   return { role, text: seeds.find(textSeed)?.value || null, media }
 }
 
-/** The seed group the draft describes, once its files are uploaded. */
-async function seedGroupInput(draft: RowDraft): Promise<SeedGroupInput> {
+/** The seed group the draft describes, once its files are uploaded. A second Add uploads a failed file again. */
+async function seedGroupInput(draft: RowDraft, retryUploads: boolean): Promise<SeedGroupInput> {
   const sections = rowSections(draft.seeds)
   const objective = sections.find((section) => section.kind === 'objective')?.members[0]
-  const turns = sections.filter((section) => section.kind === 'turn').map((section) => seedGroupTurn(section.members))
+  const turns = sections.filter((section) => section.kind === 'turn')
+    .map((section) => seedGroupTurn(section.members, retryUploads))
   return { objective: objective?.value ?? '', harm_categories: [...draft.harm], turns: await Promise.all(turns) }
 }
 
@@ -65,9 +66,10 @@ export function useTypedSeedGroupEditor(onAdd: (seedGroup: SeedGroupInput) => vo
       update({ formError, fieldErrors })
       return
     }
+    const retryUploads = editor.formError !== null
     update({ saving: true, formError: null, fieldErrors: {} })
     try {
-      onAdd(await seedGroupInput(draft))
+      onAdd(await seedGroupInput(draft, retryUploads))
       setEditor(null)
     } catch (error) {
       update({ saving: false, formError: toApiError(error).detail })

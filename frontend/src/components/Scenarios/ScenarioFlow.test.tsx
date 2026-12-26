@@ -80,6 +80,7 @@ const SCENARIO: RegisteredScenario = {
     tags: [],
   }],
   default_datasets: ['harmbench'],
+  exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
   baseline_policy: 'enabled',
   include_baseline_by_default: true,
   uses_default_adversarial_target: true,

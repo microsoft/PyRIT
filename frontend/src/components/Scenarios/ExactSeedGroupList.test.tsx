@@ -196,6 +196,44 @@ describe('ExactSeedGroupList', () => {
 
     expect(await screen.findByText('Upload failed for painting.png: Too large.')).toBeInTheDocument()
     expect(list).toEqual([])
+
+    mockUpload.mockResolvedValue({ value: 'pyrit-upload:2' } as Awaited<ReturnType<typeof mediaApi.upload>>)
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => expect(list).toHaveLength(1))
+    expect(list[0]?.entry).toMatchObject({
+      turns: [{ media: [{ data_type: 'image_path', value: 'pyrit-upload:2', mime_type: 'image/png' }] }],
+    })
+  })
+
+  it('finds rows but marks none while the scan settings are incomplete', async () => {
+    const user = userEvent.setup()
+    mockSearch.mockResolvedValue(searchPage([summary('1')], {
+      seed_group_issues: [{ index: 0, technique: 'crescendo', outcome: 'skipped', reason: 'Needs one turn.' }],
+    }))
+    renderList([], { scan: null })
+
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+
+    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
+    expect(mockSearch).toHaveBeenLastCalledWith(
+      'foundry.red_team_agent',
+      { dataset_names: ['ds_a'], seed_types: ['objective'], limit: 20, data_types: [], harm_categories: [] },
+      expect.any(AbortSignal),
+    )
+    expect(screen.queryByText('crescendo: Needs one turn.')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [[], 'No compatible datasets available.'],
+    [[dataset('unloaded', { loaded: false })], "None of this scenario's datasets holds stored objectives."],
+    [[dataset('prompts', { seed_types: ['prompt'] })], "None of this scenario's datasets holds stored objectives."],
+  ])('says why nothing can be picked from %#', async (datasets, message) => {
+    renderList([], { datasets })
+
+    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add from datasets' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New seed group' })).toBeEnabled()
   })
 
   it("reads the text of a rerun's stored seed groups and keeps the version the run used", async () => {

@@ -636,10 +636,11 @@ function ScenarioLaunchForm({
     linkedDatasetError,
   ])
   const estimateResult = useMemo(() => buildEstimateRequest(launchInput), [launchInput])
-  // The list's search needs the form's other settings, which may still be incomplete.
+  // The list's search runs under the form's other settings. While they don't make a request, the search
+  // still finds rows, but nothing says what the run would do with them.
   const exactListScan = useMemo(() => {
     const result = buildEstimateRequest({ ...launchInput, seedGroupList: null, seedGroupEdits: {}, datasetProblems: [] })
-    return result.ok ? result.request : {}
+    return result.ok ? result.request : null
   }, [launchInput])
   const estimateRequest = useMemo(
     () => estimateResult.ok ? estimateResult.request : null,
@@ -1302,7 +1303,7 @@ function ScenarioLaunchForm({
                   canGenerate={acceptsAnyNamedDataset(scenario, datasetOptions)}
                 />}
               </div>
-              {scenario.exact_selection?.unsupported_reason === null && (
+              {scenario.exact_selection.unsupported_reason === null && (
                 <TabList aria-label="Seed groups" selectedValue={seedGroupTab} disabled={submitting}
                   onTabSelect={(_event, data) => dispatch({ type: 'setSeedGroupTab', tab: data.value as SeedGroupTab })}>
                   <Tab value="random">Random from datasets</Tab>
@@ -1326,7 +1327,7 @@ function ScenarioLaunchForm({
               ))}
               {exactList !== null ? <ExactSeedGroupList
                 scenarioName={scenario.scenario_name} seedGroups={exactList} problems={exactListProblems}
-                maxSeedGroups={scenario.exact_selection?.max_seed_groups ?? exactList.length}
+                maxSeedGroups={scenario.exact_selection.max_seed_groups}
                 scan={exactListScan}
                 datasets={datasetMetadata.items.filter((item) => !datasetDefaults.required_datasets.includes(item.name))}
                 datasetsLoading={datasetMetadata.loading} datasetsError={datasetMetadata.error}

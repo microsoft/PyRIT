@@ -2150,7 +2150,7 @@ export interface RegisteredScenario {
   dataset_options?: ScenarioDatasetOptions
   dataset_defaults?: ScenarioDatasetSettings
   /** Whether the scenario can run an exact list of seed groups, and how many it can hold. */
-  exact_selection?: { unsupported_reason: string | null; max_seed_groups: number }
+  exact_selection: { unsupported_reason: string | null; max_seed_groups: number }
   baseline_policy: 'enabled' | 'disabled' | 'forbidden'
   include_baseline_by_default: boolean
   uses_default_adversarial_target: boolean

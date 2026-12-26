@@ -23,8 +23,8 @@ interface ExactSeedGroupListProps {
   /** What the server says about the rows, by row key. */
   problems: ReadonlyMap<string, readonly ExactSeedGroupProblem[]>
   maxSeedGroups: number
-  /** The form's other settings, for the search to say what each technique does with a row. */
-  scan: Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'>
+  /** The form's other settings, or null while they don't make a request and no row can be marked. */
+  scan: Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'> | null
   /** The scenario's compatible datasets. */
   datasets: readonly DatasetInfo[]
   datasetsLoading: boolean
@@ -54,9 +54,14 @@ export default function ExactSeedGroupList({
   const remove = (removed: string): void => { onChange((current) => current.filter(({ key }) => key !== removed)) }
   const editor = useTypedSeedGroupEditor((seedGroup) => { add(exactSeedGroup(seedGroup)) })
   const searchable = datasets.filter((dataset) => dataset.loaded && dataset.seed_types.includes('objective'))
+  const emptyDatasets = datasets.length === 0
+    ? 'No compatible datasets available.'
+    : searchable.length === 0 ? "None of this scenario's datasets holds stored objectives." : null
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 
-  // A rerun's list names its stored seed groups by ID, so their text is read once. A row keeps its ID if that fails.
+  // A rerun's list names its stored seed groups by ID, so their text is read once; the browser limits how many
+  // of those reads run at a time. A row keeps its ID if its read fails. The text read is the stored seed group's
+  // latest, which is what a row whose version changed offers.
   const [unread] = useState(() => seedGroups.filter(({ entry, text }) => text === null && !('objective' in entry)))
   useEffect(() => {
     const controller = new AbortController()
@@ -85,7 +90,7 @@ export default function ExactSeedGroupList({
             aria-label="Retry loading this scenario's datasets" onClick={onReloadDatasets}>Retry</Button>
         </MessageBarActions>
       </MessageBar>}
-      {!datasetsLoading && datasetsError === null && searchable.length === 0 && <Text>No compatible datasets available.</Text>}
+      {!datasetsLoading && datasetsError === null && emptyDatasets !== null && <Text>{emptyDatasets}</Text>}
       <div className={styles.controls}>
         <Button className={styles.button} disabled={disabled || fullMessage !== null || datasetsLoading || searchable.length === 0}
           onClick={() => { setPicking(true) }}>Add from datasets</Button>

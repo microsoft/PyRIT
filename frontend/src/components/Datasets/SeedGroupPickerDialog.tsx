@@ -27,8 +27,11 @@ const FIRST_PAGE: SeedBrowserQuery = {
 
 interface SeedGroupPickerDialogProps {
   scenarioName: string
-  /** The form's other settings, which decide what a row's techniques do with it. Read once, when the dialog opens. */
-  scan: Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'>
+  /**
+   * The form's other settings, which decide what a row's techniques do with it, read once when the dialog
+   * opens. Null while the form doesn't make a request: rows are found, but none is marked.
+   */
+  scan: Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'> | null
   /** The stored datasets with objectives that the scenario can use. Read once, since a page belongs to its search. */
   datasets: readonly DatasetInfo[]
   selectedKeys: ReadonlySet<string>
@@ -44,7 +47,9 @@ export default function SeedGroupPickerDialog({
   scenarioName, scan, datasets, selectedKeys, fullMessage, onAdd, onRemove, onClose,
 }: SeedGroupPickerDialogProps) {
   const styles = useSeedGroupPickerDialogStyles()
-  const [searched] = useState(() => ({ scan: { ...scan, dataset_names: datasets.map(({ name }) => name) }, datasets }))
+  const [searched] = useState(() => ({
+    scan: { ...(scan ?? {}), dataset_names: datasets.map(({ name }) => name) }, marked: scan !== null, datasets,
+  }))
   const [query, setQuery] = useState(FIRST_PAGE)
   const [cursors, setCursors] = useState<readonly (string | null)[]>([])
   const { page, loading, error, retry } = useScenarioSeedGroupSearch(scenarioName, searched.scan, query)
@@ -97,8 +102,8 @@ export default function SeedGroupPickerDialog({
               <TableCell className={styles.cell}>
                 <Text block className={styles.text}>{item.preview}</Text>
                 {item.attached_prompts > 0 && <Text block size={200} className={styles.note}>{attachedLabel(item.attached_prompts)}</Text>}
-                <SeedGroupProblems
-                  problems={page.seed_group_issues.filter((issue) => issue.index === index).map(issueProblem)} />
+                {searched.marked && <SeedGroupProblems
+                  problems={page.seed_group_issues.filter((issue) => issue.index === index).map(issueProblem)} />}
               </TableCell>
               <TableCell className={mergeClasses(styles.cell, styles.datasetCell)}><Text>{item.dataset_name}</Text></TableCell>
             </TableRow>
