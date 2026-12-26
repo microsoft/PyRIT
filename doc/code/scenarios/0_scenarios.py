@@ -65,6 +65,8 @@
 #    - `technique_class`: Your technique enum class
 #    - Implement `_build_atomic_attacks_async(context)` — the single abstract extension point.
 #      Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line.
+#    - If the whole evaluation needs something from its target, seed groups, or scorer, declare it in
+#      `REQUIREMENTS`. See [Scenario Requirements](./7_scenario_requirements.ipynb).
 #
 # 3. **Default Seed Groups**: Override `get_default_seed_groups()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
 #    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)`
