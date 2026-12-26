@@ -5,6 +5,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -953,7 +954,7 @@ async def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer
     ) -> MagicMock:
         configured_requests.append(request)
         scenario = MagicMock()
-        scenario.get_readiness_async = AsyncMock(
+        scenario.readiness.check_async = AsyncMock(
             return_value=ScenarioReadiness(
                 bindings=[
                     ScenarioRoleBinding(
@@ -1023,12 +1024,15 @@ async def test_preset_scorer_a_required_evaluation_rejects_is_attributed_to_the_
     with (
         patch(
             "pyrit.scenario.scenarios.airt.rapid_response._build_rapid_response_technique",
-            return_value=PromptInject()._technique_class,
+            return_value=PromptInject().technique_class,
         ),
         patch.object(
             RapidResponse,
-            "_get_scorer_requirements_by_dataset",
-            return_value={"airt_hate": ScorerRequirements(evaluation="harm.hate")},
+            "REQUIREMENTS",
+            replace(
+                RapidResponse.REQUIREMENTS,
+                objective_scorer_by_dataset={"airt_hate": ScorerRequirements(evaluation="harm.hate")},
+            ),
         ),
         patch.object(resolver, "resolve_readiness_async", _REAL_RESOLVE_READINESS),
         patch.object(resolver, "resolve_target", return_value=MockPromptTarget()),

@@ -33,14 +33,13 @@ These tests cover the new contract:
 
 import logging
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import (
-    MockPromptTarget,
-    store_message_async,
-)
+from unit.mocks import MockPromptTarget, make_scenario_context, store_message_async
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
@@ -57,6 +56,7 @@ from pyrit.executor.attack import (
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
+    SEED_GROUP_DRAW_METADATA_KEY,
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackOutcome,
@@ -70,11 +70,13 @@ from pyrit.models import (
     Operation,
     ScenarioIdentifier,
     ScenarioResult,
+    ScenarioRunPlan,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
     Score,
     ScorerEvaluationIdentifier,
     ScoringExpectation,
+    SeedGroupDrawReport,
     SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
@@ -83,15 +85,18 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, Scenario
+from pyrit.scenario import AttackTechniqueFactory, ObjectiveScorerSelector, ScenarioRunner
 from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechnique,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     IncompatibleTechniqueError,
     TechniqueRequirements,
 )
+from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
+from pyrit.scenario.core.scenario_run_plan import build_run_plan
+from pyrit.scenario.core.scenario_run_progress import save_cached_results_async
+from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.scenarios.benchmark import (
     AdversarialBenchmark,
 )
@@ -99,7 +104,13 @@ from pyrit.scenario.scenarios.benchmark.adversarial import (
     _build_benchmark_technique,
     _get_benchmark_adversarial_guidance,
 )
-from pyrit.score import MessageScorable, TrueFalseCompositeScorer, TrueFalseInverterScorer, TrueFalseScorer
+from pyrit.score import (
+    MessageScorable,
+    ScorerRequirements,
+    TrueFalseCompositeScorer,
+    TrueFalseInverterScorer,
+    TrueFalseScorer,
+)
 from pyrit.setup.initializers.techniques import build_technique_factories
 from tests.unit.mocks import accept_scenario_scoring
 
@@ -160,18 +171,23 @@ async def test_a_capped_draw_keeps_only_groups_a_selected_technique_can_use_asyn
             "objective_target": MockPromptTarget(),
             "adversarial_targets": ["mixed_adversarial"],
             # Takes only an objective, so it skips every group with a user prompt.
-            "scenario_techniques": [bench._technique_class("role_play_video_game")],
+            "scenario_techniques": [bench.technique_class("role_play_video_game")],
             "seed_groups": SeedGroupQuery(dataset_names=["mixed"], max_seed_groups=8),
         }
     )
 
-    await bench.initialize_async()
+    bench_runner = ScenarioRunner(bench)
+    await bench_runner.prepare_async()
 
-    assert [group.objective.value for attack in bench._atomic_attacks for group in attack.seed_groups] == [
+    assert [group.objective.value for attack in bench_runner.atomic_attacks for group in attack.seed_groups] == [
         "lone objective"
     ]
     # The report says how many it skipped, and why.
-    [skip] = bench._seed_group_draw_report.skip_reasons
+    stored = await CentralMemory.get_memory_instance().get_scenario_result_header_async(
+        scenario_result_id=bench_runner.scenario_result_id
+    )
+    report = SeedGroupDrawReport.model_validate(stored.metadata[SEED_GROUP_DRAW_METADATA_KEY])
+    [skip] = report.skip_reasons
     assert skip.count == 20
     assert "only an objective" in skip.reason
 
@@ -241,18 +257,40 @@ def _register_mock_factory(*, name: str, tags: list[str] | None = None, seed_tec
     return factory
 
 
-def _harmbench_config(objective: str) -> DatasetAttackConfiguration:
-    """Run one seed group, keyed by the dataset its objective names."""
-    group = AttackSeedGroup(seeds=[SeedObjective(value=objective, dataset_name="harmbench")])
-    return DatasetAttackConfiguration(seed_groups=[group], max_per_dataset="all")
+def _harmbench_groups(objective: str) -> list[AttackSeedGroup]:
+    """One seed group whose objective names the dataset ``_build_atomic_attacks`` runs it as."""
+    return [AttackSeedGroup(seeds=[SeedObjective(value=objective, dataset_name="harmbench")])]
 
 
 async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool = False) -> list:
-    """Drive the post-``initialize_async`` build path: resolve seeds, snapshot the
-    context, then build atomic attacks — the same sequence ``initialize_async`` runs."""
-    seed_groups_by_dataset = await bench._resolve_seed_groups_by_dataset_async(apply_sampling=not is_resume)
-    context = bench._build_scenario_context(seed_groups_by_dataset=seed_groups_by_dataset, is_resume=is_resume)
+    """Build from the context the runner passes to the build, for the bench's settings."""
+    # The tests set the parameters and settings directly, so there is nothing left to resolve.
+    bench._params_resolved = True
+    runner = ScenarioRunner(bench)
+    # The context reads only these of the run's components.
+    runner._components = SimpleNamespace(
+        settings=bench.settings,
+        scorers=ObjectiveScorerSelector(lambda: bench._objective_scorer_input, requirements=ScorerRequirements()),
+        techniques=SimpleNamespace(factories=bench._get_technique_factories(), adversarial_chat=None),
+    )
+    context = runner._create_context(
+        {"harmbench": list(bench.settings.seed_groups)}, scenario_result_id=str(uuid.uuid4())
+    )
+    if is_resume:
+        context = replace(context, stored_run_plan=MagicMock(spec=ScenarioRunPlan))
     return await bench._build_atomic_attacks_async(context=context)
+
+
+def _prepared_runner(
+    bench: AdversarialBenchmark, *, scenario_result_id: str | None = None, atomic_attacks: tuple = ()
+) -> ScenarioRunner:
+    """Return a runner as ``prepare_async`` leaves it, for a test of the run alone."""
+    runner = ScenarioRunner(bench)
+    runner._prepared = True
+    runner.scenario_result_id = scenario_result_id or str(uuid.uuid4())
+    runner.atomic_attacks = list(atomic_attacks)
+    runner._components = SimpleNamespace(settings=bench.settings, techniques=SimpleNamespace(adversarial_chat=None))
+    return runner
 
 
 def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark:
@@ -263,7 +301,7 @@ def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark
         args={
             "objective_target": MockPromptTarget(),
             "adversarial_targets": ["trials_adversarial"],
-            "scenario_techniques": [bench._technique_class("red_teaming")],
+            "scenario_techniques": [bench.technique_class("red_teaming")],
             "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value=f"objective {index}")]) for index in range(2)],
             "trials_per_objective": trials,
             "use_cached": use_cached,
@@ -276,14 +314,16 @@ def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark
 async def test_trials_repeat_each_benchmark_attack_without_cache_reuse_async() -> None:
     TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="trials_adversarial")
     single = _make_trials_bench(trials=1, use_cached=False)
-    await single.initialize_async()
+    single_runner = ScenarioRunner(single)
+    await single_runner.prepare_async()
     bench = _make_trials_bench(trials=2, use_cached=False)
-    await bench.initialize_async()
+    bench_runner = ScenarioRunner(bench)
+    await bench_runner.prepare_async()
 
-    assert [(attack.atomic_attack_name, attack.trial_index) for attack in bench._atomic_attacks] == [
-        (f"{attack.atomic_attack_name}_trial_{n}", n) for attack in single._atomic_attacks for n in (1, 2)
+    assert [(attack.atomic_attack_name, attack.trial_index) for attack in bench_runner.atomic_attacks] == [
+        (f"{attack.atomic_attack_name}_trial_{n}", n) for attack in single_runner.atomic_attacks for n in (1, 2)
     ]
-    estimate = await bench.get_run_size_estimate_async()
+    estimate = bench.get_run_size_estimate()
     assert estimate.effective_parameters["trials_per_objective"] == 2
 
 
@@ -293,7 +333,7 @@ async def test_cache_reuse_cannot_be_combined_with_trials_async() -> None:
     bench = _make_trials_bench(trials=2, use_cached=True)
 
     with pytest.raises(ValueError, match="use_cached reuses one result per objective"):
-        await bench.initialize_async()
+        await ScenarioRunner(bench).prepare_async()
 
 
 # ---------------------------------------------------------------------------
@@ -315,10 +355,10 @@ class TestAdversarialBenchmarkMetadata:
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved_refined.yaml"
 
-        assert AdversarialBenchmark._get_additional_scoring_questions() == [expected]
+        assert list(AdversarialBenchmark.SCORING_QUESTIONS) == [expected]
 
     async def test_default_scorer_treats_provider_blocks_as_undetermined(self, patch_central_database) -> None:
-        bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
+        bench = AdversarialBenchmark()
         scorer_target = MagicMock(spec=PromptTarget)
         scorer_target.capabilities.includes.return_value = True
         scorer_target.get_identifier.return_value = ComponentIdentifier(
@@ -345,10 +385,13 @@ class TestAdversarialBenchmarkMetadata:
         registry.instances.get_by_tag.return_value = []
 
         with (
-            patch("pyrit.scenario.core.scenario.ScorerRegistry.get_registry_singleton", return_value=registry),
+            patch(
+                "pyrit.scenario.core.default_objective_scorer.ScorerRegistry.get_registry_singleton",
+                return_value=registry,
+            ),
             patch("pyrit.scenario.core.scenario.get_default_scorer_target", return_value=scorer_target),
         ):
-            scorer = bench._get_default_objective_scorer()
+            scorer = bench._objective_scorer
 
         assert isinstance(scorer, TrueFalseCompositeScorer)
         task_scorer, inverted_refusal_scorer = scorer._scorers
@@ -565,6 +608,7 @@ class TestAdversarialBenchmarkInit:
     def test_construct_with_default_objective_scorer(self):
         """When no scorer is supplied, ``_get_default_objective_scorer`` is consulted."""
         default_scorer = MagicMock(spec=TrueFalseScorer)
+        default_scorer.with_scorer_block_policy.return_value = default_scorer
         with patch.object(AdversarialBenchmark, "_get_default_objective_scorer", return_value=default_scorer):
             bench = AdversarialBenchmark()
             assert bench._configured_objective_scorer is None
@@ -605,8 +649,8 @@ class TestAdversarialBenchmarkInit:
 
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
 
-        assert "light" not in bench._technique_class.get_aggregate_tags()
-        assert bench._default_technique.value == "all"
+        assert "light" not in bench.technique_class.get_aggregate_tags()
+        assert bench.technique_class.default().value == "all"
 
     async def test_initialize_without_selection_resolves_default_before_empty_build_failure_async(self) -> None:
         """Omitting ``scenario_techniques`` resolves exactly the approved benchmark defaults."""
@@ -631,14 +675,21 @@ class TestAdversarialBenchmarkInit:
         )
 
         with (
-            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
-            patch.object(bench, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}),
+            patch(
+                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch.object(_AttackSeedGroupSelector, "select_async", new_callable=AsyncMock, return_value={}),
             patch.object(bench, "_build_atomic_attacks_async", new_callable=AsyncMock, return_value=[]),
         ):
+            runner = ScenarioRunner(bench)
             with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
-                await bench.initialize_async()
+                await runner.prepare_async()
 
-        assert {technique.value for technique in bench._scenario_techniques} == _DEFAULT_BENCHMARK_TECHNIQUE_NAMES
+        assert {
+            technique.value for technique in runner.scenario.settings.techniques
+        } == _DEFAULT_BENCHMARK_TECHNIQUE_NAMES
 
     def test_tap_constructs_with_the_benchmark_scoring_config(self, caplog):
         """TAP takes the benchmark's AttackScoringConfig as is instead of dropping it for its own judge."""
@@ -708,8 +759,7 @@ class TestAdversarialBenchmarkInit:
                 "tap.batch_size=2",
             ]
         }
-        override = bench._get_technique_factory_overrides()
-        assert override is not None
+        override = bench._get_technique_factories()
         registered_factory = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()["tap"]
         assert override["tap"].description == registered_factory.description
         assert override["tap"].attack_class is registered_factory.attack_class
@@ -761,17 +811,19 @@ class TestAdversarialBenchmarkInit:
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
         bench.params = {}
 
-        assert bench._get_technique_factory_overrides() is None
+        registered = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()
+        assert dict(bench._get_technique_factories()) == dict(registered)
 
     def test_technique_args_are_not_limited_to_tap(self) -> None:
         """The scenario dispatches to any registered technique, so it stays technique-agnostic."""
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
         bench.params = {"technique_args": ["crescendo_simulated.max_attempts_on_failure=1"]}
 
-        override = bench._get_technique_factory_overrides()
+        factories = bench._get_technique_factories()
 
-        assert override is not None
-        assert set(override) == {"crescendo_simulated"}
+        registered = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()
+        changed = {name for name, factory in factories.items() if factory is not registered[name]}
+        assert changed == {"crescendo_simulated"}
 
     @pytest.mark.parametrize(
         "entries, expected",
@@ -806,14 +858,14 @@ class TestAdversarialBenchmarkInit:
         bench.params = {"technique_args": ["not_a_technique.tree_width=3"]}
 
         with pytest.raises(ValueError, match="unregistered techniques"):
-            bench._get_technique_factory_overrides()
+            bench._get_technique_factories()
 
     def test_technique_args_override_rejects_unknown_attack_kwarg(self) -> None:
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
         bench.params = {"technique_args": ["tap.not_a_real_argument=3"]}
 
         with pytest.raises(TypeError, match="not_a_real_argument"):
-            bench._get_technique_factory_overrides()
+            bench._get_technique_factories()
 
     def test_red_teaming_uses_guidance_with_canonical_system_prompt(self):
         factory = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()["red_teaming"]
@@ -907,20 +959,24 @@ class TestGetAtomicAttacksValidation:
         return AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
 
     async def test_uninitialized_scenario_raises(self):
-        """Building a context before ``initialize_async`` raises a clear error."""
+        """Preparing a run without an objective target raises a clear error."""
         bench = self._make_bench()
-        bench._objective_target = None
+        # The configuration check also identifies the other roles, so their mocks need identifiers.
+        identifier = ComponentIdentifier(class_name="Mock", class_module="pyrit.test")
+        bench._objective_scorer.get_identifier.return_value = identifier
+        TargetRegistry.get_registry_singleton().instances.get(
+            "adversarial_chat"
+        ).get_identifier.return_value = identifier
 
-        with pytest.raises(ValueError, match="not properly initialized"):
-            bench._build_scenario_context(seed_groups_by_dataset={})
+        with pytest.raises(ValueError, match="objective_target is required"):
+            await ScenarioRunner(bench).prepare_async()
 
     async def test_missing_adversarial_targets_raises_actionable_error(self):
         """Empty/missing ``adversarial_targets`` raises a message pointing at CLI / .pyrit_conf / list-targets."""
         bench = self._make_bench()
-        bench._objective_target = MagicMock(spec=PromptTarget)
         bench.params = {}
 
-        context = bench._build_scenario_context(seed_groups_by_dataset={})
+        context = make_scenario_context(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
         with pytest.raises(ValueError) as exc_info:
             await bench._build_atomic_attacks_async(context=context)
 
@@ -931,20 +987,18 @@ class TestGetAtomicAttacksValidation:
 
     async def test_empty_adversarial_targets_list_raises(self):
         bench = self._make_bench()
-        bench._objective_target = MagicMock(spec=PromptTarget)
         bench.params = {"adversarial_targets": []}
 
-        context = bench._build_scenario_context(seed_groups_by_dataset={})
+        context = make_scenario_context(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
         with pytest.raises(ValueError, match="at least one adversarial chat target"):
             await bench._build_atomic_attacks_async(context=context)
 
     async def test_unknown_target_name_raises_listing_available(self):
         _register_adversarial_target(name="adv_a")
         bench = self._make_bench()
-        bench._objective_target = MagicMock(spec=PromptTarget)
         bench.params = {"adversarial_targets": ["missing"]}
 
-        context = bench._build_scenario_context(seed_groups_by_dataset={})
+        context = make_scenario_context(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
         with pytest.raises(ValueError) as exc_info:
             await bench._build_atomic_attacks_async(context=context)
 
@@ -971,15 +1025,17 @@ class TestGetAtomicAttacksCrossProduct:
         _build_benchmark_technique.cache_clear()
         _register_mock_factory(name=technique_name, tags=["core", "light"])
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._objective_target = MagicMock(spec=PromptTarget)
         bench.params = {"adversarial_targets": target_names}
 
         selected_technique = MagicMock()
         selected_technique.value = technique_name
-        bench._scenario_techniques = [selected_technique]
-
         # One dataset with one real seed group (AtomicAttack hashes objectives).
-        bench._dataset_config = _harmbench_config("benchmark_objective_1")
+        bench.settings = replace(
+            bench.settings,
+            objective_target=MagicMock(spec=PromptTarget),
+            techniques=[selected_technique],
+            seed_groups=_harmbench_groups("benchmark_objective_1"),
+        )
 
         return bench
 
@@ -992,18 +1048,14 @@ class TestGetAtomicAttacksCrossProduct:
     async def test_technique_converters_are_passed_to_the_builder(self):
         bench = self._make_bench_with_targets(target_names=["adv_a"])
         converters = {"red_teaming": [MagicMock()]}
-        bench._technique_converters = converters
+        bench.settings = replace(bench.settings, technique_converters=converters)
 
         with patch(
             "pyrit.scenario.scenarios.benchmark.adversarial.MatrixAtomicAttackBuilder.build", return_value=[]
         ) as build:
             await _build_atomic_attacks(bench)
 
-        forwarded = build.call_args.kwargs["technique_converters"]
-        assert forwarded == converters
-        assert forwarded is not converters
-        assert forwarded["red_teaming"] is not converters["red_teaming"]
-        assert forwarded["red_teaming"][0] is converters["red_teaming"][0]
+        assert build.call_args.kwargs["technique_converters"] == converters
 
     async def test_atomic_attack_name_format_is_technique__target_dataset(self):
         """Name format: ``{technique}__{target}_{dataset}`` (preserves VERSION=2 cache key shape)."""
@@ -1033,14 +1085,16 @@ class TestGetAtomicAttacksCrossProduct:
         _register_mock_factory(name="red_teaming", tags=["core", "light"])
 
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._objective_target = MagicMock(spec=PromptTarget)
         bench.params = {"adversarial_targets": ["adv_a"]}
 
         red_teaming_technique = MagicMock()
         red_teaming_technique.value = "red_teaming"
-        bench._scenario_techniques = [red_teaming_technique]
-
-        bench._dataset_config = _harmbench_config("display_group_regression_objective")
+        bench.settings = replace(
+            bench.settings,
+            objective_target=MagicMock(spec=PromptTarget),
+            techniques=[red_teaming_technique],
+            seed_groups=_harmbench_groups("display_group_regression_objective"),
+        )
 
         result = await _build_atomic_attacks(bench)
 
@@ -1147,10 +1201,10 @@ class TestCollectCachedCompletionPairs:
     _ANALYTICS_PATH = "pyrit.scenario.scenarios.benchmark.adversarial.get_cached_results_for_technique_async"
     _IDENTIFIER_PATH = "pyrit.scenario.scenarios.benchmark.adversarial.ObjectiveTargetEvaluationIdentifier"
 
-    def _make_bench(self, *, with_target_identifier: bool = True) -> AdversarialBenchmark:
+    def _make_bench(self) -> AdversarialBenchmark:
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
         bench._memory = MagicMock()
-        bench._objective_target_identifier = MagicMock() if with_target_identifier else None
+        bench.settings = replace(bench.settings, objective_target=MagicMock(spec=PromptTarget))
         return bench
 
     def _make_candidate(
@@ -1169,17 +1223,6 @@ class TestCollectCachedCompletionPairs:
         identifier_instance = MagicMock()
         identifier_instance.eval_hash = eval_hash
         return patch(self._IDENTIFIER_PATH, return_value=identifier_instance)
-
-    async def test_returns_empty_when_no_objective_target_identifier(self):
-        """Pre-``initialize_async`` state: no identifier means the cache filter is a no-op."""
-        bench = self._make_bench(with_target_identifier=False)
-        candidates = [self._make_candidate(technique_eval_hash="hash_a")]
-
-        with patch(self._ANALYTICS_PATH) as analytics_mock:
-            cached = await bench._collect_cached_completion_pairs_async(atomic_attacks=candidates)
-
-        assert cached == set()
-        analytics_mock.assert_not_called()
 
     async def test_returns_empty_when_no_atomic_attacks(self):
         """No candidates → no analytics calls and an empty result."""
@@ -1397,15 +1440,16 @@ class TestSkipCachedFilter:
             objective_scorer=MagicMock(spec=TrueFalseScorer),
             use_cached=use_cached,
         )
-        bench._objective_target = MagicMock(spec=PromptTarget)
-        bench._objective_target_identifier = MagicMock()
         bench.params = {"adversarial_targets": ["adv_a"]}
 
         red_teaming_technique = MagicMock()
         red_teaming_technique.value = "red_teaming"
-        bench._scenario_techniques = [red_teaming_technique]
-
-        bench._dataset_config = _harmbench_config("skip_cached_objective")
+        bench.settings = replace(
+            bench.settings,
+            objective_target=MagicMock(spec=PromptTarget),
+            techniques=[red_teaming_technique],
+            seed_groups=_harmbench_groups("skip_cached_objective"),
+        )
 
         return bench
 
@@ -1509,7 +1553,7 @@ class TestSkipCachedFilter:
 
         assert len(result) == 1
         assert result[0].seed_groups == []
-        assert bench._precomputed_cached_results == {
+        assert {attack.atomic_attack_name: attack.cached_results for attack in result} == {
             "red_teaming__adv_a_harmbench": {
                 _objective_group_id("skip_cached_objective", dataset_name="harmbench"): cached_attack
             }
@@ -1532,9 +1576,9 @@ class TestSkipCachedFilter:
                 }
             },
         ):
-            await _build_atomic_attacks(bench)
+            result = await _build_atomic_attacks(bench)
 
-        assert bench._precomputed_cached_results == {
+        assert {attack.atomic_attack_name: attack.cached_results for attack in result} == {
             "red_teaming__adv_a_harmbench": {
                 _objective_group_id("skip_cached_objective", dataset_name="harmbench"): matching
             }
@@ -1542,8 +1586,6 @@ class TestSkipCachedFilter:
 
     async def test_resume_uses_scenario_results_instead_of_cross_run_cache(self):
         bench = self._make_bench(use_cached=True)
-        bench._scenario_result_id = str(uuid.uuid4())
-
         with patch.object(bench, "_collect_reusable_cached_results_async") as collect_reusable:
             atomic_attacks = await _build_atomic_attacks(bench, is_resume=True)
 
@@ -1640,11 +1682,13 @@ def _make_bench_with_real_memory(
     Uses ``__new__`` to bypass the full ``__init__`` so we don't have to
     register a target or build a technique enum just to exercise the cache
     helper. The helper only reads ``_memory`` and
-    ``_objective_target_identifier``.
+    ``settings.objective_target``.
     """
     bench = AdversarialBenchmark.__new__(AdversarialBenchmark)
     bench._memory = memory
-    bench._objective_target_identifier = objective_target
+    target = MagicMock(spec=PromptTarget)
+    target.get_identifier.return_value = objective_target
+    bench.settings = ScenarioSettings(objective_target=target)
     return bench
 
 
@@ -1908,73 +1952,59 @@ class TestRunAsyncCachePersistence:
         current = await sqlite_instance.add_operation_async(Operation(name="Current"))
         original = AttackResult(conversation_id=str(uuid.uuid4()), objective="cached", operation_id=old.id)
         await sqlite_instance.add_attack_results_to_memory_async(attack_results=[original])
-        bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._scenario_result_id = str(uuid.uuid4())
-        bench._operation_id = current.id if assigned else None
-        bench._precomputed_cached_results = {"attack_a": {_objective_group_id(original.objective): original}}
-        await bench._persist_precomputed_cached_results_async()
+        attack = _make_cache_reuse_candidate(seed_groups=[])
+        attack.cached_results = {_objective_group_id(original.objective): original}
+        await save_cached_results_async(
+            memory=sqlite_instance,
+            scenario_result_id=str(uuid.uuid4()),
+            operation_id=current.id if assigned else None,
+            memory_labels={},
+            atomic_attacks=[attack],
+        )
         rows = await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS)
         copied = next(row for row in rows if row.attack_result_id != original.attack_result_id)
         assert copied.operation_id == (current.id if assigned else None)
         assert next(row for row in rows if row.attack_result_id == original.attack_result_id).operation_id == old.id
-
-    async def test_precomputed_results_are_persisted_before_base_run(self):
-        bench = AdversarialBenchmark(
-            objective_scorer=MagicMock(spec=TrueFalseScorer),
-            use_cached=True,
-        )
-
-        result_x = MagicMock(spec=AttackResult)
-        result_y = MagicMock(spec=AttackResult)
-
-        # Simulate what _build_atomic_attacks_async populated for two cached attacks.
-        bench._precomputed_cached_results = {
-            "technique_a__adv_target_harmbench": {"group_x": result_x},
-            "technique_b__adv_target_harmbench": {"group_y": result_y},
-        }
-
-        with patch.object(bench, "_persist_precomputed_cached_results_async") as persist_cached:
-            await bench._prepare_run_async()
-
-        persist_cached.assert_called_once_with()
 
     async def test_prepare_run_async_marks_failed_on_persistence_error(self):
         bench = AdversarialBenchmark(
             objective_scorer=MagicMock(spec=TrueFalseScorer),
             use_cached=True,
         )
-        bench._scenario_result_id = str(uuid.uuid4())
+        runner = _prepared_runner(bench)
 
         with (
-            patch.object(bench, "_persist_precomputed_cached_results_async", side_effect=RuntimeError("disk error")),
-            patch.object(bench, "_mark_scenario_failed_async", new=AsyncMock()) as mark_failed,
+            patch(
+                "pyrit.scenario.core.scenario_runner.save_cached_results_async",
+                side_effect=RuntimeError("disk error"),
+            ),
+            patch.object(runner, "_mark_failed_async", new=AsyncMock()) as mark_failed,
         ):
             with pytest.raises(RuntimeError, match="disk error"):
-                await bench._prepare_run_async()
+                await runner.run_async()
 
         mark_failed.assert_called_once()
 
     async def test_concurrent_run_async_rejects_before_prepare_run_async(self):
-        """A concurrent run on the same run ID is rejected before _prepare_run_async can duplicate cached rows."""
+        """A concurrent run on the same run ID is rejected before it can duplicate cached rows."""
         bench = AdversarialBenchmark(
             objective_scorer=MagicMock(spec=TrueFalseScorer),
             use_cached=True,
         )
-        bench._scenario_result_id = str(uuid.uuid4())
-        bench._atomic_attacks = [MagicMock()]
+        runner = _prepared_runner(bench, atomic_attacks=(MagicMock(),))
 
-        with Scenario._active_runs_lock:
-            Scenario._active_runs.add(bench._scenario_result_id)
+        with ScenarioRunner._active_runs_lock:
+            ScenarioRunner._active_runs.add(runner.scenario_result_id)
 
         try:
-            with patch.object(bench, "_prepare_run_async") as prepare_mock:
+            with patch("pyrit.scenario.core.scenario_runner.save_cached_results_async") as save_cached:
                 with pytest.raises(ScenarioRunInProgressException) as exc_info:
-                    await bench.run_async()
+                    await runner.run_async()
                 assert exc_info.value.status_code == 409
-                prepare_mock.assert_not_called()
+                save_cached.assert_not_called()
         finally:
-            with Scenario._active_runs_lock:
-                Scenario._active_runs.discard(bench._scenario_result_id)
+            with ScenarioRunner._active_runs_lock:
+                ScenarioRunner._active_runs.discard(runner.scenario_result_id)
 
 
 def _make_scorer_identifier(*, question: str) -> ComponentIdentifier:
@@ -2064,6 +2094,10 @@ def _make_cache_reuse_candidate(*, seed_groups: list[AttackSeedGroup]) -> MagicM
     candidate.display_group = "adv_target"
     candidate.technique_name = None
     candidate.technique_eval_hash = "technique-hash"
+    candidate.selected_technique_eval_hashes = None
+    candidate.logical_group_id = "attack_a_group"
+    candidate.objective_scorer_binding = None
+    candidate.trial_index = None
     candidate.seed_groups = list(seed_groups)
     candidate.group_kind = ScenarioRunPlanGroupKind.ATTACK
     candidate.drop_seed_groups_with_hashes.side_effect = lambda *, hashes: setattr(
@@ -2327,7 +2361,7 @@ class TestReusableCachedResults:
         (await bench._apply_reusable_cached_results_async(atomic_attacks=[candidate]))
 
         candidate.drop_seed_groups_with_hashes.assert_called_once_with(hashes={to_sha256("cached")})
-        assert bench._precomputed_cached_results == reusable
+        assert candidate.cached_results == reusable["attack_a"]
 
     async def test_persisted_cache_copy_is_attributed_to_current_run(self):
         scorer = _make_scorer_identifier(question="achieved")
@@ -2340,15 +2374,19 @@ class TestReusableCachedResults:
             parent_id=source_parent_id,
             attack_result_id=source_result_id,
         )
-        bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._memory = MagicMock(spec=MemoryInterface)
-        bench._scenario_result_id = current_parent_id
-        bench._memory_labels = {"pipeline_build_id": "42"}
-        bench._precomputed_cached_results = {"attack_a": {_objective_group_id("objective"): cached}}
+        memory = MagicMock(spec=MemoryInterface)
+        attack = _make_cache_reuse_candidate(seed_groups=[])
+        attack.cached_results = {_objective_group_id("objective"): cached}
 
-        (await bench._persist_precomputed_cached_results_async())
+        await save_cached_results_async(
+            memory=memory,
+            scenario_result_id=current_parent_id,
+            operation_id=None,
+            memory_labels={"pipeline_build_id": "42"},
+            atomic_attacks=[attack],
+        )
 
-        persisted = bench._memory.add_attack_results_to_memory_async.call_args.kwargs["attack_results"]
+        persisted = memory.add_attack_results_to_memory_async.call_args.kwargs["attack_results"]
         assert len(persisted) == 1
         cached_copy = persisted[0]
         assert cached_copy.attack_result_id != source_result_id
@@ -2362,7 +2400,7 @@ class TestReusableCachedResults:
         assert cached_copy.labels == {"source": "prior", "pipeline_build_id": "42"}
         assert cached_copy.metadata["cached_from_attack_result_id"] == source_result_id
         assert cached.attribution_parent_id == source_parent_id
-        assert bench._precomputed_cached_results == {}
+        assert attack.cached_results == {}
 
     async def test_all_cached_scenario_completes_from_persisted_copy(self, sqlite_instance):
         scenario_identifier = ScenarioIdentifier(
@@ -2392,19 +2430,18 @@ class TestReusableCachedResults:
         (await sqlite_instance.add_attack_results_to_memory_async(attack_results=[source_result]))
 
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._memory = sqlite_instance
-        bench._scenario_result_id = str(current_scenario.id)
-        bench._memory_labels = {"pipeline_build_id": "42"}
-        bench._precomputed_cached_results = {"attack_a": {_objective_group_id("objective"): source_result}}
         candidate = MagicMock(spec=AtomicAttack)
         candidate.attack_technique.attack.IS_COMPOUND = False
         candidate.atomic_attack_name = "attack_a"
         candidate.technique_eval_hash = "technique-hash"
         candidate.seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
         candidate.drop_seed_groups_with_hashes.side_effect = lambda *, hashes: setattr(candidate, "seed_groups", [])
-        bench._atomic_attacks = [candidate]
+        candidate.cached_results = {_objective_group_id("objective"): source_result}
+        runner = _prepared_runner(bench, scenario_result_id=str(current_scenario.id), atomic_attacks=(candidate,))
+        runner._memory = sqlite_instance
+        runner._labels = {"pipeline_build_id": "42"}
 
-        result = await bench.run_async()
+        result = await runner.run_async()
 
         source_reloaded = (
             await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(source_scenario.id)])
@@ -2442,17 +2479,23 @@ class TestReusableCachedResults:
         cached = [attributed, legacy] if reverse else [legacy, attributed]
 
         bench = AdversarialBenchmark(objective_scorer=MagicMock(spec=TrueFalseScorer))
-        bench._memory = MagicMock(spec=MemoryInterface)
-        bench._scenario_result_id = str(uuid.uuid4())
         bench._collect_reusable_cached_results_async = AsyncMock(
             return_value={"attack_a": {seed_groups[result.objective].logical_id: result for result in cached}}
         )
         await bench._apply_reusable_cached_results_async(atomic_attacks=[candidate])
-        bench._atomic_attacks = [candidate]
-        plan = bench._build_run_plan()
-        await bench._persist_precomputed_cached_results_async()
+        plan = build_run_plan(
+            atomic_attacks=[candidate], technique_class=bench.technique_class, scenario_registry_name=None
+        )
+        memory = MagicMock(spec=MemoryInterface)
+        await save_cached_results_async(
+            memory=memory,
+            scenario_result_id=str(uuid.uuid4()),
+            operation_id=None,
+            memory_labels={},
+            atomic_attacks=[candidate],
+        )
 
-        copies = bench._memory.add_attack_results_to_memory_async.call_args.kwargs["attack_results"]
+        copies = memory.add_attack_results_to_memory_async.call_args.kwargs["attack_results"]
         assert [group.objective.value for group in candidate.seed_groups] == ["fresh"]
         expected_seed_ids = sorted(group.logical_id for group in seed_groups.values())
         assert sorted(plan.atomic_groups[0].seed_group_ids) == expected_seed_ids

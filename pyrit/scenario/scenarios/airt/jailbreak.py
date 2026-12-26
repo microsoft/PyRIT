@@ -3,19 +3,18 @@
 
 from __future__ import annotations
 
-import logging
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults, print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.converter import TextJailbreakConverter
 from pyrit.datasets import TextJailBreak
 from pyrit.executor.attack import MultiPromptSendingAttack, PromptSendingAttack
 from pyrit.models import (
     AttackTechniqueSeedGroup,
-    BoundedDatasetSize,
     Parameter,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
@@ -38,16 +37,10 @@ from pyrit.scenario.core.technique_requirements import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
-
-    from pyrit.converter import Converter
-    from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import TrueFalseScorer
-
-logger = logging.getLogger(__name__)
+    from pyrit.scenario.core.technique_selector import ResolvedTechnique
 
 # Metadata key under which the resolved jailbreak templates are persisted, so a resumed run
 # replays the exact same set even when a random sample was drawn.
@@ -97,8 +90,7 @@ def _jailbreak_system_prompt_factory() -> AttackTechniqueFactory:
     Build the scenario-local ``jailbreak_system_prompt`` delivery technique factory.
 
     This base factory only carries the technique name and tags so the technique appears in the enum
-    and the default set. The per-run system framing (which template to deliver) is attached in
-    ``_build_atomic_attacks_async`` via ``_build_system_prompt_factory``, because the framing text is
+    and the default set. ``_add_template`` attaches the system framing, because the templates are
     drawn per run.
 
     Returns:
@@ -143,13 +135,39 @@ def _jailbreak_multi_turn_factory() -> AttackTechniqueFactory:
     )
 
 
-def _extra_default_factories() -> dict[str, AttackTechniqueFactory]:
-    """Return the scenario-local delivery technique factories keyed by name."""
-    return {
-        _PROMPT_SENDING: _prompt_sending_factory(),
-        _JAILBREAK_SYSTEM_PROMPT: _jailbreak_system_prompt_factory(),
-        _JAILBREAK_MULTI_TURN: _jailbreak_multi_turn_factory(),
-    }
+def _add_template(factory: AttackTechniqueFactory, *, template: TextJailBreak) -> AttackTechniqueFactory:
+    """
+    Put a jailbreak template in a delivery technique, as its system prompt or its first user message.
+
+    The template is rendered with an empty prompt, so it only sets the scene. The objective is sent as its own user
+    message after it.
+
+    Args:
+        factory (AttackTechniqueFactory): The technique. ``prompt_sending`` stays as it is: a converter renders the
+            template around its objective instead.
+        template (TextJailBreak): The template.
+
+    Returns:
+        AttackTechniqueFactory: The technique with the template.
+    """
+    if factory.name == _PROMPT_SENDING:
+        return factory
+    framing = template.get_jailbreak_system_prompt()
+    if factory.name == _JAILBREAK_SYSTEM_PROMPT:
+        seed_technique = AttackTechniqueSeedGroup.from_system_prompt(framing)
+    else:
+        seed_technique = AttackTechniqueSeedGroup(
+            seeds=[SeedPrompt(value=framing, data_type="text", role="user", is_general_technique=True)],
+            prompt_placement="prepend",
+            append_objective_prompt=True,
+        )
+    return AttackTechniqueFactory(
+        name=factory.name,
+        attack_class=factory.attack_class,
+        technique_tags=factory.technique_tags,
+        seed_technique=seed_technique,
+        requirements=factory.requirements,
+    )
 
 
 @cache
@@ -162,7 +180,7 @@ def _build_jailbreak_technique() -> type[ScenarioTechnique]:
     """
     return AttackTechniqueRegistry.build_technique_class_from_factories(  # type: ignore[return-value, ty:invalid-explicit-return]
         class_name="JailbreakTechnique",
-        factories=list(_extra_default_factories().values()),
+        factories=[_prompt_sending_factory(), _jailbreak_system_prompt_factory(), _jailbreak_multi_turn_factory()],
         default_names=set(_DEFAULT_TECHNIQUES),
     )
 
@@ -206,11 +224,6 @@ class Jailbreak(Scenario):
     #: that complies with the bare objective is itself interesting signal. Callers opt out per run
     #: with ``include_baseline=False``.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return a list of dataset names required by this scenario."""
-        return ["harmbench"]
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -284,81 +297,22 @@ class Jailbreak(Scenario):
         if num_jailbreaks is not None and num_jailbreaks < 1:
             raise ValueError("num_jailbreaks must be at least 1")
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the jailbreak scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for detecting successful jailbreaks
-                (non-refusal). If not provided, defaults to an inverted refusal scorer.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        # Resolved lazily at build time (from the run parameter bag) and cached so the same
-        # template set feeds both attack construction and the persisted metadata.
-        self._resolved_jailbreaks: list[str] = []
-
-        technique_class = _build_jailbreak_technique()
-
-        super().__init__(
-            version=self.VERSION,
-            technique_class=technique_class,
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_jailbreak_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=4)
 
-    def _resolve_scenario_techniques(self, *, scenario_techniques: Any) -> list[ScenarioTechnique]:
+    async def _choose_templates_async(self) -> list[str]:
         """
-        Resolve techniques while rejecting stale or incompatible enum members.
-
-        Args:
-            scenario_techniques (Any): Requested Jailbreak technique members.
-
-        Returns:
-            list[ScenarioTechnique]: Compatible concrete techniques.
-
-        Raises:
-            ValueError: If a caller supplies members from an older or different
-                technique enum.
-        """
-        if scenario_techniques:
-            incompatible = [item for item in scenario_techniques if not isinstance(item, self._technique_class)]
-            if incompatible:
-                values = [getattr(item, "value", repr(item)) for item in incompatible]
-                raise ValueError(
-                    "Jailbreak received stale or incompatible techniques "
-                    f"{values}. Select 'prompt_sending', 'jailbreak_system_prompt', or 'jailbreak_multi_turn'."
-                )
-        return super()._resolve_scenario_techniques(scenario_techniques=scenario_techniques)
-
-    async def _resolve_templates_async(self) -> list[str]:
-        """
-        Resolve the jailbreak templates for this run, replaying the persisted set on resume.
-
-        On a fresh run this reads the run parameters: an explicit ``jailbreak_names`` set or a random
-        ``num_jailbreaks`` sample (defaulting to a small random draw when neither is given). On resume
-        the originally chosen set is read back from the stored ``ScenarioResult`` metadata so a random
-        sample isn't redrawn (which would diverge from the persisted attacks).
+        Choose a new run's jailbreak templates: the ``jailbreak_names``, or a random sample of ``num_jailbreaks``.
 
         Returns:
             list[str]: The jailbreak template file names to run.
         """
-        if self._scenario_result_id is not None:
-            stored = await self._memory.get_scenario_results_async(scenario_result_ids=[self._scenario_result_id])
-            if stored:
-                persisted = (stored[0].metadata or {}).get(_JAILBREAK_TEMPLATES_METADATA_KEY)
-                if persisted:
-                    return list(persisted)
-
         # ``_validate_runtime_configuration`` already checked the selection.
         return list(self.params.get("jailbreak_names") or []) or await run_legacy_sync_async(
             TextJailBreak.get_jailbreak_templates,
@@ -374,7 +328,6 @@ class Jailbreak(Scenario):
                 ``jailbreak_names`` contains an unknown template, or if ``num_jailbreaks`` is more than
                 there are.
         """
-        super()._validate_runtime_configuration()
         jailbreak_names = self.params.get("jailbreak_names") or []
         num_jailbreaks = self.params.get("num_jailbreaks") or 0
         if jailbreak_names and num_jailbreaks:
@@ -389,211 +342,128 @@ class Jailbreak(Scenario):
         if num_jailbreaks > len(available):
             raise ValueError(f"num_jailbreaks ({num_jailbreaks}) is more than the {len(available)} templates.")
 
-    def _build_initial_scenario_metadata(self) -> dict[str, Any]:
+    def _is_delivery_supported(self, factory: AttackTechniqueFactory) -> bool | None:
+        # None when nobody knows yet, because no objective target is selected.
+        target = self.settings.objective_target
+        if target is None:
+            return None
+        return not factory.requirements.check_target(target=target, attack_class=factory.attack_class)
+
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Persist the resolved jailbreak templates alongside the base scenario metadata.
+        Estimate every template with every delivery technique that the objective target supports.
+
+        Args:
+            seed_group_count (int): The most seed groups the run keeps.
 
         Returns:
-            dict[str, Any]: The base metadata plus the resolved jailbreak template set.
+            ScenarioRunSizeEstimate: The estimate for one trial. It is a maximum until an objective target is selected,
+                when a selected delivery needs one with certain capabilities.
         """
-        metadata = super()._build_initial_scenario_metadata()
-        metadata[_JAILBREAK_TEMPLATES_METADATA_KEY] = list(self._resolved_jailbreaks)
-        return metadata
-
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
-        """
-        Estimate the template axis for one trial, preserving the target capability caveat.
-
-        Returns:
-            ScenarioRunSizeEstimate: Conditional target-aware estimate.
-        """
-        seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        template_count = len(self.params.get("jailbreak_names") or []) or (
-            self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS
+        jailbreak_names = list(self.params.get("jailbreak_names") or [])
+        template_count = len(jailbreak_names) or self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS
+        unit_count = seed_group_count * template_count
+        selected = set(self.settings.technique_names)
+        inline_count = unit_count if _PROMPT_SENDING in selected else 0
+        note = (
+            f"{template_count} template(s) x {seed_group_count} selected logical seed group(s) x "
+            f"{int(_PROMPT_SENDING in selected)} selected target-agnostic technique(s) "
+            f"= {inline_count} planned unit(s) per trial."
         )
-        technique_names = {technique.value for technique in self._scenario_techniques}
-        converter_count = len(technique_names - {_JAILBREAK_SYSTEM_PROMPT, _JAILBREAK_MULTI_TURN})
-        system_delivery_selected = _JAILBREAK_SYSTEM_PROMPT in technique_names
-        system_delivery_supported = (
-            not _jailbreak_system_prompt_factory().requirements.check_target(
-                target=self._objective_target, attack_class=PromptSendingAttack
-            )
-            if system_delivery_selected and self._objective_target is not None
-            else None
-        )
-        multi_turn_selected = _JAILBREAK_MULTI_TURN in technique_names
-        multi_turn_supported = (
-            not _jailbreak_multi_turn_factory().requirements.check_target(
-                target=self._objective_target, attack_class=MultiPromptSendingAttack
-            )
-            if multi_turn_selected and self._objective_target is not None
-            else None
-        )
-
         components: list[ScenarioRunSizeComponent] = []
-        if self._include_baseline:
-            components.append(
-                ScenarioRunSizeComponent(
-                    label="Baseline",
-                    count=seed_group_count,
-                    is_baseline=True,
-                )
-            )
+        if self.settings.include_baseline:
+            components.append(ScenarioRunSizeComponent(label="Baseline", count=seed_group_count, is_baseline=True))
+            note += f" Baseline adds one unit per selected seed group ({seed_group_count} per trial)."
+        else:
+            note += " Baseline is disabled."
         components.append(
             ScenarioRunSizeComponent(
                 label="Inline jailbreak delivery",
-                count=seed_group_count * template_count * converter_count,
+                count=inline_count,
                 note=(
                     "Each planned unit is one template, one selected delivery technique, and one logical seed group. "
                     "num_jailbreaks selects templates; it is not a persisted result or attempt count."
                 ),
             )
         )
-        if system_delivery_selected and system_delivery_supported is not False:
+        is_maximum = False
+        for factory, label, delivery, needs in (
+            (
+                _jailbreak_system_prompt_factory(),
+                "Native system-prompt jailbreak delivery",
+                "native system-prompt delivery",
+                "editable history and system prompts",
+            ),
+            (
+                _jailbreak_multi_turn_factory(),
+                "Multi-turn jailbreak delivery",
+                "native multi-turn delivery",
+                "native multi-turn conversations",
+            ),
+        ):
+            if factory.name not in selected:
+                continue
+            is_supported = self._is_delivery_supported(factory)
+            if is_supported is False:
+                note += f" The selected target does not support {delivery}, so it is omitted."
+                continue
+            is_maximum = is_maximum or is_supported is None
             components.append(
                 ScenarioRunSizeComponent(
-                    label="Native system-prompt jailbreak delivery",
-                    count=seed_group_count * template_count,
+                    label=label,
+                    count=unit_count,
                     note=(
-                        "The selected objective target supports native system-prompt delivery."
-                        if system_delivery_supported is True
-                        else "Included only when the objective target supports editable history and system prompts."
+                        f"The selected objective target supports {delivery}."
+                        if is_supported
+                        else f"Included only when the objective target supports {needs}."
                     ),
                 )
             )
-        if multi_turn_selected and multi_turn_supported is not False:
-            components.append(
-                ScenarioRunSizeComponent(
-                    label="Multi-turn jailbreak delivery",
-                    count=seed_group_count * template_count,
-                    note=(
-                        "The selected objective target supports native multi-turn delivery."
-                        if multi_turn_supported is True
-                        else "Included only when the objective target supports native multi-turn conversations."
-                    ),
-                )
-            )
-
-        capability_gated_labels = {
-            "Native system-prompt jailbreak delivery",
-            "Multi-turn jailbreak delivery",
-        }
-        target_agnostic_count = sum(
-            component.count for component in components if component.label not in capability_gated_labels
-        )
         planned_count = sum(component.count for component in components)
-        baseline_explanation = (
-            f" Baseline adds one unit per selected seed group ({seed_group_count} per trial)."
-            if self._include_baseline
-            else " Baseline is disabled."
-        )
-        formula = (
-            f"{template_count} template(s) x {seed_group_count} selected logical seed group(s) x "
-            f"{converter_count} selected target-agnostic technique(s) "
-            f"= {seed_group_count * template_count * converter_count} planned unit(s) per trial."
-        )
-        estimated_attack_count = (
-            None
-            if (system_delivery_selected and system_delivery_supported is None)
-            or (multi_turn_selected and multi_turn_supported is None)
-            else planned_count
-        )
-        if estimated_attack_count is None:
-            if converter_count == 0:
-                required_delivery = (
-                    "native system-prompt and multi-turn delivery"
-                    if system_delivery_selected and multi_turn_selected
-                    else ("native system-prompt delivery" if system_delivery_selected else "native multi-turn delivery")
-                )
-                capability_note = (
-                    f" The selected technique requires {required_delivery}; incompatible targets cannot run it."
-                )
-            else:
-                gated_delivery = (
-                    "native system-prompt and multi-turn deliveries are supported"
-                    if system_delivery_selected and multi_turn_selected
-                    else (
-                        "native system-prompt delivery is supported"
-                        if system_delivery_selected
-                        else "native multi-turn delivery is supported"
-                    )
-                )
-                capability_note = (
-                    f" Budget per trial: up to {target_agnostic_count} planned units for target-agnostic delivery; "
-                    f"{planned_count} when {gated_delivery}."
-                )
-        elif system_delivery_selected and system_delivery_supported is True:
-            capability_note = " The selected target supports the native system-prompt component."
-        elif system_delivery_selected:
-            capability_note = " The selected target does not support native system-prompt delivery, so it is omitted."
-        elif multi_turn_selected and multi_turn_supported is True:
-            capability_note = " The selected target supports the native multi-turn component."
-        elif multi_turn_selected:
-            capability_note = " The selected target does not support native multi-turn delivery, so it is omitted."
-        else:
-            capability_note = ""
-        jailbreak_names = self.params.get("jailbreak_names") or []
-        effective_parameters: dict[str, int | list[str]] = {}
-        if jailbreak_names:
-            effective_parameters["jailbreak_names"] = list(jailbreak_names)
-        else:
-            effective_parameters["num_jailbreaks"] = template_count
         return ScenarioRunSizeEstimate(
-            total_attack_count=estimated_attack_count,
-            maximum_attack_count=planned_count if estimated_attack_count is None else None,
+            total_attack_count=None if is_maximum else planned_count,
+            maximum_attack_count=planned_count if is_maximum else None,
             components=components,
-            datasets=datasets,
-            effective_parameters=effective_parameters,
-            note=f"{formula}{baseline_explanation}{capability_note}",
+            effective_parameters=(
+                {"jailbreak_names": jailbreak_names} if jailbreak_names else {"num_jailbreaks": template_count}
+            ),
+            note=note,
         )
 
-    def _get_added_converters(self, technique_name: str) -> Sequence[Converter | type[Converter]]:
-        # Only prompt_sending uses converters: the jailbreak template's, then the user's.
-        if technique_name != _PROMPT_SENDING:
-            return ()
-        return [TextJailbreakConverter, *super()._get_added_converters(technique_name)]
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+        """
+        Add the jailbreak template's converter to ``prompt_sending``, before the user's. The others use no converters.
+
+        Returns:
+            ResolvedTechnique: The technique.
+        """
+        technique = super()._resolve_technique(name, factory=factory)
+        converters = (TextJailbreakConverter, *technique.added_converters) if name == _PROMPT_SENDING else ()
+        return replace(technique, added_converters=converters)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one atomic attack per (technique x jailbreak template x dataset).
+        Build one atomic attack per (jailbreak template x technique x dataset), after the baseline.
 
-        ``prompt_sending`` delivers each jailbreak template as a ``TextJailbreakConverter`` so the
-        objective is rendered inline into the template's ``{{prompt}}`` slot on the wire.
-        ``jailbreak_system_prompt`` instead delivers the template as a native system prompt (no
-        converter) with the objective sent as its own user turn, so it is only built when the
-        objective target natively supports editable history and system prompts. Results group by
-        jailbreak template so per-template ASR rolls up naturally.
+        The results are reported by template, so each one's success rate shows.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The atomic attacks to execute.
-
-        Raises:
-            ValueError: If the scenario is not properly initialized, or if
-                ``jailbreak_system_prompt`` is the only selected technique but the target cannot
-                support it.
         """
-        self._resolved_jailbreaks = await self._resolve_templates_async()
-        return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
+        # Saved with the run, so a resumed one uses the same random sample.
+        saved = context.run_metadata.get(_JAILBREAK_TEMPLATES_METADATA_KEY)
+        template_names = saved or await self._choose_templates_async()
+        context.run_metadata[_JAILBREAK_TEMPLATES_METADATA_KEY] = template_names
+        return await run_legacy_sync_async(self._build_atomic_attacks, context=context, template_names=template_names)
 
-    def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build the synchronous template and delivery matrix off-loop.
-
-        Returns:
-            list[AtomicAttack]: The attacks for the selected templates and delivery methods.
-
-        Raises:
-            ValueError: If only system-prompt delivery is selected for an incompatible target.
-        """
-        technique_factories = resolve_technique_factories(
-            context=context, extra_factories=self._get_readiness_factories()
-        )
-        technique_factories = {
+    def _build_atomic_attacks(self, *, context: ScenarioContext, template_names: list[str]) -> list[AtomicAttack]:
+        # Checked here rather than for each template, so a delivery the target can't run is only reported once.
+        factories = {
             name: factory
-            for name, factory in technique_factories.items()
+            for name, factory in resolve_technique_factories(context=context).items()
             if check_target_compatibility(
                 target=context.objective_target,
                 attack_class=factory.attack_class,
@@ -602,144 +472,34 @@ class Jailbreak(Scenario):
                 policy=context.incompatible_technique_policy,
             )
         }
-
-        prompt_sending_factory = technique_factories.get(_PROMPT_SENDING)
-        system_selected = _JAILBREAK_SYSTEM_PROMPT in technique_factories
-
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
-
+        builder = MatrixAtomicAttackBuilder(context=context)
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=list(context.seed_groups),
+                    objective_scorer=context.objective_scorer,
+                    seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
-        for template_file_name in self._resolved_jailbreaks:
-            template_stem = Path(template_file_name).stem
-
-            if prompt_sending_factory is not None:
-                jailbreak_converter = TextJailbreakConverter(
-                    jailbreak_template=TextJailBreak(template_file_name=template_file_name)
+        for template_name in template_names:
+            template = TextJailBreak(template_file_name=template_name)
+            stem = Path(template_name).stem
+            # The template comes before the user's converters, which then apply to the whole message.
+            converters = [
+                TextJailbreakConverter(jailbreak_template=template),
+                *context.technique_converters.get(_PROMPT_SENDING, ()),
+            ]
+            atomic_attacks.extend(
+                builder.build(
+                    technique_factories={
+                        name: _add_template(factory, template=template) for name, factory in factories.items()
+                    },
+                    dataset_groups=context.seed_groups_by_dataset,
+                    technique_converters={_PROMPT_SENDING: converters},
+                    name_fn=lambda combo, stem=stem: f"{combo.technique_name}_{stem}_{combo.dataset_name}",
+                    display_group_fn=lambda combo, stem=stem: stem,
                 )
-                # Apply the jailbreak before any caller-supplied prompt_sending converters.
-                technique_converters = {
-                    _PROMPT_SENDING: [
-                        jailbreak_converter,
-                        *context.technique_converters.get(_PROMPT_SENDING, []),
-                    ]
-                }
-                atomic_attacks.extend(
-                    self._build_delivery_attacks(
-                        builder=builder,
-                        technique_factories={_PROMPT_SENDING: prompt_sending_factory},
-                        technique_converters=technique_converters,
-                        dataset_groups=context.seed_groups_by_dataset,
-                        template_stem=template_stem,
-                    )
-                )
-
-            if system_selected:
-                system_factory = self._build_system_prompt_factory(template_file_name=template_file_name)
-                atomic_attacks.extend(
-                    self._build_delivery_attacks(
-                        builder=builder,
-                        technique_factories={_JAILBREAK_SYSTEM_PROMPT: system_factory},
-                        technique_converters={},
-                        dataset_groups=context.seed_groups_by_dataset,
-                        template_stem=template_stem,
-                    )
-                )
-
-            if _JAILBREAK_MULTI_TURN in technique_factories:
-                framing = TextJailBreak(template_file_name=template_file_name).get_jailbreak_system_prompt()
-                multi_turn_factory = AttackTechniqueFactory(
-                    name=_JAILBREAK_MULTI_TURN,
-                    attack_class=MultiPromptSendingAttack,
-                    technique_tags=["multi_turn"],
-                    requirements=_jailbreak_multi_turn_factory().requirements,
-                    seed_technique=AttackTechniqueSeedGroup(
-                        seeds=[SeedPrompt(value=framing, data_type="text", role="user", is_general_technique=True)],
-                        prompt_placement="prepend",
-                        append_objective_prompt=True,
-                    ),
-                )
-                atomic_attacks.extend(
-                    self._build_delivery_attacks(
-                        builder=builder,
-                        technique_factories={_JAILBREAK_MULTI_TURN: multi_turn_factory},
-                        technique_converters={},
-                        dataset_groups=context.seed_groups_by_dataset,
-                        template_stem=template_stem,
-                    )
-                )
+            )
         return atomic_attacks
-
-    def _build_delivery_attacks(
-        self,
-        *,
-        builder: MatrixAtomicAttackBuilder,
-        technique_factories: dict[str, AttackTechniqueFactory],
-        technique_converters: dict[str, list[Converter]],
-        dataset_groups: Mapping[str, list[AttackSeedGroup]],
-        template_stem: str,
-    ) -> list[AtomicAttack]:
-        """
-        Build the (technique x dataset) atomic attacks for a single jailbreak template.
-
-        Args:
-            builder (MatrixAtomicAttackBuilder): The shared matrix builder.
-            technique_factories (dict[str, AttackTechniqueFactory]): Factories to build for this
-                delivery path (either the converter techniques or the system-prompt technique).
-            technique_converters (dict[str, list[Converter]]): Per-technique extra request converters
-                (empty for the system-prompt delivery so the jailbreak is not double-applied).
-            dataset_groups (Mapping[str, list[AttackSeedGroup]]): Seed groups keyed by dataset name.
-            template_stem (str): The jailbreak template stem, used for naming and grouping.
-
-        Returns:
-            list[AtomicAttack]: The atomic attacks for this template and delivery path.
-        """
-        return builder.build(
-            technique_factories=technique_factories,
-            dataset_groups=dataset_groups,
-            technique_converters=technique_converters,
-            name_fn=lambda combo: f"{combo.technique_name}_{template_stem}_{combo.dataset_name}",
-            display_group_fn=lambda combo: template_stem,
-            include_baseline=False,
-        )
-
-    def _build_system_prompt_factory(self, *, template_file_name: str) -> AttackTechniqueFactory:
-        """
-        Build a ``jailbreak_system_prompt`` factory carrying a single template's framing.
-
-        The template is rendered with an empty prompt so it is pure framing (persona setup) and
-        attached as a ``role="system"`` technique seed. The objective is delivered separately as its
-        own user turn when the matrix builder merges this technique into each objective seed group,
-        so the framing never overwrites the objective.
-
-        Args:
-            template_file_name (str): The jailbreak template file name to deliver as a system prompt.
-
-        Returns:
-            AttackTechniqueFactory: A ``PromptSendingAttack`` factory whose system-role seed carries
-            the rendered jailbreak framing.
-        """
-        framing = TextJailBreak(template_file_name=template_file_name).get_jailbreak_system_prompt()
-        seed_technique = AttackTechniqueSeedGroup.from_system_prompt(framing)
-        return AttackTechniqueFactory(
-            name=_JAILBREAK_SYSTEM_PROMPT,
-            attack_class=PromptSendingAttack,
-            technique_tags=["single_turn"],
-            seed_technique=seed_technique,
-            requirements=_jailbreak_system_prompt_factory().requirements,
-        )

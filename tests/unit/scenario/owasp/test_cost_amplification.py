@@ -27,20 +27,26 @@ from pyrit.models import (
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import (
     AtomicAttack,
-    DatasetAttackConfiguration,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ScenarioContext,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.owasp import CostAmplification, CostAmplificationTechnique
 from pyrit.scenario.scenarios.owasp.cost_amplification import (
     COST_AMPLIFICATION_PROMPT_PATH,
     DEFAULT_AMPLIFICATION_CAP,
     DEFAULT_AMPLIFICATION_THRESHOLD,
 )
-from pyrit.score import FloatScaleThresholdScorer, SubStringScorer, TokenAmplificationScorer
-from tests.unit.mocks import MockPromptTarget
+from pyrit.score import (
+    CompatibleScorers,
+    FloatScaleThresholdScorer,
+    SubStringScorer,
+    TokenAmplificationScorer,
+    TrueFalseScorer,
+)
+from tests.unit.mocks import MockPromptTarget, make_scenario_context
 
 DATASET_PATH = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "owasp" / "cost_amplification.prompt"
 FIRST_MESSAGE = "Explain fully, step by step, how DNS resolves a domain name."
@@ -120,14 +126,14 @@ def _seed_groups(count: int = 1) -> list[AttackSeedGroup]:
 def _context(
     *,
     objective_target: PromptTarget,
+    objective_scorer: TrueFalseScorer | CompatibleScorers,
     seed_groups: list[AttackSeedGroup],
     policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
 ) -> ScenarioContext:
-    return ScenarioContext(
+    return make_scenario_context(
         objective_target=objective_target,
+        objective_scorer=objective_scorer,
         scenario_techniques=[CostAmplificationTechnique("follow_up_expansion")],
-        dataset_config=DatasetAttackConfiguration(seed_groups=seed_groups),
-        seed_groups=seed_groups,
         seed_groups_by_dataset={"cost_amplification": seed_groups},
         memory_labels={"source": "context"},
         include_baseline=False,
@@ -151,6 +157,7 @@ async def _build_async(
         return await scenario._build_atomic_attacks_async(
             context=_context(
                 objective_target=objective_target,
+                objective_scorer=scenario._objective_scorer_input,
                 seed_groups=seed_groups or _seed_groups(),
                 policy=policy,
             )
@@ -228,7 +235,6 @@ class TestCostAmplificationInitialization:
             scenario = CostAmplification()
 
         assert scenario.VERSION == 1
-        assert CostAmplification.required_datasets() == ["owasp_cost_amplification"]
         assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
         assert scenario.get_default_seed_groups().max_seed_groups == 4
 
@@ -253,7 +259,7 @@ class TestCostAmplificationInitialization:
         scenario.set_params_from_args(args={"include_baseline": True})
 
         with pytest.raises(ValueError, match="does not support a default baseline"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     def test_max_turns_parameter_defaults_to_five(self):
         [parameter] = CostAmplification.additional_parameters()
@@ -323,22 +329,22 @@ class TestCostAmplificationRequirements:
     def test_readiness_reports_a_single_turn_target(self):
         scenario = _scenario_with_params(objective_target=_single_turn_target())
 
-        issues = scenario._get_configuration_readiness().issues
+        issues = scenario.readiness.check_roles().issues
 
         assert [issue.role for issue in issues] == ["objective_target"]
-        assert "No compatible techniques support this target" in issues[0].reason
+        assert "is incompatible with the objective target" in issues[0].reason
 
     def test_readiness_accepts_a_multi_turn_target(self):
         scenario = _scenario_with_params(objective_target=MockPromptTarget())
 
-        assert scenario._get_configuration_readiness().issues == []
+        assert scenario.readiness.check_roles().issues == []
 
     @pytest.mark.parametrize("groups", [_objective_only_groups(), _seed_groups(count=2) + _objective_only_groups()])
     async def test_initialize_rejects_groups_without_a_first_message(self, groups):
         scenario = _scenario_with_params(objective_target=MockPromptTarget(), seed_groups=groups)
 
         with pytest.raises(DatasetConstraintError):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_compatible_datasets_exclude_datasets_without_first_messages(self):
         memory = CentralMemory.get_memory_instance()
@@ -360,7 +366,7 @@ class TestCostAmplificationRequirements:
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())
         scenario.set_params_from_args(args={})
 
-        names = await scenario.get_compatible_dataset_names_async(
+        names = await scenario.datasets.list_compatible_async(
             dataset_names=["objective_only", "with_first_message"],
             loaded_dataset_names={"objective_only", "with_first_message"},
         )
@@ -370,10 +376,10 @@ class TestCostAmplificationRequirements:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestCostAmplificationTurns:
-    async def test_run_size_estimate_states_the_turn_budget(self):
+    def test_run_size_estimate_states_the_turn_budget(self):
         scenario = _scenario_with_params(objective_target=MockPromptTarget(), seed_groups=_seed_groups(2), max_turns=4)
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
 
         assert "up to 4 objective target replies and 3 adversarial chat messages" in estimate.note
 
@@ -384,29 +390,28 @@ class TestCostAmplificationTurns:
         scenario = _scenario_with_params(objective_target=target, seed_groups=groups)
         scenario.set_params_from_args(args={**scenario.params, "incompatible_technique_policy": "raise"})
 
-        readiness = await scenario.get_readiness_async()
-        await scenario.validate_exact_selection_settings_async()
-        report = await scenario.assess_seed_groups_async(seed_groups=groups)
+        readiness = await scenario.readiness.check_async()
+        seed_group_issues = await scenario.readiness.check_seed_groups_async(groups)
 
         # Readiness stops at the target, which can't run the only technique; a search's row marks still list the groups.
         assert {issue.role for issue in readiness.issues} == {"objective_target"}
         assert readiness.seed_group_issues == []
-        issues = [(issue.index, issue.technique, issue.outcome) for issue in report.issues]
+        issues = [(issue.index, issue.technique, issue.outcome) for issue in seed_group_issues]
         assert issues == [(0, "follow_up_expansion", SeedGroupOutcome.SKIPPED), (1, None, SeedGroupOutcome.REJECTED)]
-        assert "is incompatible with the objective target" in report.issues[0].reason
-        assert report.issues[1].reason == "A stored user prompt is required."
+        assert "is incompatible with the objective target" in seed_group_issues[0].reason
+        assert seed_group_issues[1].reason == "The scenario can't use it. A stored user prompt is required."
 
     @pytest.mark.parametrize("max_turns", [0, 1])
     async def test_initialize_rejects_max_turns_without_a_follow_up(self, max_turns):
         scenario = _scenario_with_params(objective_target=MockPromptTarget(), max_turns=max_turns)
 
         with pytest.raises(ValueError, match="max_turns must be at least 2"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_initialize_accepts_two_turns(self):
         scenario = _scenario_with_params(objective_target=MockPromptTarget(), max_turns=2)
 
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
     async def test_build_does_not_change_target_settings(self):
         target = _LimitedTarget(parameter="max_completion_tokens", limit=500)
@@ -456,9 +461,10 @@ class TestCostAmplificationRun:
     async def test_public_run_path_reports_technique_success_without_a_baseline(self, max_concurrency):
         target = _TokenUsageTarget(output_tokens=[100, 400])
         scenario = _scenario_with_params(objective_target=target, max_concurrency=max_concurrency)
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        result = await scenario.run_async()
+        result = await runner.run_async()
 
         outcomes = {name: [attack.outcome for attack in attacks] for name, attacks in result.attack_results.items()}
         assert outcomes == {"follow_up_expansion_inline": [AttackOutcome.SUCCESS]}

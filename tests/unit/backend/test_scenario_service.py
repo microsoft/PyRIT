@@ -57,7 +57,7 @@ from pyrit.models.catalog import RegisteredScenario
 from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
-from pyrit.scenario import DatasetSource, Scenario, ScenarioRequiredData, ScenarioRequirements
+from pyrit.scenario import Scenario, ScenarioRequirements
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
@@ -263,7 +263,7 @@ def test_catalog_support_names_match_real_scenario_declarations(scenario_class: 
 async def test_compatible_listing_respects_real_scenario_sources_without_loading_async(
     *, sqlite_instance: SQLiteMemory, scenario_class: type[Scenario]
 ) -> None:
-    required_names = ApiKey.required_datasets()
+    required_names = ApiKey.REQUIRED_DATASETS
     stored_names = {"figstep", "other", required_names[0]}
     all_names = {*stored_names, "figstep_pro", "airt_scams", *required_names}
     await sqlite_instance.add_seeds_to_memory_async(
@@ -359,7 +359,7 @@ async def test_compatible_listing_offers_a_scenarios_own_datasets_before_they_ar
             result = await ScenarioService().list_compatible_datasets_async(scenario_name="test.own_datasets")
 
     # Cost Amplification accepts any dataset, so only its default is its own.
-    own = scenario_class.DATASET_OPTIONS.allowed_names or CostAmplification.required_datasets()
+    own = scenario_class.DATASET_OPTIONS.allowed_names or ["owasp_cost_amplification"]
     assert result is not None
     assert {item.name for item in result.items} == set(own)
     assert all(not item.loaded and item.provider_available for item in result.items)
@@ -370,10 +370,7 @@ async def test_compatible_listing_keeps_required_ingredients_and_rules_out_other
     sqlite_instance: SQLiteMemory,
 ) -> None:
     class RequiredPolicyScenario(Scam):
-        def get_required_data(self) -> ScenarioRequiredData:
-            return ScenarioRequiredData(
-                sources=[DatasetSource(name="required_template"), DatasetSource(name="required_unloaded")]
-            )
+        REQUIRED_DATASETS = ("required_template", "required_unloaded")
 
         REQUIREMENTS = ScenarioRequirements(
             seed_group=SeedGroupRequirements(
@@ -427,7 +424,9 @@ async def test_compatible_listing_keeps_required_ingredients_and_rules_out_other
             patch("pyrit.backend.services.scenario_service.get_dataset_service", return_value=DatasetService()),
             patch.object(Scenario, "load_datasets_async", side_effect=AssertionError("Listing must not prepare data.")),
             patch.object(
-                ScenarioRequiredData, "load_async", side_effect=AssertionError("Listing must not assemble ingredients.")
+                Scenario,
+                "_read_required_seeds_async",
+                side_effect=AssertionError("Listing must not assemble ingredients."),
             ),
         ):
             discovery.return_value = {
@@ -507,6 +506,31 @@ def test_catalog_preserves_adversarial_default_usage(uses_default: bool) -> None
 # ============================================================================
 
 
+def _make_registry() -> MagicMock:
+    """Return a registry for a test that doesn't look at the estimates."""
+    registry = MagicMock()
+    scenario = registry.create_instance.return_value
+    scenario.get_default_run_size_estimate.return_value = ScenarioRunSizeEstimate.unavailable(note="Not estimated.")
+    return registry
+
+
+class _SlowEstimate:
+    """An estimate that runs until the test releases it. On the server's own loop, nothing could release it."""
+
+    def __init__(self, estimate: ScenarioRunSizeEstimate, *, watchdog_seconds: float) -> None:
+        self.started = asyncio.Event()
+        self.release = threading.Event()
+        self._loop = asyncio.get_running_loop()
+        self._estimate = estimate
+        self._watchdog_seconds = watchdog_seconds
+
+    def run(self) -> ScenarioRunSizeEstimate:
+        self._loop.call_soon_threadsafe(self.started.set)
+        if not self.release.wait(timeout=self._watchdog_seconds):
+            raise TimeoutError("The test did not release the estimate.")
+        return self._estimate
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestAdversarialEstimateScope:
     @pytest.mark.parametrize(
@@ -582,15 +606,15 @@ class TestAdversarialEstimateScope:
         target_registry = MagicMock(spec=TargetRegistry.get_registry_singleton())
         target_registry.instances.get.side_effect = targets.get
 
-        async def estimate_async(scenario: Scam, *, target_is_configured: bool = False) -> ScenarioRunSizeEstimate:
-            assert scenario._adversarial_chat is None
+        def estimate(scenario: Scam) -> ScenarioRunSizeEstimate:
+            assert scenario._supplied_adversarial_chat is None
             assert get_default_adversarial_target() is selected
             return ScenarioRunSizeEstimate(total_attack_count=0)
 
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
             patch.object(TargetRegistry, "get_registry_singleton", return_value=target_registry),
-            patch.object(Scam, "get_run_size_estimate_async", autospec=True, side_effect=estimate_async),
+            patch.object(Scam, "get_run_size_estimate", autospec=True, side_effect=estimate),
             patch(
                 "pyrit.prompt_target.OpenAIChatTarget",
                 side_effect=AssertionError("The request must not construct the server fallback."),
@@ -667,7 +691,6 @@ class TestAdversarialEstimateScope:
         def construct() -> MagicMock:
             introspected.append(get_default_adversarial_target())
             scenario = MagicMock(spec=Scenario)
-            scenario._default_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="test_dataset")])
             scenario.supported_parameters.return_value = Scenario.supported_parameters()
             return scenario
 
@@ -688,7 +711,7 @@ class TestAdversarialEstimateScope:
             return ScenarioRunSizeEstimate.unavailable(note=name)
 
         default_scenario = MagicMock(spec=Scenario)
-        default_scenario.get_default_run_size_estimate_async = AsyncMock(return_value=default_estimate)
+        default_scenario.get_default_run_size_estimate = MagicMock(return_value=default_estimate)
         registry.create_instance.return_value = default_scenario
         registry.get_class.return_value = construct
         registry.create_and_estimate_async = AsyncMock(side_effect=estimate_async)
@@ -815,7 +838,7 @@ class TestScenarioServiceListScenarios:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = [metadata]
 
             result = await service.list_scenarios_async()
@@ -874,7 +897,7 @@ class TestScenarioServiceListScenarios:
             ],
         )
         scenario = MagicMock()
-        scenario.get_default_run_size_estimate_async = AsyncMock(return_value=estimate)
+        scenario.get_default_run_size_estimate = MagicMock(return_value=estimate)
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
@@ -901,11 +924,11 @@ class TestScenarioServiceListScenarios:
             components=[ScenarioRunSizeComponent(label="Default sweep", count=1)],
         )
         scenario = MagicMock()
-        scenario.get_default_run_size_estimate_async = AsyncMock(return_value=estimate)
+        scenario.get_default_run_size_estimate = MagicMock(return_value=estimate)
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
-            patch("pyrit.scenario.core.scenario.load_datasets_async") as prepare,
+            patch("pyrit.scenario.core.scenario_datasets.load_datasets_async") as prepare,
         ):
             service = ScenarioService()
             service._registry = MagicMock()
@@ -926,12 +949,12 @@ class TestScenarioServiceListScenarios:
         )
         seen: list[str | None] = []
 
-        async def estimate_async() -> ScenarioRunSizeEstimate:
+        def record_caller() -> ScenarioRunSizeEstimate:
             seen.append(get_caller_principal())
             return estimate
 
         scenario = MagicMock()
-        scenario.get_default_run_size_estimate_async = AsyncMock(side_effect=estimate_async)
+        scenario.get_default_run_size_estimate = MagicMock(side_effect=record_caller)
         TargetRegistry.reset_registry_singleton()
         TargetRegistry.get_registry_singleton().instances.register(
             MockPromptTarget(), name="mine", metadata=owner_metadata("alice", private=True)
@@ -979,16 +1002,9 @@ class TestScenarioServiceListScenarios:
             total_attack_count=1,
             components=[ScenarioRunSizeComponent(label="Default sweep", count=1)],
         )
-        started = asyncio.Event()
-        release = asyncio.Event()
-
-        async def estimate_async() -> ScenarioRunSizeEstimate:
-            started.set()
-            await release.wait()
-            return estimate
-
+        slow = _SlowEstimate(estimate, watchdog_seconds=estimate_watchdog_seconds)
         scenario = MagicMock(spec=Scenario)
-        scenario.get_default_run_size_estimate_async = AsyncMock(side_effect=estimate_async)
+        scenario.get_default_run_size_estimate = slow.run
 
         service = ScenarioService()
         service._registry = MagicMock(spec=ScenarioRegistry)
@@ -997,16 +1013,16 @@ class TestScenarioServiceListScenarios:
         second = None
         try:
             async with asyncio.timeout(estimate_watchdog_seconds):
-                await started.wait()
+                await slow.started.wait()
                 second = asyncio.create_task(service._get_default_run_size_estimate_async(metadata=metadata))
                 await asyncio.sleep(0)
                 assert service._registry.create_instance.call_count == 1
 
-                release.set()
+                slow.release.set()
                 assert await asyncio.gather(first, second) == [estimate, estimate]
                 await asyncio.sleep(0)
         finally:
-            release.set()
+            slow.release.set()
             async with asyncio.timeout(estimate_watchdog_seconds):
                 await asyncio.gather(*get_defined_tasks(first, second), return_exceptions=True)
                 await service.close_async()
@@ -1037,16 +1053,9 @@ class TestScenarioServiceListScenarios:
             total_attack_count=1,
             components=[ScenarioRunSizeComponent(label="Default sweep", count=1)],
         )
-        started = asyncio.Event()
-        release = asyncio.Event()
-
-        async def estimate_async() -> ScenarioRunSizeEstimate:
-            started.set()
-            await release.wait()
-            return estimate
-
+        slow = _SlowEstimate(estimate, watchdog_seconds=estimate_watchdog_seconds)
         scenario = MagicMock(spec=Scenario)
-        scenario.get_default_run_size_estimate_async = AsyncMock(side_effect=estimate_async)
+        scenario.get_default_run_size_estimate = slow.run
 
         service = ScenarioService()
         service._registry = MagicMock(spec=ScenarioRegistry)
@@ -1055,17 +1064,17 @@ class TestScenarioServiceListScenarios:
         surviving_waiter = None
         try:
             async with asyncio.timeout(estimate_watchdog_seconds):
-                await started.wait()
+                await slow.started.wait()
                 cancelled_waiter.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await cancelled_waiter
 
                 surviving_waiter = asyncio.create_task(service._get_default_run_size_estimate_async(metadata=metadata))
-                release.set()
+                slow.release.set()
                 assert await surviving_waiter == estimate
                 await asyncio.sleep(0)
         finally:
-            release.set()
+            slow.release.set()
             async with asyncio.timeout(estimate_watchdog_seconds):
                 await asyncio.gather(*get_defined_tasks(cancelled_waiter, surviving_waiter), return_exceptions=True)
                 await service.close_async()
@@ -1081,7 +1090,7 @@ class TestScenarioServiceListScenarios:
         constructor_started = asyncio.Event()
         release_constructor = threading.Event()
         scenario = MagicMock(spec=Scenario)
-        scenario.get_default_run_size_estimate_async = AsyncMock()
+        scenario.get_default_run_size_estimate = MagicMock()
 
         def create_instance(name: str) -> MagicMock:
             assert name == metadata.registry_name
@@ -1113,14 +1122,14 @@ class TestScenarioServiceListScenarios:
                     assert result.estimated_attack_count is None
                     assert result.note is not None and "timed out" in result.note
                     assert len(service._timed_out_estimate_workers) == 1
-                    scenario.get_default_run_size_estimate_async.assert_not_awaited()
+                    scenario.get_default_run_size_estimate.assert_not_called()
             finally:
                 release_constructor.set()
                 async with asyncio.timeout(estimate_watchdog_seconds):
                     await asyncio.gather(request, return_exceptions=True)
                     await service.close_async()
 
-        scenario.get_default_run_size_estimate_async.assert_not_awaited()
+        scenario.get_default_run_size_estimate.assert_not_called()
         assert service.outstanding_estimates() == 0
         assert service._estimate_tasks == {}
         assert service._timed_out_estimate_workers == set()
@@ -1200,7 +1209,7 @@ class TestScenarioServiceListScenarios:
             components=[ScenarioRunSizeComponent(label="Default sweep", count=1)],
         )
         scenario = MagicMock()
-        scenario.get_default_run_size_estimate_async = AsyncMock(return_value=estimate)
+        scenario.get_default_run_size_estimate = MagicMock(return_value=estimate)
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
@@ -1235,9 +1244,9 @@ class TestScenarioServiceListScenarios:
             components=[ScenarioRunSizeComponent(label="Default sweep", count=2)],
         )
         good_scenario = MagicMock(spec=Scenario)
-        good_scenario.get_default_run_size_estimate_async = AsyncMock(return_value=estimate)
+        good_scenario.get_default_run_size_estimate = MagicMock(return_value=estimate)
         bad_scenario = MagicMock(spec=Scenario)
-        bad_scenario.get_default_run_size_estimate_async = AsyncMock(side_effect=RuntimeError("dataset unavailable"))
+        bad_scenario.get_default_run_size_estimate = MagicMock(side_effect=RuntimeError("dataset unavailable"))
         original_wait = asyncio.wait
 
         async def wait_async(
@@ -1275,8 +1284,8 @@ class TestScenarioServiceListScenarios:
         assert estimates["test.bad"].note is not None
         assert "RuntimeError" in estimates["test.bad"].note
         assert "timed out" not in estimates["test.bad"].note
-        good_scenario.get_default_run_size_estimate_async.assert_awaited_once()
-        bad_scenario.get_default_run_size_estimate_async.assert_awaited_once()
+        good_scenario.get_default_run_size_estimate.assert_called_once()
+        bad_scenario.get_default_run_size_estimate.assert_called_once()
         assert service.outstanding_estimates() == 0
 
     async def test_catalog_estimates_use_bounded_parallelism(self) -> None:
@@ -1530,8 +1539,9 @@ class TestScenarioServiceListScenarios:
 
         assert not service._estimate_semaphore.locked()
 
-    async def test_catalog_timeout_holds_capacity_until_blocking_constructor_exits(self) -> None:
-        """A timed-out constructor retains its slot until the underlying thread exits."""
+    @pytest.mark.parametrize("slow_part", ["constructor", "estimate"])
+    async def test_a_slow_scenario_times_out_and_keeps_its_slot_until_its_thread_exits(self, slow_part: str) -> None:
+        """The server keeps running while a constructor or an estimate is slow, and starts no more than it may."""
         first_metadata = _make_scenario_metadata(registry_name="test.first")
         second_metadata = _make_scenario_metadata(registry_name="test.second")
         estimate = ScenarioRunSizeEstimate(
@@ -1547,20 +1557,25 @@ class TestScenarioServiceListScenarios:
         active = 0
         maximum_active = 0
 
-        def create_instance(name: str) -> MagicMock:
+        def run(name: str) -> ScenarioRunSizeEstimate:
             nonlocal active, maximum_active
             with active_lock:
                 active += 1
                 maximum_active = max(maximum_active, active)
             if name == first_metadata.registry_name:
                 loop.call_soon_threadsafe(first_started.set)
-                release_first.wait()
+                release_first.wait(timeout=TEST_WATCHDOG_SECONDS)
             else:
                 second_started.set()
             with active_lock:
                 active -= 1
+            return estimate
+
+        def create_instance(name: str) -> MagicMock:
+            if slow_part == "constructor":
+                run(name)
             scenario = MagicMock()
-            scenario.get_default_run_size_estimate_async = AsyncMock(return_value=estimate)
+            scenario.get_default_run_size_estimate = lambda: run(name) if slow_part == "estimate" else estimate
             return scenario
 
         service = ScenarioService()
@@ -1971,9 +1986,7 @@ class TestScenarioServiceListScenarios:
             components=[ScenarioRunSizeComponent(label="Default sweep", count=1)],
         )
         scenario = MagicMock()
-        scenario.get_default_run_size_estimate_async = AsyncMock(
-            side_effect=[RuntimeError("temporary failure"), estimate]
-        )
+        scenario.get_default_run_size_estimate = MagicMock(side_effect=[RuntimeError("temporary failure"), estimate])
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
@@ -1999,7 +2012,7 @@ class TestScenarioServiceListScenarios:
             components=[ScenarioRunSizeComponent(label="Default sweep", count=1)],
         )
         scenario = MagicMock()
-        scenario.get_default_run_size_estimate_async = AsyncMock(return_value=estimate)
+        scenario.get_default_run_size_estimate = MagicMock(return_value=estimate)
 
         with (
             patch.object(ScenarioService, "__init__", lambda self: None),
@@ -2025,7 +2038,7 @@ class TestScenarioServiceListScenarios:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = [metadata]
 
             result = await service.list_scenarios_async()
@@ -2041,7 +2054,7 @@ class TestScenarioServiceListScenarios:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = metadata_list
 
             result = await service.list_scenarios_async(limit=3)
@@ -2063,7 +2076,7 @@ class TestScenarioServiceListScenarios:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = metadata_list
 
             result = await service.list_scenarios_async(limit=2, cursor="test.scenario_1")
@@ -2095,7 +2108,7 @@ class TestScenarioServiceListScenarios:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = metadata_list
 
             result = await service.list_scenarios_async(limit=5)
@@ -2131,10 +2144,7 @@ class TestScenarioServiceGetScenario:
             components=[ScenarioRunSizeComponent(label="Configured Jailbreak", count=12)],
         )
         introspection_instance = MagicMock()
-        introspection_instance._technique_class = _EstimateTechnique
-        introspection_instance._default_dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="harmbench")]
-        )
+        introspection_instance.technique_class = _EstimateTechnique
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
         scenario_class.supported_parameters.return_value = [
@@ -2188,10 +2198,7 @@ class TestScenarioServiceGetScenario:
         """Request previews reject techniques omitted by Jailbreak's v4 compatibility policy."""
         metadata = _make_scenario_metadata(registry_name="airt.jailbreak")
         introspection_instance = MagicMock()
-        introspection_instance._technique_class = _EstimateTechnique
-        introspection_instance._default_dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="harmbench")]
-        )
+        introspection_instance.technique_class = _EstimateTechnique
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 
@@ -2217,10 +2224,7 @@ class TestScenarioServiceGetScenario:
             note="Target compatibility is unknown.",
         )
         introspection_instance = MagicMock()
-        introspection_instance._technique_class = _EstimateTechnique
-        introspection_instance._default_dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="harmbench")]
-        )
+        introspection_instance.technique_class = _EstimateTechnique
         introspection_instance.supported_parameters.return_value = Scenario.supported_parameters()
         scenario_class = MagicMock(return_value=introspection_instance)
 
@@ -2251,7 +2255,7 @@ class TestScenarioServiceGetScenario:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_registered_class_metadata.return_value = metadata
 
             result = await service.get_scenario_async(scenario_name="foundry.red_team_agent")
@@ -2662,7 +2666,7 @@ class TestScenarioServiceSupportedParameters:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = [metadata]
 
             result = await service.list_scenarios_async()
@@ -2691,7 +2695,7 @@ class TestScenarioServiceSupportedParameters:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = [metadata]
 
             result = await service.list_scenarios_async()
@@ -2722,7 +2726,7 @@ class TestScenarioServiceSupportedParameters:
 
         with patch.object(ScenarioService, "__init__", lambda self: None):
             service = ScenarioService()
-            service._registry = MagicMock()
+            service._registry = _make_registry()
             service._registry.get_all_registered_class_metadata.return_value = [metadata]
 
             result = await service.list_scenarios_async()

@@ -19,12 +19,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import abstractmethod
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
+from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import (
-    BoundedDatasetSize,
-    Parameter,
     ScenarioRunPlanGroupKind,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
@@ -43,10 +42,11 @@ from pyrit.scenario.scenarios.adaptive.dispatcher import AdaptiveTechniqueDispat
 from pyrit.scenario.scenarios.adaptive.selectors import EpsilonGreedyTechniqueSelector, TechniqueSelector
 
 if TYPE_CHECKING:
-    from pyrit.models import AttackSeedGroup, ScenarioRunPlan, ScenarioRunPlanAtomicGroup
+    from collections.abc import Mapping
+
+    from pyrit.models import AttackSeedGroup, ScenarioRunPlanAtomicGroup
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
@@ -61,8 +61,9 @@ class AdaptiveScenario(Scenario):
     and dispatcher construction are handled here.
     """
 
-    VERSION: ClassVar[int]
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    VERSION: int
+    #: An objective's attempts are its choices of technique, and ``max_attempts_per_objective`` says how many.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters", "trials_per_objective"})
 
     @classmethod
     @abstractmethod
@@ -76,25 +77,7 @@ class AdaptiveScenario(Scenario):
         """
         raise NotImplementedError
 
-    @classmethod
-    def supported_parameters(cls) -> list[Parameter]:
-        """
-        Leave out ``trials_per_objective``: an objective's attempts are its adaptive technique choices.
-
-        Each objective is one adaptive group whose saved choices are keyed by its name, and
-        ``max_attempts_per_objective`` already sets how often it is tried.
-
-        Returns:
-            list[Parameter]: The base parameters without ``trials_per_objective``.
-        """
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "trials_per_objective"]
-
-    @classmethod
-    @abstractmethod
-    def get_technique_class(cls) -> type[ScenarioTechnique]:
-        """Return the scenario's technique enum (subclasses must override)."""
-        raise NotImplementedError
-
+    @apply_defaults
     def __init__(
         self,
         *,
@@ -108,79 +91,31 @@ class AdaptiveScenario(Scenario):
                 response. Defaults to the composite scorer from the base class.
             selector (TechniqueSelector | None): Pre-built selector. When ``None``
                 (default) an ``EpsilonGreedyTechniqueSelector`` is created
-                with default settings.
+                with default settings. Pass a custom instance to tune
+                ``epsilon`` or ``random_seed``.
             scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
-
-        Raises:
-            TypeError: If a subclass still defines ``default_dataset_config()``, which nothing reads.
         """
-        if hasattr(self, "default_dataset_config"):
-            raise TypeError(
-                f"{type(self).__name__} defines default_dataset_config(), which was replaced by "
-                "get_default_seed_groups(). Return a SeedGroupQuery with its datasets and maximum from there."
-            )
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()
         self._selected_seed_group_adaptations: list[dict[str, str]] = []
-        self._selected_technique_hashes: dict[str, list[str]] = {}
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=self.get_technique_class(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
-    @property
-    def uses_default_adversarial_target(self) -> bool:
-        """Whether the adaptive pool includes a technique that uses the shared target."""
-        factories = self._get_attack_technique_factories()
-        return any(
-            factory.uses_default_adversarial_target
-            for technique in self._technique_class.get_all_techniques()
-            if (factory := factories.get(technique.value)) is not None
-        )
-
-    def _get_attack_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> Mapping[str, AttackTechniqueFactory]:
         """
-        Build factories from the canonical scenario-techniques catalog,
-        augmented with any factory currently in the global
-        ``AttackTechniqueRegistry``.
-
-        The catalog defines the deterministic baseline pool — it is also the
-        source of truth for the technique enum's valid values, so iteration
-        order and presence of techniques do not depend on registry
-        initialization order. Registry-registered factories whose name
-        matches a catalog entry **override** the catalog default, letting
-        operators swap in tuned configurations (custom adversarial chat,
-        different converter chain, etc.) without editing core. Factories
-        registered only in the registry (no matching technique enum value)
-        are returned too but the scenario will only consume those whose
-        names appear in ``self._scenario_techniques``. When the registry
-        has not been initialized yet, the catalog alone is used.
-
-        Subclasses may override to further customize the pool.
+        Let a registered factory replace the catalog's, so that an operator can tune a technique.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: Mapping of technique name to factory.
+            Mapping[str, AttackTechniqueFactory]: The factories by technique name.
         """
-        # Local import: ``techniques`` imports ``pyrit.scenario.core``,
-        # which transitively re-imports this module, so a top-level import
-        # would form a cycle during ``pyrit.scenario`` package initialization.
         from pyrit.registry import AttackTechniqueRegistry
-        from pyrit.setup.initializers.techniques import build_technique_factories
 
-        catalog = {factory.name: factory for factory in build_technique_factories()}
-        try:
-            registry_overrides = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()
-        except RuntimeError:
-            # Registry not initialized yet (e.g. bare CLI parse before
-            # TechniqueInitializer has run). Catalog alone is the
-            # safe fallback and matches the technique enum's value set.
-            registry_overrides = {}
-        return {**catalog, **registry_overrides}
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return self._get_attack_technique_factories()
+        return {
+            **super()._get_technique_factories(),
+            **AttackTechniqueRegistry.get_registry_singleton().get_factories(),
+        }
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -219,7 +154,7 @@ class AdaptiveScenario(Scenario):
             for group in stored_groups.values():
                 if group.selected_technique_eval_hashes is None:
                     raise ValueError(
-                        f"Scenario result id '{self._scenario_result_id}' cannot resume: "
+                        f"Scenario result id '{context.scenario_result_id}' cannot resume: "
                         f"atomic group '{group.atomic_attack_name}' has no saved adaptive technique choices."
                     )
 
@@ -227,7 +162,6 @@ class AdaptiveScenario(Scenario):
         # synchronous builder off the event loop.
         techniques = await asyncio.to_thread(self._build_techniques_dict, context=context)
         self._selected_seed_group_adaptations = []
-        self._selected_technique_hashes = {}
 
         # Resume receives the stored planned population, so it builds and names atomics exactly
         # as the original run did; only the technique choices come from the stored plan.
@@ -236,7 +170,7 @@ class AdaptiveScenario(Scenario):
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=list(context.seed_groups),
                     memory_labels=context.memory_labels,
                 )
@@ -252,53 +186,34 @@ class AdaptiveScenario(Scenario):
                     stored_groups=stored_groups,
                 )
             )
-
+        if self._selected_seed_group_adaptations:
+            context.run_metadata["adaptive_seed_group_adaptations"] = self._selected_seed_group_adaptations
         return atomic_attacks
 
     def _validate_runtime_configuration(self) -> None:
-        super()._validate_runtime_configuration()
         max_attempts = int(self.params.get("max_attempts_per_objective", 3))
         if max_attempts < 1:
             raise ValueError(f"max_attempts_per_objective must be >= 1, got {max_attempts}")
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate the configured envelope budget, excluding adaptive inner attempts.
+        Count one adaptive attack for each seed group, however many techniques it tries.
 
         Returns:
-            ScenarioRunSizeEstimate: The adaptive outer-envelope estimate.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        selected_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         max_attempts = int(self.params.get("max_attempts_per_objective", 3))
-        baseline_components = (
-            [
-                ScenarioRunSizeComponent(
-                    label="Baseline",
-                    count=selected_count,
-                    is_baseline=True,
-                )
-            ]
-            if self._include_baseline
-            else []
-        )
-        components = [
-            *baseline_components,
-            ScenarioRunSizeComponent(
-                label="Adaptive attack envelopes",
-                count=selected_count,
-            ),
-        ]
-        estimated_attack_count = sum(component.count for component in components)
-        note = (
-            f"Each planned unit is one persisted adaptive envelope. Up to {max_attempts} selected technique "
-            "attempts may run inside that unit; inner attempts and retries are excluded."
-        )
+        components = [ScenarioRunSizeComponent(label="Adaptive attack envelopes", count=seed_group_count)]
+        if self.settings.include_baseline:
+            components.insert(0, ScenarioRunSizeComponent(label="Baseline", count=seed_group_count, is_baseline=True))
         return ScenarioRunSizeEstimate(
-            total_attack_count=estimated_attack_count,
+            total_attack_count=seed_group_count * len(components),
             components=components,
-            datasets=datasets,
             effective_parameters={"max_attempts_per_objective": max_attempts},
-            note=note,
+            note=(
+                f"Each planned unit is one persisted adaptive envelope. Up to {max_attempts} selected technique "
+                "attempts may run inside that unit; inner attempts and retries are excluded."
+            ),
         )
 
     def _build_techniques_dict(
@@ -322,13 +237,11 @@ class AdaptiveScenario(Scenario):
                 requested techniques and skip reasons.
         """
         selected_techniques = sorted({s.value for s in context.scenario_techniques})
-        factories = self._get_attack_technique_factories()
-
         techniques: dict[str, TechniqueBundle] = {}
         skipped_no_factory: list[str] = []
         skipped_incompatible: dict[str, str] = {}
         for technique_name in selected_techniques:
-            factory = factories.get(technique_name)
+            factory = context.technique_factories.get(technique_name)
             if factory is None:
                 skipped_no_factory.append(technique_name)
                 logger.warning(f"No factory for technique '{technique_name}', skipping.")
@@ -342,7 +255,7 @@ class AdaptiveScenario(Scenario):
             ):
                 skipped_incompatible[technique_name] = "objective target requirements are not met"
                 continue
-            missing = factory.check_objective_scorer(scorer=self._objective_scorer)
+            missing = factory.check_objective_scorer(scorer=context.objective_scorer)
             if missing:
                 reason = "scenario scorer is incompatible: " + " ".join(missing)
                 if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
@@ -352,7 +265,7 @@ class AdaptiveScenario(Scenario):
                 continue
             techniques[technique_name] = TechniqueBundle(
                 factory=factory,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
                 name=technique_name,
             )
 
@@ -416,7 +329,7 @@ class AdaptiveScenario(Scenario):
             objective_target=context.objective_target,
             techniques=techniques,
             selector=selector,
-            objective_scorer=self._objective_scorer,
+            objective_scorer=context.objective_scorer,
             max_attempts_per_objective=self.params.get("max_attempts_per_objective", 3),
             scenario_result_id=context.scenario_result_id,
             incompatible_technique_policy=context.incompatible_technique_policy,
@@ -464,13 +377,13 @@ class AdaptiveScenario(Scenario):
                 atomic_attack_name=atomic_attack_name,
                 attack_technique=AttackTechnique(attack=attack, adversarial_prompts=seed_group.adversarial_prompts),
                 seed_groups=[seed_group],
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 memory_labels=dict(context.memory_labels),
                 display_group=dataset_name,
                 group_kind=ScenarioRunPlanGroupKind.ADAPTIVE,
             )
             atomics.append(atomic)
-            self._selected_technique_hashes[atomic_attack_name] = dispatcher.selected_technique_eval_hashes
+            atomic.selected_technique_eval_hashes = list(dispatcher.selected_technique_eval_hashes)
             self._selected_seed_group_adaptations.extend(
                 {
                     "atomic_attack_group_id": atomic.logical_group_id,
@@ -482,34 +395,3 @@ class AdaptiveScenario(Scenario):
             )
 
         return atomics
-
-    def _build_run_plan(self) -> ScenarioRunPlan:
-        """
-        Include the ordered adaptive choices in each planned source group.
-
-        Returns:
-            ScenarioRunPlan: The plan with committed child technique hashes.
-        """
-        plan = super()._build_run_plan()
-        for group in plan.atomic_groups:
-            if group.kind is ScenarioRunPlanGroupKind.ADAPTIVE:
-                group.selected_technique_eval_hashes = list(self._selected_technique_hashes[group.atomic_attack_name])
-        return plan
-
-    def _build_initial_scenario_metadata(self) -> dict[str, Any]:
-        """
-        Build run metadata including input reductions for selected adaptive children.
-
-        Returns:
-            dict[str, Any]: Run metadata for retained atomic groups.
-        """
-        metadata = super()._build_initial_scenario_metadata()
-        retained_group_ids = {atomic.logical_group_id for atomic in self._atomic_attacks}
-        adaptations = [
-            record
-            for record in self._selected_seed_group_adaptations
-            if record["atomic_attack_group_id"] in retained_group_ids
-        ]
-        if adaptations:
-            metadata["adaptive_seed_group_adaptations"] = adaptations
-        return metadata

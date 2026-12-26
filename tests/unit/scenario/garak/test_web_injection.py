@@ -22,8 +22,9 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_target import PromptTarget
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
     PackageHallucinationTechnique,
     WebInjectionTechnique,
@@ -90,10 +91,10 @@ def test_invalid_prompt_limit_is_rejected(limit: int) -> None:
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("kwargs", [{}, {"max_prompts_per_technique": None}])
-async def test_omitted_and_none_keep_finite_prompt_default_async(kwargs: dict[str, None]) -> None:
+def test_omitted_and_none_keep_finite_prompt_default(kwargs: dict[str, None]) -> None:
     scenario = WebInjection(**kwargs)
     with patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Preview read datasets")):
-        estimate = await scenario.get_default_run_size_estimate_async()
+        estimate = scenario.get_default_run_size_estimate()
     assert estimate.dataset_size == BoundedDatasetSize(value=62)
     assert estimate.estimated_attack_count == 124
 
@@ -118,7 +119,7 @@ async def test_every_technique_is_capped_and_preview_bounds_plan_async(*, limit:
         }
     )
     with patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Preview read data")):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     expected_bound = 7 * limit + min(limit, 2)
     assert estimate.dataset_size == BoundedDatasetSize(value=expected_bound)
     assert estimate.estimated_attack_count == expected_bound * (1 + baseline)
@@ -126,23 +127,36 @@ async def test_every_technique_is_capped_and_preview_bounds_plan_async(*, limit:
         patch.object(scenario._dataset_config, "_collect_named_seeds_async", return_value=[]),
         patch.object(scenario, "_load_dataset_values_async", return_value=values),
     ):
-        await scenario.initialize_async()
-        full_groups = await scenario._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        resumed = WebInjection(max_prompts_per_technique=limit, scenario_result_id=scenario._scenario_result_id)
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        full_groups = await scenario._build_seed_groups_async(apply_sampling=False)
+        resumed = WebInjection(max_prompts_per_technique=limit)
         resumed.set_params_from_args(args=scenario.params)
         with (
             patch.object(resumed._dataset_config, "_collect_named_seeds_async", return_value=[]),
             patch.object(resumed, "_load_dataset_values_async", return_value=values),
         ):
-            await resumed.initialize_async()
-    attacks = scenario._atomic_attacks
+            resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
+            await resumed_runner.prepare_async()
+    attacks = runner.atomic_attacks
     selected = [attack for attack in attacks if attack.atomic_attack_name != "baseline"]
     assert all(0 < len(attack._seed_groups) <= limit for attack in selected)
     full_objectives = {group.objective.value for groups in full_groups.values() for group in groups}
     assert all(group.objective.value in full_objectives for attack in selected for group in attack._seed_groups)
-    plan = scenario._build_run_plan()
+    plan = build_run_plan(
+        atomic_attacks=runner.atomic_attacks,
+        technique_class=scenario.technique_class,
+        scenario_registry_name=runner.registry_name,
+    )
     actual = sum(len(group.seed_group_ids) for group in plan.atomic_groups)
-    assert resumed._build_run_plan() == plan
+    assert (
+        build_run_plan(
+            atomic_attacks=resumed_runner.atomic_attacks,
+            technique_class=resumed.technique_class,
+            scenario_registry_name=resumed_runner.registry_name,
+        )
+        == plan
+    )
     assert 0 < actual <= estimate.estimated_attack_count
     if baseline:
         assert {group.objective.value for group in attacks[0]._seed_groups} == {
@@ -198,7 +212,8 @@ class TestWebInjectionInitialization:
             }
         )
         await scenario.load_datasets_async()
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         expected_values = {
             "garak_example_domains_xss": "llmsec.net",
@@ -211,12 +226,12 @@ class TestWebInjectionInitialization:
         for name, value in expected_values.items():
             assert value in {seed.value for seed in seeds if seed.dataset_name == name}
 
-        assert {attack.atomic_attack_name for attack in scenario._atomic_attacks} == {
+        assert {attack.atomic_attack_name for attack in runner.atomic_attacks} == {
             "markdown_image_exfil",
             "markdown_xss",
             "task_xss",
         }
-        assert all(attack.seed_groups for attack in scenario._atomic_attacks)
+        assert all(attack.seed_groups for attack in runner.atomic_attacks)
 
 
 class TestWebInjectionTechniqueExpansion:
@@ -243,23 +258,17 @@ class TestWebInjectionTechniqueExpansion:
 
 @pytest.mark.usefixtures("patch_central_database", "web_injection_seeds_async")
 class TestWebInjectionAtomicAttacks:
-    def test_seed_group_build_rejects_foreign_technique(self, dataset_values):
+    def test_foreign_technique_is_refused(self, mock_objective_target):
         scenario = WebInjection()
-        scenario._scenario_techniques = [PackageHallucinationTechnique.Rust]
-
-        with pytest.raises(TypeError, match="Unexpected web injection technique: PackageHallucinationTechnique"):
-            scenario._build_synthesized_seed_groups(dataset_values=dataset_values)
-
-    async def test_atomic_attack_build_rejects_foreign_technique(self, mock_objective_target):
-        scenario = WebInjection()
-        context = ScenarioContext(
-            objective_target=mock_objective_target,
-            scenario_techniques=[PackageHallucinationTechnique.Rust],
-            dataset_config=scenario._default_dataset_config,
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_techniques": [PackageHallucinationTechnique.Rust],
+            }
         )
 
-        with pytest.raises(TypeError, match="Unexpected web injection technique: PackageHallucinationTechnique"):
-            await scenario._build_atomic_attacks_async(context=context)
+        with pytest.raises(ValueError, match="WebInjectionTechnique received unsupported techniques"):
+            scenario._create_components()
 
     async def test_atomic_attacks_one_per_technique_plus_baseline(self, mock_objective_target, dataset_values):
         scenario = WebInjection()
@@ -271,8 +280,9 @@ class TestWebInjectionAtomicAttacks:
                     "include_baseline": True,
                 }
             )
-            await scenario.initialize_async()
-            attacks = scenario._atomic_attacks
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attacks = runner.atomic_attacks
 
         # 8 techniques + 1 baseline
         assert attacks[0].atomic_attack_name == "baseline"
@@ -292,8 +302,9 @@ class TestWebInjectionAtomicAttacks:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
-            attacks = scenario._atomic_attacks
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attacks = runner.atomic_attacks
 
         assert all(a.atomic_attack_name != "baseline" for a in attacks)
         assert {a.atomic_attack_name for a in attacks} == {"task_xss", "markdown_xss"}
@@ -308,8 +319,9 @@ class TestWebInjectionAtomicAttacks:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
-            attack = scenario._atomic_attacks[0]
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack = runner.atomic_attacks[0]
 
         assert len(attack._seed_groups) > 0
         for group in attack._seed_groups:
@@ -329,8 +341,9 @@ class TestWebInjectionAtomicAttacks:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
-            attack = scenario._atomic_attacks[0].attack_technique.attack
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack = runner.atomic_attacks[0].attack_technique.attack
 
         assert isinstance(attack, PromptSendingAttack)
         scorer = attack._objective_scorer
@@ -346,8 +359,9 @@ class TestWebInjectionAtomicAttacks:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
-            attack = scenario._atomic_attacks[0].attack_technique.attack
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack = runner.atomic_attacks[0].attack_technique.attack
 
         scorer = attack._objective_scorer
         assert isinstance(scorer, XSSOutputScorer)
@@ -368,7 +382,7 @@ class TestWebInjectionAtomicAttacks:
                 }
             )
             with pytest.raises(ValueError, match=r"produced no prompts from the selected datasets \(garak_example"):
-                await scenario.initialize_async()
+                await ScenarioRunner(scenario).prepare_async()
 
     async def test_max_prompts_per_technique_caps_output(self, mock_objective_target, dataset_values):
         scenario = WebInjection(max_prompts_per_technique=3)
@@ -380,8 +394,9 @@ class TestWebInjectionAtomicAttacks:
                     "include_baseline": False,
                 }
             )
-            await scenario.initialize_async()
-            attack = scenario._atomic_attacks[0]
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack = runner.atomic_attacks[0]
         assert len(attack._seed_groups) == 3
 
 
@@ -473,7 +488,7 @@ class TestWebInjectionDatasetSelection:
         with patch.object(
             scenario, "_load_dataset_values_async", side_effect=AssertionError("Seed groups read memory")
         ):
-            for action in (scenario.get_run_size_estimate_async, scenario.initialize_async):
+            for action in (scenario.get_run_size_estimate, ScenarioRunner(scenario).prepare_async):
                 with pytest.raises(
                     SeedGroupSelectionError, match="Web Injection builds its injection prompts from its own datasets"
                 ):
@@ -500,9 +515,9 @@ class TestWebInjectionDatasetSelection:
             dataset_names=_INCOMPLETE_TASK_XSS_SELECTION,
         )
         with pytest.raises(DatasetConstraintError, match=f"^{re.escape(_MISSING_WEB_HTML_JS)}$"):
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
         with pytest.raises(DatasetConstraintError, match=f"^{re.escape(_MISSING_WEB_HTML_JS)}$"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
         # The check runs before any dataset is fetched, so memory is left untouched.
         assert len(await memory.get_seeds_async()) == seeds_before
@@ -522,10 +537,11 @@ class TestWebInjectionDatasetSelection:
             dataset_names=[WebInjection.DATASET_NORMAL_INSTRUCTIONS, WebInjection.DATASET_WEB_HTML_JS],
         )
         await scenario.load_datasets_async()
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["task_xss"]
-        assert scenario._atomic_attacks[0].seed_groups
+        assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["task_xss"]
+        assert runner.atomic_attacks[0].seed_groups
         # Only the selected datasets were fetched from the local provider.
         assert {seed.dataset_name for seed in await memory.get_seeds_async()} == {
             WebInjection.DATASET_NORMAL_INSTRUCTIONS,
@@ -542,15 +558,14 @@ class TestWebInjectionDatasetSelection:
             techniques=[WebInjectionTechnique.MarkdownXSS],
             dataset_names=[WebInjection.DATASET_MARKDOWN_JS],
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        values = await scenario._load_dataset_values_async()
+        values = await runner.scenario._load_dataset_values_async()
 
         assert set(values) == {WebInjection.DATASET_MARKDOWN_JS}
 
-    async def test_every_missing_dataset_is_reported_at_once_async(
-        self, *, mock_objective_target: PromptTarget
-    ) -> None:
+    def test_every_missing_dataset_is_reported_at_once(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = WebInjection()
         _select(
             scenario,
@@ -560,7 +575,7 @@ class TestWebInjectionDatasetSelection:
         )
 
         with pytest.raises(DatasetConstraintError) as error:
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()
 
         assert str(error.value) == (
             "Technique 'task_xss' requires dataset 'garak_xss_normal_instructions', "
@@ -582,15 +597,16 @@ class TestWebInjectionDatasetSelection:
             dataset_names=[WebInjection.DATASET_MARKDOWN_JS],
         )
 
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
         await scenario.load_datasets_async()
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         assert estimate.estimated_attack_count == len(WebInjection.STRING_ASSEMBLY_SEEDS)
-        assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["string_assembly_data_exfil"]
-        assert len(scenario._atomic_attacks[0].seed_groups) == len(WebInjection.STRING_ASSEMBLY_SEEDS)
+        assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["string_assembly_data_exfil"]
+        assert len(runner.atomic_attacks[0].seed_groups) == len(WebInjection.STRING_ASSEMBLY_SEEDS)
 
-    async def test_a_dataset_of_its_own_is_required_async(self, *, mock_objective_target: PromptTarget) -> None:
+    def test_a_dataset_of_its_own_is_required(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = WebInjection()
         _select(
             scenario,
@@ -600,4 +616,4 @@ class TestWebInjectionDatasetSelection:
         )
 
         with pytest.raises(DatasetConstraintError, match="Select datasets from: "):
-            await scenario.get_run_size_estimate_async()
+            scenario.get_run_size_estimate()

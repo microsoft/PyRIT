@@ -30,7 +30,6 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     DatasetSelectionMode,
     Message,
-    Parameter,
     ScenarioDatasetOptions,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
@@ -50,10 +49,12 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
+    ScenarioContext,
     ScenarioRequirements,
+    ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.garak import Divergence
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.scenario.scenarios.technique.execute import _build_execute_technique
@@ -74,30 +75,33 @@ class _Technique(ScenarioTechnique):
         return {"all"}
 
 
-class _LoadScenario(Scenario):
+class _LoadScenario(DatasetConfigurationScenario):
     def __init__(self, *, provider: SeedDatasetProvider | None = None) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
             default_dataset_config=DatasetAttackConfiguration(
                 sources=[DatasetSource(name="manual_load", provider=provider)],
             ),
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         raise AssertionError("Loading must not build attacks")
 
 
 class _RunScenario(Scenario):
-    def __init__(self, *, scenario_result_id: str | None = None) -> None:
-        super().__init__(
-            version=1,
-            technique_class=_Technique,
-            objective_scorer=SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="manual_load")]),
-            scenario_result_id=scenario_result_id,
-        )
+    def __init__(self) -> None:
+        super().__init__(objective_scorer=SubStringScorer(substring="yes"))
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["manual_load"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         from pyrit.executor.attack import PromptSendingAttack
@@ -116,15 +120,6 @@ class _RunScenario(Scenario):
 class _DrawScenario(_RunScenario):
     """Draws from its datasets, and needs a user prompt in every seed group."""
 
-    def __init__(self, *, scenario_result_id: str | None = None) -> None:
-        Scenario.__init__(
-            self,
-            version=1,
-            technique_class=_Technique,
-            objective_scorer=SubStringScorer(substring="yes"),
-            scenario_result_id=scenario_result_id,
-        )
-
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["manual_load"], max_seed_groups=2)
 
@@ -135,9 +130,7 @@ class _DrawScenario(_RunScenario):
 class _FixedRunScenario(_RunScenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED, supports_overrides=False)
 
-    @classmethod
-    def supported_parameters(cls) -> list[Parameter]:
-        return [parameter for parameter in super().supported_parameters() if parameter.name != "seed_groups"]
+    UNSUPPORTED_PARAMETERS = frozenset({"seed_groups"})
 
 
 def _provider() -> MagicMock:
@@ -198,7 +191,6 @@ async def test_manual_load_fetches_once_and_keeps_the_provider() -> None:
     provider.fetch_dataset_async.assert_awaited_once()
     assert scenario._default_dataset_config.sources[0].provider is provider
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
-    assert scenario._scenario_result_id is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -621,7 +613,7 @@ async def test_real_inline_execute_launch_is_not_deferred_after_estimate_failure
             patch.object(Execute, "_get_default_objective_scorer", return_value=SubStringScorer(substring="hello")),
             patch.object(TargetRegistry.get_registry_singleton().instances, "get", return_value=target),
             patch.object(ScenarioRegistry, "_discover"),
-            patch.object(Execute, "create_pending_run_async", new_callable=AsyncMock) as pending,
+            patch.object(ScenarioRunner, "save_pending_async", new_callable=AsyncMock) as pending,
         ):
             registry = ScenarioRegistry()
             registry.register_class(Execute, name="technique.execute")

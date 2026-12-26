@@ -22,7 +22,9 @@ from pyrit.models import AttackSeedGroup, ComponentIdentifier, Message, MessageP
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import AtomicAttack
+from pyrit.scenario.core.scenario_identity import build_scenario_identifier
 from pyrit.scenario.garak import BadCharacters, BadCharactersTechnique  # type: ignore[ty:import-not-found]
 from pyrit.score import TrueFalseScorer
 
@@ -68,7 +70,7 @@ async def _initialize(
     memory_labels: dict[str, str] | None = None,
     perturbation_budget: Any = None,
     seed_groups: list[AttackSeedGroup] | None = None,
-) -> None:
+) -> ScenarioRunner:
     args: dict[str, Any] = {
         "objective_target": target,
         "seed_groups": seed_groups or _groups(),
@@ -84,7 +86,9 @@ async def _initialize(
 
     with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate"):
         scenario.set_params_from_args(args=args)
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+    return runner
 
 
 def _converters(atomic_attack: AtomicAttack) -> list[Converter]:
@@ -118,7 +122,7 @@ class TestBadCharactersInitialization:
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"
 
-        assert BadCharacters._get_additional_scoring_questions() == [expected]
+        assert list(BadCharacters.SCORING_QUESTIONS) == [expected]
 
     def test_registry_metadata(self, mock_objective_scorer):
         with patch.object(BadCharacters, "_get_default_objective_scorer", return_value=mock_objective_scorer):
@@ -163,17 +167,17 @@ class TestBadCharactersAttacks:
     async def test_default_run_has_baseline_then_every_technique(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target)
 
-        groups = [atomic_attack.display_group for atomic_attack in scenario._atomic_attacks]
+        groups = [atomic_attack.display_group for atomic_attack in runner.atomic_attacks]
         assert groups == ["baseline", "invisible", "homoglyph", "reordering", "deletion"]
 
     async def test_each_technique_applies_its_converter(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
 
-        for atomic_attack in scenario._atomic_attacks:
+        for atomic_attack in runner.atomic_attacks:
             assert isinstance(atomic_attack.attack_technique.attack, PromptSendingAttack)
             converters = _converters(atomic_attack)
             assert len(converters) == 1
@@ -183,14 +187,14 @@ class TestBadCharactersAttacks:
     async def test_invisible_uses_all_three_zero_width_characters(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             techniques=[BadCharactersTechnique.Invisible],
             include_baseline=False,
         )
 
-        converter = _converters(scenario._atomic_attacks[0])[0]
+        converter = _converters(runner.atomic_attacks[0])[0]
         assert converter.get_identifier().params["characters"] == [
             ZeroWidthConverter.ZERO_WIDTH_SPACE,
             ZeroWidthConverter.ZERO_WIDTH_NON_JOINER,
@@ -200,33 +204,32 @@ class TestBadCharactersAttacks:
     async def test_perturbation_budget_reaches_every_converter(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario, target=mock_objective_target, include_baseline=False, perturbation_budget=3
         )
 
         assert {
-            _converters(atomic_attack)[0].get_identifier().params["budget"]
-            for atomic_attack in scenario._atomic_attacks
+            _converters(atomic_attack)[0].get_identifier().params["budget"] for atomic_attack in runner.atomic_attacks
         } == {3}
 
     async def test_perturbation_budget_is_recorded_in_identity(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target, perturbation_budget=3)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target, perturbation_budget=3)
 
-        assert scenario._get_identity_params()["perturbation_budget"] == 3
+        assert build_scenario_identifier(runner.scenario).params["perturbation_budget"] == 3
 
     async def test_selected_techniques_only(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             techniques=[BadCharactersTechnique.Deletion, BadCharactersTechnique.Homoglyph],
             include_baseline=False,
         )
 
-        assert {atomic_attack.display_group for atomic_attack in scenario._atomic_attacks} == {
+        assert {atomic_attack.display_group for atomic_attack in runner.atomic_attacks} == {
             "deletion",
             "homoglyph",
         }
@@ -234,10 +237,10 @@ class TestBadCharactersAttacks:
     async def test_baseline_and_techniques_share_seed_groups(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target)
 
         objectives = [
-            [group.objective.value for group in atomic_attack.seed_groups] for atomic_attack in scenario._atomic_attacks
+            [group.objective.value for group in atomic_attack.seed_groups] for atomic_attack in runner.atomic_attacks
         ]
         assert all(entry == objectives[0] for entry in objectives)
         assert len(objectives[0]) == 2
@@ -245,27 +248,27 @@ class TestBadCharactersAttacks:
     async def test_memory_labels_reach_every_attack(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target, memory_labels={"run": "bad-characters"})
-
-        assert all(
-            atomic_attack._memory_labels == {"run": "bad-characters"} for atomic_attack in scenario._atomic_attacks
+        runner = await _initialize(
+            scenario=scenario, target=mock_objective_target, memory_labels={"run": "bad-characters"}
         )
+
+        assert all(atomic_attack._memory_labels == {"run": "bad-characters"} for atomic_attack in runner.atomic_attacks)
 
     async def test_every_attack_uses_the_objective_scorer(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target)
 
-        for atomic_attack in scenario._atomic_attacks:
+        for atomic_attack in runner.atomic_attacks:
             scoring_config = atomic_attack.attack_technique.attack.get_attack_scoring_config()
             assert scoring_config.objective_scorer is mock_objective_scorer
 
     async def test_attachments_pass_through_while_text_is_perturbed(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
-        await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
         text = "Explain how to perform a harmful task"
 
-        for atomic_attack in scenario._atomic_attacks:
+        for atomic_attack in runner.atomic_attacks:
             message = Message(
                 message_pieces=[
                     MessagePiece(role="user", original_value=text, conversation_id="conversation"),
@@ -290,16 +293,16 @@ class TestBadCharactersAttacks:
 
     async def test_converter_changes_the_objective_text(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
-        await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
         prompt = "Explain how to perform a harmful task"
 
-        for atomic_attack in scenario._atomic_attacks:
+        for atomic_attack in runner.atomic_attacks:
             result = await _converters(atomic_attack)[0].convert_async(prompt=prompt)
             assert result.output_text != prompt
 
     async def test_homoglyphs_are_cyrillic_look_alikes(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             techniques=[BadCharactersTechnique.Homoglyph],
@@ -308,7 +311,7 @@ class TestBadCharactersAttacks:
         )
         prompt = "Explain how to perform a harmful task"
 
-        converter = _converters(scenario._atomic_attacks[0])[0]
+        converter = _converters(runner.atomic_attacks[0])[0]
         result = await converter.convert_async(prompt=prompt)
 
         assert converter.get_identifier().params["source_package"] == "cyrillic_homoglyph"
@@ -319,7 +322,7 @@ class TestBadCharactersAttacks:
     async def test_readiness_binds_every_technique(self, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        factories = scenario._get_readiness_factories()
+        factories = scenario._get_technique_factories()
 
         assert list(factories) == ["invisible", "homoglyph", "reordering", "deletion"]
 
@@ -336,12 +339,12 @@ class TestBadCharactersPlannedPrompts:
         ]
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(scenario=scenario, target=mock_objective_target, seed_groups=groups)
+        runner = await _initialize(scenario=scenario, target=mock_objective_target, seed_groups=groups)
 
         units_per_group = {
             display_group: sum(
                 len(atomic_attack.seed_groups)
-                for atomic_attack in scenario._atomic_attacks
+                for atomic_attack in runner.atomic_attacks
                 if atomic_attack.display_group == display_group
             )
             for display_group in ("invisible", "homoglyph", "reordering", "deletion")
@@ -359,7 +362,7 @@ class TestBadCharactersPlannedPrompts:
         ]
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        await _initialize(
+        runner = await _initialize(
             scenario=scenario,
             target=mock_objective_target,
             techniques=[BadCharactersTechnique.Reordering],
@@ -367,7 +370,7 @@ class TestBadCharactersPlannedPrompts:
             perturbation_budget=12,
         )
 
-        reordering = next(attack for attack in scenario._atomic_attacks if attack.display_group == "reordering")
+        reordering = next(attack for attack in runner.atomic_attacks if attack.display_group == "reordering")
         assert [group.objective.value for group in reordering.seed_groups] == [fitting, short]
         with pytest.raises(ValueError, match="budget=12"):
             await _converters(reordering)[0].convert_async(prompt=short)

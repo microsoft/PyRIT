@@ -13,7 +13,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -51,16 +51,15 @@ from pyrit.executor.attack import (
 )
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     SeedGroupQuery,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.core.default_objective_scorer import get_registered_objective_scorer
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_baseline_atomic_attacks,
     filter_technique_seed_groups,
@@ -71,7 +70,8 @@ from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import SelfAskScaleScorer, TrueFalseScorer
+from pyrit.scenario.core.technique_selector import ResolvedTechnique
+from pyrit.score import CompatibleScorers, SelfAskScaleScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -113,6 +113,11 @@ class FoundryComposite:
                 f"got {[s.value for s in misrouted]}. "
                 f"Attack techniques belong in the attack parameter; aggregates must be expanded first."
             )
+
+    @property
+    def parts(self) -> "list[FoundryTechnique]":
+        """Its attack technique, if any, and its converter techniques."""
+        return [*([self.attack] if self.attack else []), *self.converters]
 
     @property
     def name(self) -> str:
@@ -202,6 +207,19 @@ class FoundryTechnique(ScenarioTechnique):
         """
         # Include base class aggregates ("all") and add Foundry-specific ones
         return super().get_aggregate_tags() | {"easy", "moderate", "difficult", "converter", "attack"}
+
+    @classmethod
+    def resolve(cls, techniques: "Sequence[Any] | None", *, default: Self) -> list[Self]:
+        """
+        Resolve techniques as the base does, and count the parts of each ``FoundryComposite`` as selected.
+
+        Returns:
+            list[Self]: The techniques, each once.
+        """
+        parts: list[Any] = []
+        for item in techniques or []:
+            parts.extend(item.parts if isinstance(item, FoundryComposite) else [item])
+        return super().resolve(parts, default=default)
 
     @classmethod
     def default(cls) -> "FoundryTechnique":
@@ -308,7 +326,7 @@ class RedTeamAgent(Scenario):
     """
 
     VERSION: int = 1
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
     #: The Tense converter rewrites through the shared chat; ``get_requirements`` narrows this to the selection.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         adversarial_chat=TargetRequirements.combine(*_ADVERSARIAL_CHAT_REQUIREMENTS.values())
@@ -376,7 +394,6 @@ class RedTeamAgent(Scenario):
         Raises:
             ValueError: If attack_techniques is empty or contains unsupported techniques.
         """
-        self._adversarial_chat = adversarial_chat
         self._attack_scoring_config = attack_scoring_config
 
         objective_scorer = attack_scoring_config.objective_scorer if attack_scoring_config is not None else None
@@ -386,17 +403,16 @@ class RedTeamAgent(Scenario):
                 "Please provide attack_scoring_config with objective_scorer set."
             )
 
-        # Call super().__init__() first to initialize self._memory
         super().__init__(
-            version=self.VERSION,
-            uses_default_adversarial_target=adversarial_chat is None,
-            adversarial_target=adversarial_chat,
-            technique_class=FoundryTechnique,
+            adversarial_chat=adversarial_chat,
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
-        self._scenario_composites: list[FoundryComposite] = []
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return FoundryTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
@@ -412,169 +428,79 @@ class RedTeamAgent(Scenario):
         Returns:
             ScenarioRequirements: The requirements for this run.
         """
-        requirements = super().get_requirements()
-        if not self._scenario_techniques:
-            return requirements
-        selected = set(self._scenario_techniques)
+        if not self.settings.techniques:
+            return self.REQUIREMENTS
+        selected = set(self.settings.techniques)
         return replace(
-            requirements,
+            self.REQUIREMENTS,
             adversarial_chat=TargetRequirements.combine(
                 *(needs for technique, needs in _ADVERSARIAL_CHAT_REQUIREMENTS.items() if technique in selected)
             ),
         )
 
-    def _get_fallback_objective_scorer(self, *, chat_target: PromptTarget) -> TrueFalseScorer:
+    def _get_default_objective_scorer(self) -> TrueFalseScorer | CompatibleScorers:
         """
-        Judge whether the objective was achieved on a scale, so TAP and Pair can use the scores too.
-
-        Args:
-            chat_target (PromptTarget): The resolved scoring target.
+        Judge on a scale when no scorer is registered, so that TAP and Pair can use the scores too.
 
         Returns:
-            TrueFalseScorer: TAP's default judge for the objective target.
+            TrueFalseScorer | CompatibleScorers: The registered scorer, or TAP's default one for the objective target.
 
         Raises:
             TargetRoleConfigurationError: If the scoring target can't serve the scale judge, so readiness
                 reports the scoring target rather than failing on the first score.
         """
-        errors = SelfAskScaleScorer.TARGET_REQUIREMENTS.check(target=chat_target)
+        if get_registered_objective_scorer() is not None:
+            return super()._get_default_objective_scorer()
+        target = self._resolve_scoring_target()
+        errors = SelfAskScaleScorer.TARGET_REQUIREMENTS.check(target=target)
         if errors:
             raise TargetRoleConfigurationError(
                 role="scoring_target", reason="The default objective judge needs: " + "; ".join(errors)
             )
-        return self._apply_scorer_block_policy(
-            scorer=TreeOfAttacksWithPruningAttack.build_default_objective_scorer(
-                chat_target=chat_target, objective_target=self._objective_target
-            )
+        return TreeOfAttacksWithPruningAttack.build_default_objective_scorer(
+            chat_target=target, objective_target=self.settings.objective_target
         )
 
-    def _requires_default_adversarial_target(self) -> bool:
-        # A composite the build skips needs no chat.
-        return any(
-            (
-                composition.attack is not None
-                or any(
-                    self._CONVERTER_SPECIFICATIONS[converter].target_kwarg is not None
-                    for converter in composition.converters
-                )
-            )
-            and not self._skips_technique(_get_factory(composition))
-            for composition in self._scenario_composites
-        )
-
-    def _resolve_scenario_techniques(
-        self,
-        *,
-        scenario_techniques: "Sequence[FoundryTechnique | FoundryComposite] | None",
-    ) -> list[ScenarioTechnique]:
+    def _get_composites(self) -> list[FoundryComposite]:
         """
-        Resolve Foundry techniques, expanding composites up-front.
-
-        Overrides the base hook to widen the accepted technique types (``FoundryComposite``
-        is a dataclass, not a ``ScenarioTechnique`` enum member) and to expand composites:
-        ``_resolve_foundry_techniques`` populates ``self._scenario_composites`` (consumed by
-        ``_build_atomic_attacks_async``) and returns the flat concrete technique list the base
-        class tracks. The bag stores ``scenario_techniques`` as an opaque value, so
-        ``FoundryComposite`` objects reach this hook unchanged.
-
-        Args:
-            scenario_techniques (Sequence[FoundryTechnique | FoundryComposite] | None):
-                The techniques to execute. Accepts bare ``FoundryTechnique`` enum members,
-                ``FoundryComposite`` objects (pairing an attack with converters), or a mix.
-                If None, uses the default aggregate (EASY).
+        Pair the selected techniques: each one is a composite of its own, unless the run passed composites.
 
         Returns:
-            list[ScenarioTechnique]: Flat list of constituent techniques for base-class tracking.
+            list[FoundryComposite]: What the run sends each seed group with, in order.
         """
-        return self._resolve_foundry_techniques(scenario_techniques)
-
-    def _resolve_foundry_techniques(
-        self,
-        techniques: "Sequence[FoundryTechnique | FoundryComposite] | None",
-    ) -> list[ScenarioTechnique]:
-        """
-        Resolve techniques and build FoundryComposite objects.
-
-        Accepts bare FoundryTechnique members (each becomes its own composite) or
-        FoundryComposite objects (used as-is, enabling attack+converter pairings).
-        None and [] both resolve to the default technique aggregate.
-
-        Args:
-            techniques: FoundryTechnique enums, FoundryComposite objects, or None/[] for default.
-
-        Returns:
-            list[ScenarioTechnique]: Flat list of constituent techniques for base-class tracking.
-        """
-        if not techniques:
-            resolved = FoundryTechnique.resolve(None, default=cast("FoundryTechnique", self._default_technique))
-            self._scenario_composites = [self._technique_to_composite(s) for s in resolved]
-            return list(resolved)
-
-        # Process in input order, expanding aggregates for bare techniques in-place
         composites: list[FoundryComposite] = []
-        flat: list[ScenarioTechnique] = []
         seen: set[FoundryTechnique] = set()
-
-        for item in techniques:
+        for item in self.params.get("scenario_techniques") or [FoundryTechnique.default()]:
             if isinstance(item, FoundryComposite):
                 composites.append(item)
-                if item.attack:
-                    flat.append(item.attack)
-                flat.extend(item.converters)
-            else:
-                for s in FoundryTechnique.resolve([item], default=cast("FoundryTechnique", self._default_technique)):
-                    if s not in seen:
-                        seen.add(s)
-                        composites.append(self._technique_to_composite(s))
-                        flat.append(s)
+                continue
+            for technique in FoundryTechnique.resolve([item], default=FoundryTechnique.default()):
+                if technique not in seen:
+                    seen.add(technique)
+                    composites.append(self._technique_to_composite(technique))
+        return composites
 
-        self._scenario_composites = composites
-        return flat
-
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate one selected seed population per resolved Foundry composition.
+        Count every seed group once for each composite, not for each technique in it.
 
         Returns:
-            ScenarioRunSizeEstimate: The composition population estimate.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        selected_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         components = [
-            ScenarioRunSizeComponent(
-                label=composition.name,
-                count=selected_count,
-            )
-            for composition in self._scenario_composites
+            ScenarioRunSizeComponent(label=composite.name, count=seed_group_count)
+            for composite in self._get_composites()
         ]
-        if self._include_baseline:
-            components.append(
-                ScenarioRunSizeComponent(
-                    label="Baseline",
-                    count=selected_count,
-                    is_baseline=True,
-                )
-            )
+        if self.settings.include_baseline:
+            components.append(ScenarioRunSizeComponent(label="Baseline", count=seed_group_count, is_baseline=True))
         return ScenarioRunSizeEstimate(
-            total_attack_count=sum(component.count for component in components),
+            total_attack_count=seed_group_count * len(components),
             components=components,
-            datasets=datasets,
             note="Counts one population per resolved Foundry composite, not per flattened constituent technique.",
         )
 
     @staticmethod
-    def _technique_to_composite(technique: ScenarioTechnique) -> "FoundryComposite":
-        """
-        Wrap a single FoundryTechnique in a FoundryComposite.
-
-        Returns:
-            FoundryComposite: Attack-slotted composite for attack-tagged techniques;
-                converter-slotted composite otherwise.
-
-        Raises:
-            ValueError: If technique is not a FoundryTechnique instance.
-        """
-        if not isinstance(technique, FoundryTechnique):
-            raise ValueError(f"Expected FoundryTechnique, got {type(technique)}")
+    def _technique_to_composite(technique: FoundryTechnique) -> FoundryComposite:
         if "attack" in technique.tags:
             return FoundryComposite(attack=technique)
         return FoundryComposite(attack=None, converters=[technique])
@@ -598,27 +524,25 @@ class RedTeamAgent(Scenario):
         Returns:
             list[AtomicAttack]: The configured Foundry attacks.
         """
-        if self._requires_default_adversarial_target():
-            self._adversarial_chat = self._resolved_adversarial_target or get_default_adversarial_target()
         seed_groups = list(context.seed_groups)
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
-        for composition in self._scenario_composites:
+        for composition in self._get_composites():
             compatible = filter_technique_seed_groups(
                 factory=_get_factory(composition),
                 technique_name=composition.name,
                 objective_target=context.objective_target,
                 dataset_groups={"selected datasets": seed_groups},
                 policy=context.incompatible_technique_policy,
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 added_converters=self._get_composite_converter_types(composition),
             )
             atomic_attacks.extend(
@@ -637,48 +561,45 @@ class RedTeamAgent(Scenario):
     def _get_composite_converter_types(self, composite: FoundryComposite) -> list[type[Converter]]:
         return [self._CONVERTER_SPECIFICATIONS[converter].factory for converter in composite.converters]
 
-    def _get_added_converters(self, technique_name: str) -> "Sequence[type[Converter]]":
-        # Every Foundry converter turns text into text, so if any composite can send a seed group, the one
-        # with the fewest converters can.
-        chains = [
-            self._get_composite_converter_types(composition)
-            for composition in self._scenario_composites
-            if technique_name in {part.value for part in (composition.attack, *composition.converters) if part}
-        ]
-        return min(chains, key=len) if chains else ()
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _resolve_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
         """
-        Return the technique each Foundry technique builds from, keyed by technique name.
+        Add the converters of the composites that a technique is in.
 
-        A converter technique selected without an attack builds from prompt sending with its converter
-        added, so readiness checks prompt sending's needs for it. A converter that only joins an attack
-        runs on that attack's technique, so readiness checks it as that attack, as the build does. When
-        nothing selected can run, readiness then reports so, as the build raises.
+        Every Foundry converter turns text into text, so if any composite can send a seed group, the one with the fewest
+        converters can.
 
         Returns:
-            dict[str, AttackTechniqueFactory]: The factory for every attack technique and every selected
-                converter technique.
+            ResolvedTechnique: The technique as the scenario sends it.
         """
-        converters_alone = {
-            converter
-            for composition in self._scenario_composites
-            if composition.attack is None
-            for converter in composition.converters
+        technique = super()._resolve_technique(name, factory=factory)
+        chains = [
+            self._get_composite_converter_types(composite)
+            for composite in self._get_composites()
+            if name in {part.value for part in composite.parts}
+        ]
+        specification = self._CONVERTER_SPECIFICATIONS.get(FoundryTechnique(name))
+        converter_needs_chat = specification is not None and specification.target_kwarg is not None
+        return replace(
+            technique,
+            added_converters=min(chains, key=len, default=[]),
+            uses_default_adversarial_target=technique.uses_default_adversarial_target or converter_needs_chat,
+        )
+
+    def _get_technique_factories(self) -> Mapping[str, AttackTechniqueFactory]:
+        """
+        Return what each technique's attack is built from. A converter technique has one only when it is selected.
+
+        On its own it is sent with prompt sending, and otherwise with the attack it is paired with.
+
+        Returns:
+            Mapping[str, AttackTechniqueFactory]: The factories by technique name.
+        """
+        factories: dict[str, AttackTechniqueFactory] = {
+            technique.value: factory for technique, factory in _ATTACK_FACTORIES.items()
         }
-        joined: dict[FoundryTechnique, AttackTechniqueFactory] = {}
-        for composition in self._scenario_composites:
-            if composition.attack is not None:
-                for converter in composition.converters:
-                    joined.setdefault(converter, _get_factory(composition))
-        factories: dict[str, AttackTechniqueFactory] = {}
-        for technique in FoundryTechnique.get_all_techniques():
-            if technique in _ATTACK_FACTORIES:
-                factories[technique.value] = _ATTACK_FACTORIES[technique]
-            elif technique in converters_alone:
-                factories[technique.value] = _DEFAULT_FACTORY
-            elif technique in joined:
-                factories[technique.value] = joined[technique]
+        for composite in sorted(self._get_composites(), key=lambda composite: composite.attack is not None):
+            for converter in composite.converters:
+                factories.setdefault(converter.value, _get_factory(composite))
         return factories
 
     def _get_attack_from_technique(
@@ -712,15 +633,15 @@ class RedTeamAgent(Scenario):
         converters: list[Converter] = []
         for technique in composite.converters:
             converter_specification = self._CONVERTER_SPECIFICATIONS[technique]
-            converters.append(converter_specification.create(converter_target=self._adversarial_chat))
+            converters.append(converter_specification.create(converter_target=context.adversarial_chat))
 
         attack_technique = factory.create(
             objective_target=context.objective_target,
             attack_scoring_config=(
-                self._attack_scoring_config or AttackScoringConfig(objective_scorer=self._objective_scorer)
+                self._attack_scoring_config or AttackScoringConfig(objective_scorer=context.objective_scorer)
             ),
             seed_group=seed_group,
-            adversarial_chat=self._adversarial_chat,
+            adversarial_chat=context.adversarial_chat,
             extra_request_converters=(
                 ConverterConfiguration.from_converters(converters=converters) if converters else None
             ),
@@ -731,7 +652,7 @@ class RedTeamAgent(Scenario):
             display_group=composite.name,
             attack_technique=attack_technique,
             seed_groups=seed_groups,
-            adversarial_chat=self._adversarial_chat,
-            objective_scorer=self._objective_scorer,
+            adversarial_chat=context.adversarial_chat,
+            objective_scorer=context.objective_scorer,
             memory_labels=context.memory_labels,
         )

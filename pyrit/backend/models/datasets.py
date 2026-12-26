@@ -301,12 +301,6 @@ class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
             "Rows with issues stay listed"
         ),
     )
-    unresolved_techniques: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Selected techniques the issues leave out, since they can't be resolved before the run is initialized"
-        ),
-    )
 
 
 class SeedMemberView(SeedRecord):

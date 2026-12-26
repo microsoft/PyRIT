@@ -59,7 +59,7 @@
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import SeedGroupQuery
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.benchmark import AdversarialBenchmark
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer, TechniqueInitializer
@@ -86,9 +86,8 @@ scenario.set_params_from_args(
     }
 )
 await scenario.load_datasets_async()  # type: ignore
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)

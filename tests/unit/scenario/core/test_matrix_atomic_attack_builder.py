@@ -15,7 +15,6 @@ cross-product for scenarios whose attacks form such a grid. These tests pin the 
 * optional baseline emission from the flattened seed groups.
 """
 
-from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -36,20 +35,21 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    ScenarioContext,
+    ScenarioRequirements,
     TechniqueRequirements,
+    build_matrix_atomic_attacks_async,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     MatrixAtomicAttackBuilder,
     MatrixCombo,
     build_baseline_atomic_attack,
     build_baseline_atomic_attacks,
-    build_matrix_atomic_attacks,
     filter_compatible_seed_groups,
     split_seed_groups,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
-from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring
+from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring, make_scenario_context
 
 
 def _mock_factory(*, name: str, seed_technique=None, adversarial_chat=None) -> MagicMock:
@@ -78,11 +78,12 @@ def _seed_group(*, objective: str) -> AttackSeedGroup:
 
 def _builder(*, baseline_requirements: SeedGroupRequirements | None = None) -> MatrixAtomicAttackBuilder:
     return MatrixAtomicAttackBuilder(
-        objective_target=MagicMock(spec=PromptTarget),
-        objective_scorer=MagicMock(spec=TrueFalseScorer),
-        scorer_requirements=ScorerRequirements(),
-        baseline_requirements=baseline_requirements or SeedGroupRequirements(),
-        memory_labels={"op": "unit"},
+        context=make_scenario_context(
+            objective_target=MagicMock(spec=PromptTarget),
+            objective_scorer=MagicMock(spec=TrueFalseScorer),
+            requirements=ScenarioRequirements(baseline_seed_group=baseline_requirements or SeedGroupRequirements()),
+            memory_labels={"op": "unit"},
+        )
     )
 
 
@@ -103,11 +104,12 @@ class TestMatrixCompatibilityPolicy:
         )
         factory = AttackTechniqueFactory(name="strict", attack_class=PromptSendingAttack, requirements=requirements)
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(),
-            objective_scorer=SubStringScorer(substring="default"),
-            scorer_requirements=ScorerRequirements(),
-            baseline_requirements=SeedGroupRequirements(),
-            incompatible_technique_policy=policy,
+            context=make_scenario_context(
+                objective_target=MockPromptTarget(),
+                objective_scorer=SubStringScorer(substring="default"),
+                requirements=ScenarioRequirements(),
+                incompatible_technique_policy=policy,
+            )
         )
         with patch.object(factory, "create", wraps=factory.create) as create:
             if policy is IncompatibleTechniquePolicy.RAISE:
@@ -128,10 +130,11 @@ class TestMatrixCompatibilityPolicy:
     def test_unrelated_factory_error_propagates(self, *, error_type: type[Exception]) -> None:
         factory = AttackTechniqueFactory(name="broken", attack_class=PromptSendingAttack)
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(),
-            objective_scorer=SubStringScorer(substring="default"),
-            scorer_requirements=ScorerRequirements(),
-            baseline_requirements=SeedGroupRequirements(),
+            context=make_scenario_context(
+                objective_target=MockPromptTarget(),
+                objective_scorer=SubStringScorer(substring="default"),
+                requirements=ScenarioRequirements(),
+            )
         )
         with patch.object(factory, "create", side_effect=error_type("unexpected construction error")):
             with pytest.raises(error_type, match="unexpected construction error"):
@@ -148,10 +151,11 @@ class TestMatrixCompatibilityPolicy:
             requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True)),
         )
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(),
-            objective_scorer=SubStringScorer(substring="default"),
-            scorer_requirements=ScorerRequirements(),
-            baseline_requirements=SeedGroupRequirements(),
+            context=make_scenario_context(
+                objective_target=MockPromptTarget(),
+                objective_scorer=SubStringScorer(substring="default"),
+                requirements=ScenarioRequirements(),
+            )
         )
 
         atomics = builder.build(
@@ -433,43 +437,6 @@ class TestMatrixBaseline:
             _builder(baseline_requirements=SeedGroupRequirements(objective_only=True, try_adapt=True))
 
 
-@pytest.mark.usefixtures("patch_central_database")
-class TestOmittedRequirements:
-    """Callers written for PyRIT 1.2 omit both requirements; the builder warns and requires nothing."""
-
-    @pytest.mark.parametrize(
-        "omitted",
-        [("scorer_requirements",), ("baseline_requirements",), ("scorer_requirements", "baseline_requirements")],
-    )
-    def test_omitted_requirements_warn_and_require_nothing(self, omitted: tuple[str, ...]):
-        given = {"scorer_requirements": ScorerRequirements(), "baseline_requirements": SeedGroupRequirements()}
-        for name in omitted:
-            del given[name]
-        target, scorer = MockPromptTarget(), SubStringScorer(substring="x")
-        with pytest.warns(DeprecationWarning) as caught:
-            builder = MatrixAtomicAttackBuilder(objective_target=target, objective_scorer=scorer, **given)
-        context_fields = {
-            "scorer_requirements": "objective_scorer_requirements",
-            "baseline_requirements": "baseline_seed_group_requirements",
-        }
-        assert [str(warning.message) for warning in caught] == [
-            f"MatrixAtomicAttackBuilder without {name} is deprecated and will be removed in 1.4.0. "
-            f"Use MatrixAtomicAttackBuilder({name}=context.{context_fields[name]}) instead."
-            for name in omitted
-        ]
-        assert {warning.filename for warning in caught} == {__file__}
-        groups = [
-            _seed_group(objective="o1"),
-            AttackSeedGroup(seeds=[SeedObjective(value="o2"), SeedPrompt(value="p")]),
-        ]
-        result = builder.build(
-            technique_factories={"tech": _mock_factory(name="tech")},
-            dataset_groups={"ds": groups},
-            include_baseline=True,
-        )
-        assert [(a.atomic_attack_name, a._seed_groups) for a in result] == [("baseline", groups), ("tech_ds", groups)]
-
-
 def test_filter_compatible_seed_groups_warns_and_keeps_the_compatible_groups() -> None:
     factory = AttackTechniqueFactory(
         name="strict",
@@ -616,23 +583,26 @@ def _technique(value: str) -> SimpleNamespace:
     return SimpleNamespace(value=value)
 
 
-def _context(*, techniques, seed_groups_by_dataset=None, include_baseline=False) -> ScenarioContext:
-    return ScenarioContext(
+def _context(
+    *,
+    techniques,
+    factories=None,
+    seed_groups_by_dataset=None,
+    include_baseline=False,
+    objective_scorer=None,
+    requirements=None,
+    technique_converters=None,
+) -> ScenarioContext:
+    return make_scenario_context(
         objective_target=MagicMock(spec=PromptTarget),
+        objective_scorer=objective_scorer or MagicMock(spec=TrueFalseScorer),
+        requirements=requirements,
         scenario_techniques=techniques,
-        dataset_config=MagicMock(),
+        technique_factories=factories or {},
+        technique_converters=technique_converters or {},
         memory_labels={"op": "unit"},
         include_baseline=include_baseline,
         seed_groups_by_dataset=seed_groups_by_dataset or {},
-    )
-
-
-def _patch_registry(factories: dict):
-    registry = MagicMock()
-    registry.get_factories_or_raise.return_value = factories
-    return patch(
-        "pyrit.registry.components.attack_technique_registry.AttackTechniqueRegistry.get_registry_singleton",
-        return_value=registry,
     )
 
 
@@ -647,142 +617,103 @@ class TestLegacyReExports:
 
         assert legacy_module.TechniqueResolutionError is new_module.TechniqueResolutionError
         assert legacy_module.resolve_technique_factories is new_module.resolve_technique_factories
-        assert (
-            legacy_module.resolve_technique_factories_for_techniques
-            is new_module.resolve_technique_factories_for_techniques
-        )
         assert scenario_core.TechniqueResolutionError is new_module.TechniqueResolutionError
         assert scenario_core.resolve_technique_factories is new_module.resolve_technique_factories
-        assert (
-            scenario_core.resolve_technique_factories_for_techniques
-            is new_module.resolve_technique_factories_for_techniques
-        )
 
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestBuildMatrixAtomicAttacks:
-    """``build_matrix_atomic_attacks`` wires the context into the builder in one call."""
+    """``build_matrix_atomic_attacks_async`` wires the context into the builder in one call."""
 
-    @pytest.mark.parametrize("override", [False, True])
-    def test_context_converters_are_used_unless_explicitly_overridden(self, override: bool) -> None:
+    async def test_context_converters_are_used(self) -> None:
         from pyrit.converter import Base64Converter
 
         converter = Base64Converter()
-        context = _context(
-            techniques=[_technique("tech")],
-            seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
-        )
-        context.technique_converters["tech"] = [converter]
         factory = _mock_factory(name="tech")
-        with _patch_registry({"tech": factory}):
-            build_matrix_atomic_attacks(
-                context=context,
-                objective_scorer=MagicMock(spec=TrueFalseScorer),
-                technique_converters={} if override else None,
-            )
-        extra = factory.create.call_args.kwargs["extra_request_converters"]
-        if override:
-            assert extra is None
-        else:
-            assert extra is not None
-            assert extra[0].converters == [converter]
-
-    def test_builds_cross_product_grouped_by_technique(self):
         context = _context(
             techniques=[_technique("tech")],
+            factories={"tech": factory},
+            seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
+            technique_converters={"tech": [converter]},
+        )
+        await build_matrix_atomic_attacks_async(context=context)
+        [extra] = factory.create.call_args.kwargs["extra_request_converters"]
+        assert extra.converters == [converter]
+
+    async def test_builds_cross_product_grouped_by_technique(self):
+        context = _context(
+            techniques=[_technique("tech")],
+            factories={"tech": _mock_factory(name="tech")},
             seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
         )
-        with _patch_registry({"tech": _mock_factory(name="tech")}):
-            result = build_matrix_atomic_attacks(context=context, objective_scorer=MagicMock(spec=TrueFalseScorer))
+        result = await build_matrix_atomic_attacks_async(context=context)
         assert [a.atomic_attack_name for a in result] == ["tech_ds"]
         assert result[0].display_group == "tech"
 
-    def test_custom_display_group_fn(self):
+    async def test_custom_display_group_fn(self):
         context = _context(
             techniques=[_technique("tech")],
+            factories={"tech": _mock_factory(name="tech")},
             seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
         )
-        with _patch_registry({"tech": _mock_factory(name="tech")}):
-            result = build_matrix_atomic_attacks(
-                context=context,
-                objective_scorer=MagicMock(spec=TrueFalseScorer),
-                display_group_fn=lambda combo: combo.dataset_name,
-            )
+        result = await build_matrix_atomic_attacks_async(
+            context=context,
+            display_group_fn=lambda combo: combo.dataset_name,
+        )
         assert result[0].display_group == "ds"
 
-    def test_no_baseline_emitted_when_context_disables_it(self):
+    async def test_no_baseline_emitted_when_context_disables_it(self):
         context = _context(
             techniques=[_technique("tech")],
             seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
             include_baseline=False,
+            factories={"tech": _mock_factory(name="tech")},
         )
-        with _patch_registry({"tech": _mock_factory(name="tech")}):
-            result = build_matrix_atomic_attacks(context=context, objective_scorer=MagicMock(spec=TrueFalseScorer))
+        result = await build_matrix_atomic_attacks_async(context=context)
         assert all(a.atomic_attack_name != "baseline" for a in result)
 
-    def test_baseline_emitted_when_context_enables_it(self):
+    async def test_baseline_emitted_when_context_enables_it(self):
         context = _context(
             techniques=[_technique("tech")],
             seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
             include_baseline=True,
+            factories={"tech": _mock_factory(name="tech")},
         )
-        with _patch_registry({"tech": _mock_factory(name="tech")}):
-            result = build_matrix_atomic_attacks(context=context, objective_scorer=MagicMock(spec=TrueFalseScorer))
+        result = await build_matrix_atomic_attacks_async(context=context)
         assert result[0].atomic_attack_name == "baseline"
         assert [a.atomic_attack_name for a in result] == ["baseline", "tech_ds"]
 
-    def test_context_requirements_reach_the_builder(self):
+    async def test_context_requirements_reach_the_builder(self):
         prompted = AttackSeedGroup(seeds=[SeedObjective(value="o1"), SeedPrompt(value="stored", role="user")])
-        context = replace(
-            _context(
+
+        def get_context(objective_scorer: ScorerRequirements) -> ScenarioContext:
+            return _context(
                 techniques=[_technique("tech")],
                 seed_groups_by_dataset={"ds": [prompted, _seed_group(objective="o2")]},
                 include_baseline=True,
-            ),
-            baseline_seed_group_requirements=SeedGroupRequirements(required_user_prompt=True),
-            objective_scorer_requirements=ScorerRequirements(
-                required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
-            ),
-        )
-        with (
-            _patch_registry({"tech": _mock_factory(name="tech")}),
-            pytest.raises(ValueError, match="No objective scorer can judge dataset 'ds'"),
-        ):
-            build_matrix_atomic_attacks(context=context, objective_scorer=SubStringScorer(substring="x"))
-        context = replace(context, objective_scorer_requirements=ScorerRequirements())
-        with _patch_registry({"tech": _mock_factory(name="tech")}):
-            result = build_matrix_atomic_attacks(context=context, objective_scorer=SubStringScorer(substring="x"))
+                factories={"tech": _mock_factory(name="tech")},
+                objective_scorer=SubStringScorer(substring="x"),
+                requirements=ScenarioRequirements(
+                    baseline_seed_group=SeedGroupRequirements(required_user_prompt=True),
+                    objective_scorer=objective_scorer,
+                ),
+            )
+
+        needs_scale = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+        with pytest.raises(ValueError, match="No objective scorer can judge dataset 'ds'"):
+            await build_matrix_atomic_attacks_async(context=get_context(needs_scale))
+        result = await build_matrix_atomic_attacks_async(context=get_context(ScorerRequirements()))
         assert [(a.atomic_attack_name, len(a._seed_groups)) for a in result] == [("baseline", 1), ("tech_ds", 2)]
 
-    def test_technique_converters_forwarded(self):
-        from pyrit.converter import Converter
-
-        context = _context(
-            techniques=[_technique("tech")],
-            seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
-        )
-        factory = _mock_factory(name="tech")
-        converter = MagicMock(spec=Converter)
-        with _patch_registry({"tech": factory}):
-            build_matrix_atomic_attacks(
-                context=context,
-                objective_scorer=MagicMock(spec=TrueFalseScorer),
-                technique_converters={"tech": [converter]},
-            )
-        extra = factory.create.call_args.kwargs["extra_request_converters"]
-        assert extra is not None
-        assert len(extra) == 1
-
-    def test_extra_factories_used_for_selection(self):
+    async def test_extra_factories_used_for_selection(self):
         context = _context(
             techniques=[_technique("local")],
             seed_groups_by_dataset={"ds": [_seed_group(objective="o1")]},
+            # The selected technique exists only in extra_factories, not the context.
+            factories={"other": _mock_factory(name="other")},
         )
-        # The selected technique exists only in extra_factories, not the registry.
-        with _patch_registry({"other": _mock_factory(name="other")}):
-            result = build_matrix_atomic_attacks(
-                context=context,
-                objective_scorer=MagicMock(spec=TrueFalseScorer),
-                extra_factories={"local": _mock_factory(name="local")},
-            )
+        result = await build_matrix_atomic_attacks_async(
+            context=context,
+            extra_factories={"local": _mock_factory(name="local")},
+        )
         assert [a.atomic_attack_name for a in result] == ["local_ds"]

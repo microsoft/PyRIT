@@ -293,17 +293,17 @@ async def test_horizontal_text_prepares_and_resumes_through_main_launch_path_asy
         for entry, count in zip(resolved.entries, counts, strict=True):
             assert entry.request.objective_scorer is None
             prepared = await service._prepare_run_async(request=entry.request)
-            scenario = prepared.scenario
-            assert scenario.atomic_attack_count == count
-            scorer_hash = scenario._objective_scorer.get_identifier().hash
-            assert all(attack.seed_groups[0].objective.value == objective for attack in scenario._atomic_attacks)
+            runner = prepared.runner
+            assert len(runner.atomic_attacks) == count
+            scorer_hash = runner.scenario._objective_scorer.get_identifier().hash
+            assert all(attack.seed_groups[0].objective.value == objective for attack in runner.atomic_attacks)
             stored = (
-                await sqlite_instance.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
+                await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
             )[0]
             restored = service._restore_launch_request(stored=stored)
             assert restored.objective_scorer == entry.request.objective_scorer
             resumed = await service._prepare_run_async(request=restored)
-            assert resumed.scenario._objective_scorer.get_identifier().hash == scorer_hash
-            assert resumed.scenario._scenario_result_id == scenario._scenario_result_id
+            assert resumed.runner.scenario._objective_scorer.get_identifier().hash == scorer_hash
+            assert resumed.runner.scenario_result_id == runner.scenario_result_id
     finally:
         await service.close_async()

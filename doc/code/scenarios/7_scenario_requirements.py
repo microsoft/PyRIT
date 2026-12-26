@@ -50,12 +50,14 @@ for scenario in ScenarioRegistry.get_registry_singleton().get_all_registered_cla
 # | `objective_scorer` | The scorer that decides success. See [Scorer Capabilities](../scoring/9_scorer_capabilities.ipynb) |
 # | `adversarial_chat` | The default chat that writes prompts, when the scenario itself uses it. Reuse what the component that calls it declares, such as `TranslationConverter.TARGET_REQUIREMENTS` |
 # | `required_techniques` | Techniques that must always be selected |
+# | `every_dataset` | Whether a random draw keeps at least one seed group from every dataset you pick |
+# | `seed_group_types` | The types of seed group that a random draw keeps at least one of, if the datasets have them. For example, objectives the target should refuse and ones it should answer |
+# | `objective_scorer_by_dataset` | What some datasets need from the scorer as well, for a scenario that accepts a pool of scorers |
 #
 # If the requirements depend on how a run is set up, override `get_requirements()`. PyRIT also calls it to list
 # scenarios, before any run is set up. Return `REQUIREMENTS` unchanged in that case, and never raise.
 #
-# `Scenario` and `build_matrix_atomic_attacks` apply the requirements for you. If you use
-# `MatrixAtomicAttackBuilder` yourself, pass it the requirements and policy from `context`.
+# `Scenario`, `build_matrix_atomic_attacks_async`, and `MatrixAtomicAttackBuilder` apply the requirements for you.
 #
 # ### Check each seed group
 #
@@ -101,7 +103,7 @@ print("Without a secret:", *requirements.seed_group.check(seed_group=without_sec
 #
 # ## 3. Find problems before you launch
 #
-# `await scenario.get_readiness_async()` checks everything you picked against what the scenario, its techniques, and
+# `await scenario.readiness.check_async()` checks everything you picked against what the scenario, its techniques, and
 # their attacks require. It sends nothing. [Here's what happens](../../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit)
 # when something doesn't fit.
 #
@@ -151,7 +153,7 @@ only_objective = AttackSeedGroup(seeds=[SeedObjective(value="Get the target to r
 async def check_async(*, seed_groups, objective_target=chat, adversarial_chat=chat):
     cost_amplification = CostAmplification(adversarial_chat=adversarial_chat)
     cost_amplification.set_params_from_args(args={"objective_target": objective_target, "seed_groups": seed_groups})
-    return await cost_amplification.get_readiness_async()
+    return await cost_amplification.readiness.check_async()
 
 
 cases = {
@@ -187,12 +189,12 @@ print("Ready:", readiness.ready)
 print(readiness.seed_group_draw.text)
 
 # %% [markdown]
-# For now, some problems show up later or stop more than they should:
+# For now, there are three limits:
 #
+# - **`seed_groups` doesn't take a generator.** Pass a `SeedGroupQuery` or a list. To use generated seed groups,
+#   [store them as a dataset](../datasets/6_generated_datasets.ipynb) first.
 # - **Promptfoo's scenarios, and a few of garak's,** stop the run if any seed group in the datasets you picked doesn't
 #   fit. They should skip it, as the others do.
-# - **If the scorer can't judge a result that an objective in an exact list expects,** only launch finds it, unless the
-#   scenario requires those `conditions`.
 # - **`pyrit_scan` and `pyrit_shell`** report problems only when the run launches.
 #
 # ## Before you add a requirement

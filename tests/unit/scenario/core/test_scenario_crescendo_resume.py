@@ -26,9 +26,8 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget
-from pyrit.scenario import DatasetConfiguration
+from pyrit.scenario import ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SelfAskRefusalScorer, SubStringScorer, TrueFalseScorer
 
 _ATOMIC_ATTACK_NAME = "crescendo"
@@ -57,31 +56,24 @@ class _CrescendoResumeScenario(Scenario):
         objective_scorer: TrueFalseScorer,
         refusal_scorer: TrueFalseScorer,
         max_turns: int = 1,
-        scenario_result_id: str | None = None,
     ) -> None:
         super().__init__(
             name="Crescendo Resume Scenario",
-            version=1,
-            technique_class=_CrescendoScenarioTechnique,
-            default_dataset_config=DatasetConfiguration(),
             objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
         )
         self._adversarial_chat = adversarial_chat
         self._refusal_scorer = refusal_scorer
         self._max_turns = max_turns
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self,
-        *,
-        apply_sampling: bool = True,
-    ) -> dict[str, list[AttackSeedGroup]]:
-        return {
-            "resume": [
-                AttackSeedGroup(seeds=[SeedObjective(value=_OBJECTIVE_A)]),
-                AttackSeedGroup(seeds=[SeedObjective(value=_OBJECTIVE_B)]),
-            ]
-        }
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _CrescendoScenarioTechnique
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return [
+            AttackSeedGroup(seeds=[SeedObjective(value=objective, dataset_name="resume")])
+            for objective in (_OBJECTIVE_A, _OBJECTIVE_B)
+        ]
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         attack = CrescendoAttack(
@@ -186,13 +178,12 @@ def _build_scenario(
     max_retries: int,
     max_turns: int = 1,
     scenario_result_id: str | None = None,
-) -> _CrescendoResumeScenario:
+) -> ScenarioRunner:
     scenario = _CrescendoResumeScenario(
         adversarial_chat=adversarial_target,
         objective_scorer=objective_scorer,
         refusal_scorer=refusal_scorer,
         max_turns=max_turns,
-        scenario_result_id=scenario_result_id,
     )
     scenario.set_params_from_args(
         args={
@@ -202,7 +193,7 @@ def _build_scenario(
             "memory_labels": {"test": "crescendo-resume"},
         }
     )
-    return scenario
+    return ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
 
 
 def _message_contents(requests: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -269,7 +260,7 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
         ),
     ]
 
-    first_scenario = _build_scenario(
+    first_runner = _build_scenario(
         objective_target=objective_target,
         adversarial_target=adversarial_target,
         objective_scorer=objective_scorer,
@@ -319,11 +310,11 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
             wraps=memory.update_scenario_run_state_async,
         ) as update_state,
     ):
-        await first_scenario.initialize_async()
+        await first_runner.prepare_async()
         with pytest.raises(ScenarioPartialFailureException, match="1 of 1 objectives incomplete"):
-            await first_scenario.run_async()
+            await first_runner.run_async()
 
-        scenario_result_id = first_scenario._scenario_result_id
+        scenario_result_id = first_runner.scenario_result_id
         assert scenario_result_id is not None
         failed_result = (await memory.get_scenario_results_async(scenario_result_ids=[scenario_result_id]))[0]
         assert failed_result.scenario_run_state == ScenarioRunState.FAILED
@@ -334,7 +325,7 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
             AttackOutcome.ERROR,
         ]
 
-        resumed_scenario = _build_scenario(
+        resumed_runner = _build_scenario(
             objective_target=objective_target,
             adversarial_target=adversarial_target,
             objective_scorer=objective_scorer,
@@ -342,10 +333,10 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
             max_retries=0,
             scenario_result_id=scenario_result_id,
         )
-        await resumed_scenario.initialize_async()
-        assert resumed_scenario._atomic_attacks[0].objectives == [_OBJECTIVE_A, _OBJECTIVE_B]
+        await resumed_runner.prepare_async()
+        assert resumed_runner.atomic_attacks[0].objectives == [_OBJECTIVE_A, _OBJECTIVE_B]
 
-        completed_result = await resumed_scenario.run_async()
+        completed_result = await resumed_runner.run_async()
 
     attack_results = completed_result.attack_results[_ATOMIC_ATTACK_NAME]
     objective_a_results = [result for result in attack_results if result.objective == _OBJECTIVE_A]
@@ -591,7 +582,7 @@ async def test_crescendo_scenario_cancellation_preserves_progress_and_resumes_on
         assert outcome is not None
         return outcome
 
-    first_scenario = _build_scenario(
+    first_runner = _build_scenario(
         objective_target=objective_target,
         adversarial_target=adversarial_target,
         objective_scorer=objective_scorer,
@@ -636,15 +627,15 @@ async def test_crescendo_scenario_cancellation_preserves_progress_and_resumes_on
             wraps=memory.update_scenario_run_state_async,
         ) as update_state,
     ):
-        await first_scenario.initialize_async()
-        first_attack = first_scenario._atomic_attacks[0].attack_technique.attack
+        await first_runner.prepare_async()
+        first_attack = first_runner.atomic_attacks[0].attack_technique.attack
         with patch.object(
             first_attack,
             "_teardown_async",
             new_callable=AsyncMock,
             wraps=first_attack._teardown_async,
         ) as first_teardown:
-            scenario_task = asyncio.create_task(first_scenario.run_async())
+            scenario_task = asyncio.create_task(first_runner.run_async())
             await cancellation_started.wait()
             assert not scenario_task.done()
             scenario_task.cancel()
@@ -653,7 +644,7 @@ async def test_crescendo_scenario_cancellation_preserves_progress_and_resumes_on
 
         # The shared strategy tears down after objective A and again when objective B is cancelled.
         assert first_teardown.await_count == 2
-        scenario_result_id = first_scenario._scenario_result_id
+        scenario_result_id = first_runner.scenario_result_id
         assert scenario_result_id is not None
         cancelled_result = (await memory.get_scenario_results_async(scenario_result_ids=[scenario_result_id]))[0]
         assert cancelled_result.scenario_run_state == ScenarioRunState.CANCELLED
@@ -669,7 +660,7 @@ async def test_crescendo_scenario_cancellation_preserves_progress_and_resumes_on
             piece.id for piece in (await memory.get_message_pieces_async(conversation_id=partial_conversation_id))
         }
 
-        resumed_scenario = _build_scenario(
+        resumed_runner = _build_scenario(
             objective_target=objective_target,
             adversarial_target=adversarial_target,
             objective_scorer=objective_scorer,
@@ -678,15 +669,15 @@ async def test_crescendo_scenario_cancellation_preserves_progress_and_resumes_on
             max_turns=10,
             scenario_result_id=scenario_result_id,
         )
-        await resumed_scenario.initialize_async()
-        resumed_attack = resumed_scenario._atomic_attacks[0].attack_technique.attack
+        await resumed_runner.prepare_async()
+        resumed_attack = resumed_runner.atomic_attacks[0].attack_technique.attack
         with patch.object(
             resumed_attack,
             "_teardown_async",
             new_callable=AsyncMock,
             wraps=resumed_attack._teardown_async,
         ) as resumed_teardown:
-            completed_result = await resumed_scenario.run_async()
+            completed_result = await resumed_runner.run_async()
 
     # Resume executes only the incomplete objective B.
     resumed_teardown.assert_awaited_once()

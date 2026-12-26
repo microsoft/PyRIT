@@ -31,7 +31,8 @@ from pyrit.models import (
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import IncompatibleTechniqueError, IncompatibleTechniquePolicy, Scenario
+from pyrit.scenario import IncompatibleTechniquePolicy, ScenarioRunner
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.score import SubStringScorer, TrueFalseScorer
@@ -108,20 +109,21 @@ async def _resolve(memory: MemoryInterface, *, technique: str, group_ids: list[U
 
 async def _initialize(
     resolved: dict[str, Any], *, policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
-) -> RapidResponse:
+) -> ScenarioRunner:
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="expected"))
     scenario.set_params_from_args(
         args={**resolved, "objective_target": MockPromptTarget(), "incompatible_technique_policy": policy}
     )
-    await scenario.initialize_async()
-    return scenario
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return runner
 
 
-def _planned(scenario: Scenario) -> list[list[tuple[str, int]]]:
+def _planned(runner: ScenarioRunner) -> list[list[tuple[str, int]]]:
     """Each atomic attack's seed groups, as their objectives and prompt counts."""
     return [
         [(group.objective.value, len(group.prompts)) for group in attack.seed_groups]
-        for attack in scenario._atomic_attacks
+        for attack in runner.atomic_attacks
     ]
 
 
@@ -131,14 +133,14 @@ async def test_a_listed_seed_group_nothing_can_run_is_refused_by_readiness_and_l
 ) -> None:
     group, lone = await _conversation_and_objective(sqlite_instance)
     resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", group_ids=[group, lone])
-    message = "1 of the seed groups in the list can't run"
+    message = "The run can't use 1 of its seed groups"
 
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="expected"))
     scenario.set_params_from_args(args={**resolved, "objective_target": MockPromptTarget()})
-    readiness = await scenario.get_readiness_async()
+    readiness = await scenario.readiness.check_async()
 
     assert any(message in issue.reason for issue in readiness.issues), readiness.issues
-    with pytest.raises(IncompatibleTechniqueError, match=message):
+    with pytest.raises(DatasetConstraintError, match=message):
         await _initialize(resolved)
     assert await sqlite_instance.get_scenario_results_async() == []
 
@@ -151,10 +153,10 @@ async def test_technique_that_needs_only_the_objective_adapts_a_selected_seed_gr
     resolved = await _resolve(sqlite_instance, technique="many_shot", group_ids=[group, lone])
 
     with caplog.at_level(logging.WARNING):
-        scenario = await _initialize(resolved)
+        runner = await _initialize(resolved)
 
-    assert _planned(scenario) == [[("conversation goal", 2), ("separate goal", 0)]]
-    attack = scenario._atomic_attacks[0]
+    assert _planned(runner) == [[("conversation goal", 2), ("separate goal", 0)]]
+    attack = runner.atomic_attacks[0]
     assert [attack._prepared_seed_groups[group.logical_id].adaptation for group in attack.seed_groups] == [
         "objective_only",
         None,
@@ -169,7 +171,10 @@ async def test_raise_policy_rejects_a_selected_seed_group_the_technique_cannot_r
     group, lone = await _conversation_and_objective(sqlite_instance)
     resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", group_ids=[group, lone])
 
-    with pytest.raises(IncompatibleTechniqueError, match=f"Dataset '{DATASET}': 'role_play_movie_script' skips 1"):
+    with pytest.raises(
+        DatasetConstraintError,
+        match=r"can't use 1 of its seed groups.* No selected technique can use it\. .*accepts only an objective",
+    ):
         await _initialize(resolved, policy=IncompatibleTechniquePolicy.RAISE)
 
 
@@ -241,7 +246,7 @@ async def test_configured_estimate_counts_the_selection_without_loading_legacy_t
         patch.object(simulated_conversation_module, "resolve_prompt_source", loader),
         patch.object(SeedPrompt, "from_yaml_with_required_parameters", template),
         patch.object(PromptTarget, "send_prompt_async", side_effect=AssertionError("target call")),
-        patch.object(Scenario, "initialize_async", side_effect=AssertionError("launch")),
+        patch.object(ScenarioRunner, "prepare_async", side_effect=AssertionError("launch")),
     ):
         estimate = await ScenarioService().estimate_scenario_run_size_async(
             scenario_name="airt.rapid_response", request=request

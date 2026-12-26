@@ -211,6 +211,12 @@ class AtomicAttack:
         self._technique_name = technique_name
         self._group_kind = group_kind
         self._trial_index: int | None = None
+        #: The ordered techniques an adaptive attack chose, saved in the run plan.
+        self.selected_technique_eval_hashes: list[str] | None = None
+        #: Seed groups this attack planned but an earlier run's result already answers, so it doesn't send them.
+        self.cached_seed_groups: list[AttackSeedGroup] = []
+        #: Those results, by the seed group's logical ID. A new run saves copies of them as its own.
+        self.cached_results: dict[str, AttackResult] = {}
 
         self._attack_technique = attack_technique
 
@@ -256,7 +262,7 @@ class AtomicAttack:
         self._attack_execute_params = attack_execute_params
         if group_kind is not ScenarioRunPlanGroupKind.BASELINE:
             self._validate_request_converters()
-        # Set via set_scenario_result_id() by Scenario._execute_scenario_async
+        # Set via set_scenario_result_id() by the ScenarioRunner
         # before run_async. When set, each persisted AttackResult is linked to
         # the scenario via the attribution_parent_id foreign key on
         # AttackResultEntry.
@@ -271,7 +277,7 @@ class AtomicAttack:
         """
         Bind this atomic attack to a scenario result for attribution.
 
-        Called by ``Scenario._execute_scenario_async`` before each
+        Called by ``ScenarioRunner`` before each
         ``run_async`` so persisted ``AttackResult`` rows carry the
         ``attribution_parent_id`` foreign key back to the scenario. Pass
         ``None`` to clear the binding (e.g. when running an atomic attack

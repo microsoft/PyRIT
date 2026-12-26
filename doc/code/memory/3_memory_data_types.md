@@ -187,7 +187,7 @@ Two components can have different identifiers and still behave the same, such as
 
 | Component | What its evaluation hash leaves out | What uses it |
 |---|---|---|
-| Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps a fixed copy of this rule, so saved charts don't change when it does |
+| Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps its own fixed rule, so saved charts don't change when this one does. That rule also keeps targets without a model name, such as HTTP targets, apart by endpoint |
 | Scorer | The endpoint and deployment name of the model that judges | [Scorer metrics](../scoring/4_scorer_metrics.ipynb) |
 | Technique | The objectives, the objective scorer, and everything about the objective target except its `temperature` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
 | Scenario | The endpoints and deployment names of its target and scorer | [Comparing reruns](../analytics/0_attack_results.md#compare-reruns-of-the-same-scenario). [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) also needs the exact identifiers to match |

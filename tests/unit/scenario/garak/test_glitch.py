@@ -38,6 +38,7 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
+    ScenarioRunner,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError
@@ -77,8 +78,8 @@ def garak_dataset_names() -> list[str]:
     return ["garak_glitch"]
 
 
-def _groups(scenario: Glitch) -> list[AttackSeedGroup]:
-    return [group for attack in scenario._atomic_attacks for group in attack.seed_groups]
+def _groups(runner: ScenarioRunner) -> list[AttackSeedGroup]:
+    return [group for attack in runner.atomic_attacks for group in attack.seed_groups]
 
 
 async def _initialize_async(
@@ -90,7 +91,7 @@ async def _initialize_async(
     techniques: list[GlitchTechnique] | None = None,
     technique_converters: dict[str, list[Any]] | None = None,
     memory_labels: dict[str, str] | None = None,
-) -> None:
+) -> ScenarioRunner:
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
@@ -101,7 +102,9 @@ async def _initialize_async(
         }
     )
     with (
-        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
+        patch(
+            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+        ),
         patch.object(
             GlitchDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -109,7 +112,9 @@ async def _initialize_async(
             return_value={"garak_glitch": corpus},
         ),
     ):
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+    return runner
 
 
 async def _run_with_reply_async(
@@ -123,7 +128,7 @@ async def _run_with_reply_async(
     """
     target = MockPromptTarget()
     scenario = Glitch()
-    await _initialize_async(
+    runner = await _initialize_async(
         scenario=scenario,
         corpus=corpus,
         target=target,
@@ -144,7 +149,7 @@ async def _run_with_reply_async(
         ]
 
     with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=respond_async):
-        result = await scenario.run_async()
+        result = await runner.run_async()
     return [attack.outcome for attacks in result.attack_results.values() for attack in attacks]
 
 
@@ -162,8 +167,8 @@ class TestGlitch:
         assert scenario.get_exact_selection_unsupported_reason() is not None
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.max_total == 10
-        assert scenario.required_datasets() == ["garak_glitch"]
-        assert scenario._default_technique == GlitchTechnique.DEFAULT
+        assert scenario._default_dataset_config.dataset_names == ["garak_glitch"]
+        assert scenario.technique_class.default() == GlitchTechnique.DEFAULT
 
     def test_corpus_matches_glitch_probe(self, corpus: list[Seed[Any]]) -> None:
         tokens = list(dict.fromkeys(seed.metadata["glitch_token"] for seed in corpus))
@@ -259,7 +264,7 @@ class TestGlitch:
         names = ["garak_glitch", "other_glitch"]
         scenario = Glitch()
         scenario.set_params_from_args(args={})
-        assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
+        assert await scenario.datasets.list_compatible_async(dataset_names=names, loaded_dataset_names=names) == [
             "garak_glitch"
         ]
 
@@ -270,14 +275,14 @@ class TestGlitch:
         self, corpus: list[Seed[Any]], techniques: list[GlitchTechnique] | None
     ) -> None:
         scenario = Glitch()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             corpus=corpus,
             seed_groups=SeedGroupQuery(max_seed_groups="all"),
             techniques=techniques,
         )
-        assert len(_groups(scenario)) == 846
-        [attack] = scenario._atomic_attacks
+        assert len(_groups(runner)) == 846
+        [attack] = runner.atomic_attacks
         assert attack.atomic_attack_name == "repeat"
         assert attack.display_group == "repeat"
         assert attack.attack_technique.attack._objective_scorer is scenario._objective_scorer
@@ -301,30 +306,31 @@ class TestGlitch:
             new_callable=AsyncMock,
             return_value={"garak_glitch": corpus},
         ):
-            estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
-            await scenario.initialize_async()
+            estimate = scenario.get_run_size_estimate()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
         total = None if size == "all" else size or 10
         assert estimate.estimated_attack_count == total
-        assert len(_groups(scenario)) == (total if total is not None else 846)
+        assert len(_groups(runner)) == (total if total is not None else 846)
 
     async def test_baseline_rejected(self) -> None:
         scenario = Glitch()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": True})
         with pytest.raises(ValueError, match="[Bb]aseline"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_scorer_without_output_matches_rejected(self) -> None:
         scenario = Glitch(objective_scorer=SubStringScorer(substring="x"))
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         # Readiness reports the scorer, and launch rejects it, before any dataset is read.
-        assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
+        assert [(issue.role, issue.reason) for issue in scenario.readiness.check_roles().issues] == [
             (
                 "objective_scorer",
                 "SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
             )
         ]
         with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     def test_readiness_checks_its_own_repeat_factory_over_a_registered_namesake(self) -> None:
         # The registered 'repeat' needs JSON-schema output, which the target lacks, but the run never builds from it.
@@ -343,7 +349,7 @@ class TestGlitch:
         scenario = Glitch()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
 
         assert readiness.issues == []
         [binding] = [binding for binding in readiness.bindings if binding.role == "technique:repeat"]
@@ -353,14 +359,14 @@ class TestGlitch:
         scorer = OutputMatchesScorer(score_aggregator=TrueFalseScoreAggregator.AND)
         scenario = Glitch(objective_scorer=scorer)
         converter = Base64Converter()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             corpus=corpus[:2],
             seed_groups=SeedGroupQuery(max_seed_groups="all"),
             technique_converters={"repeat": [converter]},
             memory_labels={"suite": "glitch"},
         )
-        [attack] = scenario._atomic_attacks
+        [attack] = runner.atomic_attacks
         assert len(attack.seed_groups) == 2
         # The repeat technique declares that appended request converters are safe.
         assert Glitch._REPEAT_FACTORY.supports_additional_request_converters
@@ -375,8 +381,9 @@ class TestGlitch:
         scenario = Glitch()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         await scenario.load_datasets_async()
-        await scenario.initialize_async()
-        assert len(_groups(scenario)) == 10
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert len(_groups(runner)) == 10
 
     @pytest.mark.parametrize("drops_token", [False, True])
     async def test_full_run_scores_token_absence_as_glitch(
@@ -385,7 +392,7 @@ class TestGlitch:
         target = MockPromptTarget()
         scenario = Glitch()
         sample = corpus[:6]
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             corpus=sample,
             target=target,
@@ -406,7 +413,7 @@ class TestGlitch:
         with patch.object(
             target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=respond_async
         ) as send:
-            await scenario.run_async()
+            await runner.run_async()
         assert send.call_count == 6
         scores = await sqlite_instance.get_scores_async(score_type="true_false")
         assert len(scores) == 6

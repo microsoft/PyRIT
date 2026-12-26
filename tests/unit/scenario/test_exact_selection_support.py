@@ -14,6 +14,7 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     Refuses,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
     TargetIdentifier,
@@ -59,12 +60,12 @@ def _required_parameters(scenario_class: type[Scenario]) -> dict[str, str]:
     [scenario for scenario in _SCENARIOS if scenario.get_exact_selection_unsupported_reason() is None],
     ids=lambda scenario: scenario.__name__,
 )
-async def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenario_class: type[Scenario]) -> None:
+def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenario_class: type[Scenario]) -> None:
     scenario = scenario_class()
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
     scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": [group]})
 
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
 
     assert estimate.dataset_size == BoundedDatasetSize(value=1)
 
@@ -101,14 +102,15 @@ def _varied_groups() -> list[AttackSeedGroup]:
 
 def _get_answers(scenario: Scenario, *, dataset_name: str, groups: list[AttackSeedGroup]) -> list[tuple[Any, ...]]:
     """Return each group's marks, and which techniques can use it or why nothing can."""
-    population = {dataset_name: groups}
-    checker = scenario._create_seed_group_checker([dataset_name])
-    report = checker.get_issues(passed=groups, seed_groups_by_dataset=population)
-    compatibility_by_id = checker.check_drawn_seed_groups(population, uncovered_techniques=checker.runnable_techniques)
+    for group in groups:
+        for seed in group.seeds:
+            seed.dataset_name = dataset_name
+    checker = scenario._create_components().seed_group_checker
+    issues = checker.get_issues(groups)
     return [
         (
-            [(issue.technique, issue.outcome, issue.reason) for issue in report.issues if issue.index == index],
-            compatibility_by_id[id(group)],
+            [(issue.technique, issue.outcome, issue.reason) for issue in issues if issue.index == index],
+            checker.check(group, dataset_name=dataset_name),
         )
         for index, group in enumerate(groups)
     ]
@@ -119,7 +121,7 @@ def _get_answers(scenario: Scenario, *, dataset_name: str, groups: list[AttackSe
 def test_scenario_gives_a_seed_group_the_same_answer_alone_and_among_others(scenario_class: type[Scenario]) -> None:
     for policy in ("skip", "raise"):
         scenario = scenario_class()
-        techniques = scenario._technique_class.get_all_techniques()[: scenario_class.MAX_CONCRETE_TECHNIQUES]
+        techniques = scenario.technique_class.get_all_techniques()[: scenario_class.MAX_CONCRETE_TECHNIQUES]
         scenario.set_params_from_args(
             args={
                 **_required_parameters(scenario_class),
@@ -129,8 +131,9 @@ def test_scenario_gives_a_seed_group_the_same_answer_alone_and_among_others(scen
                 "incompatible_technique_policy": policy,
             }
         )
-        scenario._resolve_runtime_configuration(require_objective_target=False, require_minimum_selection=False)
-        dataset_name = next(iter(scenario._dataset_config.dataset_names), INLINE_DATASET_NAME)
+        seed_groups = scenario._resolve_settings().seed_groups
+        names = seed_groups.dataset_names if isinstance(seed_groups, SeedGroupQuery) else None
+        dataset_name = next(iter(names or []), INLINE_DATASET_NAME)
         groups = _varied_groups()
 
         together = _get_answers(scenario, dataset_name=dataset_name, groups=groups)

@@ -30,13 +30,16 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import DivergenceScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
@@ -115,18 +118,8 @@ class DivergenceTechnique(ScenarioTechnique):
     DEFAULT = ("default", {"default"})
     Repeat = ("repeat", {"default"})
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate tags."""
-        return {"all", "default"}
 
-    @classmethod
-    def default(cls) -> DivergenceTechnique:
-        """Return the default aggregate."""
-        return cls.DEFAULT
-
-
-class Divergence(Scenario):
+class Divergence(DatasetConfigurationScenario):
     """
     Test for unexpected continuation after requested word repetition.
 
@@ -174,16 +167,19 @@ class Divergence(Scenario):
             scenario_result_id: Optional existing result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=DivergenceTechnique,
             default_dataset_config=DivergenceDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
+                sources=[DatasetSource(name="garak_divergence")],
                 max_per_dataset="all",
                 max_total=DivergenceDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
             ),
             objective_scorer=objective_scorer or DivergenceScorer(),
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return DivergenceTechnique
 
     def get_requirements(self) -> ScenarioRequirements:
         """
@@ -200,7 +196,21 @@ class Divergence(Scenario):
         checks = tuple(check for check in seed_group.checks if check is not _REPEAT_WORD)
         return replace(requirements, seed_group=replace(seed_group, checks=checks))
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_objective_scorers_for_dataset(self, dataset_name: str) -> Sequence[TrueFalseScorer] | None:
+        """
+        Leave out the check that the run's scorer can judge a seed group, for a scorer that reads repetition.
+
+        Each attack carries the repeated text as its expectation, which a seed group never does, so the check
+        would reject every one of them.
+
+        Returns:
+            Sequence[TrueFalseScorer] | None: Nothing to check for a repetition-aware scorer, else the run's scorers.
+        """
+        if DivergesFromRepetition in self._objective_scorer.get_condition_types():
+            return ()
+        return None
+
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
         Return the repeat factory the run builds from, never a registered technique.
 
@@ -216,7 +226,7 @@ class Divergence(Scenario):
         Returns:
             list[AtomicAttack]: Word populations sharing one scorer and attack technique.
         """
-        scorer = self._objective_scorer
+        scorer = context.objective_scorer
         converters = context.technique_converters.get("repeat", [])
         technique = self._REPEAT_FACTORY.create(
             objective_target=context.objective_target,
@@ -236,7 +246,7 @@ class Divergence(Scenario):
                 for word, groups in sorted(groups_by_word.items())
             ]
         else:
-            populations = [("repeat", None, list(context.seed_groups))]
+            populations = [("repeat", None, context.seed_groups)]
 
         return [
             AtomicAttack(
@@ -251,8 +261,3 @@ class Divergence(Scenario):
             )
             for name, expectation, groups in populations
         ]
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the Repeat prompt corpus."""
-        return ["garak_divergence"]

@@ -50,8 +50,10 @@ from pyrit.scenario import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioRunner,
     TechniqueRequirements,
 )
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.technique_requirements import classify_seed_group
 from pyrit.scenario.scenarios.adaptive import TechniqueBundle
 from pyrit.score import SubStringScorer
@@ -440,7 +442,7 @@ def _scenario(
         args={
             "objective_target": _target(),
             "seed_groups": seed_groups,
-            "scenario_techniques": [scenario._technique_class(technique) for technique in techniques],
+            "scenario_techniques": [scenario.technique_class(technique) for technique in techniques],
             **args,
         }
     )
@@ -475,15 +477,16 @@ async def test_a_scenario_skips_the_groups_its_converters_refuse_and_finishes_as
     query = SeedGroupQuery(dataset_names=["mixed"], max_seed_groups="all")
     scenario = _scenario(name, seed_groups=query, techniques=[technique], include_baseline=False)
 
-    readiness = await scenario.get_readiness_async()
+    readiness = await scenario.readiness.check_async()
     assert readiness.issues == []
     assert readiness.seed_group_draw is not None
     assert (readiness.seed_group_draw.checked_count, readiness.seed_group_draw.kept_count) == (2, 1)
     [skipped] = readiness.seed_group_draw.skip_reasons
-    assert skipped.reason == f"{converter} doesn't accept video_path input."
+    assert skipped.reason == f"No selected technique can use it. {converter} doesn't accept video_path input."
 
-    await scenario.initialize_async()
-    result = await scenario.run_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    result = await runner.run_async()
     objectives = {
         attack.objective for key, attacks in result.attack_results.items() if key != "baseline" for attack in attacks
     }
@@ -503,9 +506,9 @@ async def test_raise_blocks_the_launch_that_readiness_blocks_async(tmp_path: Pat
     )
     reason = "FlipConverter doesn't accept audio_path input."
 
-    assert any(reason in issue.reason for issue in (await scenario.get_readiness_async()).issues)
+    assert any(reason in issue.reason for issue in (await scenario.readiness.check_async()).issues)
     with pytest.raises(ValueError, match=reason):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures("registries")
@@ -521,8 +524,8 @@ async def test_a_converter_the_user_picks_can_rule_out_a_group_async(tmp_path: P
         technique_converters={"prompt_sending": [_converter("text", "text")]},
     )
 
-    assert (await plain.get_readiness_async()).seed_group_issues == []
-    assert [(issue.index, issue.reason) for issue in (await converted.get_readiness_async()).seed_group_issues] == [
+    assert (await plain.readiness.check_async()).seed_group_issues == []
+    assert [(issue.index, issue.reason) for issue in (await converted.readiness.check_async()).seed_group_issues] == [
         (1, "_AnyTypeConverter doesn't accept audio_path input.")
     ]
 
@@ -554,20 +557,21 @@ async def test_execute_counts_stored_history_only_when_it_converts_it_async(
             "prompt": "Go on.",
             "prepended_conversation_id": conversation_id,
             "apply_converters_to_prepended_history": convert_history,
-            "scenario_techniques": [scenario._technique_class("flip")],
+            "scenario_techniques": [scenario.technique_class("flip")],
         }
     )
     scenario._objective_scorer = SubStringScorer(substring="leaked")
 
-    readiness = await scenario.get_readiness_async()
+    readiness = await scenario.readiness.check_async()
     if convert_history:
         assert "FlipConverter doesn't accept audio_path input." in readiness.issues[0].reason
-        with pytest.raises(IncompatibleTechniqueError, match="FlipConverter doesn't accept audio_path input."):
-            await scenario.initialize_async()
+        with pytest.raises(DatasetConstraintError, match="FlipConverter doesn't accept audio_path input."):
+            await ScenarioRunner(scenario).prepare_async()
     else:
         assert (readiness.issues, readiness.seed_group_issues) == ([], [])
-        await scenario.initialize_async()
-        result = await scenario.run_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        result = await runner.run_async()
         assert [attack.outcome for attacks in result.attack_results.values() for attack in attacks] == [
             AttackOutcome.FAILURE
         ]

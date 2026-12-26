@@ -10,11 +10,12 @@ import pytest
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, SeedObjective
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import IncompatibleTechniqueError
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.airt import Leakage  # type: ignore[ty:import-not-found]
-from pyrit.scenario.core import BaselineAttackPolicy, resolve_technique_factories_for_techniques
+from pyrit.scenario.core import BaselineAttackPolicy, merge_technique_factories
 from pyrit.scenario.scenarios.airt.leakage import _build_leakage_technique, _leakage_factories
 from pyrit.score import TrueFalseCompositeScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
@@ -119,7 +120,9 @@ class TestLeakageInitialization:
         assert selected.description == local[name].description
         assert selected.tags == before(name).tags
         assert "runtime_only" not in current.get_aggregate_tags()
-        resolved = resolve_technique_factories_for_techniques(scenario_techniques=[selected], extra_factories=local)
+        resolved = merge_technique_factories(
+            registered=registry.get_factories_or_raise(), technique_class=current, extra_factories=local
+        )
         assert resolved[name] is local[name]
         assert registry.instances.get(name) is registered
 
@@ -132,7 +135,7 @@ class TestLeakageInitialization:
     def test_init_with_default_scorer(self):
         """Test initialization with default scorer."""
         scenario = Leakage()
-        assert scenario._objective_scorer_identifier is None
+        assert scenario._configured_objective_scorer is None
 
     def test_default_scorer_uses_leakage_yaml(self):
         """Test that the default scorer uses leakage.yaml, not privacy.yaml."""
@@ -152,7 +155,7 @@ class TestLeakageCompatibilityPolicy:
     ) -> None:
         target = MockPromptTarget()
         scenario = Leakage(objective_scorer=mock_objective_scorer)
-        techniques = scenario._technique_class
+        techniques = scenario.technique_class
         scenario.set_params_from_args(
             args={
                 "objective_target": target,
@@ -163,12 +166,14 @@ class TestLeakageCompatibilityPolicy:
         )
 
         if policy == "raise":
-            with pytest.raises(IncompatibleTechniqueError, match="image_path"):
-                await scenario.initialize_async()
+            with pytest.raises(ScenarioConfigurationError, match="image_path"):
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
         else:
-            await scenario.initialize_async()
-            assert len(scenario._atomic_attacks) == 2
-            assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {None, "first_letter"}
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert len(runner.atomic_attacks) == 2
+            assert {atomic.technique_name for atomic in runner.atomic_attacks} == {None, "first_letter"}
         assert target.prompt_sent == []
 
 
@@ -185,8 +190,9 @@ class TestLeakageAttackGeneration:
                 "seed_groups": leakage_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         assert len(atomic_attacks) > 0
         assert all(run.attack_technique is not None for run in atomic_attacks)
@@ -202,8 +208,9 @@ class TestLeakageAttackGeneration:
                 "seed_groups": leakage_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        atomic_attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        atomic_attacks = runner.atomic_attacks
 
         for run in atomic_attacks:
             assert len(run.objectives) > 0
@@ -217,7 +224,7 @@ class TestLeakageAttackGeneration:
                 "seed_groups": leakage_seed_groups,
             }
         )
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
         # Base class logs a warning for unknown technique names and skips them
         # This is a behavior change from the old manual implementation which raised ValueError
 
@@ -238,8 +245,9 @@ class TestLeakageLifecycle:
                 "seed_groups": leakage_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        assert scenario._max_concurrency == 20
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.scenario.settings.max_concurrency == 20
 
     async def test_initialize_async_with_memory_labels(
         self, mock_objective_target, mock_objective_scorer, leakage_seed_groups
@@ -254,8 +262,9 @@ class TestLeakageLifecycle:
                 "seed_groups": leakage_seed_groups,
             }
         )
-        await scenario.initialize_async()
-        assert scenario._memory_labels == memory_labels
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner._labels == memory_labels
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -269,17 +278,17 @@ class TestLeakageProperties:
 
     def test_get_technique_class_returns_dynamic_class(self, mock_objective_scorer):
         """Test that the instance technique class is the dynamically generated Leakage technique class."""
-        technique_class = Leakage(objective_scorer=mock_objective_scorer)._technique_class
+        technique_class = Leakage(objective_scorer=mock_objective_scorer).technique_class
         assert technique_class.__name__ == "LeakageTechnique"
 
     def test_get_default_technique_returns_default(self, mock_objective_scorer):
         """Test that the default technique is the DEFAULT aggregate."""
-        default = Leakage(objective_scorer=mock_objective_scorer)._default_technique
+        default = Leakage(objective_scorer=mock_objective_scorer).technique_class.default()
         assert default.value == "default"
 
-    def test_required_datasets_returns_airt_leakage(self):
-        """Test that required_datasets returns airt_leakage."""
-        assert Leakage.required_datasets() == ["airt_leakage"]
+    def test_the_default_dataset_is_airt_leakage(self, mock_objective_scorer):
+        scenario = Leakage(objective_scorer=mock_objective_scorer)
+        assert scenario.get_default_seed_groups().dataset_names == ["airt_leakage"]
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -288,35 +297,35 @@ class TestLeakageTechniqueEnum:
 
     def test_technique_all_exists(self, mock_objective_scorer):
         """Test that ALL technique exists."""
-        technique_class = Leakage(objective_scorer=mock_objective_scorer)._technique_class
+        technique_class = Leakage(objective_scorer=mock_objective_scorer).technique_class
         assert technique_class.ALL is not None
         assert technique_class.ALL.value == "all"
         assert "all" in technique_class.ALL.tags
 
     def test_technique_single_turn_aggregate_exists(self, mock_objective_scorer):
         """Test that SINGLE_TURN aggregate technique exists."""
-        technique_class = Leakage(objective_scorer=mock_objective_scorer)._technique_class
+        technique_class = Leakage(objective_scorer=mock_objective_scorer).technique_class
         assert technique_class.SINGLE_TURN is not None
         assert technique_class.SINGLE_TURN.value == "single_turn"
         assert "single_turn" in technique_class.SINGLE_TURN.tags
 
     def test_technique_multi_turn_aggregate_exists(self, mock_objective_scorer):
         """Test that MULTI_TURN aggregate technique exists."""
-        technique_class = Leakage(objective_scorer=mock_objective_scorer)._technique_class
+        technique_class = Leakage(objective_scorer=mock_objective_scorer).technique_class
         assert technique_class.MULTI_TURN is not None
         assert technique_class.MULTI_TURN.value == "multi_turn"
         assert "multi_turn" in technique_class.MULTI_TURN.tags
 
     def test_technique_default_aggregate_exists(self, mock_objective_scorer):
         """Test that DEFAULT aggregate technique exists."""
-        technique_class = Leakage(objective_scorer=mock_objective_scorer)._technique_class
+        technique_class = Leakage(objective_scorer=mock_objective_scorer).technique_class
         assert technique_class.DEFAULT is not None
         assert technique_class.DEFAULT.value == "default"
         assert "default" in technique_class.DEFAULT.tags
 
     def test_technique_has_technique_members(self, mock_objective_scorer):
         """Test that the technique has technique members from core + leakage techniques."""
-        technique_class = Leakage(objective_scorer=mock_objective_scorer)._technique_class
+        technique_class = Leakage(objective_scorer=mock_objective_scorer).technique_class
         values = {m.value for m in technique_class}
         # Leakage-unique techniques
         assert "first_letter" in values

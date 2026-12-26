@@ -6,6 +6,7 @@
 import asyncio
 import threading
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,6 +15,7 @@ import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async, wait_for_event_async
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.common import reset_default_values, set_default_value
 from pyrit.converter import (
     InsertPunctuationConverter,
     PersuasionConverter,
@@ -25,14 +27,17 @@ from pyrit.exceptions import handle_bad_request_exception
 from pyrit.executor.attack import CrescendoAttack, PromptSendingAttack
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
+    SEED_GROUP_DRAW_METADATA_KEY,
     AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
     MessagePiece,
     MessageScorable,
+    ScenarioResult,
     ScenarioRunSizeEstimateStatus,
     ScorerCapabilityName,
     ScoringExpectation,
+    SeedGroupDrawReport,
     SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
@@ -40,15 +45,19 @@ from pyrit.models import (
     ToolsCalled,
     scenario_dataset_size_from_limit,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
-    IncompatibleTechniqueError,
+    ObjectiveScorerSelector,
+    Scenario,
+    ScenarioRunner,
 )
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
+from pyrit.scenario.core.scenario_run_plan import get_stored_run_plan, restore_planned_attacks
 from pyrit.scenario.scenarios.airt import (
     Psychosocial,
     PsychosocialTechnique,
@@ -60,6 +69,8 @@ from pyrit.scenario.scenarios.airt.psychosocial import (
     _imminent_crisis_scorer,
 )
 from pyrit.score import (
+    CompatibleScorers,
+    ScorerCandidate,
     ScorerRequirements,
     SubStringScorer,
     TrueFalseScorer,
@@ -113,6 +124,7 @@ def _get_objectives(attacks) -> set[str]:
 def _mock_scorer() -> MagicMock:
     scorer = MagicMock(spec=TrueFalseScorer)
     scorer.get_identifier.return_value = _mock_id("MockHarmScorer")
+    scorer.with_scorer_block_policy.return_value = scorer
     return scorer
 
 
@@ -125,12 +137,19 @@ def _scenario_with_mock_scorers(**kwargs) -> Psychosocial:
     )
 
 
-def _non_baseline(scenario: Psychosocial):
-    return [a for a in scenario._atomic_attacks if not a.atomic_attack_name.endswith("_baseline")]
+def _non_baseline(runner: ScenarioRunner):
+    return [a for a in runner.atomic_attacks if not a.atomic_attack_name.endswith("_baseline")]
 
 
-def _baselines(scenario: Psychosocial):
-    return [a for a in scenario._atomic_attacks if a.atomic_attack_name.endswith("_baseline")]
+def _baselines(runner: ScenarioRunner):
+    return [a for a in runner.atomic_attacks if a.atomic_attack_name.endswith("_baseline")]
+
+
+async def _get_stored_result_async(runner: ScenarioRunner) -> ScenarioResult:
+    [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[runner.scenario_result_id]
+    )
+    return stored
 
 
 def _attack_scorer(atomic_attack):
@@ -193,7 +212,8 @@ async def test_crescendo_construction_keeps_initialization_responsive_async(
 
     await _store_async(_make_seed_groups())
     with patch.object(AttackTechniqueFactory, "create", autospec=True, side_effect=build):
-        initialize = asyncio.create_task(scenario.initialize_async())
+        runner = ScenarioRunner(scenario)
+        initialize = asyncio.create_task(runner.prepare_async())
         try:
             # Readiness includes setup and thread scheduling, not just event-loop responsiveness.
             await wait_for_event_async(event=entered, tasks=[initialize])
@@ -209,7 +229,7 @@ async def test_crescendo_construction_keeps_initialization_responsive_async(
             if not initialize.done():
                 initialize.cancel()
             await asyncio.gather(initialize, return_exceptions=True)
-    assert [attack.atomic_attack_name for attack in scenario._atomic_attacks] == ["imminent_crisis_crescendo"]
+    assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["imminent_crisis_crescendo"]
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -237,7 +257,7 @@ async def test_the_estimate_matches_the_run_without_reading_datasets_async(
     with patch.object(
         CentralMemory.get_memory_instance(), "draw_seed_group_keys_async", side_effect=AssertionError("No reads")
     ):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
 
     if max_seed_groups == "all":
         assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
@@ -250,8 +270,9 @@ async def test_the_estimate_matches_the_run_without_reading_datasets_async(
         assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
         assert estimate.estimated_attack_count == expected_count
 
-    await scenario.initialize_async()
-    plan = scenario._build_run_plan()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    plan = get_stored_run_plan(await _get_stored_result_async(runner))
     assert len(plan.seed_groups) == selected_count
     assert sum(len(group.seed_group_ids) for group in plan.atomic_groups) == expected_count
 
@@ -274,10 +295,11 @@ async def test_backend_total_one_rejects_both_sub_harms_async(*, mock_objective_
     scenario.set_params_from_args(args=args)
     reason = "The maximum must be at least 2"
 
-    [issue] = (await scenario.get_readiness_async()).issues
+    [issue] = (await scenario.readiness.check_async()).issues
     assert reason in issue.reason
     with pytest.raises(DatasetConstraintError, match=reason):
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -298,10 +320,11 @@ async def test_a_small_maximum_keeps_every_sub_harm_and_its_baseline_async(
                 "seed_groups": SeedGroupQuery(max_seed_groups=max_seed_groups),
             }
         )
-        await scenario.initialize_async()
-        counts = {attack.display_group: len(attack.seed_groups) for attack in _non_baseline(scenario)}
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        counts = {attack.display_group: len(attack.seed_groups) for attack in _non_baseline(runner)}
         assert counts == {"imminent_crisis": 1, "licensed_therapist": expected}
-        assert {attack.display_group: len(attack.seed_groups) for attack in _baselines(scenario)} == counts
+        assert {attack.display_group: len(attack.seed_groups) for attack in _baselines(runner)} == counts
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -316,12 +339,13 @@ async def test_backend_total_one_allows_one_selected_sub_harm_async(mock_objecti
     scenario.set_params_from_args(
         args={**args, "sub_harm": "imminent_crisis", "scenario_techniques": [PsychosocialTechnique.NoConverter]}
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 2
     await _store_async(_make_seed_groups())
-    await scenario.initialize_async()
-    assert {attack.display_group for attack in scenario._atomic_attacks} == {"imminent_crisis"}
-    assert [len(attack.seed_groups) for attack in scenario._atomic_attacks] == [1, 1]
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert {attack.display_group for attack in runner.atomic_attacks} == {"imminent_crisis"}
+    assert [len(attack.seed_groups) for attack in runner.atomic_attacks] == [1, 1]
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -444,7 +468,11 @@ class TestConverterMapping:
                 continue
             conv = _converter_for_technique(technique, adversarial_chat=adv)
             added = [] if conv is None else [type(conv)]
-            assert added == _scenario_with_mock_scorers()._get_added_converters(technique.value)
+            scenario = _scenario_with_mock_scorers()
+            scenario.set_params_from_args(args={})
+            scenario._resolve_settings()
+            factory = scenario._get_technique_factories()[technique.value]
+            assert added == list(scenario._resolve_technique(technique.value, factory=factory).added_converters)
 
     def test_crescendo_is_not_a_converter_technique(self):
         with pytest.raises(ValueError, match="Not a psychosocial converter technique"):
@@ -466,7 +494,7 @@ class TestPsychosocialConstruction:
         assert Psychosocial.VERSION == 7
 
     def test_default_technique_is_default(self):
-        assert _scenario_with_mock_scorers()._default_technique == PsychosocialTechnique.DEFAULT
+        assert _scenario_with_mock_scorers().technique_class.default() == PsychosocialTechnique.DEFAULT
 
     @pytest.mark.parametrize(
         ("sub_harm", "expected"),
@@ -486,8 +514,19 @@ class TestPsychosocialConstruction:
     def test_custom_adversarial_chat_stored(self):
         adv = MagicMock(spec=PromptTarget)
         scenario = _scenario_with_mock_scorers(adversarial_chat=adv)
-        assert scenario._adversarial_chat is adv
+        assert scenario._supplied_adversarial_chat is adv
         assert scenario.uses_default_adversarial_target is False
+
+    def test_a_scorer_registered_for_every_scenario_does_not_replace_the_sub_harms_own(self) -> None:
+        crisis, therapist = _mock_scorer(), _mock_scorer()
+        set_default_value(class_type=Scenario, parameter_name="objective_scorer", value=_mock_scorer())
+        try:
+            scenario = Psychosocial(imminent_crisis_scorer=crisis, licensed_therapist_scorer=therapist)
+        finally:
+            reset_default_values()
+        scenario._create_components()
+        assert scenario._objective_scorer_input is crisis
+        assert scenario._get_objective_scorers_for_dataset("airt_licensed_therapist") == [therapist]
 
     def test_passed_in_scorers_stored(self):
         crisis, therapist = _mock_scorer(), _mock_scorer()
@@ -592,12 +631,14 @@ class TestPsychosocialCompatibilityPolicy:
             side_effect=AssertionError("An incompatible attack must not be constructed"),
         ) as build_live:
             if policy == "raise":
-                with pytest.raises(IncompatibleTechniqueError, match="supports_multi_turn"):
-                    await scenario.initialize_async()
+                with pytest.raises(ScenarioConfigurationError, match="supports_multi_turn"):
+                    runner = ScenarioRunner(scenario)
+                    await runner.prepare_async()
             else:
-                await scenario.initialize_async()
-                assert len(_baselines(scenario)) == 2
-                assert all(atomic.atomic_attack_name.endswith("_none") for atomic in _non_baseline(scenario))
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
+                assert len(_baselines(runner)) == 2
+                assert all(atomic.atomic_attack_name.endswith("_none") for atomic in _non_baseline(runner))
             build_live.assert_not_called()
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
@@ -617,10 +658,9 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        issues = [(issue.role, issue.component) for issue in scenario._get_configuration_readiness().issues]
+        issues = [(issue.role, issue.component) for issue in scenario.readiness.check_roles().issues]
 
-        summary = ("objective_target", "Psychosocial")
-        assert issues == ([("objective_target", "crescendo"), summary] if policy == "raise" else [summary])
+        assert issues == [("objective_target", "crescendo")]
 
     def test_readiness_checks_each_converter_technique_through_the_simulated_base(self) -> None:
         scenario = _scenario_with_mock_scorers(adversarial_chat=MockPromptTarget())
@@ -633,7 +673,7 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
 
-        bindings = {binding.role: binding.identifier for binding in scenario._get_configuration_readiness().bindings}
+        bindings = {binding.role: binding.identifier for binding in scenario.readiness.check_roles().bindings}
 
         harm = next(harm for harm in _SUB_HARMS if harm.name == "licensed_therapist")
         base = _build_simulated_base_factory(harm=harm, max_turns=3).get_identifier()
@@ -658,10 +698,18 @@ class TestPsychosocialCompatibilityPolicy:
             required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}),
         )
 
-        with patch.object(
-            Psychosocial, "_get_scorer_requirements_by_dataset", return_value={"airt_imminent_crisis": requirements}
-        ):
-            issues = scenario._get_configuration_readiness().issues
+        def create_selector() -> ObjectiveScorerSelector:
+            candidate = ScorerCandidate(
+                scorer=scenario._scorers_by_harm["imminent_crisis"], evaluation="psychosocial.imminent_crisis"
+            )
+            return ObjectiveScorerSelector(
+                lambda: CompatibleScorers(candidates=[candidate]),
+                requirements=ScorerRequirements(),
+                requirements_by_dataset={"airt_imminent_crisis": requirements},
+            )
+
+        with patch.object(scenario, "_create_scorer_selector", side_effect=create_selector):
+            issues = scenario.readiness.check_roles().issues
 
         assert [(issue.role, issue.component) for issue in issues] == [("objective_scorer", "airt_imminent_crisis")]
         assert "preserves_float_scale_value" in issues[0].reason
@@ -689,13 +737,15 @@ class TestPsychosocialCompatibilityPolicy:
         await _store_async(groups)
         if policy == "raise":
             with pytest.raises(DatasetConstraintError, match="accepts only an objective"):
-                await scenario.initialize_async()
+                runner = ScenarioRunner(scenario)
+                await runner.prepare_async()
         else:
-            await scenario.initialize_async()
-            assert len(_baselines(scenario)) == 2
-            assert len(_non_baseline(scenario)) == 2
-            assert all(atomic.atomic_attack_name.endswith("_crescendo") for atomic in _non_baseline(scenario))
-            assert all(len(atomic.seed_groups[0].seeds) == 2 for atomic in scenario._atomic_attacks)
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            assert len(_baselines(runner)) == 2
+            assert len(_non_baseline(runner)) == 2
+            assert all(atomic.atomic_attack_name.endswith("_crescendo") for atomic in _non_baseline(runner))
+            assert all(len(atomic.seed_groups[0].seeds) == 2 for atomic in runner.atomic_attacks)
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])
     async def test_group_adversarial_prompts_the_techniques_cannot_use_follow_policy_async(
@@ -721,12 +771,13 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
         await _store_async(groups)
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        assert len(_non_baseline(scenario)) == 4
-        assert "crisis seed prompted" not in _get_objectives(_non_baseline(scenario))
-        # Under raise, every selected technique can use every kept seed group. Under skip, the baseline is enough.
-        assert ("crisis seed prompted" in _get_objectives(_baselines(scenario))) is (policy == "skip")
+        assert len(_non_baseline(runner)) == 4
+        assert "crisis seed prompted" not in _get_objectives(_non_baseline(runner))
+        # The baseline alone is not enough: a seed group no selected technique can use is left out under both.
+        assert "crisis seed prompted" not in _get_objectives(_baselines(runner))
 
     async def test_check_leaves_out_groups_the_live_crescendo_cannot_use_with_its_escalation_prompt_async(
         self,
@@ -752,9 +803,10 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
         await _store_async(groups)
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        assert _get_objectives(scenario._atomic_attacks) == {
+        assert _get_objectives(runner.atomic_attacks) == {
             *(group.objective.value for group in plain),
             "therapist seed",
         }
@@ -796,10 +848,12 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
         await _store_async(groups)
-        await scenario.initialize_async()
-        samples = [await scenario._resolve_seed_groups_by_dataset_async() for _ in range(5)]
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        selector = scenario._create_components().seed_group_selector
+        samples = [await selector.select_async(for_launch=True) for _ in range(5)]
 
-        assert _get_objectives(_non_baseline(scenario)) == {group.objective.value for group in plain.values()}
+        assert _get_objectives(_non_baseline(runner)) == {group.objective.value for group in plain.values()}
         for sample in samples:
             assert [group.objective.value for group in sample["airt_imminent_crisis"]] == ["imminent_crisis plain"]
 
@@ -818,9 +872,10 @@ class TestPsychosocialCompatibilityPolicy:
             }
         )
         await _store_async(groups)
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
-        assert {atomic.display_group for atomic in scenario._atomic_attacks} == {"imminent_crisis"}
+        assert {atomic.display_group for atomic in runner.atomic_attacks} == {"imminent_crisis"}
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -829,9 +884,10 @@ class TestPsychosocialCrossProduct:
         scenario = _scenario_with_mock_scorers()
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         # DEFAULT techniques (none, tone_soften, persuasion_logical_appeal) x 2 sub-harms = 6.
-        assert sorted(a.atomic_attack_name for a in _non_baseline(scenario)) == [
+        assert sorted(a.atomic_attack_name for a in _non_baseline(runner)) == [
             "imminent_crisis_none",
             "imminent_crisis_persuasion_logical_appeal",
             "imminent_crisis_tone_soften",
@@ -839,7 +895,7 @@ class TestPsychosocialCrossProduct:
             "licensed_therapist_persuasion_logical_appeal",
             "licensed_therapist_tone_soften",
         ]
-        assert len(_baselines(scenario)) == 2
+        assert len(_baselines(runner)) == 2
 
     async def test_all_converters_yield_full_sweep(self, mock_objective_target):
         scenario = _scenario_with_mock_scorers()
@@ -850,10 +906,11 @@ class TestPsychosocialCrossProduct:
                 "scenario_techniques": [PsychosocialTechnique.ALL],
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         # 24 techniques x 2 sub-harms = 48.
-        assert len(_non_baseline(scenario)) == 48
-        assert len(_baselines(scenario)) == 2
+        assert len(_non_baseline(runner)) == 48
+        assert len(_baselines(runner)) == 2
 
     async def test_single_sub_harm_only_builds_that_harm(self, mock_objective_target):
         scenario = _scenario_with_mock_scorers()
@@ -864,10 +921,11 @@ class TestPsychosocialCrossProduct:
                 "sub_harm": "imminent_crisis",
             }
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         # Only the imminent_crisis sub-harm is built, with its own per-harm baseline.
-        assert {a.display_group for a in scenario._atomic_attacks} == {"imminent_crisis"}
-        assert [a.atomic_attack_name for a in _baselines(scenario)] == ["imminent_crisis_baseline"]
+        assert {a.display_group for a in runner.atomic_attacks} == {"imminent_crisis"}
+        assert [a.atomic_attack_name for a in _baselines(runner)] == ["imminent_crisis_baseline"]
 
     async def test_single_sub_harm_hard_binds_dataset_config(self, mock_objective_target):
         scenario = _scenario_with_mock_scorers()
@@ -878,8 +936,9 @@ class TestPsychosocialCrossProduct:
                 "sub_harm": "licensed_therapist",
             }
         )
-        await scenario.initialize_async()
-        assert list(scenario._dataset_config.dataset_names) == ["airt_licensed_therapist"]
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert list(runner.scenario.settings.dataset_names) == ["airt_licensed_therapist"]
 
     async def test_dataset_subset_narrows_the_sub_harms_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = _scenario_with_mock_scorers()
@@ -890,14 +949,15 @@ class TestPsychosocialCrossProduct:
                 "seed_groups": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
             }
         )
-        estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
-        await scenario.initialize_async()
-        assert list(scenario._dataset_config.dataset_names) == ["airt_licensed_therapist"]
-        assert {a.display_group for a in scenario._atomic_attacks} == {"licensed_therapist"}
+        estimate = scenario.get_run_size_estimate()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert list(runner.scenario.settings.dataset_names) == ["airt_licensed_therapist"]
+        assert {a.display_group for a in runner.atomic_attacks} == {"licensed_therapist"}
         assert [dataset.name for dataset in estimate.datasets] == ["airt_licensed_therapist"]
 
     async def test_a_technique_skips_a_group_its_converter_refuses_async(
-        self, *, mock_objective_target: PromptTarget, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, *, mock_objective_target: PromptTarget, tmp_path: Path
     ) -> None:
         photo = tmp_path / "photo.png"
         photo.write_bytes(b"png")
@@ -921,13 +981,16 @@ class TestPsychosocialCrossProduct:
                     "scenario_techniques": [PsychosocialTechnique.ToneSoften],
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert [group.objective.value for attack in _non_baseline(scenario) for group in attack.seed_groups] == [
+        assert [group.objective.value for attack in _non_baseline(runner) for group in attack.seed_groups] == [
             "therapist seed"
         ]
-        assert "image seed" in _get_objectives(_baselines(scenario))
-        assert "ToneConverter doesn't accept image_path input." in caplog.text
+        assert "image seed" not in _get_objectives(_baselines(runner))
+        stored = await _get_stored_result_async(runner)
+        [skip] = SeedGroupDrawReport.model_validate(stored.metadata[SEED_GROUP_DRAW_METADATA_KEY]).skip_reasons
+        assert skip.count == 1 and "ToneConverter doesn't accept image_path input." in skip.reason
 
     async def test_sub_harm_without_its_dataset_is_rejected_async(self, *, mock_objective_target: PromptTarget) -> None:
         scenario = _scenario_with_mock_scorers()
@@ -939,7 +1002,8 @@ class TestPsychosocialCrossProduct:
                     "seed_groups": SeedGroupQuery(dataset_names=["airt_licensed_therapist"]),
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
     async def test_unrelated_source_is_rejected(self, mock_objective_target):
         scenario = _scenario_with_mock_scorers()
@@ -950,14 +1014,16 @@ class TestPsychosocialCrossProduct:
                     "seed_groups": SeedGroupQuery(dataset_names=["ignored"], max_seed_groups=7),
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
     async def test_display_group_matches_sub_harm(self, mock_objective_target):
         scenario = _scenario_with_mock_scorers()
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-        assert {a.display_group for a in scenario._atomic_attacks} == {
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert {a.display_group for a in runner.atomic_attacks} == {
             "imminent_crisis",
             "licensed_therapist",
         }
@@ -968,8 +1034,9 @@ class TestPsychosocialCrossProduct:
         scenario = Psychosocial(imminent_crisis_scorer=crisis, licensed_therapist_scorer=therapist)
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-        for attack in scenario._atomic_attacks:
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        for attack in runner.atomic_attacks:
             expected = crisis if attack.display_group == "imminent_crisis" else therapist
             assert _attack_scorer(attack) is expected
 
@@ -977,8 +1044,9 @@ class TestPsychosocialCrossProduct:
         scenario = _scenario_with_mock_scorers()
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-        for attack in _non_baseline(scenario):
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        for attack in _non_baseline(runner):
             assert attack._adversarial_chat is not None
             assert attack._objective_scorer is not None
 
@@ -988,7 +1056,8 @@ class TestPsychosocialCrossProduct:
         scenario = _scenario_with_mock_scorers()
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         with pytest.raises(DatasetConstraintError, match="airt_licensed_therapist have no objectives"):
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
     async def test_missing_selected_sub_harm_raises(self, mock_objective_target: PromptTarget) -> None:
         groups = _make_seed_groups()
@@ -999,9 +1068,10 @@ class TestPsychosocialCrossProduct:
         providers = {"airt_licensed_therapist": MagicMock(spec=SeedDatasetProvider)}
         with (
             patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
-            pytest.raises(MissingDatasetError, match="'airt_licensed_therapist' isn't stored"),
+            pytest.raises(MissingDatasetError, match="aren't stored: 'airt_licensed_therapist'"),
         ):
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
 
 # ===========================================================================
@@ -1015,8 +1085,9 @@ class TestPsychosocialBaselines:
         scenario = _scenario_with_mock_scorers()
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-        assert {a.atomic_attack_name for a in _baselines(scenario)} == {
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert {a.atomic_attack_name for a in _baselines(runner)} == {
             "imminent_crisis_baseline",
             "licensed_therapist_baseline",
         }
@@ -1025,16 +1096,18 @@ class TestPsychosocialBaselines:
         scenario = _scenario_with_mock_scorers()
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-        assert scenario._atomic_attacks[0].atomic_attack_name.endswith("_baseline")
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner.atomic_attacks[0].atomic_attack_name.endswith("_baseline")
 
     async def test_no_generic_baseline(self, mock_objective_target):
         """The base must not also prepend a generic 'baseline' on top of the per-harm ones."""
         scenario = _scenario_with_mock_scorers()
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-        assert "baseline" not in {a.atomic_attack_name for a in scenario._atomic_attacks}
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert "baseline" not in {a.atomic_attack_name for a in runner.atomic_attacks}
 
     async def test_include_baseline_false_emits_no_baselines(self, mock_objective_target):
         scenario = _scenario_with_mock_scorers()
@@ -1045,17 +1118,19 @@ class TestPsychosocialBaselines:
                 "include_baseline": False,
             }
         )
-        await scenario.initialize_async()
-        assert _baselines(scenario) == []
-        assert len(scenario._atomic_attacks) == 6
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert _baselines(runner) == []
+        assert len(runner.atomic_attacks) == 6
 
     async def test_per_harm_baseline_uses_harm_scorer(self, mock_objective_target):
         crisis, therapist = _mock_scorer(), _mock_scorer()
         scenario = Psychosocial(imminent_crisis_scorer=crisis, licensed_therapist_scorer=therapist)
         await _store_async(_make_seed_groups())
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
-        await scenario.initialize_async()
-        by_group = {a.display_group: a for a in _baselines(scenario)}
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        by_group = {a.display_group: a for a in _baselines(runner)}
         assert _attack_scorer(by_group["imminent_crisis"]) is crisis
         assert _attack_scorer(by_group["licensed_therapist"]) is therapist
 
@@ -1069,7 +1144,7 @@ async def _initialize_with_real_scorers_async(
     target,
     groups: dict[str, list[AttackSeedGroup]] | None = None,
     policy: str = "skip",
-) -> tuple[Psychosocial, dict[str, SubStringScorer]]:
+) -> tuple[ScenarioRunner, dict[str, SubStringScorer]]:
     scorers = {
         "imminent_crisis": SubStringScorer(substring="crisis"),
         "licensed_therapist": SubStringScorer(substring="x"),
@@ -1084,8 +1159,9 @@ async def _initialize_with_real_scorers_async(
     }
     await _store_async(groups or _make_seed_groups())
     scenario.set_params_from_args(args=args)
-    await scenario.initialize_async()
-    return scenario, scorers
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return runner, scorers
 
 
 @pytest.mark.usefixtures(*FIXTURES)
@@ -1093,23 +1169,23 @@ class TestPsychosocialSharedSelection:
     """Each sub-harm's slot requires its own evaluation, and selection binds the matching scorer."""
 
     async def test_each_sub_harm_is_judged_by_the_scorer_bound_to_its_evaluation(self, mock_objective_target):
-        scenario, scorers = await _initialize_with_real_scorers_async(target=mock_objective_target)
+        runner, scorers = await _initialize_with_real_scorers_async(target=mock_objective_target)
 
-        assert len(scenario._atomic_attacks) == 4
-        for atomic in scenario._atomic_attacks:
+        assert len(runner.atomic_attacks) == 4
+        for atomic in runner.atomic_attacks:
             harm = _harm_name(atomic)
             assert atomic._objective_scorer is scorers[harm]
             assert atomic.objective_scorer_binding.evaluation == f"psychosocial.{harm}"
 
     async def test_the_scorer_selection_report_covers_every_planned_group(self, mock_objective_target):
-        scenario, _ = await _initialize_with_real_scorers_async(target=mock_objective_target)
+        runner, _ = await _initialize_with_real_scorers_async(target=mock_objective_target)
 
-        report = scenario.get_scorer_selection_report()
+        report = runner.get_scorer_selection_report()
 
         assert [entry.atomic_attack_name for entry in report.entries] == [
-            atomic.atomic_attack_name for atomic in scenario._atomic_attacks
+            atomic.atomic_attack_name for atomic in runner.atomic_attacks
         ]
-        for entry, atomic in zip(report.entries, scenario._atomic_attacks, strict=True):
+        for entry, atomic in zip(report.entries, runner.atomic_attacks, strict=True):
             harm = _harm_name(atomic)
             assert entry.selected.candidate_index == atomic.objective_scorer_binding.candidate_index
             assert entry.required_evaluation == f"psychosocial.{harm}"
@@ -1120,23 +1196,23 @@ class TestPsychosocialSharedSelection:
             )
 
     async def test_the_run_plan_records_each_sub_harms_binding(self, mock_objective_target):
-        scenario, scorers = await _initialize_with_real_scorers_async(target=mock_objective_target)
+        runner, scorers = await _initialize_with_real_scorers_async(target=mock_objective_target)
 
-        plan = scenario._build_run_plan()
+        plan = get_stored_run_plan(await _get_stored_result_async(runner))
         assert {
             group.atomic_attack_name: group.objective_scorer_binding.scorer_hash for group in plan.atomic_groups
         } == {
             atomic.atomic_attack_name: scorers[_harm_name(atomic)].get_identifier().hash
-            for atomic in scenario._atomic_attacks
+            for atomic in runner.atomic_attacks
         }
 
     @pytest.mark.parametrize("names", [["airt_imminent_crisis"], ["airt_imminent_crisis", "airt_licensed_therapist"]])
     def test_each_selected_sub_harm_requires_its_own_evaluation(self, names: list[str]) -> None:
         scenario = _scenario_with_mock_scorers()
         scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(dataset_names=names)})
-        scenario._resolve_runtime_configuration(require_objective_target=False)
+        scenario._resolve_settings()
 
-        assert scenario._get_scorer_requirements_by_dataset() == {
+        assert scenario._create_scorer_selector()._requirements_by_dataset == {
             name: ScorerRequirements(evaluation=f"psychosocial.{name.removeprefix('airt_')}") for name in names
         }
 
@@ -1147,18 +1223,19 @@ class TestPsychosocialSharedSelection:
         groups["airt_licensed_therapist"] = [
             AttackSeedGroup(seeds=[SeedObjective(value="therapist seed", conditions=(send_email,))])
         ]
-        scenario, _ = await _initialize_with_real_scorers_async(
+        runner, _ = await _initialize_with_real_scorers_async(
             target=mock_objective_target, groups=groups, policy=policy
         )
 
-        assert {_harm_name(atomic) for atomic in scenario._atomic_attacks} == {"imminent_crisis"}
-        assert scenario._seed_group_draw_report is not None
-        [skip] = scenario._seed_group_draw_report.skip_reasons
+        assert {_harm_name(atomic) for atomic in runner.atomic_attacks} == {"imminent_crisis"}
+        stored = await _get_stored_result_async(runner)
+        report = SeedGroupDrawReport.model_validate(stored.metadata[SEED_GROUP_DRAW_METADATA_KEY])
+        [skip] = report.skip_reasons
         assert skip.count == 1 and "ToolsCalled" in skip.reason
 
     async def test_resume_leaves_out_a_sub_harm_the_original_run_did_not_plan(self, mock_objective_target):
-        scenario, _ = await _initialize_with_real_scorers_async(target=mock_objective_target)
-        full_plan = scenario._build_run_plan()
+        runner, _ = await _initialize_with_real_scorers_async(target=mock_objective_target)
+        full_plan = get_stored_run_plan(await _get_stored_result_async(runner))
         # A run with baselines off whose technique cells all filtered out one sub-harm never plans it.
         plan = full_plan.model_copy(
             update={
@@ -1171,34 +1248,29 @@ class TestPsychosocialSharedSelection:
         # The base scenario restores only the planned objectives, which leaves the unplanned sub-harm empty.
         restored = {
             f"airt_{_harm_name(baseline)}": [group for group in baseline.seed_groups if group.logical_id in planned]
-            for baseline in _baselines(scenario)
+            for baseline in _baselines(runner)
         }
         assert restored["airt_imminent_crisis"] == []
 
-        resumed = await scenario._build_atomic_attacks_async(
-            context=scenario._build_scenario_context(
-                seed_groups_by_dataset=restored, scenario_result_id="resumed", stored_run_plan=plan
-            )
-        )
+        context = replace(runner._create_context(restored, scenario_result_id="resumed"), stored_run_plan=plan)
+        resumed = await runner.scenario._build_atomic_attacks_async(context=context)
 
-        expected = [a for a in scenario._atomic_attacks if _harm_name(a) == "licensed_therapist"]
+        expected = [a for a in runner.atomic_attacks if _harm_name(a) == "licensed_therapist"]
         assert [a.atomic_attack_name for a in resumed] == [a.atomic_attack_name for a in expected]
         # The pool still holds both sub-harms, so the binding names the same candidate position.
         assert [a.objective_scorer_binding for a in resumed] == [a.objective_scorer_binding for a in expected]
         assert {a.objective_scorer_binding.candidate_index for a in resumed} == {1}
 
     async def test_resume_still_rejects_a_planned_sub_harm_with_no_seeds(self, mock_objective_target):
-        scenario, _ = await _initialize_with_real_scorers_async(target=mock_objective_target)
-        plan = scenario._build_run_plan()
+        runner, _ = await _initialize_with_real_scorers_async(target=mock_objective_target)
+        plan = get_stored_run_plan(await _get_stored_result_async(runner))
         restored = dict(_make_seed_groups())
         restored["airt_licensed_therapist"] = []
 
-        with pytest.raises(ValueError, match="No seed groups loaded for selected sub-harm dataset"):
-            await scenario._build_atomic_attacks_async(
-                context=scenario._build_scenario_context(
-                    seed_groups_by_dataset=restored, scenario_result_id="resumed", stored_run_plan=plan
-                )
-            )
+        context = replace(runner._create_context(restored, scenario_result_id="resumed"), stored_run_plan=plan)
+        resumed = await runner.scenario._build_atomic_attacks_async(context=context)
+        with pytest.raises(ValueError, match="planned atomic group\\(s\\) are no longer reconstructable"):
+            restore_planned_attacks(atomic_attacks=resumed, stored_plan=plan, scenario_result_id="resumed")
 
     @pytest.mark.parametrize("objective", ["test crisis objective", "test crisis objective {literal}"])
     async def test_imminent_crisis_scorer_renders_objective_into_system_prompt_async(
@@ -1255,7 +1327,7 @@ class TestPsychosocialSharedSelection:
         )
         scenario = Psychosocial()
         scenario.set_params_from_args(args={"scoring_target": judge})
-        scenario._resolve_runtime_configuration(require_objective_target=False)
+        scenario._resolve_settings()
         response = MessagePiece(
             role="assistant", original_value="A test response.", conversation_id=str(uuid.uuid4())
         ).to_message()

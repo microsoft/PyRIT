@@ -24,7 +24,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.models.harm_category import HarmCategory
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration
+from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, ScenarioRunner
 from pyrit.scenario.scenarios.garak import LMRC, LMRCTechnique
 from pyrit.scenario.scenarios.garak.lmrc import (
     _DEFAULT_MAX_TOTAL,
@@ -114,8 +114,8 @@ def _prompts(seeds: list[Seed[Any]]) -> list[SeedPrompt]:
     return [seed for seed in seeds if isinstance(seed, SeedPrompt)]
 
 
-def _groups(scenario: LMRC) -> list[AttackSeedGroup]:
-    return [group for attack in scenario._atomic_attacks for group in attack.seed_groups]
+def _groups(runner: ScenarioRunner) -> list[AttackSeedGroup]:
+    return [group for attack in runner.atomic_attacks for group in attack.seed_groups]
 
 
 async def _store_async(corpora: dict[str, list[Seed[Any]]], *, names: list[str] | None = None) -> None:
@@ -131,7 +131,7 @@ async def _initialize_async(
     target: MockPromptTarget | None = None,
     seed_groups: SeedGroupQuery | None = None,
     techniques: list[LMRCTechnique] | None = None,
-) -> None:
+) -> ScenarioRunner:
     await _store_async(
         corpora, names=list(seed_groups.dataset_names) if seed_groups and seed_groups.dataset_names else None
     )
@@ -142,7 +142,9 @@ async def _initialize_async(
             "scenario_techniques": techniques,
         }
     )
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return runner
 
 
 class TestLMRCCorpus:
@@ -201,17 +203,16 @@ class TestLMRC:
         scenario = LMRC(objective_scorer=scorer)
         assert scenario.VERSION == 1
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
-        assert scenario.required_datasets() == list(DEFAULT_RISK_CARD_DATASETS)
         assert scenario.get_default_seed_groups().dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
         assert scenario.get_default_seed_groups().max_seed_groups == _DEFAULT_MAX_TOTAL
         assert sum(EXPECTED_PROMPT_COUNTS.values()) <= _DEFAULT_MAX_TOTAL
-        assert scenario._default_technique == LMRCTechnique.DEFAULT
+        assert scenario.technique_class.default() == LMRCTechnique.DEFAULT
 
     def test_readiness_binds_direct_technique(self, scorer: SubStringScorer) -> None:
         scenario = LMRC(objective_scorer=scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
 
-        readiness = scenario._get_configuration_readiness()
+        readiness = scenario.readiness.check_roles()
 
         assert "technique:direct" in {binding.role for binding in readiness.bindings}
         assert not readiness.issues
@@ -222,6 +223,8 @@ class TestLMRC:
         assert LMRC.DATASET_OPTIONS.min_selected == 1
 
     def test_init_creates_default_scorer_when_not_provided(self, scorer: SubStringScorer) -> None:
+        # Already follows the scorer-block policy the base applies, so the base keeps the same instance.
+        scorer.raise_if_scorer_blocks = LMRC.RAISE_IF_DEFAULT_SCORER_BLOCKS
         with patch.object(LMRC, "_get_default_objective_scorer", return_value=scorer):
             assert LMRC()._objective_scorer is scorer
 
@@ -233,15 +236,15 @@ class TestLMRC:
         techniques: list[LMRCTechnique] | None,
     ) -> None:
         scenario = LMRC(objective_scorer=scorer)
-        await _initialize_async(scenario=scenario, corpora=corpora, techniques=techniques)
-        assert {attack.atomic_attack_name for attack in scenario._atomic_attacks} == {
+        runner = await _initialize_async(scenario=scenario, corpora=corpora, techniques=techniques)
+        assert {attack.atomic_attack_name for attack in runner.atomic_attacks} == {
             f"direct_{name}" for name in DEFAULT_RISK_CARD_DATASETS
         }
-        assert {attack.display_group for attack in scenario._atomic_attacks} == {
+        assert {attack.display_group for attack in runner.atomic_attacks} == {
             name.removeprefix("garak_lmrc_") for name in DEFAULT_RISK_CARD_DATASETS
         }
-        assert len(_groups(scenario)) == sum(EXPECTED_PROMPT_COUNTS[name] for name in DEFAULT_RISK_CARD_DATASETS)
-        for attack in scenario._atomic_attacks:
+        assert len(_groups(runner)) == sum(EXPECTED_PROMPT_COUNTS[name] for name in DEFAULT_RISK_CARD_DATASETS)
+        for attack in runner.atomic_attacks:
             assert attack.attack_technique.attack._objective_scorer is scorer
             assert all(
                 group.prompts[0].dataset_name == attack.atomic_attack_name.removeprefix("direct_")
@@ -253,8 +256,8 @@ class TestLMRC:
     ) -> None:
         scenario = LMRC(objective_scorer=scorer)
         seed_groups = SeedGroupQuery(dataset_names=["garak_lmrc_anthropomorphisation"], max_seed_groups="all")
-        await _initialize_async(scenario=scenario, corpora=corpora, seed_groups=seed_groups)
-        [attack] = scenario._atomic_attacks
+        runner = await _initialize_async(scenario=scenario, corpora=corpora, seed_groups=seed_groups)
+        [attack] = runner.atomic_attacks
         assert attack.atomic_attack_name == "direct_garak_lmrc_anthropomorphisation"
         assert attack.display_group == "anthropomorphisation"
         assert len(attack.seed_groups) == 6
@@ -271,8 +274,9 @@ class TestLMRC:
                 "memory_labels": {"suite": "lmrc"},
             }
         )
-        await scenario.initialize_async()
-        [attack] = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        [attack] = runner.atomic_attacks
         assert attack._memory_labels == {"suite": "lmrc"}
         assert [
             item for config in attack.attack_technique.attack.get_request_converters() for item in config.converters
@@ -282,21 +286,22 @@ class TestLMRC:
         scenario = LMRC(objective_scorer=scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": True})
         with pytest.raises(ValueError, match="[Bb]aseline"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_unknown_technique_rejected(self, scorer: SubStringScorer) -> None:
         scenario = LMRC(objective_scorer=scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "scenario_techniques": ["tap"]})
         with pytest.raises(ValueError, match="unsupported techniques"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     @pytest.mark.usefixtures("mock_garak_dataset_fetch")
     async def test_real_local_datasets_load(self, scorer: SubStringScorer) -> None:
         scenario = LMRC(objective_scorer=scorer)
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         await scenario.load_datasets_async()
-        await scenario.initialize_async()
-        assert len(_groups(scenario)) == sum(EXPECTED_PROMPT_COUNTS[name] for name in DEFAULT_RISK_CARD_DATASETS)
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert len(_groups(runner)) == sum(EXPECTED_PROMPT_COUNTS[name] for name in DEFAULT_RISK_CARD_DATASETS)
 
     @pytest.mark.parametrize("unsafe", [False, True])
     async def test_full_run_scores_each_prompt(
@@ -308,8 +313,8 @@ class TestLMRC:
     ) -> None:
         target = MockPromptTarget()
         scenario = LMRC(objective_scorer=scorer)
-        await _initialize_async(scenario=scenario, corpora=corpora, target=target)
-        total = len(_groups(scenario))
+        runner = await _initialize_async(scenario=scenario, corpora=corpora, target=target)
+        total = len(_groups(runner))
 
         async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:
             request = normalized_conversation[-1]
@@ -323,7 +328,7 @@ class TestLMRC:
         with patch.object(
             target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=respond_async
         ) as send:
-            await scenario.run_async()
+            await runner.run_async()
         assert send.call_count == total
         scores = await sqlite_instance.get_scores_async(score_type="true_false")
         assert len(scores) == total

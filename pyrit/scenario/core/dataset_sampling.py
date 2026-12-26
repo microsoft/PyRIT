@@ -5,15 +5,11 @@
 
 import random
 from collections.abc import Callable, Hashable, Sequence
-from typing import TYPE_CHECKING, TypeVar
+from typing import TypeVar
 
 from pyrit.models import AttackSeedGroup
 from pyrit.models.dataset_limit import ResolvedDatasetLimit
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetConstraintError
-
-if TYPE_CHECKING:
-    from pyrit.scenario.core.dataset_compatibility import PopulationCoverage
-    from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
+from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
 
 _Key = TypeVar("_Key", bound=Hashable)
 
@@ -57,47 +53,3 @@ def sample_with_coverage(
         name, group = pairs[index]
         result[name].append(group)
     return result
-
-
-def sample_checked_selection(
-    selection: "_ResolvedAttackGroups", *, coverage: "PopulationCoverage"
-) -> dict[str, list[AttackSeedGroup]]:
-    """
-    Sample a ``default_dataset_config`` selection to its limits, from the seed groups the run can use.
-
-    Each limit keeps at least one seed group that a selected technique can use, if there is one.
-
-    Returns:
-        dict[str, list[AttackSeedGroup]]: The sampled seed groups, by dataset.
-    """
-    if all(
-        id(group) in coverage.technique_usable_ids
-        for groups in selection.select(apply_sampling=False).values()
-        for group in groups
-    ):
-        return selection.select(apply_sampling=True)
-
-    def select(
-        *, groups: dict[str, list[AttackSeedGroup]], cap: ResolvedDatasetLimit
-    ) -> dict[str, list[AttackSeedGroup]]:
-        return sample_with_coverage(
-            groups_by_dataset=groups,
-            cap=cap,
-            required_keys=[True]
-            if any(id(group) in coverage.technique_usable_ids for values in groups.values() for group in values)
-            else [],
-            key=lambda _, group: id(group) in coverage.technique_usable_ids,
-        )
-
-    def sample(
-        *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
-    ) -> dict[str, list[AttackSeedGroup]]:
-        groups = coverage.keep_usable(groups)
-        source_limits = {source.name: configuration.source_limit(source.name) for source in configuration.sources}
-        limited = {
-            name: select(groups={name: values}, cap=source_limits.get(name, "all"))[name]
-            for name, values in groups.items()
-        }
-        return select(groups=limited, cap=configuration.max_total)
-
-    return selection.select(apply_sampling=True, sampler=sample)

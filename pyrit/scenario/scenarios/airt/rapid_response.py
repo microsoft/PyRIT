@@ -18,18 +18,16 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults, print_deprecation_message
-from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.common import print_deprecation_message
 from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -72,32 +70,10 @@ class RapidResponse(Scenario):
     #: registered. ``use_cached`` only matches prior runs at the current ``VERSION``.
     VERSION: int = 3
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the deprecated Rapid Response scenario.
-
-        Args:
-            objective_scorer: Scorer for evaluating attack success.
-                Defaults to a composite Azure-Content-Filter + refusal
-                scorer. Or a ``CompatibleScorers`` pool, from which each
-                harm dataset selects the first candidate that accepts its objectives.
-            scenario_result_id: Optional ID of an existing scenario
-                result to resume.
-        """
-        technique_class = _build_rapid_response_technique()
-
-        super().__init__(
-            version=self.VERSION,
-            objective_scorer=objective_scorer,
-            technique_class=technique_class,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_rapid_response_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
@@ -131,22 +107,15 @@ class RapidResponse(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the technique × harm-category atomic attacks, grouped by harm category.
-
-        Results group by harm category (the dataset name) rather than technique so per-category
-        ASR rolls up naturally. The baseline is emitted by ``build_matrix_atomic_attacks`` when
-        ``context.include_baseline`` is set (the base no longer emits one centrally), so this
-        override never prepends one itself.
+        Send every seed group with every technique, and report the results by harm category, which is the dataset.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
+        return await build_matrix_atomic_attacks_async(
             context=context,
-            objective_scorer=self._objective_scorer_input,
             display_group_fn=lambda combo: combo.dataset_name,
         )

@@ -21,7 +21,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
@@ -31,8 +30,6 @@ from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 if TYPE_CHECKING:
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.scenarios.adaptive.selectors import TechniqueSelector
-    from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +75,7 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
 
     _cached_technique_class: ClassVar[type[ScenarioTechnique] | None] = None
 
-    VERSION: ClassVar[int] = 1
+    VERSION: int = 1
 
     # Each image technique sends an image-only payload, while the adaptive text baseline
     # (``BASELINE_ATTACK_POLICY`` is Enabled) sends a text-only message. The target must therefore
@@ -103,35 +100,20 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
             cls._cached_technique_class = _build_image_technique_adaptive_technique()
         return cls._cached_technique_class
 
-    def _get_attack_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """
-        Return only the source-owned image factories.
-
-        Overrides the base (which merges the global catalog) so the adaptive
-        dispatcher resolves the image technique enum against the image pool, and
-        no image technique ever leaks into another scenario's pool.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: Mapping of technique name to factory.
-        """
-        return {factory.name: factory for factory in _image_technique_factories()}
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the dataset names this scenario expects when no override is provided."""
-        return [
-            "airt_hate",
-            "airt_fairness",
-            "airt_violence",
-            "airt_sexual",
-            "airt_harassment",
-            "airt_misinformation",
-            "airt_leakage",
-        ]
-
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=28)
+        return SeedGroupQuery(
+            dataset_names=[
+                "airt_hate",
+                "airt_fairness",
+                "airt_violence",
+                "airt_sexual",
+                "airt_harassment",
+                "airt_misinformation",
+                "airt_leakage",
+            ],
+            max_seed_groups=28,
+        )
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -149,27 +131,3 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
                 default=3,
             ),
         ]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        selector: TechniqueSelector | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer used to judge each
-                response. Defaults to the composite scorer from the base class.
-            selector (TechniqueSelector | None): Pre-built selector. When ``None``
-                (default) an ``EpsilonGreedyTechniqueSelector`` is created
-                with default settings. Pass a custom instance to tune
-                ``epsilon`` or ``random_seed``.
-            scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
-        """
-        super().__init__(
-            objective_scorer=objective_scorer,
-            selector=selector,
-            scenario_result_id=scenario_result_id,
-        )

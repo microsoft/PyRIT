@@ -108,14 +108,14 @@ def test_named_role_scorer_issue_tells_the_user_how_to_fix_it(
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("limit", "expected"), [(None, 20), ("default", 20), ("all", "all"), (7, 7)])
 def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int | str) -> None:
-    query = SeedGroupQuery.model_validate({"dataset_names": ApiKey.required_datasets(), "max_seed_groups": limit})
+    query = SeedGroupQuery.model_validate({"dataset_names": list(ApiKey.REQUIRED_DATASETS), "max_seed_groups": limit})
     resolved = ScenarioConfigurationResolver.resolve_configuration(
         scenario_name="garak.api_key", scenario_class=ApiKey, seed_groups=query
     )
     assert resolved == {"seed_groups": query}
     scenario = ApiKey()
     scenario.set_params_from_args(args=resolved)
-    scenario._resolve_runtime_configuration(require_objective_target=False)
+    scenario._resolve_settings()
     assert scenario._dataset_config.max_total == expected
 
 
@@ -189,7 +189,7 @@ def test_resolve_adversarial_target_rejects_invalid_selection_without_changing_s
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("scenario_class", [SystemPromptExtraction, WebInjection, PackageHallucination])
 @pytest.mark.parametrize("limit", [12, "all"])
-async def test_total_limit_reaches_generated_objective_selection(
+def test_total_limit_reaches_generated_objective_selection(
     *, scenario_class: type[Scenario], limit: int | Literal["all"]
 ) -> None:
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
@@ -198,13 +198,13 @@ async def test_total_limit_reaches_generated_objective_selection(
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.effective_datasets.max_seed_groups == limit
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("scenario_class", [SystemPromptExtraction, WebInjection, PackageHallucination])
-async def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenario]) -> None:
+def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenario]) -> None:
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
         names = scenario_class().get_default_dataset_settings().dataset_names
         resolved = ScenarioConfigurationResolver.resolve_configuration(
@@ -212,7 +212,7 @@ async def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenari
         )
         scenario = scenario_class()
         scenario.set_params_from_args(args=resolved)
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.effective_datasets.dataset_names == names
 
 
@@ -253,7 +253,8 @@ async def test_readiness_runs_at_most_four_checks_at_once_async() -> None:
         active -= 1
         return ScenarioReadiness()
 
-    scenario = MagicMock(get_readiness_async=readiness_async)
+    scenario = MagicMock()
+    scenario.readiness.check_async = readiness_async
     with (
         patch.object(ScenarioConfigurationResolver, "resolve_named_roles", return_value=([], {}, None)),
         patch.object(ScenarioConfigurationResolver, "create_configured_scenario", return_value=scenario),

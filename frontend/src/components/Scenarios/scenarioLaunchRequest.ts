@@ -16,7 +16,7 @@ import type { DatasetSettingProblem } from './datasetPresentation'
 
 /**
  * Common/opaque parameters the base scenario declares via
- * `Scenario._common_scenario_parameters` (plus Execute's `local_technique_factory`),
+ * `scenario_parameters.get_common_parameters` (plus Execute's `local_technique_factory`),
  * hidden from the dynamic scenario-specific parameter list. The launch form exposes a
  * purpose-built control for most (target, techniques, datasets, labels, operation,
  * concurrency, retries, baseline); `technique_converters` and the configured
@@ -68,8 +68,8 @@ export function requiresDatasetSelection(scenario: RegisteredScenario): boolean 
 }
 
 /**
- * The library's message for fewer datasets than a declared minimum, worded as ``validate_minimum_selection``
- * in pyrit/scenario/core/dataset_overrides.py words it. The server enforces the minimum; the form shows this
+ * The library's message for fewer datasets than a declared minimum, worded as ``get_selection_problem``
+ * in pyrit/scenario/core/scenario_settings.py words it. The server enforces the minimum; the form shows this
  * on the dataset picker, since the server checks other fields first and its rejection can be about one of them.
  */
 export function minimumSelectionMessage(minimum: number): string {

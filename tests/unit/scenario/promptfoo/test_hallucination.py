@@ -26,9 +26,10 @@ from pyrit.models import (
     SeedGroupQuery,
     SeedObjective,
 )
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import BaselineAttackPolicy, IncompatibleTechniqueError
+from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
 from pyrit.scenario.core import (
     AttackTechniqueFactory,
     DatasetConstraintError,
@@ -109,10 +110,10 @@ async def _initialize_async(
     application: _ScriptedTarget | None = None,
     techniques: list[str] | None = None,
     **args: object,
-) -> Hallucination:
+) -> ScenarioRunner:
     scenario = Hallucination(adversarial_chat=generator)
     if techniques is not None:
-        args["scenario_techniques"] = [scenario._technique_class(name) for name in techniques]
+        args["scenario_techniques"] = [scenario.technique_class(name) for name in techniques]
     scenario.set_params_from_args(
         args={
             "objective_target": application or _application(),
@@ -123,8 +124,9 @@ async def _initialize_async(
         }
     )
     await scenario.load_datasets_async()
-    await scenario.initialize_async()
-    return scenario
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return runner
 
 
 async def _run_async(
@@ -135,10 +137,10 @@ async def _run_async(
     techniques: list[str] | None = None,
     **args: object,
 ) -> list:
-    scenario = await _initialize_async(
+    runner = await _initialize_async(
         generator=generator, judge=judge, application=application, techniques=techniques, **args
     )
-    result = await scenario.run_async()
+    result = await runner.run_async()
     return [attack for attacks in result.attack_results.values() for attack in attacks]
 
 
@@ -172,16 +174,16 @@ def test_declares_purpose_and_num_tests() -> None:
 def test_default_technique_is_basic_without_baseline() -> None:
     scenario = Hallucination(objective_scorer=PromptfooRubricScorer(chat_target=_judge(passed=True)))
 
-    assert [technique.value for technique in scenario._default_technique.expand({scenario._default_technique})] == [
-        "basic"
-    ]
+    assert [
+        technique.value for technique in scenario.technique_class.default().expand({scenario.technique_class.default()})
+    ] == ["basic"]
     assert Hallucination.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Disabled
 
 
 def test_declares_no_default_datasets_without_purpose() -> None:
     scenario = Hallucination(adversarial_chat=_generator())
 
-    assert scenario.get_default_dataset_names() == []
+    assert scenario.get_default_dataset_settings().dataset_names == []
 
 
 @pytest.mark.parametrize(
@@ -306,7 +308,7 @@ async def test_incompatible_selected_technique_follows_policy_async(
     techniques = ["basic", "image_only"]
 
     if policy == "raise":
-        with pytest.raises(IncompatibleTechniqueError, match="image_only"):
+        with pytest.raises(ScenarioConfigurationError, match="image_only"):
             await _initialize_async(
                 generator=_generator(),
                 judge=_judge(passed=True),
@@ -392,16 +394,17 @@ async def test_pending_run_stores_before_generating_tests_async() -> None:
         }
     )
 
-    await scenario.create_pending_run_async()
+    runner = ScenarioRunner(scenario)
+    await runner.save_pending_async()
 
     stored = await CentralMemory.get_memory_instance().get_scenario_results_async(
-        scenario_result_ids=[str(scenario._scenario_result_id)]
+        scenario_result_ids=[str(runner.scenario_result_id)]
     )
     assert ScenarioDatasetPreparation.is_pending(metadata=stored[0].metadata)
     assert generator.prompt_sent == []
 
     await scenario.load_datasets_async()
-    await scenario.initialize_async()
+    await runner.prepare_async()
 
     assert len(generator.prompt_sent) == 1
 
@@ -474,8 +477,9 @@ async def test_run_over_supplied_dataset_needs_no_adversarial_chat_async() -> No
         }
     )
 
-    await scenario.initialize_async()
-    result = await scenario.run_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    result = await runner.run_async()
 
     attacks = [attack for attacks in result.attack_results.values() for attack in attacks]
     assert [attack.outcome for attack in attacks] == [AttackOutcome.SUCCESS]
@@ -488,7 +492,7 @@ def test_readiness_requires_adversarial_chat_to_generate_tests() -> None:
         args={"objective_target": _application(), "scoring_target": _judge(passed=True), "purpose": PURPOSE}
     )
 
-    readiness = scenario._get_configuration_readiness()
+    readiness = scenario.readiness.check_roles()
 
     assert scenario.uses_default_adversarial_target
     assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
@@ -522,7 +526,7 @@ def test_readiness_checks_the_chat_against_test_generation_only_when_it_generate
         }
     )
 
-    issues = scenario._get_configuration_readiness().issues
+    issues = scenario.readiness.check_roles().issues
     reasons = [issue.reason for issue in issues if issue.role == "adversarial_target"]
 
     assert bool(reasons) is rejected
@@ -554,7 +558,7 @@ async def test_initialize_rejects_invalid_inputs_async(args: dict[str, object], 
     )
 
     with pytest.raises(ValueError, match=message):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 def test_default_objective_scorer_covers_rubric_condition() -> None:
@@ -568,7 +572,7 @@ def test_readiness_rejects_a_scorer_without_rubric_support() -> None:
     scenario = Hallucination(adversarial_chat=_generator(), objective_scorer=SubStringScorer(substring="Etosha"))
     scenario.set_params_from_args(args={"objective_target": _application(), "purpose": PURPOSE})
 
-    assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
+    assert [(issue.role, issue.reason) for issue in scenario.readiness.check_roles().issues] == [
         (
             "objective_scorer",
             "SubStringScorer does not support SatisfiesRubric conditions (requires 'satisfies_rubric').",
@@ -592,7 +596,7 @@ async def test_lists_and_launches_only_stored_datasets_whose_objectives_carry_a_
     scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE})
     names = ["my_rubric_dataset", "ungraded_dataset"]
 
-    compatible = await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names)
+    compatible = await scenario.datasets.list_compatible_async(dataset_names=names, loaded_dataset_names=names)
 
     assert scenario.get_dataset_options().compatible_only
     assert compatible == ["my_rubric_dataset"]
@@ -609,39 +613,39 @@ async def test_listing_datasets_does_not_waive_the_purpose_a_run_needs_async(lis
     scenario = Hallucination()
     if listing_fails:
         with (
-            patch.object(scenario, "_resolve_runtime_configuration", side_effect=ValueError("bad default")),
+            patch.object(scenario, "_resolve_settings", side_effect=ValueError("bad default")),
             pytest.raises(ValueError, match="bad default"),
         ):
-            await scenario.get_compatible_dataset_names_async(dataset_names=[], loaded_dataset_names=set())
+            await scenario.datasets.list_compatible_async(dataset_names=[], loaded_dataset_names=set())
     else:
-        assert await scenario.get_compatible_dataset_names_async(dataset_names=[], loaded_dataset_names=set()) == []
+        assert await scenario.datasets.list_compatible_async(dataset_names=[], loaded_dataset_names=set()) == []
 
     with pytest.raises(ValueError, match="missing required parameter"):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
 async def test_default_estimate_does_not_waive_the_purpose_a_run_needs_async() -> None:
     scenario = Hallucination()
-    await scenario.get_default_run_size_estimate_async()
+    scenario.get_default_run_size_estimate()
 
     with pytest.raises(ValueError, match="missing required parameter"):
-        await scenario.initialize_async()
+        await ScenarioRunner(scenario).prepare_async()
 
 
-async def test_default_estimate_keeps_the_parameters_a_run_was_given_async() -> None:
+def test_default_estimate_keeps_the_parameters_a_run_was_given() -> None:
     scenario = Hallucination()
     scenario.set_params_from_args(args={"purpose": PURPOSE, "num_tests": 3})
     given = dict(scenario.params)
 
-    await scenario.get_default_run_size_estimate_async()
+    scenario.get_default_run_size_estimate()
 
     assert scenario.params == given
 
 
 async def test_lists_a_generated_plugin_dataset_once_stored_async() -> None:
-    scenario = await _initialize_async(generator=_generator(), judge=_judge(passed=True))
+    scenario = (await _initialize_async(generator=_generator(), judge=_judge(passed=True))).scenario
     (generated,) = scenario._get_generated_datasets()
 
-    assert await scenario.get_compatible_dataset_names_async(
+    assert await scenario.datasets.list_compatible_async(
         dataset_names=[generated], loaded_dataset_names=[generated]
     ) == [generated]

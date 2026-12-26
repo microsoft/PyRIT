@@ -305,7 +305,7 @@ describe('scenario launch requests', () => {
   })
 
   it.each([[1, 'Select a dataset.'], [2, 'Select at least 2 datasets.']])(
-    'words a minimum of %i datasets as validate_minimum_selection does',
+    'words a minimum of %i datasets as get_selection_problem does',
     (minimum, message) => {
       expect(minimumSelectionMessage(minimum)).toBe(message)
     },

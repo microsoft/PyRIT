@@ -46,12 +46,16 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # By default, `RedTeamAgent` draws four random objectives from HarmBench [@mazeika2024harmbench].
 #
 # A scan in Python never downloads a dataset. When a query names stored datasets, call
-# `await scenario.load_datasets_async()` after you set the run's parameters and before you initialize
-# it, as the custom-scorer example below does; without it the run raises `MissingDatasetError` naming
-# that call. A list of seed groups needs no datasets, so it needs no such call.
+# `await scenario.load_datasets_async()` after you set the run's parameters and before you run it, as
+# the custom-scorer example below does; without it the run raises `MissingDatasetError` naming that
+# call. A list of seed groups needs no datasets, so it needs no such call.
+#
+# A `ScenarioRunner` runs a configured scenario: `await runner.run_async()` prepares the run and then
+# sends its attacks. Call `await runner.prepare_async()` first to look at `runner.atomic_attacks`
+# before anything is sent.
 
 # %%
-from pyrit.scenario import SeedGroupQuery
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 
 query = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=2)
 
@@ -84,8 +88,9 @@ seed_groups: list[AttackSeedGroup] = [
 # A `SeedGroupQuery` is drawn: each run takes a random sample of the seed groups it can use, up to
 # `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them.
 #
-# A run can use a seed group that meets the scenario's requirements when a selected technique or the
-# baseline can (see **Incompatible techniques** below). The draw skips any other. It keeps at least one
+# A run can use a seed group that meets the scenario's requirements when a selected technique can use
+# it, or the baseline when you select no technique (see **Incompatible techniques** below). The draw
+# skips any other, and a list that has one is refused. It keeps at least one
 # seed group for each selected technique, and one of each type the scenario needs, such as Biosafety's
 # objectives to refuse and to answer.
 # A filter keeps a seed group that has any of the listed values, matched in full:
@@ -123,8 +128,9 @@ inline_scenario.set_params_from_args(  # type: ignore
         "seed_groups": typed_groups,
     }
 )
-await inline_scenario.initialize_async()  # type: ignore
-print(f"{inline_scenario.atomic_attack_count} atomic attacks, each over these objectives:")
+runner = ScenarioRunner(inline_scenario)
+await runner.prepare_async()  # type: ignore
+print(f"{len(runner.atomic_attacks)} atomic attacks, each over these objectives:")
 for group in typed_groups:
     print(f"- {group.objective.value}")
 
@@ -137,7 +143,7 @@ for group in typed_groups:
 # by its position in the list, and whether the run can start. The estimate only counts: all four
 # attacks the two techniques could run. After the skip, three run. Pass
 # `"incompatible_technique_policy": IncompatibleTechniquePolicy.RAISE` to make readiness report
-# the skip and initialization fail instead. Nothing is sent to the target:
+# the skip and the launch fail instead. Nothing is sent to the target:
 
 # %%
 from pyrit.scenario.technique import Sweep, SweepTechnique
@@ -158,14 +164,15 @@ conflict_scenario.set_params_from_args(  # type: ignore
         "include_baseline": False,
     }
 )
-readiness = await conflict_scenario.get_readiness_async()  # type: ignore
+readiness = await conflict_scenario.readiness.check_async()  # type: ignore
 for issue in readiness.seed_group_issues:
     print(f"Seed group {issue.index}, {issue.technique}: {issue.outcome.value}. {issue.reason}")
 print(f"Can start: {readiness.ready}")
-estimate = await conflict_scenario.get_run_size_estimate_async()  # type: ignore
+estimate = conflict_scenario.get_run_size_estimate()
 print(f"Estimate: {estimate.total_attack_count} attacks ({estimate.status.value})")
-await conflict_scenario.initialize_async()  # type: ignore
-print(f"{conflict_scenario.atomic_attack_count} atomic attacks, one per technique")
+runner = ScenarioRunner(conflict_scenario)
+await runner.prepare_async()  # type: ignore
+print(f"{len(runner.atomic_attacks)} atomic attacks, one per technique")
 
 # %% [markdown]
 # ## Technique Selection and Composition
@@ -228,8 +235,8 @@ baseline_scenario.set_params_from_args(  # type: ignore
         "seed_groups": seed_groups,
     }
 )
-await baseline_scenario.initialize_async()  # type: ignore
-baseline_result = await baseline_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(baseline_scenario)
+baseline_result = await runner.run_async()  # type: ignore
 await output_scenario_async(baseline_result)  # type: ignore [top-level-await]
 
 # %% [markdown]
@@ -273,30 +280,30 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 #         "include_baseline": False,
 #     }
 # )
-# await scenario.initialize_async()
+# result = await ScenarioRunner(scenario).run_async()
 # ```
 
 # %% [markdown]
 # ## Incompatible techniques
 #
 # Set `incompatible_technique_policy` to `skip` (default) to warn and omit incompatible
-# techniques, or `raise` to stop initialization.
+# techniques, or `raise` to refuse the run.
 #
 # ```python
 # scenario = RedTeamAgent()
 # scenario.set_params_from_args(
 #     args={"objective_target": objective_target, "incompatible_technique_policy": "raise"}
 # )
-# await scenario.initialize_async()
+# result = await ScenarioRunner(scenario).run_async()
 # ```
 #
 # Use `--incompatible-technique-policy raise` on the CLI or
 # `incompatible_technique_policy: raise` in YAML. `None` uses the scenario class default.
 #
 # This policy does not enable adaptation. Under `raise`, a seed group that any selected technique would
-# skip can't be used: a draw leaves it out, and a list that has one is refused. Initialization fails if
+# skip can't be used: a draw leaves it out, and a list that has one is refused. The launch fails if
 # no selected technique can run any seed group, even with a baseline.
-# Readiness (`await scenario.get_readiness_async()`) runs the same checks, and the same draw, before
+# Readiness (`await scenario.readiness.check_async()`) runs the same checks, and the same draw, before
 # launch, on stored datasets that it never loads or downloads.
 # Other construction errors are not skipped. The policy covers selected techniques only: an optional
 # baseline skips groups it can't use under either policy.
@@ -315,7 +322,7 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # ```python
 # scenario = RedTeamAgent()
 # scenario.set_params_from_args(args={"objective_target": objective_target, "trials_per_objective": 3})
-# await scenario.initialize_async()
+# result = await ScenarioRunner(scenario).run_async()
 # ```
 #
 # Use `--trials-per-objective 3` on the CLI or `trials_per_objective: 3` in YAML. Adaptive scenarios
@@ -351,9 +358,8 @@ custom_scenario.set_params_from_args(  # type: ignore
     }
 )
 await custom_scenario.load_datasets_async()  # type: ignore
-await custom_scenario.initialize_async()  # type: ignore
-
-custom_result = await custom_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(custom_scenario)
+custom_result = await runner.run_async()  # type: ignore
 await output_scenario_async(custom_result)
 
 # %% [markdown]
@@ -372,22 +378,23 @@ await output_scenario_async(custom_result)
 # ```
 
 # %% [markdown]
-# To check a pool against the datasets before a run, read the selection report after initializing. It
+# To check a pool against the datasets before a run, prepare the run and read its selection report. It
 # lists each planned atomic group with the scorer it will use and, for every candidate passed over,
-# the reason. Building it sends nothing to the target and calls no judge model:
+# the reason. Preparing sends nothing to the target and calls no judge model:
 #
 # ```python
 # from pyrit.output import output_scorer_selection_report_async
 #
-# await pool_scenario.initialize_async()
-# await output_scorer_selection_report_async(pool_scenario.get_scorer_selection_report())
+# runner = ScenarioRunner(pool_scenario)
+# await runner.prepare_async()
+# await output_scorer_selection_report_async(runner.get_scorer_selection_report())
 # ```
 
 # %% [markdown]
 # Each dataset is judged by the first candidate that can judge its objectives, decided from what those
 # objectives declare. One scorer judges a whole dataset, so keep objectives that need different judges
 # in different datasets. A draw skips an objective that no candidate can judge. If no single candidate
-# can judge everything it kept from a dataset, initialization fails and gives each candidate's reason.
+# can judge everything it kept from a dataset, the run is refused with each candidate's reason.
 # A technique that needs a particular kind of scorer, such as TAP, follows
 # `incompatible_technique_policy`.
 

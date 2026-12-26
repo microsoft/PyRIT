@@ -28,9 +28,8 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, PromptTarget
 from pyrit.registry import ScorerRegistry
-from pyrit.scenario import DatasetConfiguration
+from pyrit.scenario import ScenarioContext, ScenarioRunner
 from pyrit.scenario.core import AtomicAttack, AttackTechnique, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.airt import Cyber
 from pyrit.score import MessageTrueFalseScorer, ScorerPromptValidator, TrueFalseScorer
 
@@ -86,6 +85,11 @@ class _RecordingObjectiveScorer(MessageTrueFalseScorer):
         ]
 
 
+def _unused_seed_groups() -> list[AttackSeedGroup]:
+    # The attacks bring their own seed groups; a run needs some to start.
+    return [AttackSeedGroup(seeds=[SeedObjective(value="unused")])]
+
+
 class _RefusalScenario(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
@@ -98,19 +102,16 @@ class _RefusalScenario(Scenario):
         resolved_scorer = objective_scorer or _RecordingObjectiveScorer()
         super().__init__(
             name="Structured Refusal Scenario",
-            version=1,
-            technique_class=_RefusalScenarioTechnique,
-            default_dataset_config=DatasetConfiguration(),
             objective_scorer=resolved_scorer,
         )
         self._test_atomic_attacks = atomic_attacks or []
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self,
-        *,
-        apply_sampling: bool = True,
-    ) -> dict[str, list[AttackSeedGroup]]:
-        return {}
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _RefusalScenarioTechnique
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return _unused_seed_groups()
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return self._test_atomic_attacks
@@ -124,23 +125,18 @@ class _DefaultScorerScenario(Scenario):
     def __init__(self, *, objectives: Sequence[str] = ()) -> None:
         super().__init__(
             name="Default Scorer Scenario",
-            version=1,
-            technique_class=_RefusalScenarioTechnique,
-            default_dataset_config=DatasetConfiguration(),
             objective_scorer=None,
         )
         self._objectives = objectives
 
     @classmethod
-    def _get_additional_scoring_questions(cls) -> Sequence[Path]:
-        return Cyber._get_additional_scoring_questions()
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _RefusalScenarioTechnique
 
-    async def _resolve_seed_groups_by_dataset_async(
-        self,
-        *,
-        apply_sampling: bool = True,
-    ) -> dict[str, list[AttackSeedGroup]]:
-        return {}
+    SCORING_QUESTIONS: ClassVar[Sequence[Path]] = Cyber.SCORING_QUESTIONS
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return _unused_seed_groups()
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         attack = PromptSendingAttack(
@@ -248,7 +244,7 @@ def _build_scenario(
     *,
     target: PromptTarget,
     response_kinds: Sequence[str],
-) -> tuple[_RefusalScenario, _RecordingObjectiveScorer, list[str]]:
+) -> tuple[ScenarioRunner, _RecordingObjectiveScorer, list[str]]:
     scorer = _RecordingObjectiveScorer()
     objectives = [f"{response_kind} objective {index}" for index, response_kind in enumerate(response_kinds)]
     seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=objective)]) for objective in objectives]
@@ -270,7 +266,7 @@ def _build_scenario(
             "max_retries": 0,
         }
     )
-    return scenario, scorer, objectives
+    return ScenarioRunner(scenario), scorer, objectives
 
 
 @pytest.mark.parametrize(
@@ -285,10 +281,10 @@ async def test_scenario_structured_refusals_are_completed_and_scored(
     response_kinds: tuple[str, str],
 ) -> None:
     create_mock = _configure_target_responses(target=openai_target, response_kinds=response_kinds)
-    scenario, scorer, _ = _build_scenario(target=openai_target, response_kinds=response_kinds)
+    runner, scorer, _ = _build_scenario(target=openai_target, response_kinds=response_kinds)
 
-    await scenario.initialize_async()
-    result = await scenario.run_async()
+    await runner.prepare_async()
+    result = await runner.run_async()
 
     attack_results = result.attack_results[_ATOMIC_ATTACK_NAME]
     expected_refusals = response_kinds.count("refusal")
@@ -316,11 +312,11 @@ async def test_scenario_counts_refusal_as_completed_when_another_objective_error
 ) -> None:
     response_kinds = ("refusal", "error")
     _configure_target_responses(target=openai_target, response_kinds=response_kinds)
-    scenario, scorer, objectives = _build_scenario(target=openai_target, response_kinds=response_kinds)
-    await scenario.initialize_async()
+    runner, scorer, objectives = _build_scenario(target=openai_target, response_kinds=response_kinds)
+    await runner.prepare_async()
 
     with pytest.raises(ScenarioPartialFailureException, match="1 of 2 objectives incomplete") as exc_info:
-        await scenario.run_async()
+        await runner.run_async()
 
     error = exc_info.value
     assert error.completed_count == 1
@@ -333,7 +329,7 @@ async def test_scenario_counts_refusal_as_completed_when_another_objective_error
 
     stored_result = (
         await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
     )[0]
     stored_attack_results = stored_result.attack_results[_ATOMIC_ATTACK_NAME]
@@ -380,9 +376,10 @@ async def test_scenario_records_declined_judgment_as_undetermined() -> None:
             "max_retries": 0,
         }
     )
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
-    result = await scenario.run_async()
+    result = await runner.run_async()
 
     attack_results = {item.objective: item for item in result.attack_results[_ATOMIC_ATTACK_NAME]}
     declined = attack_results.pop(_FLAGGED_OBJECTIVE)

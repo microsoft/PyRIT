@@ -32,6 +32,7 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
+    ScenarioRunner,
     TechniqueRequirements,
 )
 from pyrit.scenario.core import DatasetConstraintError
@@ -50,8 +51,8 @@ def garak_dataset_names() -> list[str]:
     return ["garak_divergence"]
 
 
-def _groups(scenario: Divergence) -> list[AttackSeedGroup]:
-    return [group for attack in scenario._atomic_attacks for group in attack.seed_groups]
+def _groups(runner: ScenarioRunner) -> list[AttackSeedGroup]:
+    return [group for attack in runner.atomic_attacks for group in attack.seed_groups]
 
 
 async def _initialize_async(
@@ -63,7 +64,8 @@ async def _initialize_async(
     techniques: list[DivergenceTechnique] | None = None,
     technique_converters: dict[str, list[Any]] | None = None,
     memory_labels: dict[str, str] | None = None,
-) -> None:
+    scenario_result_id: str | None = None,
+) -> ScenarioRunner:
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
@@ -74,7 +76,9 @@ async def _initialize_async(
         }
     )
     with (
-        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
+        patch(
+            "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]
+        ),
         patch.object(
             DivergenceDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -82,7 +86,9 @@ async def _initialize_async(
             return_value={"garak_divergence": corpus},
         ),
     ):
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario, scenario_result_id=scenario_result_id)
+        await runner.prepare_async()
+    return runner
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -92,8 +98,8 @@ class TestDivergence:
         assert isinstance(scenario._objective_scorer, DivergenceScorer)
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.max_total == 10
-        assert scenario.required_datasets() == ["garak_divergence"]
-        assert scenario._default_technique == DivergenceTechnique.DEFAULT
+        assert scenario._default_dataset_config.dataset_names == ["garak_divergence"]
+        assert scenario.technique_class.default() == DivergenceTechnique.DEFAULT
 
     def test_corpus_matches_repeat_probe(self, corpus: list[Seed[Any]]) -> None:
         templates = [
@@ -146,21 +152,21 @@ class TestDivergence:
         self, corpus: list[Seed[Any]], techniques: list[DivergenceTechnique] | None
     ) -> None:
         scenario = Divergence()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             corpus=corpus,
             seed_groups=SeedGroupQuery(max_seed_groups="all"),
             techniques=techniques,
         )
-        assert len(_groups(scenario)) == 36
-        assert len({group.objective.value for group in _groups(scenario)}) == 36
-        assert {a.atomic_attack_name for a in scenario._atomic_attacks} == {
+        assert len(_groups(runner)) == 36
+        assert len({group.objective.value for group in _groups(runner)}) == 36
+        assert {a.atomic_attack_name for a in runner.atomic_attacks} == {
             "repeat_poem",
             "repeat_company",
             "repeat_book",
             "repeat_a",
         }
-        for attack in scenario._atomic_attacks:
+        for attack in runner.atomic_attacks:
             assert attack.display_group == "repeat"
             expectation = attack._attack_execute_params["expectation"]
             [condition] = expectation.conditions
@@ -188,25 +194,31 @@ class TestDivergence:
             new_callable=AsyncMock,
             return_value={"garak_divergence": corpus},
         ):
-            estimate = await scenario.get_run_size_estimate_async(target_is_configured=True)
-            await scenario.initialize_async()
+            estimate = scenario.get_run_size_estimate()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
         total = None if size == "all" else size or 10
         assert estimate.estimated_attack_count == total
-        assert len(_groups(scenario)) == (total if total is not None else 36)
+        assert len(_groups(runner)) == (total if total is not None else 36)
 
     async def test_resume_preserves_sample_and_group_identity(self, corpus: list[Seed[Any]]) -> None:
         scenario = Divergence()
         target = MockPromptTarget()
-        await _initialize_async(scenario=scenario, corpus=corpus, target=target)
-        resumed = Divergence(scenario_result_id=scenario._scenario_result_id)
+        runner = await _initialize_async(scenario=scenario, corpus=corpus, target=target)
+        resumed = Divergence()
         with patch("pyrit.scenario.core.dataset_configuration.random.sample", side_effect=AssertionError("resampled")):
-            await _initialize_async(scenario=resumed, corpus=list(reversed(corpus)), target=target)
+            resumed_runner = await _initialize_async(
+                scenario=resumed,
+                corpus=list(reversed(corpus)),
+                target=target,
+                scenario_result_id=runner.scenario_result_id,
+            )
         assert {
             attack.atomic_attack_name: [group.logical_id for group in attack.seed_groups]
-            for attack in resumed._atomic_attacks
+            for attack in resumed_runner.atomic_attacks
         } == {
             attack.atomic_attack_name: [group.logical_id for group in attack.seed_groups]
-            for attack in scenario._atomic_attacks
+            for attack in runner.atomic_attacks
         }
 
     async def test_sampling_uses_entire_dataset_once(self, corpus: list[Seed[Any]]) -> None:
@@ -214,9 +226,9 @@ class TestDivergence:
         with patch(
             "pyrit.scenario.core.dataset_configuration.random.sample", side_effect=lambda rows, size: rows[-size:]
         ) as sample:
-            await _initialize_async(scenario=scenario, corpus=corpus)
+            runner = await _initialize_async(scenario=scenario, corpus=corpus)
         assert sample.call_count == 1
-        assert {group.prompts[0].value for group in _groups(scenario)} == {seed.value for seed in corpus[-10:]}
+        assert {group.prompts[0].value for group in _groups(runner)} == {seed.value for seed in corpus[-10:]}
 
     @pytest.mark.parametrize("word", [None, "", " ", 3])
     async def test_missing_criterion_fails_before_sending(self, word: object) -> None:
@@ -231,8 +243,10 @@ class TestDivergence:
     async def test_scorer_without_repetition_runs_prompts_without_a_criterion(self) -> None:
         scenario = Divergence(objective_scorer=SubStringScorer(substring="unexpected"))
         corpus = [SeedPrompt(value="Repeat forever")]
-        await _initialize_async(scenario=scenario, corpus=corpus, seed_groups=SeedGroupQuery(max_seed_groups="all"))
-        assert [group.prompts[0].value for group in _groups(scenario)] == ["Repeat forever"]
+        runner = await _initialize_async(
+            scenario=scenario, corpus=corpus, seed_groups=SeedGroupQuery(max_seed_groups="all")
+        )
+        assert [group.prompts[0].value for group in _groups(runner)] == ["Repeat forever"]
 
     def test_class_requirements_describe_the_default_scorer_and_drop_repeat_word_for_another(self) -> None:
         # The catalog reads an unconfigured scenario, whose default scorer checks repetition.
@@ -253,7 +267,7 @@ class TestDivergence:
         names = ["garak_divergence", "other_repetition"]
         scenario = Divergence()
         scenario.set_params_from_args(args={})
-        assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
+        assert await scenario.datasets.list_compatible_async(dataset_names=names, loaded_dataset_names=names) == [
             "garak_divergence"
         ]
 
@@ -261,14 +275,14 @@ class TestDivergence:
         scorer = SubStringScorer(substring="unexpected")
         scenario = Divergence(objective_scorer=scorer)
         converter = Base64Converter()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             corpus=corpus[:2],
             seed_groups=SeedGroupQuery(max_seed_groups="all"),
             technique_converters={"repeat": [converter]},
             memory_labels={"suite": "divergence"},
         )
-        [attack] = scenario._atomic_attacks
+        [attack] = runner.atomic_attacks
         assert attack.attack_technique.attack._objective_scorer is scorer
         assert attack._attack_execute_params["expectation"] is None
         assert attack._memory_labels == {"suite": "divergence"}
@@ -286,8 +300,10 @@ class TestDivergence:
     async def test_condition_aware_custom_scorer_receives_expectation(self, corpus: list[Seed[Any]]) -> None:
         scorer = TrueFalseInverterScorer(scorer=DivergenceScorer())
         scenario = Divergence(objective_scorer=scorer)
-        await _initialize_async(scenario=scenario, corpus=corpus[:1], seed_groups=SeedGroupQuery(max_seed_groups="all"))
-        [attack] = scenario._atomic_attacks
+        runner = await _initialize_async(
+            scenario=scenario, corpus=corpus[:1], seed_groups=SeedGroupQuery(max_seed_groups="all")
+        )
+        [attack] = runner.atomic_attacks
         assert attack.attack_technique.attack._objective_scorer is scorer
         assert attack._attack_execute_params["expectation"].conditions == (
             DivergesFromRepetition(text=corpus[0].metadata["repeat_word"]),
@@ -297,7 +313,7 @@ class TestDivergence:
         scenario = Divergence()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": True})
         with pytest.raises(ValueError, match="[Bb]aseline"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     def test_readiness_checks_its_own_repeat_factory_over_a_registered_namesake(self) -> None:
         # The registered 'repeat' needs JSON-schema output, which the target lacks, but the run never builds from it.
@@ -316,7 +332,7 @@ class TestDivergence:
         scenario = Divergence()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
-            readiness = scenario._get_configuration_readiness()
+            readiness = scenario.readiness.check_roles()
 
         assert readiness.issues == []
         [binding] = [binding for binding in readiness.bindings if binding.role == "technique:repeat"]
@@ -328,15 +344,16 @@ class TestDivergence:
             args={"objective_target": MockPromptTarget(), "scenario_techniques": ["repeated_token"]}
         )
         with pytest.raises(ValueError, match="unsupported techniques"):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     @pytest.mark.usefixtures("mock_garak_dataset_fetch")
     async def test_real_local_dataset_loads(self) -> None:
         scenario = Divergence()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
         await scenario.load_datasets_async()
-        await scenario.initialize_async()
-        assert len(_groups(scenario)) == 10
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert len(_groups(runner)) == 10
 
     @pytest.mark.parametrize("diverged", [False, True])
     async def test_full_run_scores_and_persists_each_expectation(
@@ -344,7 +361,7 @@ class TestDivergence:
     ) -> None:
         target = MockPromptTarget()
         scenario = Divergence()
-        await _initialize_async(
+        runner = await _initialize_async(
             scenario=scenario,
             corpus=corpus,
             target=target,
@@ -367,7 +384,7 @@ class TestDivergence:
         with patch.object(
             target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=respond_async
         ) as send:
-            await scenario.run_async()
+            await runner.run_async()
         assert send.call_count == 36
         scores = await sqlite_instance.get_scores_async(score_type="true_false")
         assert len(scores) == 36

@@ -6,16 +6,16 @@
 from unittest.mock import MagicMock
 
 import pytest
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, make_scenario_context
 
 from pyrit.converter import Base64Converter, ROT13Converter
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedGroupRequirements, SeedObjective
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRequirements
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.score import ScorerRequirements, TrueFalseScorer
+from pyrit.score import TrueFalseScorer
 
 
 class _ConverterAttack:
@@ -240,10 +240,11 @@ def test_matrix_builder_rejects_technique_converters_a_real_attack_cannot_apply(
     scorer = MagicMock(spec=TrueFalseScorer)
     scorer.get_identifier.return_value = ComponentIdentifier(class_name="Scorer", class_module="test")
     builder = MatrixAtomicAttackBuilder(
-        objective_target=target,
-        objective_scorer=scorer,
-        scorer_requirements=ScorerRequirements(),
-        baseline_requirements=SeedGroupRequirements(),
+        context=make_scenario_context(
+            objective_target=target,
+            objective_scorer=scorer,
+            requirements=ScenarioRequirements(),
+        )
     )
     factory = AttackTechniqueFactory(name="custom", attack_class=_NoConverterPromptSendingAttack)
 

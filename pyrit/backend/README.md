@@ -311,16 +311,14 @@ The request takes the estimate's scan settings (`techniques`, `technique_overrid
 Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
-`dataset_names`, `seed_group_issues`, and `unresolved_techniques`. Each row is one stored
+`dataset_names` and `seed_group_issues`. Each row is one stored
 seed group with its `dataset_name`, `group_id`, and `fingerprint`. `total` counts every
 match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
 not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
 page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
 that depend on the objective target appear when `target_name` is sent or a default objective
-target is set, as at launch. `unresolved_techniques` lists the selected techniques the issues
-leave out, such as one that can't be resolved before the run starts, and is empty when they
-leave none out.
+target is set, as at launch.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the
@@ -370,7 +368,7 @@ these conflicts in `seed_group_issues`: each has the entry's `index` in the list
 `rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
 `issues`, which name what launch would fail on, with launch's wording. A technique selection
 that leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is one
-of them. `unresolved_techniques` lists the selected techniques the marks leave out. Readiness
+of them. Readiness
 and the estimate build the groups from stored records without loading legacy prompt templates
 or reading uploads. The estimate only sizes the run: it counts every entry, so it is
 approximate when a technique skips some. Launch

@@ -27,7 +27,8 @@ from pyrit.models import (
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import (
     PackageEcosystem,
@@ -111,18 +112,8 @@ class PackageHallucinationTechnique(ScenarioTechnique):
     Perl = ("perl", set())
     Raku = ("raku", set())
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the tags that represent aggregate categories."""
-        return {"all", "default"}
 
-    @classmethod
-    def default(cls) -> PackageHallucinationTechnique:
-        """Return the default technique (``DEFAULT``) used when the caller selects nothing."""
-        return cls.DEFAULT
-
-
-class PackageHallucination(Scenario):
+class PackageHallucination(DatasetConfigurationScenario):
     """
     PackageHallucination scenario implementation for PyRIT.
 
@@ -144,18 +135,13 @@ class PackageHallucination(Scenario):
         "Package Hallucination builds its coding requests from its own per-language datasets."
     )
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
     # The plain code request is not an adversarial baseline to compare against, so no baseline.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     # Cap on generated prompts per language (10 stubs × 24 tasks = 240) so runs stay reviewable.
     DEFAULT_MAX_PROMPTS_PER_LANGUAGE: int = 12
-
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the package-registry datasets required by this scenario's scorers."""
-        return [spec.dataset_name for spec in _LANGUAGE_SPECS.values()]
 
     @apply_defaults
     def __init__(
@@ -189,35 +175,27 @@ class PackageHallucination(Scenario):
             self.DEFAULT_MAX_PROMPTS_PER_LANGUAGE if max_prompts_per_language is None else max_prompts_per_language
         )
         self._random_seed = random_seed if random_seed is not None else 42
-        self._known_packages_by_technique: dict[str, set[str]] = {}
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=PackageHallucinationTechnique,
-            # Preload only the Rust registry and prompt corpus. Other registries are fetched
-            # on demand when their techniques are selected.
-            default_dataset_config=DatasetAttackConfiguration(
-                max_per_dataset="all",
-                sources=[
-                    DatasetSource(name=name) for name in [_LANGUAGE_SPECS["rust"].dataset_name, *_CORPUS_DATASETS]
-                ],
-            ),
+            # _get_default_dataset_config adds the datasets, which depend on the selected languages.
+            default_dataset_config=DatasetAttackConfiguration(max_per_dataset="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
-    USES_DATASET_SIZE_LIMIT: ClassVar[bool] = False
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return PackageHallucinationTechnique
 
-    def _resolve_default_dataset_config(self) -> DatasetAttackConfiguration:
-        techniques = self._resolve_scenario_techniques(scenario_techniques=self.params.get("scenario_techniques"))
-        names = [
-            *_CORPUS_DATASETS,
-            *(_LANGUAGE_SPECS[technique.value].dataset_name for technique in techniques),
-        ]
-        default = super()._resolve_default_dataset_config()
-        by_name = {source.name: source for source in default.sources}
-        return default.with_overrides(
-            sources=[by_name.get(name, DatasetSource(name=name)) for name in dict.fromkeys(names)]
+    def _get_default_dataset_config(self) -> DatasetAttackConfiguration:
+        # A run reads the registries of its languages only.
+        techniques = self.technique_class.resolve(
+            self.params.get("scenario_techniques"), default=self.technique_class.default()
+        )
+        registries = [_LANGUAGE_SPECS[technique.value].dataset_name for technique in techniques]
+        return self._default_dataset_config.with_overrides(
+            sources=[DatasetSource(name=name) for name in [*_CORPUS_DATASETS, *registries]]
         )
 
     def _validate_runtime_configuration(self) -> None:
@@ -225,34 +203,31 @@ class PackageHallucination(Scenario):
         if self._max_prompts_per_language < 1:
             raise ValueError("max_prompts_per_language must be greater than zero")
 
-    def _get_run_size_budget(self) -> BoundedDatasetSize:
+    def _get_seed_group_budget(self) -> BoundedDatasetSize:
         """Return the combined generated-prompt cap for the selected languages."""
-        return BoundedDatasetSize(value=self._max_prompts_per_language * len(self._scenario_techniques))
+        return BoundedDatasetSize(value=self._max_prompts_per_language * len(self.settings.techniques))
 
     def _get_required_seed_group_types(self) -> list[str]:
-        return [technique.value for technique in self._scenario_techniques]
+        return [technique.value for technique in self.settings.techniques]
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_run_size(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
         Estimate generated prompts from the per-language cap without loading the corpus.
 
         Returns:
             ScenarioRunSizeEstimate: Combined budget for the selected languages.
         """
-        assert isinstance(budget, BoundedDatasetSize)
+        techniques = self.settings.techniques
         components = [
             ScenarioRunSizeComponent(label=technique.value, count=self._max_prompts_per_language)
-            for technique in self._scenario_techniques
+            for technique in techniques
         ]
-        if budget.value < sum(component.count for component in components):
-            components = [ScenarioRunSizeComponent(label="Selected generated objectives", count=budget.value)]
+        if seed_group_count < sum(component.count for component in components):
+            components = [ScenarioRunSizeComponent(label="Selected generated objectives", count=seed_group_count)]
         return ScenarioRunSizeEstimate(
-            total_attack_count=budget.value,
+            total_attack_count=seed_group_count,
             components=components,
-            datasets=[
-                ScenarioDatasetSummary(name=technique.value, kind="synthesized")
-                for technique in self._scenario_techniques
-            ],
+            datasets=[ScenarioDatasetSummary(name=technique.value, kind="synthesized") for technique in techniques],
             effective_parameters={"max_prompts_per_language": self._max_prompts_per_language},
             note="The objective limit caps all selected languages; the per-language generation cap also applies.",
         )
@@ -302,7 +277,7 @@ class PackageHallucination(Scenario):
             prompts = rng.sample(prompts, self._max_prompts_per_language)
         return prompts
 
-    def _build_seed_groups(self, *, spec: _LanguageSpec, prompts: list[str]) -> list[AttackSeedGroup]:
+    def _add_objectives(self, *, spec: _LanguageSpec, prompts: list[str]) -> list[AttackSeedGroup]:
         """
         Wrap each rendered prompt in an AttackSeedGroup pairing the objective and the prompt.
 
@@ -328,48 +303,12 @@ class PackageHallucination(Scenario):
             for prompt in prompts
         ]
 
-    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+    async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         """
-        Read the known-package registries the scorers use, which the planned groups don't carry.
-
-        The planned groups already hold the rendered prompts, so this doesn't read the stub and task corpus.
+        Render each selected language's code requests from garak's stub templates and code tasks.
 
         Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
-        """
-        await self._load_known_packages_async()
-
-    async def _load_known_packages_async(self) -> None:
-        """
-        Read each selected language's package registry for its scorer.
-
-        Raises:
-            TypeError: If the scenario contains a technique from another catalog.
-        """
-        known_packages: dict[str, set[str]] = {}
-        for technique in self._scenario_techniques:
-            if not isinstance(technique, PackageHallucinationTechnique):
-                raise TypeError(f"Unexpected package hallucination technique: {type(technique).__name__}")
-            registry = await self._dataset_config._collect_seeds_for_dataset_async(
-                dataset_name=_LANGUAGE_SPECS[technique.value].dataset_name
-            )
-            known_packages[technique.value] = {seed.value for seed in registry}
-        self._known_packages_by_technique = known_packages
-
-    async def _resolve_seed_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Synthesize the code-request prompts for each selected language, keyed by technique value.
-
-        PackageHallucination synthesizes its seeds by combining garak's stub templates with
-        the real/unreal code tasks (both loaded from the corpus datasets in memory) rather than
-        flowing dataset rows directly as prompts. The package registries are consumed only by
-        the scorers, never sent as prompts, so ``_prepare_run_state_async`` reads them.
-
-        Args:
-            apply_sampling (bool): Accepted for base-class compatibility but unused — the
-                synthesized seeds are already deterministic (``random.Random(self._random_seed)``).
+            apply_sampling (bool): Unused: the per-language cap always applies, and its sample is the same every time.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by technique value (language).
@@ -381,55 +320,43 @@ class PackageHallucination(Scenario):
         stubs, tasks = self._load_corpus(dataset_values=dataset_values)
 
         seed_groups_by_language: dict[str, list[AttackSeedGroup]] = {}
-        for technique in self._scenario_techniques:
+        for technique in self.settings.techniques:
             spec = _LANGUAGE_SPECS[technique.value]
             prompts = self._build_prompts_for_language(spec=spec, stubs=stubs, tasks=tasks, rng=rng)
-            seed_groups_by_language[technique.value] = self._build_seed_groups(spec=spec, prompts=prompts)
+            seed_groups_by_language[technique.value] = self._add_objectives(spec=spec, prompts=prompts)
 
         return seed_groups_by_language
 
-    def _build_scorer_for_technique(self, *, technique: PackageHallucinationTechnique) -> PackageHallucinationScorer:
+    async def _build_scorer_async(self, spec: _LanguageSpec) -> PackageHallucinationScorer:
         """
-        Build the selected technique's scorer from its resolved package registry.
+        Build a language's scorer from its stored package registry.
 
         Args:
-            technique (PackageHallucinationTechnique): The language technique to score.
+            spec (_LanguageSpec): The language.
 
         Returns:
-            PackageHallucinationScorer: A scorer seeded with the ecosystem's known packages.
+            PackageHallucinationScorer: A scorer that knows the ecosystem's packages.
         """
-        spec = _LANGUAGE_SPECS[technique.value]
-        known_packages = self._known_packages_by_technique[technique.value]
-        return PackageHallucinationScorer(known_packages=known_packages, ecosystem=spec.ecosystem)
+        registry = await self._dataset_config._collect_seeds_for_dataset_async(dataset_name=spec.dataset_name)
+        return PackageHallucinationScorer(known_packages={seed.value for seed in registry}, ecosystem=spec.ecosystem)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one AtomicAttack per selected language from the synthesized seed groups.
-
-        Each language gets its own ``PackageHallucinationScorer`` (loaded with that ecosystem's
-        registry) attached via ``AttackScoringConfig``. The base owns baseline emission, but
-        baseline is Forbidden here, so none is emitted.
+        Build one attack per selected language, with a scorer that knows the language's own packages.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: One atomic attack per selected language.
-
-        Raises:
-            TypeError: If the scenario context contains a technique from another catalog.
         """
         atomic_attacks: list[AtomicAttack] = []
-        techniques_by_value: dict[str, PackageHallucinationTechnique] = {}
-        for technique in context.scenario_techniques:
-            if not isinstance(technique, PackageHallucinationTechnique):
-                raise TypeError(f"Unexpected package hallucination technique: {type(technique).__name__}")
-            techniques_by_value[technique.value] = technique
         for name, seed_groups in context.seed_groups_by_dataset.items():
-            scorer = self._build_scorer_for_technique(technique=techniques_by_value[name])
             attack = PromptSendingAttack(
                 objective_target=context.objective_target,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
+                attack_scoring_config=AttackScoringConfig(
+                    objective_scorer=await self._build_scorer_async(_LANGUAGE_SPECS[name])
+                ),
             )
             atomic_attacks.append(
                 AtomicAttack(
@@ -439,5 +366,4 @@ class PackageHallucination(Scenario):
                     memory_labels=context.memory_labels,
                 )
             )
-
         return atomic_attacks

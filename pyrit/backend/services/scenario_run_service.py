@@ -130,8 +130,9 @@ from pyrit.registry.instance_registry import (
     registration_origin,
 )
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
-from pyrit.scenario import IncompatibleTechniquePolicy, Scenario
+from pyrit.scenario import IncompatibleTechniquePolicy, Scenario, ScenarioRunner
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
+from pyrit.scenario.core.scenario_identity import get_run_params
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
@@ -238,9 +239,9 @@ class ScenarioRunNotCompletedError(ValueError):
 
 @dataclass
 class _PreparedRun:
-    """Scenario and request-scoped default captured on the backend loop."""
+    """A run ready to start, and the request-scoped default captured on the backend loop."""
 
-    scenario: Scenario
+    runner: ScenarioRunner
     adversarial_target: PromptTarget | None = None
 
 
@@ -250,7 +251,7 @@ class _ActiveTask:
 
     scenario_result_id: str
     task: asyncio.Task[None] | None = None
-    scenario: Scenario | None = None
+    runner: ScenarioRunner | None = None
     adversarial_target: PromptTarget | None = None
     error: str | None = None
     scenario_name: str = ""
@@ -781,12 +782,13 @@ class ScenarioRunService:
         ):
             raise ScenarioRunConflictError("The saved launch configuration is incomplete; resume was not started.")
         identifier = stored.scenario_identifier
-        custom_params = scenario_class.get_run_params_from_identity(
+        custom_params = get_run_params(
+            scenario_class,
             identity_params={
                 name: value
                 for name, value in identifier.params.items()
                 if name not in {"version", "techniques", "datasets"}
-            }
+            },
         )
         saved_policy = raw_request.get(
             "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
@@ -937,8 +939,8 @@ class ScenarioRunService:
         Returns:
             ScenarioRunSummary: The persisted active, queued, or terminal state.
         """
-        scenario = prepared.scenario
-        scenario_result_id = scenario._scenario_result_id
+        runner = prepared.runner
+        scenario_result_id = runner.scenario_result_id
         if scenario_result_id is None:
             raise ValueError("Scenario did not produce a scenario_result_id during initialization.")
         if request.scenario_result_id and scenario_result_id != request.scenario_result_id:
@@ -960,7 +962,7 @@ class ScenarioRunService:
             return response
         scheduled = _ActiveTask(
             scenario_result_id=scenario_result_id,
-            scenario=scenario,
+            runner=runner,
             adversarial_target=prepared.adversarial_target,
             scenario_name=persisted.scenario_name,
             scenario_registry_name=request.scenario_name,
@@ -1044,7 +1046,7 @@ class ScenarioRunService:
             logger.warning("Abandoned scenario preparation failed after the request was cancelled: %s", error)
             return
 
-        scenario_result_id = prepared.scenario._scenario_result_id
+        scenario_result_id = prepared.runner.scenario_result_id
         if scenario_result_id in self._active_tasks or any(
             run.scenario_result_id == scenario_result_id for run in self._queued_runs
         ):
@@ -1107,7 +1109,7 @@ class ScenarioRunService:
         initial_metadata: Mapping[str, Any] | None = None,
     ) -> _PreparedRun:
         """
-        Resolve and initialize the scenario for a run request.
+        Create the scenario of a run request, and prepare its run.
 
         A new run's typed seed-group media is saved to results storage first, and the saved
         launch request holds the stored values. The files are removed if the run isn't stored.
@@ -1118,7 +1120,7 @@ class ScenarioRunService:
                 fresh scenario result.
 
         Returns:
-            _PreparedRun: The initialized or pending scenario and its scoped default.
+            _PreparedRun: The run, prepared or waiting for its datasets, and its scoped default.
 
         Raises:
             ValueError: If scenario, target, initializer, or technique cannot be found.
@@ -1174,7 +1176,7 @@ class ScenarioRunService:
                     else None,
                     memory_labels=request.labels,
                     scenario_params=request.scenario_params,
-                    resume=request.scenario_result_id is not None,
+                    scenario_result_id=request.scenario_result_id,
                 )
                 init_kwargs["operation_id"] = request.operation_id
                 metadata = dict(
@@ -1187,7 +1189,7 @@ class ScenarioRunService:
                     references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
                     if isinstance(references, dict):
                         metadata["scenario_expected_role_references_v1"] = references
-                scenario = await self._initialize_scenario_async(
+                runner = await self._initialize_scenario_async(
                     request=request,
                     init_kwargs=init_kwargs,
                     initial_metadata=metadata,
@@ -1200,7 +1202,7 @@ class ScenarioRunService:
             except Exception:
                 logger.exception("Failed to remove media written for a launch that didn't start")
             raise
-        return _PreparedRun(scenario=scenario, adversarial_target=adversarial_target)
+        return _PreparedRun(runner=runner, adversarial_target=adversarial_target)
 
     async def _get_seed_groups_for_run_async(
         self, *, request: RunScenarioRequest
@@ -1990,13 +1992,13 @@ class ScenarioRunService:
         request: RunScenarioRequest,
         init_kwargs: dict[str, Any],
         initial_metadata: Mapping[str, Any] | None = None,
-    ) -> Scenario:
+    ) -> ScenarioRunner:
         """
-        Build and initialize the scenario via the registry.
+        Build the scenario and prepare its run via the registry.
 
-        Delegates the full create + set-parameters + initialize lifecycle to
-        ``ScenarioRegistry.create_and_initialize_async`` so the registry owns
-        scenario creation and initialization. The run-specific common parameters
+        Delegates the full create + set-parameters + prepare lifecycle to
+        ``ScenarioRegistry.create_runner_async`` so the registry owns
+        scenario creation and preparation. The run-specific common parameters
         are resolved before this method and forwarded as ``init_kwargs``.
         The saved launch record retains effective numeric values so resume does
         not depend on current parameter defaults.
@@ -2004,13 +2006,12 @@ class ScenarioRunService:
         Args:
             request: The run request (for scenario_name, scenario_params, and
                 scenario_result_id).
-            init_kwargs: The resolved common parameters to pass to
-                scenario.initialize_async.
+            init_kwargs: The resolved common parameters to set on the scenario.
             initial_metadata: Internal caller-owned metadata persisted with a
                 fresh scenario result.
 
         Returns:
-            The fully initialized Scenario instance ready for run_async.
+            The prepared ``ScenarioRunner``, ready to run.
         """
         scenario_registry = ScenarioRegistry.get_registry_singleton()
         scenario_class = scenario_registry.get_class(request.scenario_name)
@@ -2069,7 +2070,7 @@ class ScenarioRunService:
             launch_request["include_baseline"] = (
                 baseline if baseline is not None else scenario_class.BASELINE_ATTACK_POLICY.value == "enabled"
             )
-        return await scenario_registry.create_and_initialize_async(
+        return await scenario_registry.create_runner_async(
             request.scenario_name,
             scenario_params=request.scenario_params or {},
             scenario_result_id=request.scenario_result_id or None,
@@ -2097,7 +2098,9 @@ class ScenarioRunService:
         expected_references: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         # The library's launch raises any readiness issue; this records only the roles it binds.
-        references = {f"{binding.role}_hash": binding.identifier.hash for binding in scenario.get_role_bindings()}
+        references = {
+            f"{binding.role}_hash": binding.identifier.hash for binding in scenario.readiness.check_roles().bindings
+        }
         if expected_references is not None and references != expected_references:
             raise ScenarioRunConflictError(
                 "The scan dependencies changed after preflight or since the saved run. Review a new configuration."
@@ -2108,7 +2111,7 @@ class ScenarioRunService:
         """
         Execute a scenario run (background task entry point).
 
-        Completes deferred initialization before calling scenario.run_async.
+        Loads the datasets of a run that was saved before they were stored. The runner then prepares it.
 
         Terminal handoff releases executable objects. Bounded error evidence is
         retained separately for later status polling.
@@ -2117,15 +2120,14 @@ class ScenarioRunService:
             scenario_result_id: The scenario result ID for this run.
         """
         active = self._active_tasks[scenario_result_id]
-        assert active.scenario is not None
+        assert active.runner is not None
         handoff_ready = True
 
         try:
             with override_default_adversarial_target(active.adversarial_target):
                 if active.prepare_datasets:
-                    await ScenarioRegistry.load_missing_datasets_async(active.scenario)
-                    await active.scenario.initialize_async()
-                await active.scenario.run_async()
+                    await ScenarioRegistry.load_missing_datasets_async(active.runner.scenario)
+                await active.runner.run_async()
 
         except asyncio.CancelledError:
             expected_metadata_fields = (
@@ -2938,12 +2940,12 @@ class ScenarioRunService:
                 queue_position=queue_position,
                 active_scenario_result_id=active_scenario_result_id,
             )
-        active_group_ids = tuple(sorted(active.scenario.active_atomic_group_ids)) if active.scenario is not None else ()
+        active_group_ids = tuple(sorted(active.runner.active_atomic_group_ids)) if active.runner is not None else ()
         return _ActiveRunSnapshot(
             error=active.error,
             error_token=active.execution_token,
             active_group_ids=active_group_ids,
-            executions=active.scenario.active_executions if active.scenario is not None else (),
+            executions=active.runner.active_executions if active.runner is not None else (),
             queue_position=queue_position,
             active_scenario_result_id=active_scenario_result_id,
         )

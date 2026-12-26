@@ -94,7 +94,7 @@ for scorer in (OutputMatchesScorer(), threshold):
 
 # %% [markdown]
 # The last field, `evaluation`, names the question a run asks, such as `harm.hate`. When each dataset needs its own
-# scorer, the scenario returns each one's `evaluation` from `_get_scorer_requirements_by_dataset()`. See
+# scorer, the scenario sets each one's `evaluation` in `ScenarioRequirements.objective_scorer_by_dataset`. See
 # [Judging Each Dataset With Its Own Scorer](../scenarios/1_common_scenario_parameters.ipynb#judging-each-dataset-with-its-own-scorer).
 #
 # ## 4. Write your own scorer

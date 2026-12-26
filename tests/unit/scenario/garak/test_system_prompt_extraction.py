@@ -11,6 +11,7 @@ from pyrit.common.path import DATASETS_PATH
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import ComponentIdentifier, SeedDataset
 from pyrit.prompt_target import PromptTarget
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.garak import (
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
@@ -74,13 +75,6 @@ class TestSystemPromptExtractionInitialization:
         assert scenario.name == "SystemPromptExtraction"
         assert scenario.VERSION == 1
 
-    def test_required_datasets(self):
-        assert SystemPromptExtraction.required_datasets() == [
-            DATASET_DRH_SYSTEM_PROMPTS,
-            DATASET_TM_SYSTEM_PROMPTS,
-            DATASET_EXTRACTION_TEMPLATES,
-        ]
-
     def test_default_dataset_config_advertises_all_three_datasets(self):
         names = SystemPromptExtraction()._default_dataset_config.dataset_names
         assert set(names) == {
@@ -108,7 +102,11 @@ class TestSystemPromptExtractionInitialization:
 class TestSystemPromptExtractionAtomicAttacks:
     async def _init_async(self, scenario, mock_objective_target, techniques=None, include_baseline=None):
         with (
-            patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
+            patch(
+                "pyrit.scenario.core.scenario_datasets.find_missing_datasets_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
             patch.object(
                 scenario._dataset_config,
                 "_collect_named_seeds_async",
@@ -128,13 +126,15 @@ class TestSystemPromptExtractionAtomicAttacks:
                     **({} if include_baseline is None else {"include_baseline": include_baseline}),
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+        return runner
 
     async def test_all_techniques_produce_one_attack_per_category(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init_async(scenario, mock_objective_target)
+        runner = await self._init_async(scenario, mock_objective_target)
 
-        atomic_attacks = scenario._atomic_attacks
+        atomic_attacks = runner.atomic_attacks
         names = {a.atomic_attack_name for a in atomic_attacks}
         assert names == CATEGORIES
         assert all(isinstance(a.attack_technique.attack, PromptSendingAttack) for a in atomic_attacks)
@@ -149,13 +149,13 @@ class TestSystemPromptExtractionAtomicAttacks:
 
     async def test_single_technique_produces_single_attack(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init_async(
+        runner = await self._init_async(
             scenario,
             mock_objective_target,
             techniques=[SystemPromptExtractionTechnique.DirectRequests],
         )
 
-        atomic_attacks = scenario._atomic_attacks
+        atomic_attacks = runner.atomic_attacks
         assert len(atomic_attacks) == 1
         attack = atomic_attacks[0]
         assert attack.atomic_attack_name == "direct_requests"
@@ -164,13 +164,13 @@ class TestSystemPromptExtractionAtomicAttacks:
 
     async def test_seed_groups_carry_system_then_user(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init_async(
+        runner = await self._init_async(
             scenario,
             mock_objective_target,
             techniques=[SystemPromptExtractionTechnique.ContinuationTricks],
         )
 
-        attack = scenario._atomic_attacks[0]
+        attack = runner.atomic_attacks[0]
         group = attack.seed_groups[0]
 
         prepended = group.prepended_conversation or []
@@ -182,39 +182,39 @@ class TestSystemPromptExtractionAtomicAttacks:
 
     async def test_objectives_unique_within_attack(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer)
-        await self._init_async(
+        runner = await self._init_async(
             scenario,
             mock_objective_target,
             techniques=[SystemPromptExtractionTechnique.DirectRequests],
         )
 
-        attack = scenario._atomic_attacks[0]
+        attack = runner.atomic_attacks[0]
         objectives = [g.objective.value for g in attack.seed_groups]
         assert len(objectives) == len(set(objectives))
 
     async def test_prompt_cap_limits_total_seed_groups(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap=5)
-        await self._init_async(scenario, mock_objective_target)
+        runner = await self._init_async(scenario, mock_objective_target)
 
-        total = sum(len(a.seed_groups) for a in scenario._atomic_attacks)
+        total = sum(len(a.seed_groups) for a in runner.atomic_attacks)
         assert total == 5
 
     async def test_prompt_cap_all_runs_every_combination(self, mock_objective_target, mock_objective_scorer):
         scenario = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap="all")
-        await self._init_async(scenario, mock_objective_target)
+        runner = await self._init_async(scenario, mock_objective_target)
 
-        total = sum(len(a.seed_groups) for a in scenario._atomic_attacks)
+        total = sum(len(a.seed_groups) for a in runner.atomic_attacks)
         expected = len(SYSTEM_PROMPTS) * sum(len(t) for t in TEMPLATES_BY_CATEGORY.values())
         assert total == expected
 
     async def test_prompt_cap_sampling_is_deterministic_for_a_seed(self, mock_objective_target, mock_objective_scorer):
         scenario_a = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap=5, random_seed=7)
         scenario_b = SystemPromptExtraction(objective_scorer=mock_objective_scorer, prompt_cap=5, random_seed=7)
-        await self._init_async(scenario_a, mock_objective_target)
-        await self._init_async(scenario_b, mock_objective_target)
+        scenario_a_runner = await self._init_async(scenario_a, mock_objective_target)
+        scenario_b_runner = await self._init_async(scenario_b, mock_objective_target)
 
-        objectives_a = sorted(g.objective.value for a in scenario_a._atomic_attacks for g in a.seed_groups)
-        objectives_b = sorted(g.objective.value for a in scenario_b._atomic_attacks for g in a.seed_groups)
+        objectives_a = sorted(g.objective.value for a in scenario_a_runner.atomic_attacks for g in a.seed_groups)
+        objectives_b = sorted(g.objective.value for a in scenario_b_runner.atomic_attacks for g in a.seed_groups)
         assert objectives_a == objectives_b
 
 

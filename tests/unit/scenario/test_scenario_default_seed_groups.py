@@ -29,7 +29,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import Scenario
+from pyrit.scenario import Scenario, ScenarioRunner
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -59,7 +59,7 @@ _DEFAULT_MAXIMUMS: dict[str, int | str] = {
     "garak.lmrc": 30,
     "garak.suffix": 5,
     "owasp.cost_amplification": 4,
-    "technique.execute": "all",
+    "technique.execute": 1,
     "technique.sweep": 5,
 }
 
@@ -216,12 +216,14 @@ async def test_scenario_starts_from_its_default_seed_groups(name: str, tmp_path:
     image = tmp_path / "figure.png"
     image.write_bytes(b"png")
     scenario = _build_scenario(name)
-    for dataset_name in scenario.get_default_dataset_names() or _CHOSEN_DATASETS.get(name, []):
+    defaults = scenario.get_default_dataset_settings()
+    for dataset_name in [*defaults.required_datasets, *defaults.dataset_names] or _CHOSEN_DATASETS.get(name, []):
         await _store_dataset_async(name, dataset_name, image=image)
 
-    await scenario.initialize_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
 
-    assert scenario.atomic_attack_count
+    assert len(runner.atomic_attacks)
 
 
 @pytest.mark.usefixtures("patch_central_database", "technique_catalog")
@@ -231,4 +233,4 @@ async def test_scenario_that_builds_its_own_seed_groups_refuses_a_list(name: str
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how bread is baked.")])
 
     with pytest.raises((ValueError, SeedGroupSelectionError)):
-        await _build_scenario(name, seed_groups=[group]).initialize_async()
+        await ScenarioRunner(_build_scenario(name, seed_groups=[group])).prepare_async()
