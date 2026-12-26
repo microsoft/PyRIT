@@ -118,11 +118,36 @@ class ClaudeChatTarget(LiteLLMChatTarget):
         has_user_tools = bool(
             len(body["tools"]) > 1 or (not self._suppress_tools and (self._direct_tools or self._tool_providers))
         )
+        force_formatter = not has_user_tools and self._accepts_forced_tool_call(body)
         body.setdefault(
             "tool_choice",
-            "auto" if has_user_tools else {"type": "function", "function": {"name": self._JSON_OUTPUT_TOOL_NAME}},
+            {"type": "function", "function": {"name": self._JSON_OUTPUT_TOOL_NAME}} if force_formatter else "auto",
         )
         return body
+
+    def _accepts_forced_tool_call(self, body: dict[str, Any]) -> bool:
+        """
+        Check whether Claude accepts a request that forces a tool call.
+
+        Extended thinking and several newer models reject a forced call with a 400, and forcing one
+        with adaptive thinking skips the thinking. Every model accepts ``auto``, so a model missing
+        from LiteLLM's model map is treated as one that rejects forced calls.
+
+        Args:
+            body (dict[str, Any]): The request body, after passthrough parameters are merged.
+
+        Returns:
+            bool: True if the request doesn't ask for thinking and the model is known to allow a forced call.
+        """
+        # LiteLLM merges a nested ``extra_body`` over the request just before sending it.
+        settings = {**body, **(body.get("extra_body") or {})}
+        thinking = settings.get("thinking")
+        if thinking is not None and thinking != {"type": "disabled"}:
+            return False
+        if settings.get("reasoning_effort") not in (None, "none"):
+            return False
+        model_info = self._import_litellm().model_cost.get(self._model_name.removeprefix("anthropic/"))
+        return model_info is not None and model_info.get("supports_forced_tool_use") is not False
 
     async def _construct_message_from_response_async(self, *, response: Any, request: MessagePiece) -> Message:
         message = await super()._construct_message_from_response_async(response=response, request=request)

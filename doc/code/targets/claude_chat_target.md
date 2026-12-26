@@ -83,6 +83,11 @@ formatting tool, `pyrit_claude_json_output`, and converts its arguments to respo
 text, without validating it; parse the reply as you would any target's JSON.
 It is never locally executed or counted against the tool budget. With user
 tools present, Anthropic can choose those tools before formatting the final answer.
+Without user tools, the target forces the formatting call when Claude accepts that.
+Claude rejects a forced call with extended thinking, and some models always reject it.
+For those models, for models missing from LiteLLM's model map, and for any request
+that asks for thinking, Claude decides whether to call the formatter, so the reply can
+also be plain text.
 Explicit JSON schemas use the shared configuration/normalization path and
 LiteLLM's Anthropic adaptation. Never register the reserved formatter as a user tool.
 

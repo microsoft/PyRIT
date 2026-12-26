@@ -325,6 +325,79 @@ class TestClaudeChatTarget:
             assert not any(key.startswith("token_usage_") or key == "finish_reason" for key in piece.prompt_metadata)
         assert post.await_count == 1
 
+    @pytest.mark.parametrize(
+        ("model", "settings", "expected"),
+        [
+            pytest.param("claude-sonnet-4-6", {}, "tool", id="no-thinking"),
+            pytest.param("claude-sonnet-4-6", {"thinking": {"type": "disabled"}}, "tool", id="thinking-disabled"),
+            pytest.param("claude-haiku-4-5", {"reasoning_effort": "none"}, "tool", id="effort-none"),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {"thinking": {"type": "enabled", "budget_tokens": 1024}},
+                "auto",
+                id="extended-thinking",
+            ),
+            pytest.param("claude-sonnet-4-6", {"thinking": {"type": "adaptive"}}, "auto", id="adaptive-thinking"),
+            pytest.param("claude-haiku-4-5", {"reasoning_effort": "low"}, "auto", id="reasoning-effort"),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {"extra_body": {"thinking": {"type": "enabled", "budget_tokens": 1024}}},
+                "auto",
+                id="nested-extended-thinking",
+            ),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {
+                    "thinking": {"type": "enabled", "budget_tokens": 1024},
+                    "extra_body": {"thinking": {"type": "disabled"}},
+                },
+                "tool",
+                id="nested-thinking-disabled",
+            ),
+            pytest.param("claude-rejects-forced", {}, "auto", id="model-rejects-forced-calls"),
+            pytest.param("claude-rejects-forced", {"drop_params": False}, "auto", id="model-rejects-strict"),
+            pytest.param("claude-not-in-model-map", {}, "auto", id="unknown-model"),
+        ],
+    )
+    async def test_json_output_forces_the_formatter_only_when_accepted_async(
+        self, *, model: str, settings: dict[str, Any], expected: str
+    ) -> None:
+        litellm = pytest.importorskip("litellm")
+        from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+        response = httpx.Response(
+            200,
+            request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+            json={
+                "id": "msg_json",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "text", "text": '{"answer": 8}'}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 2},
+            },
+        )
+        rejects_forced = {**litellm.model_cost["claude-sonnet-4-6"], "supports_forced_tool_use": False}
+        with (
+            patch.dict(litellm.model_cost, {"claude-rejects-forced": rejects_forced}),
+            patch.object(AsyncHTTPHandler, "post", new_callable=AsyncMock, return_value=response) as post,
+        ):
+            target = ClaudeChatTarget(
+                model_name=model, api_key="test-key", max_tokens=4096, extra_body_parameters=settings
+            )
+            replies = await target.send_prompt_async(
+                message=MessagePiece(
+                    role="user",
+                    original_value="Return JSON.",
+                    prompt_metadata=JsonResponseConfig(enabled=True).to_metadata(),
+                ).to_message()
+            )
+        body = post.call_args.kwargs["json"]
+        assert body["tool_choice"]["type"] == expected
+        assert [definition["name"] for definition in body["tools"]] == [ClaudeChatTarget._JSON_OUTPUT_TOOL_NAME]
+        assert json.loads(replies[-1].get_value()) == {"answer": 8}
+
     async def test_real_anthropic_explicit_schema_async(self) -> None:
         pytest.importorskip("litellm")
         from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
