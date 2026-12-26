@@ -238,6 +238,19 @@ async def test_output_scorer_async_with_harm_category(mock_cls):
     mock_printer.write_async.assert_called_once_with(scorer_identifier=scorer_id, harm_category="HATE_SPEECH")
 
 
+@patch("pyrit.output.helpers.HtmlScorerMemoryPrinter")
+async def test_output_scorer_async_html(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    scorer_id = MagicMock()
+    await output_scorer_async(scorer_identifier=scorer_id, format="html")
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once_with(scorer_identifier=scorer_id, harm_category=None)
+
+
 async def test_output_scorer_async_unsupported_format():
     with pytest.raises(ValueError, match="Unsupported format"):
         await output_scorer_async(scorer_identifier=AsyncMock(), format="markdown")

@@ -47,6 +47,7 @@ from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemor
 from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteResultMemoryPrinter
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
 from pyrit.output.score.pretty import PrettyScorePrinter
+from pyrit.output.scorer.html import HtmlScorerMemoryPrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
 from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
 from pyrit.output.sink import OutputFormat, Sink, StdoutSink, get_default_sink
@@ -476,7 +477,7 @@ async def output_scorer_async(
         scorer_identifier (ComponentIdentifier): The scorer identifier.
         harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
             "VIOLENT_CONTENT". None for objective scorers.
-        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
+        format (OutputFormat): Output format — "pretty", "json", or "html". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
     Raises:
@@ -488,8 +489,12 @@ async def output_scorer_async(
         json_printer = JsonScorerMemoryPrinter(sink=sink or StdoutSink())
         await json_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
         return
+    if format == "html":
+        html_printer = HtmlScorerMemoryPrinter(sink=sink or StdoutSink())
+        await html_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
+        return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for scorer: {format!r}. Only 'pretty' and 'json' are available.")
+        raise ValueError(f"Unsupported format for scorer: {format!r}. Only 'pretty', 'json', and 'html' are available.")
 
     printer = PrettyScorerMemoryPrinter(sink=sink or get_default_sink(StdoutSink))
     await printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
