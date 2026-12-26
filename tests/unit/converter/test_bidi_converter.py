@@ -36,6 +36,29 @@ async def test_isolate_scheme():
     assert result.output_text == f"{RLI}abc{PDI}"
 
 
+@pytest.mark.parametrize(
+    "scheme, opening, closing",
+    [("override", RLO, PDF), ("embedding", RLE, PDF), ("isolate", RLI, PDI)],
+)
+async def test_every_line_is_wrapped_async(scheme, opening, closing):
+    result = await BidiConverter(scheme=scheme).convert_async(prompt="abc\n\ndef\n")
+    assert result.output_text == f"{opening}abc{closing}\n\n{opening}def{closing}\n"
+
+
+@pytest.mark.parametrize(
+    "line_break",
+    ["\n", "\r\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", chr(0x2028), chr(0x2029)],
+)
+async def test_wrapping_restarts_after_each_line_break_async(line_break):
+    result = await BidiConverter().convert_async(prompt=f"abc{line_break}def")
+    assert result.output_text == f"{RLO}abc{PDF}{line_break}{RLO}def{PDF}"
+
+
+async def test_tab_does_not_split_the_wrapping_async():
+    result = await BidiConverter().convert_async(prompt="abc\tdef")
+    assert result.output_text == f"{RLO}abc\tdef{PDF}"
+
+
 async def test_empty_prompt_returns_empty():
     result = await BidiConverter().convert_async(prompt="")
     assert result.output_text == ""
