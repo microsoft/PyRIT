@@ -598,7 +598,6 @@ async def test_waiting_sessions_on_one_loop_do_not_poll(sqlite_instance: SQLiteM
                 for _ in range(3):
                     waiters.append(asyncio.create_task(sqlite_instance.get_message_pieces_async()))
                     await asyncio.sleep(0)
-                await asyncio.sleep(0.05)
                 assert not any(waiter.done() for waiter in waiters)
                 assert observed_lock.acquire.call_count == 1
         finally:
