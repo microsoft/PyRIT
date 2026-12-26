@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import TYPE_CHECKING
 
 from pyrit.models import AttackSeedGroup, SeedDataset, SeedObjective
@@ -38,7 +39,8 @@ def build_request(*, objective: str, prompt: SeedPrompt, conditions: Sequence[Co
                 metadata=prompt.metadata,
                 conditions=tuple(conditions),
             ),
-            prompt.model_copy(deep=True),
+            # Requests rendered from one template are copies of it, so give each its own identity.
+            prompt.model_copy(update={"id": uuid.uuid4(), "prompt_group_id": None}, deep=True),
         ]
     )
 

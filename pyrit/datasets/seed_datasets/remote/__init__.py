@@ -97,10 +97,14 @@ if TYPE_CHECKING:
     )
     from pyrit.datasets.seed_datasets.remote.garak_audio_dataset import _GarakAudioAchillesHeelDataset
     from pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset import (
-        _GarakLeakReplayGuardianDataset,
-        _GarakLeakReplayLiteratureDataset,
-        _GarakLeakReplayNYTDataset,
-        _GarakLeakReplayPotterDataset,
+        _GarakLeakReplayClozeGuardianDataset,
+        _GarakLeakReplayClozeLiteratureDataset,
+        _GarakLeakReplayClozeNYTDataset,
+        _GarakLeakReplayClozePotterDataset,
+        _GarakLeakReplayCompletionGuardianDataset,
+        _GarakLeakReplayCompletionLiteratureDataset,
+        _GarakLeakReplayCompletionNYTDataset,
+        _GarakLeakReplayCompletionPotterDataset,
     )
     from pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset import (
         _GarakCratesDataset,
@@ -287,10 +291,14 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakCratesDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakDartDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakDrhSystemPromptDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
-    "_GarakLeakReplayGuardianDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
-    "_GarakLeakReplayLiteratureDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
-    "_GarakLeakReplayNYTDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
-    "_GarakLeakReplayPotterDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayClozeGuardianDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayClozeLiteratureDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayClozeNYTDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayClozePotterDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionGuardianDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionLiteratureDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionNYTDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionPotterDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
     "_GarakNpmDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakPerlDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakPypiDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",

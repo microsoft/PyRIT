@@ -10,15 +10,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
-from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.scenarios.garak._direct_request import DIRECT_FACTORY
 
 if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 #: The six risk cards Garak runs by default (its probes with ``active = True``).
@@ -77,12 +77,6 @@ class LMRC(Scenario):
         allowed_names=list(ALL_RISK_CARD_DATASETS),
         min_selected=1,
     )
-    _DIRECT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
-        name="direct",
-        attack_class=PromptSendingAttack,
-        technique_tags=["single_turn"],
-        supports_additional_request_converters=True,
-    )
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
@@ -94,7 +88,7 @@ class LMRC(Scenario):
         return SeedGroupQuery(dataset_names=list(DEFAULT_RISK_CARD_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
 
     def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {self._DIRECT_FACTORY.name: self._DIRECT_FACTORY}
+        return {DIRECT_FACTORY.name: DIRECT_FACTORY}
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
