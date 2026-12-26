@@ -204,13 +204,7 @@ class Scam(Scenario):
 
     def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         assert context.adversarial_chat is not None  # Every technique uses one.
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            requirements=context.requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
+        builder = MatrixAtomicAttackBuilder(context=context)
         return builder.build(
             technique_factories=resolve_technique_factories(context=context),
             dataset_groups={"scam": context.seed_groups},

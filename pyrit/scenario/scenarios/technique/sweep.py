@@ -29,7 +29,11 @@ from pyrit.models import (
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
 from pyrit.scenario.core.atomic_attack import AtomicAttack, name_objective_attacks
 from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import (
+    MatrixAtomicAttackBuilder,
+    build_matrix_atomic_attacks_async,
+    resolve_technique_factories,
+)
 from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
@@ -202,10 +206,8 @@ class Sweep(Scenario):
         """
         if self.params.get("stop_on_success"):
             return await run_legacy_sync_async(self._build_first_success_attacks, context=context)
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
+        return await build_matrix_atomic_attacks_async(
             context=context,
-            objective_scorer=self._objective_scorer_input,
             display_group_fn=lambda combo: combo.dataset_name,
         )
 
@@ -217,22 +219,21 @@ class Sweep(Scenario):
             list[AtomicAttack]: The attacks, or none when no selected technique can run any objective, so that the run
                 is refused.
         """
-        scorers = ObjectiveScorerSelector(
-            lambda: self._objective_scorer_input,
-            requirements=context.requirements.objective_scorer,
-            requirements_by_dataset=context.requirements.objective_scorer_by_dataset,
-        )
         attacks: list[AtomicAttack] = []
         has_technique = not context.scenario_techniques
         for dataset_name, seed_groups in context.seed_groups_by_dataset.items():
-            judge = scorers.select_for_dataset(dataset_name, seed_groups=seed_groups)
+            judge = context.objective_scorer_selector.select_for_dataset(dataset_name, seed_groups=seed_groups)
             assert judge is not None  # The run's scorers are all true/false ones, which are always checked.
-            dataset_context = replace(
-                context, seed_groups_by_dataset={dataset_name: seed_groups}, include_baseline=False
-            )
             # One scorer decides when an objective is achieved, so a technique it can't judge is skipped or raises.
-            cells = build_matrix_atomic_attacks(
-                context=dataset_context, objective_scorer=CompatibleScorers(candidates=[judge.candidate])
+            only_judge = ObjectiveScorerSelector(
+                lambda judge=judge: CompatibleScorers(candidates=[judge.candidate]),
+                requirements=context.requirements.objective_scorer,
+                requirements_by_dataset=context.requirements.objective_scorer_by_dataset,
+            )
+            cells = MatrixAtomicAttackBuilder(context=replace(context, objective_scorer_selector=only_judge)).build(
+                technique_factories=resolve_technique_factories(context=context),
+                dataset_groups={dataset_name: seed_groups},
+                technique_converters=context.technique_converters,
             )
             has_technique = has_technique or bool(cells)
             attacks.extend(self._build_sequences(cells, context=context, dataset_name=dataset_name, judge=judge))
@@ -306,7 +307,7 @@ class Sweep(Scenario):
                     objective_scorer=judge.scorer,
                     memory_labels=dict(context.memory_labels),
                     objective_scorer_selection=(
-                        judge if isinstance(self._objective_scorer_input, CompatibleScorers) else None
+                        judge if isinstance(context.objective_scorer_selector.scorer, CompatibleScorers) else None
                     ),
                 )
             )

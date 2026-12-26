@@ -298,7 +298,7 @@ class Encoding(DatasetConfigurationScenario):
             atomic_attacks.append(
                 build_baseline_atomic_attack(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                 )

@@ -378,20 +378,14 @@ class Multilingual(Scenario):
         assert adversarial_chat is not None  # Every run translates with it.
         strategies = self._get_strategies()
         technique_factories = resolve_technique_factories(context=context)
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            requirements=context.requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
+        builder = MatrixAtomicAttackBuilder(context=context)
 
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                 )

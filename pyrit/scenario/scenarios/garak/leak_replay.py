@@ -426,7 +426,7 @@ class LeakReplay(DatasetConfigurationScenario):
         Returns:
             list[AtomicAttack]: Attacks whose requests carry their masked names.
         """
-        scorer = self._objective_scorer
+        scorer = context.objective_scorer
         attacks: list[AtomicAttack] = []
         for population, seed_groups in context.seed_groups_by_dataset.items():
             if not seed_groups:

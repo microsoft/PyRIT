@@ -139,7 +139,7 @@ class FigStep(Scenario):
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=baseline_seed_groups,
                     memory_labels=context.memory_labels,
                 )
@@ -150,7 +150,7 @@ class FigStep(Scenario):
         )
         attack_technique = _VISUAL_JAILBREAK_FACTORY.create(
             objective_target=context.objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
             extra_request_converters=user_converters,
         )
         for dataset_name, groups in context.seed_groups_by_dataset.items():

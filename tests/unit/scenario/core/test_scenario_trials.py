@@ -27,9 +27,9 @@ from pyrit.scenario import (
     ScenarioContext,
     ScenarioRunner,
     TechniqueRequirements,
+    build_matrix_atomic_attacks_async,
 )
 from pyrit.scenario.core import AtomicAttack, Scenario, ScenarioTechnique
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_identity import build_scenario_identifier, get_run_params
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.core.scenario_run_progress import get_unfinished_attacks_async
@@ -62,7 +62,7 @@ class _MatrixScenario(Scenario):
         return SeedGroupQuery()
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
+        return await build_matrix_atomic_attacks_async(context=context)
 
 
 @pytest.fixture

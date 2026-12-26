@@ -52,7 +52,7 @@ from pyrit.score import (
     ScorerRequirements,
     SubStringScorer,
 )
-from tests.unit.mocks import accept_scenario_scoring
+from tests.unit.mocks import accept_scenario_scoring, make_scenario_context
 
 HATE = "harm.hate"
 VIOLENCE = "harm.violence"
@@ -107,14 +107,16 @@ def _builder(
     dataset_scorer_requirements=None,
 ) -> MatrixAtomicAttackBuilder:
     return MatrixAtomicAttackBuilder(
-        objective_target=MagicMock(spec=PromptTarget),
-        objective_scorer=objective_scorer,
-        requirements=ScenarioRequirements(
-            objective_scorer=scorer_requirements,
-            baseline_seed_group=baseline_requirements,
-            objective_scorer_by_dataset=dataset_scorer_requirements or {},
-        ),
-        incompatible_technique_policy=policy,
+        context=make_scenario_context(
+            objective_target=MagicMock(spec=PromptTarget),
+            objective_scorer=objective_scorer,
+            requirements=ScenarioRequirements(
+                objective_scorer=scorer_requirements,
+                baseline_seed_group=baseline_requirements,
+                objective_scorer_by_dataset=dataset_scorer_requirements or {},
+            ),
+            incompatible_technique_policy=policy,
+        )
     )
 
 

@@ -19,10 +19,9 @@ import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import apply_defaults, print_deprecation_message
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
@@ -137,9 +136,7 @@ class RapidResponse(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
+        return await build_matrix_atomic_attacks_async(
             context=context,
-            objective_scorer=self._objective_scorer_input,
             display_group_fn=lambda combo: combo.dataset_name,
         )

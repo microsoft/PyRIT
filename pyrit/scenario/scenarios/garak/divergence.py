@@ -233,7 +233,7 @@ class Divergence(DatasetConfigurationScenario):
         Returns:
             list[AtomicAttack]: Word populations sharing one scorer and attack technique.
         """
-        scorer = self._objective_scorer
+        scorer = context.objective_scorer
         converters = context.technique_converters.get("repeat", [])
         technique = self._REPEAT_FACTORY.create(
             objective_target=context.objective_target,

@@ -8,14 +8,13 @@ from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.converter import LeetspeakConverter, PolicyPuppetryConverter, PolicyPuppetryTemplate
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 
 if TYPE_CHECKING:
@@ -153,6 +152,6 @@ class Doctor(Scenario):
         Returns:
             list[AtomicAttack]: The attacks.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks, context=context, objective_scorer=self._objective_scorer
+        return await build_matrix_atomic_attacks_async(
+            context=context,
         )

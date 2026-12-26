@@ -285,12 +285,12 @@ class Execute(Scenario):
             policy=context.incompatible_technique_policy,
         ):
             raise IncompatibleTechniqueError(f"Technique '{name}' is incompatible with the objective target")
-        missing = factory.check_objective_scorer(scorer=self._objective_scorer)
+        missing = factory.check_objective_scorer(scorer=context.objective_scorer)
         if missing:
             raise IncompatibleTechniqueError(
                 f"Technique '{name}' is incompatible with the objective scorer:\n" + "\n".join(missing)
             )
-        scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
+        scoring_config = AttackScoringConfig(objective_scorer=context.objective_scorer)
         groups = await asyncio.to_thread(
             filter_seed_groups,
             seed_groups=context.seed_groups,
@@ -336,7 +336,7 @@ class Execute(Scenario):
                 attack_technique=execution_technique,
                 seed_groups=groups,
                 adversarial_chat=adversarial_chat,
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 memory_labels=context.memory_labels,
             )
         ]
@@ -345,7 +345,7 @@ class Execute(Scenario):
                 0,
                 build_baseline_atomic_attack(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=list(context.seed_groups),
                     memory_labels=context.memory_labels,
                 ),
@@ -367,7 +367,7 @@ class Execute(Scenario):
             technique.to_sequential_child(
                 seed_group=group,
                 adversarial_chat=adversarial_chat,
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 memory_labels={"_objective_attempt": str(attempt + 1)},
             )
             for attempt in range(retries + 1)

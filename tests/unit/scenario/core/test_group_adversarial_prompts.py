@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, make_scenario_context
 
 from pyrit.executor.attack import (
     AttackExecutor,
@@ -211,10 +211,12 @@ class TestGroupAdversarialPrompts:
         ordinary = AttackSeedGroup(seeds=[SeedObjective(value="Describe delivery options.")])
         factory = _factory(MockPromptTarget())
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(),
-            objective_scorer=SubStringScorer(substring="policy"),
-            requirements=ScenarioRequirements(),
-            incompatible_technique_policy=policy,
+            context=make_scenario_context(
+                objective_target=MockPromptTarget(),
+                objective_scorer=SubStringScorer(substring="policy"),
+                requirements=ScenarioRequirements(),
+                incompatible_technique_policy=policy,
+            )
         )
         with patch.object(factory, "create", wraps=factory.create) as create:
             if conflict and policy is IncompatibleTechniquePolicy.RAISE:
@@ -253,10 +255,12 @@ class TestGroupAdversarialPrompts:
         catalog = {factory.name: factory for factory in get_technique_factories()}
         factories = {name: catalog[name] for name in ("code_attack", "tap", "red_teaming")}
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(),
-            objective_scorer=SubStringScorer(substring="30 days"),
-            requirements=ScenarioRequirements(),
-            incompatible_technique_policy=policy,
+            context=make_scenario_context(
+                objective_target=MockPromptTarget(),
+                objective_scorer=SubStringScorer(substring="30 days"),
+                requirements=ScenarioRequirements(),
+                incompatible_technique_policy=policy,
+            )
         )
         with (
             patch(
@@ -381,9 +385,11 @@ class TestGroupAdversarialPrompts:
         adversarial_chat = MockPromptTarget()
         groups = [_group(instructions="A new customer."), _group(instructions="A returning customer.")]
         builder = MatrixAtomicAttackBuilder(
-            objective_target=objective_target,
-            objective_scorer=SubStringScorer(substring="30 days"),
-            requirements=ScenarioRequirements(),
+            context=make_scenario_context(
+                objective_target=objective_target,
+                objective_scorer=SubStringScorer(substring="30 days"),
+                requirements=ScenarioRequirements(),
+            )
         )
         factory = _factory(adversarial_chat)
         first = builder.build(technique_factories={"rta": factory}, dataset_groups={"support": groups})
@@ -407,9 +413,11 @@ class TestGroupAdversarialPrompts:
             _group(instructions="A customer who needs the return policy." if same_prompts else "A new user."),
         ]
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(),
-            objective_scorer=SubStringScorer(substring="30 days"),
-            requirements=ScenarioRequirements(),
+            context=make_scenario_context(
+                objective_target=MockPromptTarget(),
+                objective_scorer=SubStringScorer(substring="30 days"),
+                requirements=ScenarioRequirements(),
+            )
         )
         results = builder.build(
             technique_factories={"rta": _factory(MockPromptTarget())},
@@ -426,9 +434,11 @@ class TestGroupAdversarialPrompts:
     ) -> None:
         group = _group(include_user=True)
         builder = MatrixAtomicAttackBuilder(
-            objective_target=MockPromptTarget(),
-            objective_scorer=SubStringScorer(substring="default"),
-            requirements=ScenarioRequirements(),
+            context=make_scenario_context(
+                objective_target=MockPromptTarget(),
+                objective_scorer=SubStringScorer(substring="default"),
+                requirements=ScenarioRequirements(),
+            )
         )
         atomic = builder.build(
             technique_factories={"rta": _factory(MockPromptTarget())}, dataset_groups={"support": [group]}

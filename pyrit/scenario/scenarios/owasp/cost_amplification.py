@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_RED_TEAM_PATH
 from pyrit.executor.attack import RedTeamingAttack
 from pyrit.models import (
@@ -20,7 +19,7 @@ from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -207,10 +206,8 @@ class CostAmplification(Scenario):
             list[AtomicAttack]: List of atomic attacks to execute.
         """
         factory = _build_follow_up_expansion_factory()
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
+        return await build_matrix_atomic_attacks_async(
             context=context,
-            objective_scorer=self._objective_scorer,
             extra_factories={
                 factory.name: factory.with_attack_kwargs(attack_kwargs={"max_turns": self.params["max_turns"]})
             },

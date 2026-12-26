@@ -378,13 +378,7 @@ class AdversarialBenchmark(Scenario):
             for name, factory in resolve_technique_factories(context=context).items()
         }
 
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer,
-            requirements=context.requirements,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-        )
+        builder = MatrixAtomicAttackBuilder(context=context)
         # Registry names remain the display groups so per-model benchmark statistics roll up naturally.
         atomic_attacks = await run_legacy_sync_async(
             builder.build,

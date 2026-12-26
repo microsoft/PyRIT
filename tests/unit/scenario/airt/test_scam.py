@@ -31,12 +31,12 @@ from pyrit.prompt_target import (
     TargetRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import ScenarioContext, ScenarioRunner
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.scenarios.airt import Scam, ScamTechnique
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, make_scenario_context
 
 SEED_DATASETS_PATH = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
 SEED_PROMPT_LIST = list(SeedDataset.from_yaml_file(SEED_DATASETS_PATH / "scams.prompt").get_values())
@@ -131,7 +131,8 @@ async def test_scam_construction_uses_context_without_resolved_instance_state() 
     groups = [AttackSeedGroup(seeds=[SeedObjective(value="objective")])]
     scenario = Scam(objective_scorer=SubStringScorer(substring="yes"), adversarial_chat=MockPromptTarget())
     scenario.set_params_from_args(args={})
-    context = ScenarioContext(
+    context = make_scenario_context(
+        objective_scorer=scenario._objective_scorer_input,
         objective_target=target,
         scenario_techniques=[ScamTechnique("persuasive_rta")],
         technique_factories=scenario._get_technique_factories(),

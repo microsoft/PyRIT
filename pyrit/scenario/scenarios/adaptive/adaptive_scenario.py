@@ -176,7 +176,7 @@ class AdaptiveScenario(Scenario):
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=list(context.seed_groups),
                     memory_labels=context.memory_labels,
                 )
@@ -261,7 +261,7 @@ class AdaptiveScenario(Scenario):
             ):
                 skipped_incompatible[technique_name] = "objective target requirements are not met"
                 continue
-            missing = factory.check_objective_scorer(scorer=self._objective_scorer)
+            missing = factory.check_objective_scorer(scorer=context.objective_scorer)
             if missing:
                 reason = "scenario scorer is incompatible: " + " ".join(missing)
                 if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
@@ -271,7 +271,7 @@ class AdaptiveScenario(Scenario):
                 continue
             techniques[technique_name] = TechniqueBundle(
                 factory=factory,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
                 name=technique_name,
             )
 
@@ -335,7 +335,7 @@ class AdaptiveScenario(Scenario):
             objective_target=context.objective_target,
             techniques=techniques,
             selector=selector,
-            objective_scorer=self._objective_scorer,
+            objective_scorer=context.objective_scorer,
             max_attempts_per_objective=self.params.get("max_attempts_per_objective", 3),
             scenario_result_id=context.scenario_result_id,
             incompatible_technique_policy=context.incompatible_technique_policy,
@@ -383,7 +383,7 @@ class AdaptiveScenario(Scenario):
                 atomic_attack_name=atomic_attack_name,
                 attack_technique=AttackTechnique(attack=attack, adversarial_prompts=seed_group.adversarial_prompts),
                 seed_groups=[seed_group],
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 memory_labels=dict(context.memory_labels),
                 display_group=dataset_name,
                 group_kind=ScenarioRunPlanGroupKind.ADAPTIVE,

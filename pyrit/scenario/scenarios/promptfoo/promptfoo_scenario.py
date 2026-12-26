@@ -12,7 +12,6 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.executor.promptgen import TargetObjectiveGenerator
@@ -23,7 +22,7 @@ from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
@@ -294,8 +293,8 @@ class PromptfooScenario(DatasetConfigurationScenario):
         Returns:
             list[AtomicAttack]: The attacks.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks, context=context, objective_scorer=self._objective_scorer
+        return await build_matrix_atomic_attacks_async(
+            context=context,
         )
 
     def _get_generated_datasets(self) -> dict[str, str]:

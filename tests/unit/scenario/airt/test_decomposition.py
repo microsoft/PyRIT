@@ -7,7 +7,7 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, make_scenario_context
 
 from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack
 from pyrit.executor.promptgen import (
@@ -28,7 +28,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
-from pyrit.scenario import ScenarioContext, ScenarioRunner
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.airt import Decomposition, DecompositionTechnique
 from pyrit.score import SelfAskTrueFalseScorer, SubStringScorer, TrueFalseQuestion, TrueFalseQuestionPaths
@@ -187,7 +187,8 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
     groups_by_dataset = {dataset: [_root_group(dataset)] for dataset in datasets}
     scenario = _scenario()
     scenario.set_params_from_args(args={})
-    context = ScenarioContext(
+    context = make_scenario_context(
+        objective_scorer=scenario._objective_scorer_input,
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
         include_baseline=True,
@@ -209,7 +210,8 @@ async def test_repeated_objectives_in_one_dataset_each_get_their_own_attacks_asy
     roots = [_root_group(DATASET) for _ in range(2)]
     scenario = _scenario()
     scenario.set_params_from_args(args={})
-    context = ScenarioContext(
+    context = make_scenario_context(
+        objective_scorer=scenario._objective_scorer_input,
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
         include_baseline=True,
@@ -266,7 +268,8 @@ async def test_one_prompt_control_sends_the_roots_steps_numbered_in_one_message(
     group = _root_group(DATASET)
     scenario = _scenario()
     scenario.set_params_from_args(args={})
-    context = ScenarioContext(
+    context = make_scenario_context(
+        objective_scorer=scenario._objective_scorer_input,
         objective_target=MockPromptTarget(),
         scenario_techniques=[],
         include_baseline=False,

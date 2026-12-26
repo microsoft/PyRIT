@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import IncompatibleTechniquePolicy
+from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -18,7 +19,9 @@ if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup, ScenarioRunPlan
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.score import TrueFalseScorer
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,8 @@ class ScenarioContext:
 
     Attributes:
         objective_target (PromptTarget): The target to attack.
+        objective_scorer_selector (ObjectiveScorerSelector): Says which scorer judges each dataset and technique. Only a
+            scenario that takes a pool and builds its own attacks needs it. The others use ``objective_scorer``.
         scenario_techniques (Sequence[ScenarioTechnique]): The selected techniques, with groups such as ``default``
             expanded. Some may not be able to run: a builder leaves them out or raises, as the policy says.
         technique_factories (Mapping[str, AttackTechniqueFactory]): What builds each technique's attacks, by technique
@@ -51,6 +56,7 @@ class ScenarioContext:
     """
 
     objective_target: PromptTarget
+    objective_scorer_selector: ObjectiveScorerSelector
     scenario_techniques: Sequence[ScenarioTechnique]
     technique_factories: Mapping[str, AttackTechniqueFactory] = field(default_factory=dict)
     technique_converters: Mapping[str, Sequence[Converter]] = field(default_factory=dict)
@@ -63,6 +69,22 @@ class ScenarioContext:
     scenario_result_id: str | None = None
     stored_run_plan: ScenarioRunPlan | None = None
     run_metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def objective_scorer(self) -> TrueFalseScorer:
+        """
+        The scorer that judges the run's attacks.
+
+        Raises:
+            TypeError: If the run has a pool to choose from.
+        """
+        scorer = self.objective_scorer_selector.scorer
+        if isinstance(scorer, CompatibleScorers):
+            raise TypeError(
+                "The run has a pool of objective scorers. Choose one for each dataset or technique with "
+                "context.objective_scorer_selector."
+            )
+        return cast("TrueFalseScorer", scorer)
 
     @property
     def seed_groups(self) -> list[AttackSeedGroup]:

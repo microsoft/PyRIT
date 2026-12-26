@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         ScenarioRunner,
         ScenarioTechnique,
         TechniqueRequirements,
+        build_matrix_atomic_attacks_async,
     )
     from pyrit.scenario.scenarios import adaptive, airt, benchmark, foundry, garak, owasp, promptfoo, technique
 
@@ -129,6 +130,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "owasp": ("pyrit.scenario.scenarios.owasp", None),
     "promptfoo": ("pyrit.scenario.scenarios.promptfoo", None),
     "technique": ("pyrit.scenario.scenarios.technique", None),
+    "build_matrix_atomic_attacks_async": "pyrit.scenario.core.matrix_atomic_attack_builder",
 }
 
 __all__ = list(_LAZY_EXPORTS)

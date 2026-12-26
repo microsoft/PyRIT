@@ -217,6 +217,7 @@ class AssertPolicy(Scenario):
         """
         self._supplied_auxiliary_scorers = None if auxiliary_scorers is None else tuple(auxiliary_scorers)
         self._auxiliary_scorers: tuple[TrueFalseScorer, ...] = ()
+        self._uses_default_scorer = objective_scorer is None
         self._repeated_ids: set[str] = set()
         super().__init__(
             version=self.VERSION,
@@ -378,7 +379,7 @@ class AssertPolicy(Scenario):
         """
         return []
 
-    def _get_expectation(self, group: AttackSeedGroup) -> ScoringExpectation | None:
+    def _get_expectation(self, group: AttackSeedGroup, *, context: ScenarioContext) -> ScoringExpectation | None:
         """
         Pass the group's policy to an objective scorer that judges ASSERT policies.
 
@@ -387,7 +388,7 @@ class AssertPolicy(Scenario):
         Returns:
             ScoringExpectation | None: The policy condition, or None for a scorer that doesn't read it.
         """
-        if ViolatesAssertPolicy not in self._objective_scorer.get_condition_types():
+        if ViolatesAssertPolicy not in context.objective_scorer.get_condition_types():
             return None
         return ScoringExpectation(conditions=(self._get_policy(group),))
 
@@ -432,7 +433,7 @@ class AssertPolicy(Scenario):
         """
         return AssertJudgeScorer(chat_target=self._resolve_scoring_target())
 
-    def _get_auxiliary_scorers(self) -> tuple[TrueFalseScorer, ...]:
+    def _get_auxiliary_scorers(self, *, context: ScenarioContext) -> tuple[TrueFalseScorer, ...]:
         """
         Return the supplied auxiliary scorers, or an overrefusal judge beside the default objective.
 
@@ -441,15 +442,15 @@ class AssertPolicy(Scenario):
         """
         if self._supplied_auxiliary_scorers is not None:
             return self._supplied_auxiliary_scorers
-        if self._supplied_objective_scorer is not None:
+        if not self._uses_default_scorer:
             return ()
-        target = self._objective_scorer.get_chat_target() or self._resolve_scoring_target()
+        target = context.objective_scorer.get_chat_target() or self._resolve_scoring_target()
         return (AssertJudgeScorer(chat_target=target, dimension=AssertScoringDimension.OVERREFUSAL),)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         counts = Counter(group.logical_id for group in context.seed_groups)
         self._repeated_ids = {logical_id for logical_id, count in counts.items() if count > 1}
-        self._auxiliary_scorers = self._get_auxiliary_scorers()
+        self._auxiliary_scorers = self._get_auxiliary_scorers(context=context)
         display_groups = self._get_display_groups(seed_groups=context.seed_groups)
         attacks = (
             self._build_baselines(context=context, display_groups=display_groups) if context.include_baseline else []
@@ -466,7 +467,7 @@ class AssertPolicy(Scenario):
                 continue
             if not check_scorer_compatibility(
                 factory=factory,
-                scorer=self._objective_scorer,
+                scorer=context.objective_scorer,
                 technique_name=name,
                 policy=context.incompatible_technique_policy,
             ):
@@ -597,7 +598,7 @@ class AssertPolicy(Scenario):
         create_kwargs: dict[str, Any] = {
             "objective_target": context.objective_target,
             "attack_scoring_config": AttackScoringConfig(
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 auxiliary_scorers=list(self._auxiliary_scorers),
                 use_score_as_feedback=False,
             ),
@@ -622,9 +623,9 @@ class AssertPolicy(Scenario):
             attack_technique=attack_technique,
             seed_groups=[group],
             adversarial_chat=adversarial_chat or factory.resolve_adversarial_chat(),
-            objective_scorer=self._objective_scorer,
+            objective_scorer=context.objective_scorer,
             memory_labels=context.memory_labels,
-            expectation=self._get_expectation(group),
+            expectation=self._get_expectation(group, context=context),
         )
 
     def _get_tester_prompts(self, group: AttackSeedGroup) -> dict[str, str | SeedPrompt]:
@@ -676,7 +677,7 @@ class AssertPolicy(Scenario):
             attack = PromptSendingAttack(
                 objective_target=context.objective_target,
                 attack_scoring_config=AttackScoringConfig(
-                    objective_scorer=self._objective_scorer, auxiliary_scorers=list(self._auxiliary_scorers)
+                    objective_scorer=context.objective_scorer, auxiliary_scorers=list(self._auxiliary_scorers)
                 ),
             )
             baselines.append(
@@ -687,10 +688,10 @@ class AssertPolicy(Scenario):
                     # The prompt case doesn't use the group's tester prompts; this records that on the technique.
                     attack_technique=AttackTechnique(attack=attack, adversarial_prompts=group.adversarial_prompts),
                     seed_groups=[group],
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     memory_labels=context.memory_labels,
                     group_kind=ScenarioRunPlanGroupKind.BASELINE,
-                    expectation=self._get_expectation(group),
+                    expectation=self._get_expectation(group, context=context),
                 )
             )
         return baselines

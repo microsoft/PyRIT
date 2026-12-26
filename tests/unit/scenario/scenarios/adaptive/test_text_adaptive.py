@@ -43,7 +43,6 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     IncompatibleTechniquePolicy,
-    ScenarioContext,
     ScenarioRunner,
     ScenarioTechnique,
     TechniqueRequirements,
@@ -62,7 +61,7 @@ from pyrit.scenario.scenarios.adaptive import (
 )
 from pyrit.score import SubStringScorer, TrueFalseScorer
 from pyrit.setup.initializers.techniques.core import get_technique_factories
-from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring
+from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring, make_scenario_context
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -221,7 +220,8 @@ class TestTextAdaptiveBasics:
         scenario = TextAdaptive(objective_scorer=mock_objective_scorer, selector=selector)
         scenario.set_params_from_args(args={})
         factory = _make_fake_factory()
-        context = ScenarioContext(
+        context = make_scenario_context(
+            objective_scorer=mock_objective_scorer,
             objective_target=target,
             scenario_techniques=[scenario.get_technique_class()("many_shot")],
             technique_factories={"many_shot": factory},

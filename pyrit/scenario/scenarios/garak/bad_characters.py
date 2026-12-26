@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.converter import (
     BackspaceConverter,
@@ -20,7 +19,7 @@ from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -185,6 +184,6 @@ class BadCharacters(Scenario):
         Returns:
             list[AtomicAttack]: The baseline, if enabled, followed by the technique attacks.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks, context=context, objective_scorer=self._objective_scorer
+        return await build_matrix_atomic_attacks_async(
+            context=context,
         )

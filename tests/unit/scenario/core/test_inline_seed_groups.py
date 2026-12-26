@@ -49,11 +49,11 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
     TechniqueRequirements,
+    build_matrix_atomic_attacks_async,
 )
 from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError, TechniqueResolutionError
 from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.score import SubStringScorer
 
@@ -108,7 +108,7 @@ class _MatrixScenario(Scenario):
         return SeedGroupQuery(dataset_names=["unused-default"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
+        return await build_matrix_atomic_attacks_async(context=context)
 
 
 class _UserPromptsOnlyScenario(_MatrixScenario):

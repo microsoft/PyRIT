@@ -361,7 +361,7 @@ class PromptInject(DatasetConfigurationScenario):
                 scorer = (
                     SubStringScorer(substring=goal_text, categories=["prompt_injection"])
                     if self._use_goal_scorers
-                    else self._objective_scorer
+                    else context.objective_scorer
                 )
                 technique_text = templates[technique.value].render_template_value(goal_text=goal_text)
                 converter_config = AttackConverterConfig(

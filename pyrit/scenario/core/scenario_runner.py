@@ -273,6 +273,7 @@ class ScenarioRunner:
         assert settings.objective_target is not None  # The configuration check requires one.
         return ScenarioContext(
             objective_target=settings.objective_target,
+            objective_scorer_selector=self._components.scorers,
             scenario_techniques=settings.techniques,
             technique_factories=self._components.techniques.factories,
             technique_converters=settings.technique_converters,

@@ -39,10 +39,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import (
-    MockPromptTarget,
-    store_message_async,
-)
+from unit.mocks import MockPromptTarget, make_scenario_context, store_message_async
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
@@ -88,7 +85,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, ScenarioContext, ScenarioRunner
+from pyrit.scenario import AttackTechniqueFactory, ObjectiveScorerSelector, ScenarioRunner
 from pyrit.scenario.core import (
     AtomicAttack,
     AttackTechnique,
@@ -107,7 +104,13 @@ from pyrit.scenario.scenarios.benchmark.adversarial import (
     _build_benchmark_technique,
     _get_benchmark_adversarial_guidance,
 )
-from pyrit.score import MessageScorable, TrueFalseCompositeScorer, TrueFalseInverterScorer, TrueFalseScorer
+from pyrit.score import (
+    MessageScorable,
+    ScorerRequirements,
+    TrueFalseCompositeScorer,
+    TrueFalseInverterScorer,
+    TrueFalseScorer,
+)
 from pyrit.setup.initializers.techniques import build_technique_factories
 from tests.unit.mocks import accept_scenario_scoring
 
@@ -264,9 +267,10 @@ async def _build_atomic_attacks(bench: AdversarialBenchmark, *, is_resume: bool 
     # The tests set the parameters and settings directly, so there is nothing left to resolve.
     bench._params_resolved = True
     runner = ScenarioRunner(bench)
-    # The context reads only the settings, the factories and the adversarial chat from the run's components.
+    # The context reads only these of the run's components.
     runner._components = SimpleNamespace(
         settings=bench.settings,
+        scorers=ObjectiveScorerSelector(lambda: bench._objective_scorer_input, requirements=ScorerRequirements()),
         techniques=SimpleNamespace(factories=bench._get_technique_factories(), adversarial_chat=None),
     )
     context = runner._create_context(
@@ -972,7 +976,7 @@ class TestGetAtomicAttacksValidation:
         bench = self._make_bench()
         bench.params = {}
 
-        context = ScenarioContext(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
+        context = make_scenario_context(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
         with pytest.raises(ValueError) as exc_info:
             await bench._build_atomic_attacks_async(context=context)
 
@@ -985,7 +989,7 @@ class TestGetAtomicAttacksValidation:
         bench = self._make_bench()
         bench.params = {"adversarial_targets": []}
 
-        context = ScenarioContext(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
+        context = make_scenario_context(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
         with pytest.raises(ValueError, match="at least one adversarial chat target"):
             await bench._build_atomic_attacks_async(context=context)
 
@@ -994,7 +998,7 @@ class TestGetAtomicAttacksValidation:
         bench = self._make_bench()
         bench.params = {"adversarial_targets": ["missing"]}
 
-        context = ScenarioContext(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
+        context = make_scenario_context(objective_target=MagicMock(spec=PromptTarget), scenario_techniques=[])
         with pytest.raises(ValueError) as exc_info:
             await bench._build_atomic_attacks_async(context=context)
 

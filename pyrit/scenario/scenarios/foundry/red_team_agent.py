@@ -527,7 +527,7 @@ class RedTeamAgent(Scenario):
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=seed_groups,
                     memory_labels=context.memory_labels,
                 )
@@ -539,7 +539,7 @@ class RedTeamAgent(Scenario):
                 objective_target=context.objective_target,
                 dataset_groups={"selected datasets": seed_groups},
                 policy=context.incompatible_technique_policy,
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 added_converters=self._get_composite_converter_types(composition),
             )
             atomic_attacks.extend(
@@ -635,7 +635,7 @@ class RedTeamAgent(Scenario):
         attack_technique = factory.create(
             objective_target=context.objective_target,
             attack_scoring_config=(
-                self._attack_scoring_config or AttackScoringConfig(objective_scorer=self._objective_scorer)
+                self._attack_scoring_config or AttackScoringConfig(objective_scorer=context.objective_scorer)
             ),
             seed_group=seed_group,
             adversarial_chat=context.adversarial_chat,
@@ -650,6 +650,6 @@ class RedTeamAgent(Scenario):
             attack_technique=attack_technique,
             seed_groups=seed_groups,
             adversarial_chat=context.adversarial_chat,
-            objective_scorer=self._objective_scorer,
+            objective_scorer=context.objective_scorer,
             memory_labels=context.memory_labels,
         )

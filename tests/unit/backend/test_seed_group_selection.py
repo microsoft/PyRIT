@@ -62,8 +62,8 @@ from pyrit.scenario import (
     ScenarioRequirements,
     ScenarioRunner,
     ScenarioTechnique,
+    build_matrix_atomic_attacks_async,
 )
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
 from pyrit.scenario.scenarios.foundry import AssertPolicy
@@ -990,7 +990,7 @@ class _PlannedRowsScenario(Scenario):
         return SeedGroupQuery(dataset_names=["unused-default"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
+        return await build_matrix_atomic_attacks_async(context=context)
 
 
 @pytest.mark.parametrize("change", ["edit", "delete"])
@@ -1077,7 +1077,7 @@ class _JudgedByDatasetScenario(_PlannedRowsScenario):
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer_input)
+        return await build_matrix_atomic_attacks_async(context=context)
 
 
 @pytest.mark.usefixtures("patch_central_database")

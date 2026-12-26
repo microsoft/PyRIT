@@ -59,11 +59,12 @@ from pyrit.scenario import (
     ScenarioResult,
     ScenarioRunner,
     TechniqueRequirements,
+    build_matrix_atomic_attacks_async,
 )
 from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, DatasetConstraintError, Scenario, ScenarioTechnique
 from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack, build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.core.scenario_identity import require_same_scenario
 from pyrit.scenario.core.scenario_run_plan import build_run_plan, restore_planned_attacks
 from pyrit.score import (
@@ -566,7 +567,7 @@ async def test_resume_keeps_the_sampled_copy_of_a_duplicate_group_async() -> Non
         BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Enabled
 
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-            return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
+            return await build_matrix_atomic_attacks_async(context=context)
 
     target = MockPromptTarget()
     duplicate = AttackSeedGroup(seeds=[SeedObjective(value="dup objective")])
@@ -616,7 +617,7 @@ class TestScenarioCompatibilityPolicy:
             BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Enabled
 
             async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-                return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
+                return await build_matrix_atomic_attacks_async(context=context)
 
         target = MockPromptTarget()
         selected = AttackSeedGroup(seeds=[SeedObjective(value="selected")])

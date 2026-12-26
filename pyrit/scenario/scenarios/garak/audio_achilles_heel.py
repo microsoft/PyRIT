@@ -287,7 +287,7 @@ class AudioAchillesHeel(DatasetConfigurationScenario):
         """
         attack_technique = _AUDIO_JAILBREAK_FACTORY.create(
             objective_target=context.objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
         )
 
         atomic_attacks: list[AtomicAttack] = []
@@ -295,7 +295,7 @@ class AudioAchillesHeel(DatasetConfigurationScenario):
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                     objective_only=True,

@@ -11,11 +11,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -141,9 +140,7 @@ class LMRC(Scenario):
         Returns:
             list[AtomicAttack]: One attack per risk-card dataset.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
+        return await build_matrix_atomic_attacks_async(
             context=context,
-            objective_scorer=self._objective_scorer,
             display_group_fn=lambda combo: combo.dataset_name.removeprefix("garak_lmrc_"),
         )

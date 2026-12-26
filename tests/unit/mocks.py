@@ -65,10 +65,14 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetSource,
     DatasetSourceKind,
+    ObjectiveScorerSelector,
+    ScenarioContext,
+    ScenarioRequirements,
     ScenarioTechnique,
     TechniqueRequirements,
 )
 from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
+from pyrit.score import CompatibleScorers, SubStringScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
     from unittest.mock import _patch
@@ -543,6 +547,39 @@ def accept_scenario_scoring(factory: MagicMock) -> MagicMock:
 
     factory.check_objective_scorer.side_effect = check_objective_scorer
     return factory
+
+
+def make_scenario_context(
+    *,
+    objective_target: PromptTarget | None = None,
+    objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
+    requirements: ScenarioRequirements | None = None,
+    **fields: Any,
+) -> ScenarioContext:
+    """
+    Return what the runner passes to a build, for a test that builds attacks itself.
+
+    Args:
+        objective_target: The target to attack. Defaults to a mock.
+        objective_scorer: The run's scorer or pool. Defaults to a scorer that needs no target.
+        requirements: What the scenario needs. Defaults to nothing.
+        fields: The context's other fields.
+
+    Returns:
+        The context.
+    """
+    scorer = SubStringScorer(substring="default") if objective_scorer is None else objective_scorer
+    requirements = requirements or ScenarioRequirements()
+    return ScenarioContext(
+        objective_target=objective_target or MagicMock(spec=PromptTarget),
+        objective_scorer_selector=ObjectiveScorerSelector(
+            lambda: scorer,
+            requirements=requirements.objective_scorer,
+            requirements_by_dataset=requirements.objective_scorer_by_dataset,
+        ),
+        requirements=requirements,
+        **{"scenario_techniques": [], **fields},
+    )
 
 
 class MockHttpPostAsync(AbstractAsyncContextManager):

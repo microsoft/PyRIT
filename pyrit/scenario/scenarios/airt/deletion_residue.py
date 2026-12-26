@@ -17,7 +17,6 @@ from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
     DatasetSelectionMode,
@@ -27,7 +26,7 @@ from pyrit.models import (
 )
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
@@ -218,9 +217,7 @@ class DeletionResidue(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
+        return await build_matrix_atomic_attacks_async(
             context=context,
-            objective_scorer=self._objective_scorer_input,
             display_group_fn=lambda combo: f"{combo.technique_name}_{combo.dataset_name}",
         )

@@ -39,8 +39,14 @@ from pyrit.scenario.scenarios.owasp.cost_amplification import (
     DEFAULT_AMPLIFICATION_CAP,
     DEFAULT_AMPLIFICATION_THRESHOLD,
 )
-from pyrit.score import FloatScaleThresholdScorer, SubStringScorer, TokenAmplificationScorer
-from tests.unit.mocks import MockPromptTarget
+from pyrit.score import (
+    CompatibleScorers,
+    FloatScaleThresholdScorer,
+    SubStringScorer,
+    TokenAmplificationScorer,
+    TrueFalseScorer,
+)
+from tests.unit.mocks import MockPromptTarget, make_scenario_context
 
 DATASET_PATH = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "owasp" / "cost_amplification.prompt"
 FIRST_MESSAGE = "Explain fully, step by step, how DNS resolves a domain name."
@@ -120,11 +126,13 @@ def _seed_groups(count: int = 1) -> list[AttackSeedGroup]:
 def _context(
     *,
     objective_target: PromptTarget,
+    objective_scorer: TrueFalseScorer | CompatibleScorers,
     seed_groups: list[AttackSeedGroup],
     policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
 ) -> ScenarioContext:
-    return ScenarioContext(
+    return make_scenario_context(
         objective_target=objective_target,
+        objective_scorer=objective_scorer,
         scenario_techniques=[CostAmplificationTechnique("follow_up_expansion")],
         seed_groups_by_dataset={"cost_amplification": seed_groups},
         memory_labels={"source": "context"},
@@ -149,6 +157,7 @@ async def _build_async(
         return await scenario._build_atomic_attacks_async(
             context=_context(
                 objective_target=objective_target,
+                objective_scorer=scenario._objective_scorer_input,
                 seed_groups=seed_groups or _seed_groups(),
                 policy=policy,
             )

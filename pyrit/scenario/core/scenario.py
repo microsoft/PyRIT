@@ -99,6 +99,7 @@ class _ScenarioComponents:
     """The settings of one configured scenario, and the classes that answer questions about it."""
 
     settings: ScenarioSettings
+    scorers: ObjectiveScorerSelector
     techniques: _ScenarioTechniqueSelector
     datasets: ScenarioDatasets
     seed_group_checker: _AttackSeedGroupChecker
@@ -265,9 +266,9 @@ class Scenario(ABC):
         Build the run's attacks.
 
         Take the seed groups, techniques and target from ``context``: the runner has already chosen and checked them.
-        The techniques are all the selected ones, so leave out what can't run, as ``build_matrix_atomic_attacks`` does.
-        When ``context.include_baseline`` is set, build the baseline too. ``build_matrix_atomic_attacks`` does all of it
-        for a scenario that sends every seed group with every technique.
+        The techniques are all the selected ones, so leave out what can't run, as ``build_matrix_atomic_attacks_async``
+        does. When ``context.include_baseline`` is set, build the baseline too. ``build_matrix_atomic_attacks_async``
+        does all of it for a scenario that sends every seed group with every technique.
 
         Args:
             context (ScenarioContext): What the run sends, and where.
@@ -780,6 +781,7 @@ class Scenario(ABC):
         )
         return _ScenarioComponents(
             settings=settings,
+            scorers=scorers,
             techniques=techniques,
             datasets=datasets,
             seed_group_checker=seed_group_checker,

@@ -66,7 +66,7 @@ from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     RedTeamAgent,
 )
 from pyrit.score import FloatScaleThresholdScorer, SubStringScorer, TrueFalseScorer
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, make_scenario_context
 
 
 def _mock_scorer_id(name: str = "MockObjectiveScorer") -> ComponentIdentifier:
@@ -194,7 +194,7 @@ def configured_scenario(
 
 def _context(scenario: RedTeamAgent) -> ScenarioContext:
     """Return what the runner passes to the build, for a test that calls the build itself."""
-    return ScenarioContext(
+    return make_scenario_context(
         objective_target=scenario.settings.objective_target,
         scenario_techniques=[],
         adversarial_chat=scenario._supplied_adversarial_target,
@@ -671,7 +671,7 @@ class TestFoundryAttackCreation:
     ) -> None:
         target = MockPromptTarget()
         configured_scenario.set_params_from_args(args={"scenario_techniques": [FoundryTechnique.Base64]})
-        context = ScenarioContext(
+        context = make_scenario_context(
             objective_target=target,
             scenario_techniques=[FoundryTechnique.Base64],
             seed_groups_by_dataset={"inline": mock_memory_seed_groups},

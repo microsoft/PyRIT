@@ -15,6 +15,7 @@ from pyrit.scenario.core import (
     merge_technique_factories,
     resolve_technique_factories,
 )
+from tests.unit.mocks import make_scenario_context
 
 
 def _mock_factory(*, name: str) -> MagicMock:
@@ -28,7 +29,7 @@ def _technique(value: str) -> SimpleNamespace:
 
 
 def _context(*, techniques, factories=None) -> ScenarioContext:
-    return ScenarioContext(
+    return make_scenario_context(
         objective_target=MagicMock(spec=PromptTarget),
         scenario_techniques=techniques,
         technique_factories=factories or {},

@@ -6,7 +6,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, make_scenario_context
 
 from pyrit.converter import (
     AsciiSmugglerConverter,
@@ -81,7 +81,8 @@ def _mock_target_id(name: str = "MockTarget") -> ComponentIdentifier:
 
 def _context(scenario: Encoding, seed_groups: list[AttackSeedGroup]) -> ScenarioContext:
     """Build what the runner would pass to the scenario's builder, for these seed groups."""
-    return ScenarioContext(
+    return make_scenario_context(
+        objective_scorer=scenario._objective_scorer_input,
         objective_target=scenario.settings.objective_target,
         scenario_techniques=scenario.settings.techniques,
         seed_groups_by_dataset={"memory": seed_groups},

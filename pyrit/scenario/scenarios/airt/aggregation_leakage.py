@@ -286,7 +286,7 @@ class AggregationLeakage(Scenario):
         factory = context.technique_factories[technique]
         converters = list(context.technique_converters.get(technique, ()))
         adversarial_chat = context.adversarial_chat if factory.uses_adversarial else None
-        scorer = self._objective_scorer
+        scorer = context.objective_scorer
         compatible = filter_technique_seed_groups(
             factory=factory,
             technique_name=technique,

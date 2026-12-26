@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-from functools import cached_property
 from typing import TYPE_CHECKING, cast
 
 from pyrit.models import MessageScorable, ScorerCapabilityName
@@ -29,8 +28,8 @@ class ObjectiveScorerSelector:
     """
     Says which objective scorer judges each dataset and technique.
 
-    ``Scenario`` and ``build_matrix_atomic_attacks`` make one for the run, so most scenarios never do. A scenario
-    that builds its own attacks makes one too, to give each attack the scorer that judges its dataset.
+    ``context.objective_scorer_selector`` is the run's. A scenario only makes one to judge with other scorers than the
+    run's, such as a pool of its own.
 
     A run has one scorer, or a pool to choose from. One true/false scorer counts as a pool of one, so it faces the
     same checks. Scorers of other types aren't checked, and a run that uses one gets None for every selection.
@@ -47,9 +46,9 @@ class ObjectiveScorerSelector:
         Prepare the choice for one run.
 
         Args:
-            get_scorer (Callable[[], Scorer | CompatibleScorers]): Returns the run's scorer or pool, usually
-                ``lambda: self._objective_scorer_input`` or a pool the scenario builds. It is called on first use,
-                because building a default scorer needs a target that some questions about a run don't.
+            get_scorer (Callable[[], Scorer | CompatibleScorers]): Returns the scorer or pool. It is called each time
+                one is needed and not before, because building a default scorer needs a target that some questions about
+                a run don't.
             requirements (ScorerRequirements): What the scenario needs from every scorer it uses, usually
                 ``context.requirements.objective_scorer``.
             requirements_by_dataset (Mapping[str, ScorerRequirements] | None): What some datasets need besides,
@@ -59,12 +58,12 @@ class ObjectiveScorerSelector:
         self._requirements = requirements
         self._requirements_by_dataset = requirements_by_dataset or {}
 
-    @cached_property
+    @property
     def scorer(self) -> Scorer | CompatibleScorers:
         """The run's scorer or pool. Raises ``ValueError`` when there is none and no default can be built."""
         return self._get_scorer()
 
-    @cached_property
+    @property
     def pool(self) -> CompatibleScorers | None:
         """The scorers to choose from. None when they aren't checked, or when ``scorer`` can't be built."""
         try:

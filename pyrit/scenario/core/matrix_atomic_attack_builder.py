@@ -25,6 +25,7 @@ from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from pyrit.common import print_deprecation_message
+from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
@@ -38,8 +39,6 @@ from pyrit.scenario.core._technique_resolution import (
 )
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
-from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -72,7 +71,7 @@ __all__ = [
     "TechniqueResolutionError",
     "build_baseline_atomic_attack",
     "build_baseline_atomic_attacks",
-    "build_matrix_atomic_attacks",
+    "build_matrix_atomic_attacks_async",
     "filter_compatible_seed_groups",
     "filter_technique_seed_groups",
     "resolve_technique_factories",
@@ -374,46 +373,35 @@ def filter_compatible_seed_groups(
     )
 
 
-def build_matrix_atomic_attacks(
+async def build_matrix_atomic_attacks_async(
     *,
     context: ScenarioContext,
-    objective_scorer: Scorer | CompatibleScorers,
     display_group_fn: Callable[[MatrixCombo], str] | None = None,
-    technique_converters: dict[str, list[Converter]] | None = None,
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
 ) -> list[AtomicAttack]:
     """
     Build every attack of a scenario that sends each seed group with each technique.
 
     This is all that most scenarios need. One that adds something, such as a list of adversarial targets, uses
-    ``MatrixAtomicAttackBuilder`` itself. It can read attack templates from disk, so call it in a thread.
+    ``MatrixAtomicAttackBuilder`` itself.
 
     Args:
         context (ScenarioContext): What the scenario builds its attacks from.
-        objective_scorer (Scorer | CompatibleScorers): What judges the attacks, or a pool to choose from for each
-            technique and dataset.
         display_group_fn (Callable[[MatrixCombo], str] | None): Names the group that an attack's results are reported
             in. By default, its technique.
-        technique_converters (dict[str, list[Converter]] | None): What to use instead of the converters in
-            ``context``. An empty one leaves them out.
         extra_factories (dict[str, AttackTechniqueFactory] | None): More factories, which win over those in
             ``context``.
 
     Returns:
         list[AtomicAttack]: The attacks, with the baseline first when ``context.include_baseline`` is set.
     """
-    builder = MatrixAtomicAttackBuilder(
-        objective_target=context.objective_target,
-        objective_scorer=objective_scorer,
-        requirements=context.requirements,
-        memory_labels=context.memory_labels,
-        incompatible_technique_policy=context.incompatible_technique_policy,
-    )
-    return builder.build(
+    # A factory can read attack templates from disk.
+    return await run_legacy_sync_async(
+        MatrixAtomicAttackBuilder(context=context).build,
         technique_factories=resolve_technique_factories(context=context, extra_factories=extra_factories),
         dataset_groups=context.seed_groups_by_dataset,
         display_group_fn=display_group_fn,
-        technique_converters=context.technique_converters if technique_converters is None else technique_converters,
+        technique_converters=context.technique_converters,
         include_baseline=context.include_baseline,
     )
 
@@ -435,45 +423,20 @@ class MatrixAtomicAttackBuilder:
     It leaves out what a technique can't send or no scorer can judge, or raises for it, as the policy says.
     """
 
-    def __init__(
-        self,
-        *,
-        objective_target: PromptTarget,
-        objective_scorer: Scorer | CompatibleScorers,
-        requirements: ScenarioRequirements | None = None,
-        memory_labels: dict[str, str] | None = None,
-        incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
-    ) -> None:
+    def __init__(self, *, context: ScenarioContext) -> None:
         """
         Set up what every attack shares.
 
         Args:
-            objective_target (PromptTarget): The target to attack.
-            objective_scorer (Scorer | CompatibleScorers): What judges the attacks, or a pool. From a pool, each
+            context (ScenarioContext): The run's target, scorer, labels, requirements and policy. From a pool, each
                 technique and dataset gets the first scorer that can judge it, and so does its baseline.
-            requirements (ScenarioRequirements | None): What the scenario needs from the scorer, and from a seed group
-                that joins the baseline. Pass ``context.requirements``. Leaving it out is deprecated.
-            memory_labels (dict[str, str] | None): The labels to save every attack with.
-            incompatible_technique_policy (IncompatibleTechniquePolicy): Whether to skip a technique that can't send a
-                seed group, or raise.
         """
-        if requirements is None:
-            print_deprecation_message(
-                old_item="MatrixAtomicAttackBuilder without requirements",
-                new_item="MatrixAtomicAttackBuilder(requirements=context.requirements)",
-                removed_in="1.4.0",
-            )
-            requirements = ScenarioRequirements()
-        self._objective_target = objective_target
-        self._requirements = requirements
-        self._memory_labels = memory_labels or {}
-        self._incompatible_technique_policy = incompatible_technique_policy
-        self._is_pool = isinstance(objective_scorer, CompatibleScorers)
-        self._scorers = ObjectiveScorerSelector(
-            lambda: objective_scorer,
-            requirements=requirements.objective_scorer,
-            requirements_by_dataset=requirements.objective_scorer_by_dataset,
-        )
+        self._objective_target = context.objective_target
+        self._requirements = context.requirements
+        self._memory_labels = context.memory_labels
+        self._incompatible_technique_policy = context.incompatible_technique_policy
+        self._scorers = context.objective_scorer_selector
+        self._is_pool = isinstance(self._scorers.scorer, CompatibleScorers)
 
     def build(
         self,

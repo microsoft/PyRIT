@@ -24,8 +24,8 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
     TechniqueRequirements,
+    build_matrix_atomic_attacks_async,
 )
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.score import SubStringScorer
 
 pytestmark = pytest.mark.usefixtures("patch_central_database", "test_techniques")
@@ -59,7 +59,7 @@ class _RecordingScenario(Scenario):
         if self.building is not None:
             self.building.set()
             await self.release.wait()
-        return build_matrix_atomic_attacks(context=context, objective_scorer=self._objective_scorer)
+        return await build_matrix_atomic_attacks_async(context=context)
 
 
 class _GroupNames:
@@ -162,9 +162,8 @@ async def test_an_object_that_the_constructor_gave_the_scenario_sees_the_run_set
             self._group_names = _GroupNames(self)
 
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-            return build_matrix_atomic_attacks(
+            return await build_matrix_atomic_attacks_async(
                 context=context,
-                objective_scorer=self._objective_scorer,
                 display_group_fn=self._group_names.get_name,
             )
 

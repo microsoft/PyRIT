@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         ResolvedDataset,
         require_nonempty,
     )
+    from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
     from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.required_data import ScenarioRequiredData
     from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
@@ -92,6 +93,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TechniqueToken": "pyrit.scenario.core.technique_tokens",
     "TechniqueTokenIssue": "pyrit.scenario.core.technique_tokens",
     "TechniqueTokenResolution": "pyrit.scenario.core.technique_tokens",
+    "build_matrix_atomic_attacks_async": "pyrit.scenario.core.matrix_atomic_attack_builder",
     "converter_name_from_modifier": "pyrit.scenario.core.technique_tokens",
     "get_default_scorer_target": "pyrit.scenario.core.scenario_target_defaults",
     "get_default_adversarial_target": "pyrit.scenario.core.scenario_target_defaults",

@@ -543,7 +543,7 @@ class Decomposition(Scenario):
         one_prompt = AttackTechnique(
             attack=PromptSendingAttack(
                 objective_target=context.objective_target,
-                attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
             )
         )
         template = SeedPrompt.from_yaml_file(self.ONE_PROMPT_TEMPLATE_PATH)
@@ -555,7 +555,7 @@ class Decomposition(Scenario):
                 attacks.extend(
                     build_baseline_atomic_attacks(
                         objective_target=context.objective_target,
-                        objective_scorer=self._objective_scorer,
+                        objective_scorer=context.objective_scorer,
                         seed_groups=roots,
                         memory_labels=context.memory_labels,
                         name=f"baseline{suffix}",
@@ -597,7 +597,7 @@ class Decomposition(Scenario):
                 display_group=name if attack_name != name else None,
                 attack_technique=technique,
                 seed_groups=population,
-                objective_scorer=self._objective_scorer,
+                objective_scorer=context.objective_scorer,
                 memory_labels=context.memory_labels,
             )
             for attack_name, population, _ in split_seed_groups(name=f"{name}{suffix}", seed_groups=seed_groups)
