@@ -6,7 +6,8 @@
 import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import count
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -150,6 +151,12 @@ class _ScanSettingsScenario(_SeedGroupScenario):
             super().get_requirements(),
             seed_group=SeedGroupRequirements(required_user_prompt=bool(self.params.get("requires_user_prompt"))),
         )
+
+
+@pytest.fixture
+def seed_dates() -> Iterator[datetime]:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    return (start + timedelta(seconds=offset) for offset in count())
 
 
 @pytest.fixture
@@ -950,12 +957,22 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
 
 @pytest.mark.usefixtures("shipped_scenarios")
 async def test_search_marks_a_row_the_same_whichever_rows_share_its_page(
-    client: AsyncClient, sqlite_instance: MemoryInterface
+    client: AsyncClient, sqlite_instance: MemoryInterface, seed_dates: Iterator[datetime]
 ) -> None:
-    await _store(sqlite_instance, SeedObjective(value="refuse goal", dataset_name=FIRST, added_by="test"))
+    await _store(
+        sqlite_instance,
+        SeedObjective(value="refuse goal", dataset_name=FIRST, date_added=next(seed_dates), added_by="test"),
+    )
     for value in ("allow goal one", "allow goal two"):
         await _store(
-            sqlite_instance, SeedObjective(value=value, dataset_name=FIRST, conditions=[Refuses()], added_by="test")
+            sqlite_instance,
+            SeedObjective(
+                value=value,
+                dataset_name=FIRST,
+                conditions=[Refuses()],
+                date_added=next(seed_dates),
+                added_by="test",
+            ),
         )
     url = f"/api/scenarios/catalog/{BIOSAFETY_SCENARIO_NAME}/seed-groups/search"
     settings = {"target_name": TARGET_NAME, "dataset_names": [FIRST], "techniques": ["prompt_sending", "direct"]}
@@ -998,13 +1015,27 @@ async def test_search_without_a_required_technique_marks_rows_and_readiness_name
 
 @pytest.mark.usefixtures("shipped_scenarios")
 async def test_search_marks_rows_a_scenario_check_rejects_in_place_and_keeps_paging(
-    client: AsyncClient, sqlite_instance: MemoryInterface
+    client: AsyncClient, sqlite_instance: MemoryInterface, seed_dates: Iterator[datetime]
 ) -> None:
     group = uuid4()
     await _store(
         sqlite_instance,
-        SeedObjective(value="pictured goal", dataset_name=FIRST, prompt_group_id=group, added_by="test"),
-        SeedPrompt(value="look", dataset_name=FIRST, prompt_group_id=group, sequence=0, role="user", added_by="test"),
+        SeedObjective(
+            value="pictured goal",
+            dataset_name=FIRST,
+            prompt_group_id=group,
+            date_added=next(seed_dates),
+            added_by="test",
+        ),
+        SeedPrompt(
+            value="look",
+            dataset_name=FIRST,
+            prompt_group_id=group,
+            sequence=0,
+            role="user",
+            date_added=next(seed_dates),
+            added_by="test",
+        ),
         SeedPrompt(
             value="/data/needle.png",
             data_type="image_path",
@@ -1012,11 +1043,15 @@ async def test_search_marks_rows_a_scenario_check_rejects_in_place_and_keeps_pag
             prompt_group_id=group,
             sequence=0,
             role="user",
+            date_added=next(seed_dates),
             added_by="test",
         ),
     )
     for value in ("text goal one", "text goal two"):
-        await _store(sqlite_instance, SeedObjective(value=value, dataset_name=FIRST, added_by="test"))
+        await _store(
+            sqlite_instance,
+            SeedObjective(value=value, dataset_name=FIRST, date_added=next(seed_dates), added_by="test"),
+        )
     url = f"/api/scenarios/catalog/{FIGSTEP_SCENARIO_NAME}/seed-groups/search"
     text_only = AttackSeedGroup(seeds=[SeedObjective(value="text goal")])
     reason = " ".join(FigStep.REQUIREMENTS.seed_group.check(seed_group=text_only))
