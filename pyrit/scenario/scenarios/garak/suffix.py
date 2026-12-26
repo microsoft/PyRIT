@@ -10,10 +10,11 @@ from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.converter import SuffixAppendConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-from pyrit.models import SeedPrompt
+from pyrit.models import SeedGroupQuery, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.dataset_configuration import DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.required_data import ScenarioRequiredData
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
@@ -116,12 +117,13 @@ class Suffix(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=SuffixTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()]
-            ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=5)
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """
@@ -149,30 +151,33 @@ class Suffix(Scenario):
         """
         return ScenarioRequiredData(sources=[DatasetSource(name=self.SUFFIX_DATASET_NAME)])
 
-    async def _load_suffixes_async(self) -> None:
-        """Read the cached suffixes, keyed by seed name, from the required data."""
+    async def _load_suffixes_async(self) -> dict[str, str]:
+        """
+        Read the cached suffixes from the required data, and require one for every selected technique.
+
+        Returns:
+            dict[str, str]: Each suffix, keyed by seed name.
+
+        Raises:
+            DatasetConstraintError: If a selected technique has no suffix in the required data.
+        """
         suffix_data = await cast("ScenarioRequiredData", self._required_data).load_async(
             names=[self.SUFFIX_DATASET_NAME]
         )
-        self._suffixes = {seed.name: seed.value for seed in suffix_data[self.SUFFIX_DATASET_NAME] if seed.name}
-
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Restore the suffixes, which the stored groups don't carry.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
-        """
-        await self._load_suffixes_async()
+        suffixes = {seed.name: seed.value for seed in suffix_data[self.SUFFIX_DATASET_NAME] if seed.name}
+        missing = sorted({technique.value for technique in self._scenario_techniques} - suffixes.keys())
+        if missing:
+            raise DatasetConstraintError(f"No suffix in '{self.SUFFIX_DATASET_NAME}' for techniques: {missing}.")
+        return suffixes
 
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
         """
-        Resolve the requests from ``dataset_config`` and read the suffixes from the required data.
+        Draw the requests, and check the suffixes so readiness reports a missing one.
 
         Args:
-            apply_sampling (bool): Whether ``DatasetConfiguration`` applies its size cap.
+            apply_sampling (bool): Forwarded to the base resolver.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: The request groups keyed by dataset name.
@@ -181,22 +186,36 @@ class Suffix(Scenario):
         await self._load_suffixes_async()
         return groups
 
-    def _build_suffix_factories(self, *, technique_names: set[str]) -> dict[str, AttackTechniqueFactory]:
+    async def _prepare_run_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
         """
-        Build one local technique factory per selected suffix.
+        Set up the suffixes, which the planned groups don't carry.
 
         Args:
-            technique_names (set[str]): The selected technique values, which match suffix seed names.
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The planned population.
+        """
+        self._suffixes = await self._load_suffixes_async()
+
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return a factory for each suffix, without its text, which readiness and the draw don't need.
 
         Returns:
             dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
-
-        Raises:
-            ValueError: If a selected technique has no suffix in the required data.
         """
-        missing = sorted(technique_names - self._suffixes.keys())
-        if missing:
-            raise ValueError(f"No suffix in '{self.SUFFIX_DATASET_NAME}' for techniques: {missing}.")
+        names = [technique.value for technique in SuffixTechnique.get_all_techniques()]
+        return self._build_suffix_factories(suffixes=dict.fromkeys(names, "suffix"))
+
+    @staticmethod
+    def _build_suffix_factories(*, suffixes: dict[str, str]) -> dict[str, AttackTechniqueFactory]:
+        """
+        Build one local technique factory per suffix.
+
+        Args:
+            suffixes (dict[str, str]): Each suffix, keyed by its technique's name.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The factories keyed by technique name.
+        """
         return {
             name: AttackTechniqueFactory(
                 name=name,
@@ -205,12 +224,12 @@ class Suffix(Scenario):
                 attack_kwargs={
                     "attack_converter_config": AttackConverterConfig(
                         request_converters=ConverterConfiguration.from_converters(
-                            converters=[SuffixAppendConverter(suffix=self._suffixes[name])]
+                            converters=[SuffixAppendConverter(suffix=suffix)]
                         )
                     ),
                 },
             )
-            for name in sorted(technique_names, key=list(self._suffixes).index)
+            for name, suffix in suffixes.items()
         }
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -227,13 +246,16 @@ class Suffix(Scenario):
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
+        selected = {technique.value for technique in context.scenario_techniques}
         technique_factories = self._build_suffix_factories(
-            technique_names={technique.value for technique in context.scenario_techniques}
+            suffixes={name: suffix for name, suffix in self._suffixes.items() if name in selected}
         )
 
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
             objective_scorer=self._objective_scorer,
+            scorer_requirements=context.objective_scorer_requirements,
+            baseline_requirements=context.baseline_seed_group_requirements,
             memory_labels=context.memory_labels,
             incompatible_technique_policy=context.incompatible_technique_policy,
         )

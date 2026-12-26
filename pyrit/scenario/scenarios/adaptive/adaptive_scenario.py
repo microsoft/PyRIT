@@ -45,7 +45,6 @@ from pyrit.scenario.scenarios.adaptive.selectors import EpsilonGreedyTechniqueSe
 if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup, ScenarioRunPlan, ScenarioRunPlanAtomicGroup
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-    from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
@@ -63,7 +62,6 @@ class AdaptiveScenario(Scenario):
     """
 
     VERSION: ClassVar[int]
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
 
     @classmethod
@@ -97,12 +95,6 @@ class AdaptiveScenario(Scenario):
         """Return the scenario's technique enum (subclasses must override)."""
         raise NotImplementedError
 
-    @classmethod
-    @abstractmethod
-    def default_dataset_config(cls) -> DatasetAttackConfiguration:
-        """Return the scenario's default ``DatasetAttackConfiguration`` (subclasses must override)."""
-        raise NotImplementedError
-
     def __init__(
         self,
         *,
@@ -118,7 +110,15 @@ class AdaptiveScenario(Scenario):
                 (default) an ``EpsilonGreedyTechniqueSelector`` is created
                 with default settings.
             scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
+
+        Raises:
+            TypeError: If a subclass still defines ``default_dataset_config()``, which nothing reads.
         """
+        if hasattr(self, "default_dataset_config"):
+            raise TypeError(
+                f"{type(self).__name__} defines default_dataset_config(), which was replaced by "
+                "get_default_seed_groups(). Return a SeedGroupQuery with its datasets and maximum from there."
+            )
         self._selector: TechniqueSelector = selector if selector is not None else EpsilonGreedyTechniqueSelector()
         self._selected_seed_group_adaptations: list[dict[str, str]] = []
         self._selected_technique_hashes: dict[str, list[str]] = {}
@@ -126,7 +126,6 @@ class AdaptiveScenario(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=self.get_technique_class(),
-            default_dataset_config=self.default_dataset_config(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )

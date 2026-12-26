@@ -1,4 +1,5 @@
 import type { DatasetInfo } from '@/types'
+import { datasetQueryName } from '@/utils/routeParams'
 
 const SEARCH_PARAM = 'q'
 const MODALITY_PARAM = 'modality'
@@ -10,8 +11,8 @@ const SORT_PARAM = 'sort'
 export const DATASET_SORTS = [
   'name',
   'name_desc',
-  'logical_examples_desc',
-  'logical_examples',
+  'seed_groups_desc',
+  'seed_groups',
 ] as const
 
 export type DatasetSort = (typeof DATASET_SORTS)[number]
@@ -21,8 +22,8 @@ const DEFAULT_DATASET_SORT: DatasetSort = 'name'
 export const DATASET_SORT_LABELS: Record<DatasetSort, string> = {
   name: 'Name (A-Z)',
   name_desc: 'Name (Z-A)',
-  logical_examples_desc: 'Most seed groups',
-  logical_examples: 'Fewest seed groups',
+  seed_groups_desc: 'Most seed groups',
+  seed_groups: 'Fewest seed groups',
 }
 
 export interface DatasetCatalogQuery {
@@ -146,9 +147,9 @@ function matchesOrigins(dataset: DatasetInfo, origins: readonly string[]): boole
 
 function countSort(sort: DatasetSort): 'asc' | 'desc' | null {
   switch (sort) {
-    case 'logical_examples':
+    case 'seed_groups':
       return 'asc'
-    case 'logical_examples_desc':
+    case 'seed_groups_desc':
       return 'desc'
     default:
       return null
@@ -166,7 +167,7 @@ function compareNames(left: DatasetInfo, right: DatasetInfo, direction: 'asc' | 
   const nameOrder = left.name.localeCompare(right.name, 'en', { sensitivity: 'base' })
   const directed = direction === 'asc' ? nameOrder : -nameOrder
   if (directed !== 0) return directed
-  return left.selection_key.localeCompare(right.selection_key, 'en')
+  return datasetQueryName(left).localeCompare(datasetQueryName(right), 'en')
 }
 
 /** Returns catalog rows matching the query. Unknown counts sort after known counts. */
@@ -187,7 +188,7 @@ export function filterDatasets(
   const nameDirection = query.sort === 'name_desc' ? 'desc' : 'asc'
   return matched.sort((left, right) => {
     if (countDirection) {
-      const countOrder = compareCounts(left.logical_examples, right.logical_examples, countDirection)
+      const countOrder = compareCounts(left.seed_group_count, right.seed_group_count, countDirection)
       if (countOrder !== 0) return countOrder
     }
     return compareNames(left, right, countDirection ? 'asc' : nameDirection)

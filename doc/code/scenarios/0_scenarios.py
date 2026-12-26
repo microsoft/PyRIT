@@ -65,20 +65,19 @@
 #    - `technique_class`: Your technique enum class
 #    - Implement `_build_atomic_attacks_async(context)` — the single abstract extension point.
 #      Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line.
+#    - If the whole evaluation needs something from its target, seed groups, or scorer, declare it in
+#      `REQUIREMENTS`. See [Scenario Requirements](./7_scenario_requirements.ipynb).
 #
-# 3. **Default Dataset**: Pass `default_dataset_config=` to `super().__init__()` to specify the datasets your scenario uses out of the box.
-#    - Returns a `DatasetAttackConfiguration` with named sources (e.g., `sources=[DatasetSource(name="my_dataset")]`)
-#    - Users select sources with `--datasets name[:N|:all]`, or pass `dataset_overrides=ScenarioDatasetRequest(...)` in `set_params_from_args`. A custom `dataset_config` replaces the default; overrides apply on top.
-#    - Named sources select at most 5 attack groups per dataset by default; `max_total` caps the union. For any limit, omitted/`None`/empty/`"default"` uses the default; `"all"` removes that limit.
-#    - The deprecated `max_dataset_size` is an exact alias for `max_total`, not a way to disable source caps. To keep the old total-only selection, use `max_per_dataset="all", max_total=10`; to remove both caps, set both to `"all"`. `None` now uses the default, not unlimited selection.
-#    - New runs prepare missing registered datasets once; reads, estimates, and resume never fetch
-#    - Scenarios declare allowed source selections and limit controls. Estimates return resolved `dataset_defaults` and `effective_datasets` separately from requested edits. Name-only selection preserves existing source caps and fetch policies.
+# 3. **Default Seed Groups**: Override `get_default_seed_groups()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
+#    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)`
+#    - It is an instance method, called after the run's parameters are set, so it can read `self.params`
+#    - A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
+#    - A run passes its own `seed_groups`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
 #
 # 4. **Constructor**: Use `@apply_defaults` decorator and call `super().__init__()` with scenario metadata:
 #    - `name`: Descriptive name for your scenario
 #    - `version`: Integer version number
 #    - `technique_class`: The technique enum class for this scenario
-#    - `default_dataset_config`: A `DatasetConfiguration` specifying the scenario's default datasets
 #    - `objective_scorer`: The scorer used to judge responses
 #    - `scenario_result_id`: Optional ID to resume an existing scenario (optional)
 #
@@ -87,15 +86,42 @@
 #    - `objective_target`: The target system being tested (required)
 #    - `scenario_techniques`: List of techniques to execute (optional, uses the catalog's default)
 #    - `max_concurrency`: Number of concurrent operations (default: 4)
-#    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete from
-#      unexpected exceptions (each trial counts separately) before the run fails (default: 0)
+#    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete
+#      (each trial counts separately) before the run fails (default: 0)
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
+#    - `seed_groups`: The datasets and maximum to draw from, or the exact seed groups to run (optional,
+#      uses `get_default_seed_groups()`)
+#
+# A scan in Python never downloads a dataset. Call `await scenario.load_datasets_async()` after you set
+# the run's parameters and before you initialize it, or the run raises `MissingDatasetError` naming that call.
+#
+# ### How PyRIT draws the seed groups
+#
+# A run chooses datasets, optional filters, and one maximum. PyRIT draws a random sample of the seed
+# groups the run can use, up to that maximum, with at least one for each selected technique. Some
+# scenarios also need several types of seed group, such as objectives the target should refuse and ones it
+# should answer, and the sample keeps one of each. Seed groups the run can't use are skipped; they never
+# refuse it.
+# Filters keep a seed group that has any of the listed values, matched in full.
+#
+# Readiness and the run show the same report: how many seed groups were checked and kept, a line for
+# each chosen dataset, and why groups were skipped.
+#
+# ```text
+# Checked 64 seed groups and kept 10.
+#   airt_hate      kept 7 of 40
+#   airt_violence  kept 3 of 24
+#   or_bench_80k   has no objectives
+# Skipped 54:
+#   48: No harm category this scenario scores.
+#   6: crescendo can't send an image.
+# ```
 #
 # ### Example Structure
 #
-# The construction path: define your technique, dataset config, and constructor, then
+# The construction path: define your technique, your default seed groups, and your constructor, then
 # implement `_build_atomic_attacks_async(context)`. Matrix-shaped scenarios delegate to the
 # `build_matrix_atomic_attacks` helper, which builds atomic attacks automatically from the
 # registered attack techniques.
@@ -106,10 +132,9 @@
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.scenario import (
-    DatasetAttackConfiguration,
-    DatasetSource,
     Scenario,
     ScenarioTechnique,
+    SeedGroupQuery,
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.score import TrueFalseScorer
@@ -153,11 +178,12 @@ class MyScenario(Scenario):
             version=self.VERSION,
             objective_scorer=self._objective_scorer,
             technique_class=MyTechnique,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name="dataset_name")], max_total=4
-            ),
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["dataset_name"], max_seed_groups=4)
 
     # Implement the single abstract extension point. Matrix-shaped scenarios delegate
     # to build_matrix_atomic_attacks; pass display_group_fn to customize result grouping
@@ -221,7 +247,7 @@ print_scenario_list(items=response.items)
 #
 # | Axis | Values | Meaning |
 # | --- | --- | --- |
-# | **Execution health** | completed or incomplete | A completed objective returned an `AttackResult`. An incomplete objective raised an exception before it could return one. |
+# | **Execution health** | completed or incomplete | A completed objective returned an `AttackResult` with one of the outcomes below. An incomplete objective raised an exception or returned an `ERROR` result. |
 # | **Objective outcome** | `AttackOutcome.SUCCESS`, `FAILURE`, or `UNDETERMINED` | Whether a completed attack achieved its objective. `FAILURE` is a valid security result, not an execution error. |
 #
 # A model refusal therefore does not make an objective incomplete. PyRIT persists handled structured
@@ -315,7 +341,7 @@ print_scenario_list(items=response.items)
 #
 # ### Retry Mechanism
 #
-# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
+# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception or a returned `ERROR` result uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
 #
 # ### Dynamic Configuration
 #

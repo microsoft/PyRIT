@@ -1,15 +1,15 @@
 import type { DatasetInfo } from '@/types'
 
 import {
-  addedDate, authorsLabel, counted, groupsLabel, httpsUrl, shortUrl, storedModalities,
+  authorsLabel, counted, groupsLabel, httpsUrl, shortUrl, storedModalities,
 } from './datasetFacts'
 
 const BASE: DatasetInfo = {
   name: 'beaver_tails',
-  selection_key: 'dataset:named:beaver_tails',
+  dataset_name: 'beaver_tails',
   loaded: false,
   provider_available: true,
-  logical_examples: null,
+  seed_group_count: null,
   seed_pieces: null,
   objectives: null,
   objective_rows: null,
@@ -78,13 +78,5 @@ describe('dataset facts', () => {
     expect(groupsLabel(['Center for AI Safety', 'UIUC', 'CMU'])).toBe('Center for AI Safety and 2 more')
     expect(groupsLabel(['NVIDIA/garak'])).toBe('NVIDIA/garak')
     expect(groupsLabel([])).toBe('')
-  })
-
-  it('formats when a dataset was added and ignores a missing or malformed time', () => {
-    expect(addedDate('2026-11-30T17:42:10Z')).toBe(
-      new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }),
-    )
-    expect(addedDate(null)).toBeNull()
-    expect(addedDate('not a time')).toBeNull()
   })
 })

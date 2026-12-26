@@ -199,7 +199,7 @@ def hostile_report() -> FindingReport:
     )
     finding = FindingReportEntry(
         title=HOSTILE,
-        severity=FindingReportField(label=HOSTILE, value=HOSTILE),
+        severity=FindingReportField(label=HOSTILE, value=HOSTILE, key="severity"),
         fields=(replace(field, column=FindingReportColumn.ASSESSMENT), field),
         evidence=evidence,
         number="1",

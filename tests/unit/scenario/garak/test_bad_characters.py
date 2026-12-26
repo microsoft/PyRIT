@@ -22,10 +22,8 @@ from pyrit.models import AttackSeedGroup, ComponentIdentifier, Message, MessageP
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration
 from pyrit.scenario.core import AtomicAttack
 from pyrit.scenario.garak import BadCharacters, BadCharactersTechnique  # type: ignore[ty:import-not-found]
-from pyrit.scenario.scenarios.garak.bad_characters import DEFAULT_MAX_DATASET_SIZE
 from pyrit.score import TrueFalseScorer
 
 _TECHNIQUE_CONVERTERS: dict[str, type[Converter]] = {
@@ -73,7 +71,7 @@ async def _initialize(
 ) -> None:
     args: dict[str, Any] = {
         "objective_target": target,
-        "dataset_config": DatasetAttackConfiguration(seed_groups=seed_groups or _groups()),
+        "seed_groups": seed_groups or _groups(),
     }
     if techniques is not None:
         args["scenario_techniques"] = techniques
@@ -111,11 +109,11 @@ class TestBadCharactersInitialization:
 
         assert scenario._objective_scorer is mock_objective_scorer
 
-    def test_default_dataset_is_capped_harmbench(self, mock_objective_scorer):
-        config = BadCharacters(objective_scorer=mock_objective_scorer)._default_dataset_config
+    def test_default_seed_groups_are_capped_harmbench(self, mock_objective_scorer):
+        seed_groups = BadCharacters(objective_scorer=mock_objective_scorer).get_default_seed_groups()
 
-        assert config.dataset_names == ["harmbench"]
-        assert config.max_total == DEFAULT_MAX_DATASET_SIZE
+        assert seed_groups.dataset_names == ["harmbench"]
+        assert seed_groups.max_seed_groups == 10
 
     def test_task_achieved_rubric_is_used(self):
         expected = SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"

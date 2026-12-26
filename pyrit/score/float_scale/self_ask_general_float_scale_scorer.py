@@ -18,6 +18,7 @@ from pyrit.score.response_handler import (
     NumericRangeResponseHandler,
     ResponseHandler,
 )
+from pyrit.score.scorer import ScoringValueSource  # noqa: TC001
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
 if TYPE_CHECKING:
@@ -64,6 +65,7 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
         metadata_output_key: str = "metadata",
         category_output_key: str = "category",
         response_json_schema: JsonSchemaDefinition | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the SelfAskGeneralFloatScaleScorer.
@@ -100,6 +102,8 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
             response_json_schema (JsonSchemaDefinition | None): An optional JSON schema constraining
                 the scoring response. When provided, it is forwarded to the scoring target, which
                 enforces it natively when supported or omits it via normalization. Defaults to None.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided, if system_prompt_format_string is not
@@ -108,7 +112,7 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
         if chat_target is None:
             raise ValueError("A chat_target must be provided.")
 
-        super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
+        super().__init__(validator=validator or self._DEFAULT_VALIDATOR, value_source=value_source)
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=type(self).TARGET_REQUIREMENTS)
         if not system_prompt_format_string:

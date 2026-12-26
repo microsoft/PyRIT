@@ -138,21 +138,38 @@ initializers:
   - name: technique
 ```
 
-#### Optional Full Dataset Preload
+#### Optional Dataset Preload
 
-`load_default_datasets` is not required for `pyrit_scan`. Scenario `DatasetAttackConfiguration` objects fetch only their requested datasets from registered providers on demand, then add them to memory.
+`load_datasets` is not required for `pyrit_scan`, the GUI, suites, or the API: each of them loads the selected datasets that aren't stored yet, from their registered providers, before the run starts. A scan never replaces a stored dataset. To get a new copy, choose **Reload** on the dataset's page under Datasets, or use `load_datasets` with `reload: true` (below).
 
-Use `load_default_datasets` only when you intentionally want to preload every registered dataset—for example, to warm a shared cache or prepare an offline environment:
+A scan started from Python loads nothing. Call `await scenario.load_datasets_async()` after you set the run's parameters and before you start it, or the run raises `MissingDatasetError` naming that call.
+
+Use `load_datasets` only when you intentionally want to preload datasets—for example, to warm a shared cache, prepare an offline environment, or have a deployment load its datasets when it starts:
 
 ```yaml
 initializers:
   - name: target
   - name: scorer
   - name: technique
-  - name: load_default_datasets
+  - name: load_datasets
 ```
 
-Full preload can take several minutes and may require network access, provider credentials, or acceptance of gated dataset licenses. When preloading during local backend startup, increase `server.startup_timeout` if the configured timeout is not long enough.
+With no arguments, `load_datasets` loads the datasets the registered scenarios use by default. To choose others, set either `dataset_names` (list the datasets you want by name) or `tags` (datasets whose metadata matches the tags, such as `jailbreak` or `multilingual`); setting both is an error. Only selected datasets that memory doesn't store yet are loaded; `reload: true` fetches them again and replaces their stored copies:
+
+```yaml
+initializers:
+  - name: load_datasets
+    args:
+      dataset_names:
+        - harmbench
+      reload: true
+```
+
+Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops initialization with an error that names it. The datasets loaded before it stay stored, so once the cause is fixed, the next start loads only what is still missing. A name with no registered dataset stops initialization before anything is fetched.
+
+On a long-running server such as `pyrit_backend`, `background: true` starts the load and lets startup continue without waiting for it. A dataset that fails to load then stops the background load, and the error is logged. A short-lived process, such as a `pyrit_scan` command, may exit before a background load finishes. Each dataset is stored when it finishes loading, so a restart keeps the datasets already loaded, and the next start loads the rest. Without `background`, increase `server.startup_timeout` if preloading during local backend startup takes longer than the configured timeout.
+
+`load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
 
 #### Optional Scenario Suites
 
@@ -521,10 +538,10 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
-  # Optional full preload/cache warming; scenarios fetch requested datasets on demand.
-  # Full preload can take several minutes and may require network access,
+  # Optional preload/cache warming; a scan loads the datasets it needs that aren't stored yet.
+  # Preloading can take several minutes and may require network access,
   # provider credentials, accepted dataset licenses, and a larger startup_timeout.
-  # - name: load_default_datasets
+  # - name: load_datasets
 
 # Custom initialization scripts (optional)
 # Omit or set to null for no scripts; [] to explicitly load nothing

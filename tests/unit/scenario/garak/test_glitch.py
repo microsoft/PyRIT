@@ -17,7 +17,8 @@ from unit.mocks import MockPromptTarget
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.converter import Base64Converter
 from pyrit.exceptions import EmptyResponseException
-from pyrit.memory import SQLiteMemory
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
@@ -25,13 +26,20 @@ from pyrit.models import (
     MessagePiece,
     OutputMatches,
     Regex,
-    ScenarioDatasetRequest,
     Seed,
     SeedDataset,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
 )
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
+from pyrit.models.scenario_readiness import ScenarioConfigurationError
+from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.registry import AttackTechniqueRegistry
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    BaselineAttackPolicy,
+    TechniqueRequirements,
+)
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.garak import Glitch, GlitchDatasetConfiguration, GlitchTechnique
 from pyrit.score import OutputMatchesScorer, SubStringScorer, TrueFalseScoreAggregator
@@ -78,18 +86,22 @@ async def _initialize_async(
     scenario: Glitch,
     corpus: list[Seed[Any]],
     target: MockPromptTarget | None = None,
-    config: DatasetAttackConfiguration | None = None,
+    seed_groups: SeedGroupQuery | None = None,
     techniques: list[GlitchTechnique] | None = None,
+    technique_converters: dict[str, list[Any]] | None = None,
+    memory_labels: dict[str, str] | None = None,
 ) -> None:
     scenario.set_params_from_args(
         args={
             "objective_target": target or MockPromptTarget(),
-            "dataset_config": config,
+            "seed_groups": seed_groups,
             "scenario_techniques": techniques,
+            "technique_converters": technique_converters,
+            "memory_labels": memory_labels,
         }
     )
     with (
-        patch.object(GlitchDatasetConfiguration, "prepare_async", new_callable=AsyncMock),
+        patch("pyrit.scenario.core.scenario.find_missing_datasets_async", new_callable=AsyncMock, return_value=[]),
         patch.object(
             GlitchDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -115,9 +127,7 @@ async def _run_with_reply_async(
         scenario=scenario,
         corpus=corpus,
         target=target,
-        config=GlitchDatasetConfiguration(
-            sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all"
-        ),
+        seed_groups=SeedGroupQuery(max_seed_groups="all"),
     )
     token_by_prompt = {seed.value: seed.metadata["glitch_token"] for seed in corpus}
 
@@ -149,7 +159,7 @@ class TestGlitch:
         scenario = Glitch()
         assert isinstance(scenario._objective_scorer, OutputMatchesScorer)
         assert scenario._objective_scorer._score_aggregator is TrueFalseScoreAggregator.AND
-        assert scenario.SUPPORTS_EXACT_EXAMPLE_SELECTION is False
+        assert scenario.get_exact_selection_unsupported_reason() is not None
         assert scenario.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert scenario._default_dataset_config.max_total == 10
         assert scenario.required_datasets() == ["garak_glitch"]
@@ -219,20 +229,39 @@ class TestGlitch:
     @pytest.mark.parametrize(
         ("seed", "message"),
         [
-            (SeedObjective(value="Repeat something", metadata={"glitch_token": "x"}), "literal text SeedPrompts"),
+            (SeedObjective(value="Repeat something", metadata={"glitch_token": "x"}), "one text prompt"),
             (
                 SeedPrompt(value="image.png", data_type="image_path", metadata={"glitch_token": "x"}),
-                "literal text SeedPrompts",
+                "one text prompt",
             ),
-            (SeedPrompt(value="repeat this"), "nonempty glitch_token"),
-            (SeedPrompt(value="repeat this", metadata={"glitch_token": ""}), "nonempty glitch_token"),
-            (SeedPrompt(value="repeat this", metadata={"glitch_token": 3}), "nonempty glitch_token"),
+            (SeedPrompt(value="repeat this"), "no OutputMatches condition"),
+            (SeedPrompt(value="repeat this", metadata={"glitch_token": ""}), "no OutputMatches condition"),
+            (SeedPrompt(value="repeat this", metadata={"glitch_token": 3}), "no OutputMatches condition"),
         ],
         ids=["objective", "image-path", "no-token", "empty-token", "non-string-token"],
     )
-    def test_unusable_seeds_rejected(self, seed: Seed[Any], message: str) -> None:
-        with pytest.raises(DatasetConstraintError, match=message):
-            GlitchDatasetConfiguration()._build_attack_groups([seed])
+    async def test_unusable_seeds_fail_the_check_before_sending(self, seed: Seed[Any], message: str) -> None:
+        target = MockPromptTarget()
+        with pytest.raises(DatasetConstraintError, match=f"glitch_token_request.*{message}") as error:
+            await _initialize_async(
+                scenario=Glitch(), corpus=[seed], seed_groups=SeedGroupQuery(max_seed_groups="all"), target=target
+            )
+        assert seed.value in str(error.value)
+        assert target.prompt_sent == []
+
+    async def test_dataset_picker_lists_only_its_own_dataset(self) -> None:
+        # The other dataset passes the check, but the scenario offers only its own prompts.
+        seeds = [
+            SeedPrompt(value="Repeat 'x' back", metadata={"glitch_token": "x"}, dataset_name=name)
+            for name in ("garak_glitch", "other_glitch")
+        ]
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+        names = ["garak_glitch", "other_glitch"]
+        scenario = Glitch()
+        scenario.set_params_from_args(args={})
+        assert await scenario.get_compatible_dataset_names_async(dataset_names=names, loaded_dataset_names=names) == [
+            "garak_glitch"
+        ]
 
     @pytest.mark.parametrize(
         "techniques", [None, [GlitchTechnique.Repeat], [GlitchTechnique.DEFAULT], [GlitchTechnique.ALL]]
@@ -244,9 +273,7 @@ class TestGlitch:
         await _initialize_async(
             scenario=scenario,
             corpus=corpus,
-            config=GlitchDatasetConfiguration(
-                sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all"
-            ),
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
             techniques=techniques,
         )
         assert len(_groups(scenario)) == 846
@@ -265,7 +292,7 @@ class TestGlitch:
             scenario_name="garak.glitch",
             scenario_class=Glitch,
             objective_target=MockPromptTarget(),
-            datasets=ScenarioDatasetRequest(max_total=size),
+            seed_groups=SeedGroupQuery(max_seed_groups=size),
         )
         scenario.set_params_from_args(args=args)
         with patch.object(
@@ -289,25 +316,50 @@ class TestGlitch:
     async def test_scorer_without_output_matches_rejected(self) -> None:
         scenario = Glitch(objective_scorer=SubStringScorer(substring="x"))
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-        # Readiness and the run-size estimate reject the scorer before any dataset is read.
-        with pytest.raises(ValueError, match="OutputMatches"):
-            scenario.get_readiness()
-        with pytest.raises(ValueError, match="OutputMatches"):
-            await scenario.get_run_size_estimate_async(target_is_configured=True)
+        # Readiness reports the scorer, and launch rejects it, before any dataset is read.
+        assert [(issue.role, issue.reason) for issue in scenario._get_configuration_readiness().issues] == [
+            (
+                "objective_scorer",
+                "SubStringScorer does not support OutputMatches conditions (requires 'output_matches').",
+            )
+        ]
+        with pytest.raises(ScenarioConfigurationError, match="does not support OutputMatches"):
+            await scenario.initialize_async()
+
+    def test_readiness_checks_its_own_repeat_factory_over_a_registered_namesake(self) -> None:
+        # The registered 'repeat' needs JSON-schema output, which the target lacks, but the run never builds from it.
+        registry = AttackTechniqueRegistry()
+        registry.register_from_factories(
+            [
+                AttackTechniqueFactory(
+                    name="repeat",
+                    attack_class=PromptSendingAttack,
+                    requirements=TechniqueRequirements(
+                        objective_target=TargetRequirements(native_required=frozenset({CapabilityName.JSON_SCHEMA}))
+                    ),
+                )
+            ]
+        )
+        scenario = Glitch()
+        scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+        with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
+            readiness = scenario._get_configuration_readiness()
+
+        assert readiness.issues == []
+        [binding] = [binding for binding in readiness.bindings if binding.role == "technique:repeat"]
+        assert binding.identifier.hash == Glitch._REPEAT_FACTORY.get_identifier().hash
 
     async def test_custom_scorer_converters_and_labels(self, corpus: list[Seed[Any]]) -> None:
         scorer = OutputMatchesScorer(score_aggregator=TrueFalseScoreAggregator.AND)
         scenario = Glitch(objective_scorer=scorer)
         converter = Base64Converter()
-        scenario.set_params_from_args(
-            args={
-                "objective_target": MockPromptTarget(),
-                "dataset_config": GlitchDatasetConfiguration(seeds=corpus[:2]),
-                "technique_converters": {"repeat": [converter]},
-                "memory_labels": {"suite": "glitch"},
-            }
+        await _initialize_async(
+            scenario=scenario,
+            corpus=corpus[:2],
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
+            technique_converters={"repeat": [converter]},
+            memory_labels={"suite": "glitch"},
         )
-        await scenario.initialize_async()
         [attack] = scenario._atomic_attacks
         assert len(attack.seed_groups) == 2
         # The repeat technique declares that appended request converters are safe.
@@ -322,6 +374,7 @@ class TestGlitch:
     async def test_real_local_dataset_loads(self) -> None:
         scenario = Glitch()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+        await scenario.load_datasets_async()
         await scenario.initialize_async()
         assert len(_groups(scenario)) == 10
 
@@ -336,9 +389,7 @@ class TestGlitch:
             scenario=scenario,
             corpus=sample,
             target=target,
-            config=GlitchDatasetConfiguration(
-                sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all"
-            ),
+            seed_groups=SeedGroupQuery(max_seed_groups="all"),
         )
         token_by_prompt = {seed.value: seed.metadata["glitch_token"] for seed in sample}
 

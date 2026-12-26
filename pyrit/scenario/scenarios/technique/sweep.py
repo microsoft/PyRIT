@@ -24,13 +24,13 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
     ScenarioRunSizeFactor,
+    SeedGroupQuery,
     SeedGroupRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
 from pyrit.scenario.core import INLINE_DATASET_NAME
 from pyrit.scenario.core.atomic_attack import AtomicAttack, name_objective_attacks
 from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import (
     build_matrix_atomic_attacks,
     objective_scorer_pool,
@@ -83,7 +83,6 @@ class Sweep(Scenario):
     VERSION: int = 1
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
     _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = "Select an objective scorer, or register a default objective scorer."
 
     @apply_defaults
@@ -99,17 +98,20 @@ class Sweep(Scenario):
         Args:
             objective_scorer (TrueFalseScorer | CompatibleScorers | None): Scorer for the supplied
                 objectives, or a ``CompatibleScorers`` pool from which each dataset selects the first
-                candidate that meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
+                candidate that accepts its objectives.
                 If omitted, execution requires a registered default objective scorer.
             scenario_result_id (str | None): Existing sweep result to resume.
         """
         super().__init__(
             version=self.VERSION,
             technique_class=_build_sweep_technique(),
-            default_dataset_config=DatasetAttackConfiguration(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return a query without datasets, so a run needs one chosen."""
+        return SeedGroupQuery(max_seed_groups=5)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -169,6 +171,15 @@ class Sweep(Scenario):
             )
         return super()._get_default_objective_scorer()
 
+    def _baseline_needs_technique(self) -> bool:
+        """
+        Say whether the baseline sends only groups that a technique also runs.
+
+        Returns:
+            bool: False with ``stop_on_success``, which tries the baseline on every objective.
+        """
+        return super()._baseline_needs_technique() and not self.params.get("stop_on_success")
+
     def _skips_technique(self, factory: AttackTechniqueFactory) -> bool:
         """
         With ``stop_on_success`` and a pool, judge each technique only by the candidates a dataset can select.
@@ -200,8 +211,8 @@ class Sweep(Scenario):
             return False
         config = self._dataset_config
         inline_groups = config._inline_attack_groups()
-        dataset_requirements = config.get_scorer_requirements_by_dataset()
-        scorer_requirements = self._get_objective_scorer_requirements()
+        dataset_requirements = self._get_scorer_requirements_by_dataset()
+        scorer_requirements = self.get_requirements().objective_scorer
         judges: list[TrueFalseScorer] = []
         for dataset_name in config.dataset_names or [INLINE_DATASET_NAME]:
             requirements = ScorerRequirements.combine(scorer_requirements, dataset_requirements.get(dataset_name))
@@ -273,7 +284,6 @@ class Sweep(Scenario):
             build_matrix_atomic_attacks,
             context=context,
             objective_scorer=self._objective_scorer_input,
-            scorer_requirements=self._get_objective_scorer_requirements(),
             display_group_fn=lambda combo: combo.dataset_name,
         )
 
@@ -292,9 +302,9 @@ class Sweep(Scenario):
                 no selected technique can run any objective, so the run refuses to start.
         """
         objective_scorer = self._objective_scorer_input
-        scorer_requirements = self._get_objective_scorer_requirements()
+        scorer_requirements = context.objective_scorer_requirements
         pool = objective_scorer_pool(objective_scorer)
-        dataset_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
+        dataset_requirements = context.scorer_requirements_by_dataset
         selections = {
             dataset_name: select_dataset_objective_scorer(
                 pool=pool,
@@ -304,9 +314,7 @@ class Sweep(Scenario):
             )
             for dataset_name, seed_groups in context.seed_groups_by_dataset.items()
         }
-        cells = self._build_judged_cells(
-            context=context, selections=selections, scorer_requirements=scorer_requirements
-        )
+        cells = self._build_judged_cells(context=context, selections=selections)
         if context.scenario_techniques and not cells:
             # The base refuses to start a run in which no selected technique runs.
             return []
@@ -386,7 +394,6 @@ class Sweep(Scenario):
         *,
         context: ScenarioContext,
         selections: Mapping[str, ScorerSelection | None],
-        scorer_requirements: ScorerRequirements | None,
     ) -> list[AtomicAttack]:
         """
         Build the technique cells, each judged by its dataset's objective scorer.
@@ -398,7 +405,6 @@ class Sweep(Scenario):
         Args:
             context (ScenarioContext): The run's resolved inputs.
             selections (Mapping[str, ScorerSelection | None]): Each dataset's judge, selected from the full pool.
-            scorer_requirements (ScorerRequirements | None): What the scenario requires from the objective scorer.
 
         Returns:
             list[AtomicAttack]: The technique cells, without a baseline.
@@ -408,7 +414,6 @@ class Sweep(Scenario):
             return build_matrix_atomic_attacks(
                 context=replace(context, include_baseline=False),
                 objective_scorer=objective_scorer,
-                scorer_requirements=scorer_requirements,
                 display_group_fn=lambda combo: combo.dataset_name,
             )
         judges: dict[int, ScorerCandidate] = {}
@@ -430,7 +435,6 @@ class Sweep(Scenario):
                         include_baseline=False,
                     ),
                     objective_scorer=CompatibleScorers(candidates=[judges[candidate_index]]),
-                    scorer_requirements=scorer_requirements,
                     display_group_fn=lambda combo: combo.dataset_name,
                 )
             )

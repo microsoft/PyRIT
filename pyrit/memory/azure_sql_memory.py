@@ -2,9 +2,11 @@
 # Licensed under the MIT license.
 
 import asyncio
+import json
 import logging
 import os
 import struct
+import uuid
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -14,12 +16,13 @@ from urllib.parse import urlparse
 
 from sqlalchemy import (
     String,
+    Uuid,
     and_,
     create_engine,
     event,
-    exists,
     func,
     literal_column,
+    select,
     text,
 )
 from sqlalchemy import cast as sql_cast
@@ -39,8 +42,8 @@ from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
     AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
-    PromptMemoryEntry,
     ScenarioResultEntry,
+    SeedEntry,
     UTCDateTime,
 )
 from pyrit.memory.memory_session import MemorySession
@@ -48,8 +51,6 @@ from pyrit.memory.storage import AzureBlobStorageIO
 from pyrit.models import ConversationStats
 
 if TYPE_CHECKING:
-    import uuid
-
     import pyodbc
     from azure.core.credentials import AccessToken
     from sqlalchemy.sql import SQLColumnExpression
@@ -464,44 +465,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             # add the encoded token
             cparams["attrs_before"] = {self.SQL_COPT_SS_ACCESS_TOKEN: packed_azure_token}
 
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
-        """
-        Generate SQL conditions for filtering message pieces by memory labels.
-
-        Uses JSON_VALUE() function specific to SQL Azure to query label fields in JSON format.
-
-        Matches labels on an AttackResultEntry that shares the same conversation_id.
-
-        Args:
-            memory_labels (dict[str, str]): Dictionary of label key-value pairs to filter by.
-
-        Returns:
-            list: List containing a single SQLAlchemy OR condition with bound parameters.
-        """
-        are_label_parts: list[str] = []
-        are_bindparams: dict[str, str] = {}
-
-        for key_index, (key, value) in enumerate(memory_labels.items()):
-            path_param = f"are_ml_path_{key_index}"
-            are_param = f"are_ml_{key_index}"
-            are_label_parts.append(f'JSON_VALUE("AttackResultEntries".labels, :{path_param}) = :{are_param}')
-            are_bindparams[path_param] = f'$."{key}"'
-            are_bindparams[are_param] = str(value)
-
-        combined_are = " AND ".join(are_label_parts)
-        are_match = exists().where(
-            and_(
-                AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                AttackResultEntry.labels.isnot(None),
-                cast(
-                    "ColumnElement[bool]",
-                    text(f'ISJSON("AttackResultEntries".labels) = 1 AND {combined_are}').bindparams(**are_bindparams),
-                ),
-            )
-        )
-
-        return [are_match]
-
     def _get_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[TextClause]:
         """
         Generate SQL conditions for filtering by prompt metadata.
@@ -577,6 +540,18 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             Any: SQLAlchemy text condition with bound parameters.
         """
         return self._get_metadata_conditions(prompt_metadata=metadata)[0]
+
+    def _get_seed_group_ids_condition(self, *, group_ids: Sequence[uuid.UUID]) -> ColumnElement[bool]:
+        """
+        Return the condition that a stored seed belongs to one of these seed groups.
+
+        The IDs are one JSON parameter: SQL Server takes seconds to compile a statement with 1,000 parameters.
+
+        Returns:
+            ColumnElement[bool]: The condition.
+        """
+        listed = func.openjson(json.dumps([str(group_id) for group_id in group_ids])).table_valued("value")
+        return func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).in_(select(sql_cast(listed.c.value, Uuid())))
 
     def _get_condition_json_property_match(
         self,

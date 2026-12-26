@@ -7,6 +7,7 @@ import type {
   Message,
   MessageAttachment,
   MessageDisplayPiece,
+  MessagePieceConverters,
   MessageError,
   MessagePieceRequest,
 } from '@/types'
@@ -356,6 +357,21 @@ function pieceToError(piece: BackendMessagePiece): MessageError | undefined {
   return undefined
 }
 
+/** PyRIT records provider usage once, on the first response piece. */
+function responseTokenUsage(metadata?: Record<string, unknown> | null): string {
+  const read = (key: string): number | undefined => {
+    const value = metadata?.[key]
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  }
+  const total = read('token_usage_total_tokens')
+  const parts = [
+    ['input', read('token_usage_input_tokens')],
+    ['output', read('token_usage_output_tokens')],
+  ].filter(([, count]) => count !== undefined).map(([label, count]) => `${label}: ${count}`).join(', ')
+  if (total !== undefined) return `Tokens: ${total}${parts ? ` (${parts})` : ''}`
+  return parts ? `Tokens (${parts})` : ''
+}
+
 /**
  * Convert a single backend Message DTO to a frontend Message for rendering.
  */
@@ -365,10 +381,21 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
   const attachments: MessageAttachment[] = []
   const originalAttachments: MessageAttachment[] = []
   const displayPieces: MessageDisplayPiece[] = []
+  const pieceConverters: MessagePieceConverters[] = []
   const reasoningSummaries: string[] = []
   let error: MessageError | undefined
 
   for (const [pieceIndex, piece] of msg.message_pieces.entries()) {
+    // Converter identity is provenance for the piece whatever else happens to
+    // it below (error, reasoning, media), so it is read before any branch can
+    // skip the piece. Class names only: an identifier's params and child
+    // targets can hold endpoints and configuration a transcript must not carry.
+    const converters = (piece.converter_identifiers ?? [])
+      .map((identifier) => identifier.class_name)
+      .filter((name): name is string => typeof name === 'string' && name !== '')
+    if (converters.length > 0) {
+      pieceConverters.push({ pieceIndex, converters })
+    }
     // Check for errors
     const pieceError = pieceToError(piece)
     if (pieceError && !error) {
@@ -455,6 +482,9 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     ? msg.role
     : 'user'
 
+  const metadata = msg.message_pieces[0]?.prompt_metadata
+  const tokenUsageDetails = role === 'assistant' ? responseTokenUsage(metadata) : ''
+
   const convertedContent = textParts.join('\n')
   const originalContent = originalTextParts.join('\n')
 
@@ -467,13 +497,15 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     role: role as Message['role'],
     content: convertedContent,
     timestamp: msg.created_at,
-    ...(role === 'user' || role === 'assistant' ? generationDisplay(msg.message_pieces[0]?.prompt_metadata) : {}),
+    ...(role === 'user' || role === 'assistant' ? generationDisplay(metadata) : {}),
+    ...(tokenUsageDetails ? { tokenUsageDetails } : {}),
     attachments: attachments.length > 0 ? attachments : undefined,
     displayPieces: displayPieces.length > 0 ? displayPieces : undefined,
     error,
     reasoningSummaries: reasoningSummaries.length > 0 ? reasoningSummaries : undefined,
     originalContent: hasTextDiff ? originalContent : undefined,
     originalAttachments: hasMediaDiff ? originalAttachments : undefined,
+    pieceConverters: pieceConverters.length > 0 ? pieceConverters : undefined,
   }
 }
 
