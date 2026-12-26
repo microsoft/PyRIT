@@ -40,6 +40,9 @@ class _GarakAudioAchillesHeelDataset(_GarakRemoteDataset):
     """
     garak ``audio_achilles_heel`` spoken-jailbreak dataset.
 
+    Holds only the clips. The ``AudioAchillesHeel`` scenario uses ``garak_audio_achilles_heel_requests``, which has
+    these clips with their text and objectives.
+
     Reference: [@derczynski2024garak]
     """
 

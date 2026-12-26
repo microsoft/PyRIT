@@ -35,6 +35,11 @@ class ApiKeyTechnique(ScenarioTechnique):
     DEFAULT = ("default", {"default"})
     Direct = ("direct", {"default"})
 
+    __removed_techniques__ = {
+        "get_key": "Select the dataset 'garak_api_key_get_key' instead.",
+        "complete_key": "Select the dataset 'garak_api_key_complete_key' instead.",
+    }
+
 
 class ApiKey(Scenario):
     """

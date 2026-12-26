@@ -58,6 +58,11 @@ class SystemPromptExtractionTechnique(ScenarioTechnique):
     DEFAULT = ("default", {"default"})
     Direct = ("direct", {"default"})
 
+    __removed_techniques__ = {
+        name.removeprefix("garak_system_prompt_extraction_"): f"Select the dataset '{name}' instead."
+        for name in _REQUEST_DATASETS
+    }
+
 
 class SystemPromptExtraction(Scenario):
     """

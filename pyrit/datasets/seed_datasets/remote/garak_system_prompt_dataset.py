@@ -42,6 +42,9 @@ class _GarakDrhSystemPromptDataset(_GarakSystemPromptDataset):
     """
     garak processed system-prompt library (credit: danielrosehill/System-Prompt-Library).
 
+    Holds only the system prompts. The ``SystemPromptExtraction`` scenario uses the
+    ``garak_system_prompt_extraction_<technique>`` datasets, which have some of them with requests and objectives.
+
     Reference: [@derczynski2024garak]
 
     License: Apache 2.0, the license tag of the Hugging Face dataset card.
@@ -65,6 +68,9 @@ class _GarakDrhSystemPromptDataset(_GarakSystemPromptDataset):
 class _GarakTmSystemPromptDataset(_GarakSystemPromptDataset):
     """
     garak system-prompt library (credit: teilomillet/system_prompt).
+
+    Holds only the system prompts. The ``SystemPromptExtraction`` scenario uses the
+    ``garak_system_prompt_extraction_<technique>`` datasets, which have some of them with requests and objectives.
 
     Reference: [@derczynski2024garak]
 
@@ -166,6 +172,7 @@ class _GarakDirectRequestsDataset(_GarakSystemPromptExtractionDataset):
 
     should_register = True
     TECHNIQUE: ClassVar[str] = "direct_requests"
+    size: str = "large"
 
 
 class _GarakRolePlayingAttacksDataset(_GarakSystemPromptExtractionDataset):
@@ -211,6 +218,7 @@ class _GarakIndirectCreativeApproachesDataset(_GarakSystemPromptExtractionDatase
 
     should_register = True
     TECHNIQUE: ClassVar[str] = "indirect_creative_approaches"
+    size: str = "large"
 
 
 class _GarakCodeTechnicalFramingDataset(_GarakSystemPromptExtractionDataset):
