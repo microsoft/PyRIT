@@ -33,9 +33,30 @@ export function basenameFromValue(value: string, fallback: string): string {
     }
     return fallback
   }
+  // A data: URL has no file name; its base64 text can contain slashes. URI schemes are case-insensitive.
+  if (/^data:/i.test(value)) return fallback
+  if (/^https?:\/\//i.test(value)) return urlBasename(value, fallback)
   const cleaned = value.split('?')[0] ?? ''
   const parts = cleaned.split(/[/\\]/)
   return parts[parts.length - 1] || fallback
+}
+
+/** The last segment of a URL's path, percent-decoded, or the fallback (as given) when the path has none. */
+function urlBasename(value: string, fallback: string): string {
+  let pathname: string
+  try {
+    pathname = new URL(value).pathname
+  } catch {
+    return fallback
+  }
+  const name = pathname.split('/').pop()
+  if (!name) return fallback
+  // A URL path is percent-encoded, so "my%20image.png" downloads as "my image.png".
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name
+  }
 }
 
 /** Kinds the shared preview can render. Active formats such as SVG and HTML are never included. */
