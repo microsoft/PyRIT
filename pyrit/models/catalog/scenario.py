@@ -585,12 +585,8 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
 
     model_config = ConfigDict(extra="forbid")
 
-    dataset_names: _RequestNames | None = Field(
-        None,
-        description=(
-            "Loaded datasets to search; omit to search every loaded dataset the scenario draws from "
-            "under these scan settings"
-        ),
+    dataset_names: list[_RequestName] = Field(
+        ..., max_length=1_500, description="Loaded datasets to search, at most as many as one search can read"
     )
     search: str | None = Field(
         None,

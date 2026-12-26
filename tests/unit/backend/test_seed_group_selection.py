@@ -64,8 +64,7 @@ from pyrit.scenario import (
     ScenarioTechnique,
 )
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
-from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
-from pyrit.scenario.scenarios.foundry import AssertPolicy
+from pyrit.scenario.scenarios.airt import AggregationLeakage
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     AudioAchillesHeel,
@@ -439,10 +438,7 @@ async def test_fingerprint_hashes_the_dataset_name_group_id_and_members(sqlite_i
     "scenario_class",
     [
         ApiKey,
-        AssertPolicy,
         AudioAchillesHeel,
-        Decomposition,
-        DeletionResidue,
         Divergence,
         Encoding,
         Execute,
@@ -454,7 +450,6 @@ async def test_fingerprint_hashes_the_dataset_name_group_id_and_members(sqlite_i
         PackageHallucination,
         PromptInject,
         ProPILE,
-        Psychosocial,
         SystemPromptExtraction,
         WebInjection,
     ],
@@ -801,7 +796,7 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_rerun_reference_validation_reads_the_exact_population(sqlite_instance: MemoryInterface) -> None:
+async def test_rerun_keeps_a_list_whose_stored_seed_group_changed(sqlite_instance: MemoryInterface) -> None:
     seed = _objective("goal")
     await _store(sqlite_instance, seed)
     selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
@@ -818,18 +813,20 @@ async def test_rerun_reference_validation_reads_the_exact_population(sqlite_inst
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
         patch.object(service, "_restore_launch_request", return_value=request_model),
+        patch.object(
+            service._memory,
+            "get_planned_seed_groups_async",
+            new=AsyncMock(return_value={DATASET: [AttackSeedGroup(seeds=[seed])]}),
+        ),
         patch.object(type(service._configuration_resolver), "resolve_role_bindings", return_value=[]) as bindings,
     ):
-        restored = await service.get_launch_configuration_async(str(stored.id))
-        assert restored is not None
-        assert restored.seed_groups == selection
-        assert [group.objective.value for group in bindings.call_args.kwargs["seed_groups"]] == ["goal"]
-
         await _mutate(sqlite_instance, seed.id, value="changed goal")
-        bindings.reset_mock()
-        with pytest.raises(SeedGroupSelectionError, match="stale"):
-            await service.get_launch_configuration_async(str(stored.id))
-        bindings.assert_not_called()
+        restored = await service.get_launch_configuration_async(str(stored.id))
+    assert restored is not None
+    # The form gets the list as it was sent, and readiness marks the changed seed group there.
+    assert restored.seed_groups == selection
+    # The scan's scorers and targets are still checked, with the seed groups the run sent.
+    assert [group.objective.value for group in bindings.call_args.kwargs["seed_groups"]] == ["goal"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

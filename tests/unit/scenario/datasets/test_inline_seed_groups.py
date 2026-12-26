@@ -10,7 +10,6 @@ from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -21,9 +20,7 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
-    DatasetSelectionMode,
     Parameter,
-    ScenarioDatasetOptions,
     ScenarioRunPlan,
     SeedDataset,
     SeedGroupOutcome,
@@ -620,26 +617,8 @@ async def test_readiness_checks_a_list_the_same_way_for_a_scenario_that_reads_re
     ]
 
 
-class _IngredientScenario(_MatrixScenario):
-    """Reads one dataset in full to build its attacks, and runs only some other datasets."""
-
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=["stored", "unloaded"])
-    REQUIRED_DATASETS = ("ingredients",)
-
-
 class _OwnDataScenario(_MatrixScenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = "Builds its prompts from its own corpus."
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_exact_lists_search_loaded_permitted_datasets_other_than_required_data_by_default() -> None:
-    scenario = _IngredientScenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
-
-    names = scenario.datasets.list_searchable(loaded_dataset_names=["ingredients", "other", "stored"])
-
-    # "other" is loaded, but the scenario's dataset options don't permit it.
-    assert names == ["stored"]
 
 
 class _ChooseDatasetScenario(_MatrixScenario):
@@ -663,34 +642,6 @@ async def test_a_draw_without_a_dataset_is_refused_when_the_scenario_has_require
         assert (issue.role, issue.reason) == ("datasets", "Select a dataset.")
         with pytest.raises(DatasetConstraintError, match=r"^Select a dataset\.$"):
             await ScenarioRunner(scenario).prepare_async()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_rejects(
-    sqlite_instance: MemoryInterface,
-) -> None:
-    group_id = uuid4()
-    instructed = [
-        SeedObjective(value="instructed goal", dataset_name="instructed", prompt_group_id=group_id),
-        SeedPrompt(
-            value="instructions", role="system", sequence=0, dataset_name="instructed", prompt_group_id=group_id
-        ),
-    ]
-    await sqlite_instance.add_seeds_to_memory_async(seeds=instructed, added_by="test")
-    scenario = _UserPromptsOnlyScenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
-
-    compatible = await scenario.datasets.list_compatible_async(
-        dataset_names=["instructed"], loaded_dataset_names={"instructed"}
-    )
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("not read")
-    ):
-        names = scenario.datasets.list_searchable(loaded_dataset_names=["instructed"])
-
-    # A named run can't use the dataset; an exact list can still pick its other rows, and the rejected row is marked.
-    assert compatible == []
-    assert names == ["instructed"]
 
 
 def test_a_scenario_that_lists_no_seed_groups_parameter_says_so() -> None:

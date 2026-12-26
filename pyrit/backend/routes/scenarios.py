@@ -316,10 +316,7 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
     responses={
         400: {
             "model": _SelectionOrProblemDetail,
-            "description": (
-                "Unsupported scenario, invalid scan settings or cursor, a dataset that isn't loaded, "
-                "or more datasets than one search reads"
-            ),
+            "description": ("Unsupported scenario, invalid scan settings or cursor, or a dataset that isn't loaded"),
         },
         404: {"model": ProblemDetail, "description": "Scenario not found"},
         500: {"model": ProblemDetail, "description": "A stored seed of a found row is damaged"},

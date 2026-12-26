@@ -102,23 +102,6 @@ class ScenarioDatasets:
             if name in self._required or (name not in ruled_out if name in loaded_dataset_names else name in own)
         ]
 
-    def list_searchable(self, *, loaded_dataset_names: Sequence[str]) -> list[str]:
-        """
-        List the stored datasets to look for seed groups in, when the user picks them one by one.
-
-        Args:
-            loaded_dataset_names (Sequence[str]): The datasets that are stored.
-
-        Returns:
-            list[str]: The names, in the order given, without the ones the scenario always reads.
-        """
-        permitted = self._get_permitted_names()
-        return [
-            name
-            for name in loaded_dataset_names
-            if (permitted is None or name in permitted) and name not in self._required
-        ]
-
     async def find_missing_async(self) -> list[str]:
         """
         Find the run's datasets that aren't stored, without loading them.

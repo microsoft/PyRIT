@@ -398,14 +398,24 @@ class ScenarioRunService:
             return await self._start_run_locked_async(request=request, initial_metadata={})
 
     async def get_launch_configuration_async(self, scenario_result_id: str) -> RunScenarioRequest | None:
-        """Return saved launch inputs for a new run, without admitting or starting work."""
+        """
+        Return saved launch inputs for a new run, without admitting or starting work.
+
+        A saved list comes back as it was sent, even if a stored seed group changed since. Readiness says which.
+
+        Returns:
+            RunScenarioRequest | None: The inputs, or None for an unknown run.
+        """
         stored = await self._memory.get_scenario_result_header_async(scenario_result_id=scenario_result_id)
         if stored is None:
             return None
         request = await asyncio.to_thread(self._restore_launch_request, stored=stored)
         scenario_class = ScenarioRegistry.get_registry_singleton().get_class(request.scenario_name)
         seed_groups = await self._configuration_resolver.resolve_seed_groups_async(
-            scenario_class=scenario_class, seed_groups=request.seed_groups, memory=self._memory, inspect_only=True
+            scenario_class=scenario_class,
+            seed_groups=request.seed_groups,
+            memory=self._memory,
+            scenario_result_id=str(stored.id),
         )
         await asyncio.to_thread(
             self._validate_rerun_references, stored=stored, request=request, seed_groups=seed_groups
