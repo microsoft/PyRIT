@@ -655,15 +655,12 @@ def test_a_scenario_that_lists_no_seed_groups_parameter_says_so() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_reason() -> None:
+def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_reason() -> None:
     scenario = _OwnDataScenario()
-    scenario.set_params_from_args(
-        args={"objective_target": MockPromptTarget(), "seed_groups": [_objective("goal")], "include_baseline": False}
-    )
 
     assert scenario.get_exact_selection_unsupported_reason() == "Builds its prompts from its own corpus."
     with pytest.raises(SeedGroupSelectionError, match="Builds its prompts from its own corpus.") as caught:
-        await scenario.readiness_checker.check_async()
+        scenario.set_params_from_args(args={"seed_groups": [_objective("goal")]})
 
     assert caught.value.code == "unsupported"
 

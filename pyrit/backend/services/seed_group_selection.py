@@ -165,7 +165,7 @@ def _reference_problem(
         != reference.fingerprint
     ):
         code = "stale"
-        detail = "The stored seed group changed. Refresh the dataset or choose the seed group again."
+        detail = "The stored seed group changed after it was added. Use its latest version or remove it."
     else:
         return None
     return SeedGroupSelectionProblem(

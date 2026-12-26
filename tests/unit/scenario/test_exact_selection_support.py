@@ -3,6 +3,7 @@
 
 """Every registered scenario checks seed groups one by one, and accepts passed ones if it runs exact lists."""
 
+import re
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -15,6 +16,7 @@ from pyrit.models import (
     BoundedDatasetSize,
     Refuses,
     SeedGroupQuery,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
     TargetIdentifier,
@@ -69,6 +71,7 @@ def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenari
     assert estimate.dataset_size == BoundedDatasetSize(value=1)
 
 
+@pytest.mark.usefixtures("patch_central_database", "technique_catalog")
 @pytest.mark.parametrize(
     "scenario_class",
     [scenario for scenario in _SCENARIOS if scenario.get_exact_selection_unsupported_reason() is not None],
@@ -80,6 +83,10 @@ def test_scenario_that_cannot_run_exact_lists_says_why_in_one_sentence(scenario_
     assert reason is not None
     assert reason.endswith(".")
     assert ". " not in reason
+    with pytest.raises(SeedGroupSelectionError, match=re.escape(reason)):
+        scenario_class().set_params_from_args(
+            args={"seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])]}
+        )
 
 
 def _varied_groups() -> list[AttackSeedGroup]:

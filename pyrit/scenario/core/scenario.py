@@ -585,6 +585,7 @@ class Scenario(ABC):
         Raises:
             ValueError: If a parameter is unknown, missing, or can't be converted to its type, or the scenario already
                 has a runner.
+            SeedGroupSelectionError: If the scenario can't run a list of seed groups.
         """
         self._require_no_runner()
         for replaced in ("dataset_config", "dataset_overrides"):
@@ -594,6 +595,9 @@ class Scenario(ABC):
                     "SeedGroupQuery(dataset_names=['airt_hate'], harm_categories=['hate'], max_seed_groups=20), "
                     "or a list of AttackSeedGroup."
                 )
+        reason = self.get_exact_selection_unsupported_reason()
+        if isinstance(args.get("seed_groups"), (list, tuple)) and reason is not None:
+            raise SeedGroupSelectionError(code="unsupported", detail=reason)
         declared = self.supported_parameters()
         if any(parameter.name == "version" for parameter in declared):
             raise ValueError(
@@ -898,9 +902,6 @@ class Scenario(ABC):
         return False
 
     def _resolve_seed_groups(self, requested: Any) -> SeedGroupQuery | Sequence[AttackSeedGroup]:
-        reason = self.get_exact_selection_unsupported_reason()
-        if isinstance(requested, (list, tuple)) and reason is not None:
-            raise SeedGroupSelectionError(code="unsupported", detail=reason)
         return _resolve_seed_groups(
             requested,
             default=self.get_default_seed_groups(),
