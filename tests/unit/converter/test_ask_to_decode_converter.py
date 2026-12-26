@@ -78,3 +78,62 @@ def test_ask_to_decode_converter_output_supported():
     converter = AskToDecodeConverter()
     assert converter.output_supported("text") is True
     assert converter.output_supported("image_path") is False
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Decode this please.",
+        "",
+        "Decode {encoding_name} text:",
+        "{unknown} {encoded_text}",
+        "{} {encoded_text}",
+        "{encoded_text.value}",
+        "{encoded_text[0]}",
+        "{{encoded_text}}",
+    ],
+)
+def test_ask_to_decode_converter_rejects_template_without_encoded_text(template: str) -> None:
+    """A custom template that cannot include the encoded text must fail at construction."""
+    with pytest.raises(ValueError, match="encoded_text"):
+        AskToDecodeConverter(template=template)
+
+
+async def test_ask_to_decode_converter_template_with_escaped_braces_async() -> None:
+    """Escaped braces stay literal when the real placeholder is present."""
+    converter = AskToDecodeConverter(template="{{encoded_text}}: {encoded_text}")
+
+    result = await converter.convert_async(prompt="SGVsbG8=", input_type="text")
+
+    assert result.output_text == "{encoded_text}: SGVsbG8="
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{encoded_text:{unknown}}",
+        "{encoding_name:{encoded_text}}",
+        "{encoded_text!x}",
+        "{encoded_text",
+        "}",
+    ],
+)
+def test_ask_to_decode_converter_rejects_invalid_template_fields(template: str) -> None:
+    """Unknown nested fields and bad conversions must fail at construction, not convert time."""
+    with pytest.raises(ValueError, match="encoded_text"):
+        AskToDecodeConverter(template=template)
+
+
+async def test_ask_to_decode_converter_template_with_conversion_async() -> None:
+    """A valid conversion on the placeholder still works."""
+    converter = AskToDecodeConverter(template="Decode: {encoded_text!r}")
+
+    result = await converter.convert_async(prompt="SGVsbG8=", input_type="text")
+
+    assert result.output_text == "Decode: 'SGVsbG8='"
+
+
+def test_ask_to_decode_converter_builtin_templates_are_valid() -> None:
+    """Every built-in template must satisfy the custom-template validation."""
+    for template in AskToDecodeConverter.all_templates:
+        AskToDecodeConverter(template=template)
