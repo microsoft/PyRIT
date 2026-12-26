@@ -31,8 +31,12 @@ from pyrit.prompt_target import (
     TargetRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import DatasetConstraintError, ScenarioRunner, override_default_adversarial_target
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario import (
+    DatasetConstraintError,
+    MissingDatasetError,
+    ScenarioRunner,
+    override_default_adversarial_target,
+)
 from pyrit.scenario.scenarios.airt import Scam, ScamTechnique
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer
 from tests.unit.mocks import MockPromptTarget, make_scenario_context

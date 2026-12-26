@@ -27,8 +27,13 @@ from pyrit.models import (
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, BaselineAttackPolicy, IncompatibleTechniqueError, ScenarioRunner
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    BaselineAttackPolicy,
+    IncompatibleTechniqueError,
+    MissingDatasetError,
+    ScenarioRunner,
+)
 from pyrit.scenario.run._scenario_run_plan import get_stored_run_plan
 from pyrit.scenario.run.scenario_identity import _build_scenario_identifier
 from pyrit.scenario.scenarios.airt import (

@@ -61,12 +61,12 @@ from pyrit.scenario import (
     AttackTechniqueFactory,
     DatasetConstraintError,
     IncompatibleTechniqueError,
+    MissingDatasetError,
     ScenarioContext,
     ScenarioRunner,
     override_default_adversarial_target,
 )
 from pyrit.scenario.datasets._attack_seed_group_drawer import _AttackSeedGroupDrawer
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryComposite,
     FoundryTechnique,

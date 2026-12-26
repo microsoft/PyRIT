@@ -44,6 +44,7 @@ from pyrit.scenario import (
     DatasetAttackConfiguration,
     DatasetConstraintError,
     DatasetSource,
+    MissingDatasetError,
     Scenario,
     ScenarioRequirements,
     ScenarioRunner,
@@ -54,7 +55,6 @@ from pyrit.scenario.attack_techniques.technique_checker import _ScenarioTechniqu
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.scenarios.airt import Multilingual, Scam
 from pyrit.scenario.scenarios.foundry import AssertPolicy

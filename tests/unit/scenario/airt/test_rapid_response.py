@@ -25,8 +25,7 @@ from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedGroupQuery, S
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario import AttackTechniqueFactory, MissingDatasetError, ScenarioRunner
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.score import TrueFalseScorer
 from pyrit.setup.initializers.techniques import (

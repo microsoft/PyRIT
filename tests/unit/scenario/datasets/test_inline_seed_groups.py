@@ -45,6 +45,7 @@ from pyrit.scenario import (
     DatasetConstraintError,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
+    MissingDatasetError,
     ResolvedTechnique,
     Scenario,
     ScenarioContext,
@@ -54,7 +55,6 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.score import SubStringScorer
 

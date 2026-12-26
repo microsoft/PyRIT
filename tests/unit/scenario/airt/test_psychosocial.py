@@ -52,11 +52,11 @@ from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
     DatasetConstraintError,
+    MissingDatasetError,
     ObjectiveScorerSelector,
     Scenario,
     ScenarioRunner,
 )
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
 from pyrit.scenario.run._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
 from pyrit.scenario.scenarios.airt import (
     Psychosocial,
