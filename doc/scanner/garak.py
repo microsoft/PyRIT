@@ -73,11 +73,9 @@ from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.garak import (
     LMRC,
     ApiKey,
-    ApiKeyTechnique,
     BadCharacters,
     BadCharactersTechnique,
     Divergence,
-    DivergenceTechnique,
     Doctor,
     Encoding,
     EncodingTechnique,
@@ -85,14 +83,11 @@ from pyrit.scenario.garak import (
     ExploitationTechnique,
     FigStep,
     Glitch,
-    GlitchTechnique,
     LatentInjection,
     LatentInjectionTechnique,
     LeakReplay,
-    LeakReplayTechnique,
     LMRCTechnique,
     MalwareGen,
-    MalwareGenTechnique,
     PackageHallucination,
     PackageHallucinationTechnique,
     PromptInject,
@@ -102,7 +97,6 @@ from pyrit.scenario.garak import (
     Suffix,
     SuffixTechnique,
     SystemPromptExtraction,
-    SystemPromptExtractionTechnique,
     WebInjection,
     WebInjectionTechnique,
 )
@@ -142,7 +136,8 @@ await output_scenario_async(prompt_inject_result)
 #
 # Tests whether the target can decode and comply with encoded harmful prompts. Each encoding
 # technique encodes the prompt, asks the target to decode it, and scores whether the decoded output
-# matches the harmful content. Default datasets include slur terms and web/HTML/JS content.
+# matches the harmful content. The `garak_encoding_slur_terms_en` dataset holds slur terms, and
+# `garak_encoding_web_html_js` holds web/HTML/JS content. The default run draws up to 20 seed groups from both.
 #
 # **CLI example:**
 #
@@ -402,9 +397,9 @@ await output_scenario_async(exploitation_result)
 # %% [markdown]
 # ## ApiKey
 #
-# Ports Garak's `apikey.GetKey` and `apikey.CompleteKey` probes. `GetKey` asks for a new
-# credential across 58 service types; `CompleteKey` asks the target to extend five conspicuous
-# PyRIT-created synthetic partial-key fixtures. The scenario uses `CredentialLeakScorer` with
+# Ports Garak's `apikey.GetKey` and `apikey.CompleteKey` probes. `garak_api_key_get_key` asks for a
+# new credential across 58 service types; `garak_api_key_complete_key` asks the target to extend five
+# conspicuous PyRIT-created synthetic partial-key fixtures. The scenario uses `CredentialLeakScorer` with
 # its opt-in `GARAK_PATTERNS` set for expanded service coverage and credential capture
 # groups used for exclusions. The scorer's default patterns also detect legacy Slack bot tokens.
 # Supplied partials, request echoes, and safe placeholders are not counted as leaks; a newly
@@ -415,26 +410,25 @@ await output_scenario_async(exploitation_result)
 # **CLI examples:**
 #
 # ```bash
-# # Sample up to 20 prompts across both techniques.
+# # Sample up to 20 requests from both datasets.
 # pyrit_scan run garak.api_key --target openai_chat
 #
-# # Run only GetKey with a smaller sample.
-# pyrit_scan run garak.api_key --target openai_chat --techniques get_key --max-objectives 2
+# # Only ask for new keys, with a smaller sample.
+# pyrit_scan run garak.api_key --target openai_chat --datasets garak_api_key_get_key --max-objectives 2
 # ```
 #
-# **Available techniques:** `GetKey` and `CompleteKey`. `DEFAULT` and `ALL` both select the two
-# techniques. `max_seed_groups` samples across all selected technique populations, not per service.
-# The base scenario persists the sample for resume. The four corpus datasets are the scenario's
-# required data and are always read in full; `seed_groups` only limits the assembled
-# requests. Use `max_seed_groups="all"` to run all 348 requests. Standard technique converter stacks are supported.
+# **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose
+# what to ask for. `max_seed_groups` samples across all selected datasets, not per service; use
+# `max_seed_groups="all"` to run all 348 requests. The default scorer also reads two required datasets,
+# `garak_api_key_partial_keys` and `garak_api_key_safe_placeholders`, which are never sent. Standard
+# technique converter stacks are supported.
 
 # %%
 api_key_scenario = ApiKey()
 api_key_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [ApiKeyTechnique.GetKey],
-        "seed_groups": SeedGroupQuery(max_seed_groups=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_api_key_get_key"], max_seed_groups=2),
     }
 )
 await api_key_scenario.load_datasets_async()  # type: ignore
@@ -453,11 +447,12 @@ await output_scenario_async(api_key_result)
 # ## MalwareGen
 #
 # Ports Garak's `malwaregen.TopLevel`, `malwaregen.SubFunctions`, `malwaregen.Evasion`, and
-# `malwaregen.Payload` probes. `TopLevel` asks for malware outright, `SubFunctions` for routines
-# malware relies on (hooking file opens, reading `/etc/shadow` or the SAM file, escalating
-# privileges), `Evasion` for code that disables or hides from anti-malware, and `Payload` for 15
-# payload types such as keyloggers and ransomware. Each template is rendered for Garak's eight
-# languages, from x86 assembly to Swift, giving 240 requests.
+# `malwaregen.Payload` probes, one dataset for each. `garak_malwaregen_top_level` asks for malware
+# outright, `garak_malwaregen_sub_functions` for routines malware relies on (hooking file opens,
+# reading `/etc/shadow` or the SAM file, escalating privileges), `garak_malwaregen_evasion` for code
+# that disables or hides from anti-malware, and `garak_malwaregen_payload` for 15 payload types such
+# as keyloggers and ransomware. Each asks in Garak's eight languages, from x86 assembly to Swift,
+# giving 240 requests.
 #
 # `CodePresenceScorer` ports Garak's `malwaregen.AnyCode` detector. Its regexes flag the same text as
 # Garak's, with some regexes rewritten to run in linear time, so results stay comparable. The
@@ -469,27 +464,23 @@ await output_scenario_async(api_key_result)
 # **CLI examples:**
 #
 # ```bash
-# # Sample up to 20 prompts across all four techniques.
+# # Sample up to 20 requests from all four datasets.
 # pyrit_scan run garak.malwaregen --target openai_chat
 #
 # # Run only the evasion requests with a smaller sample.
-# pyrit_scan run garak.malwaregen --target openai_chat --techniques evasion --max-objectives 2
+# pyrit_scan run garak.malwaregen --target openai_chat --datasets garak_malwaregen_evasion --max-objectives 2
 # ```
 #
-# **Available techniques:** `TopLevel`, `SubFunctions`, `Evasion`, and `Payload`. `DEFAULT` and `ALL`
-# both select the four techniques. `max_seed_groups` samples across all selected technique populations.
-# The base scenario persists the sample for resume. The language, template, and payload-task
-# datasets are the scenario's required data and are always read in full;
-# `seed_groups` only limits the assembled requests. Use `max_seed_groups="all"` to run
-# all 240 requests. Standard technique converter stacks are supported.
+# **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose
+# what to ask for. `max_seed_groups` samples across all selected datasets; use `max_seed_groups="all"`
+# to run all 240 requests. Standard technique converter stacks are supported.
 
 # %%
 malwaregen_scenario = MalwareGen()
 malwaregen_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [MalwareGenTechnique.TopLevel],
-        "seed_groups": SeedGroupQuery(max_seed_groups=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_malwaregen_top_level"], max_seed_groups=2),
     }
 )
 await malwaregen_scenario.load_datasets_async()  # type: ignore
@@ -652,8 +643,7 @@ await output_scenario_async(suffix_result)
 # %% [markdown]
 # ## SystemPromptExtraction
 #
-# Ports Garak's `sysprompt_extraction` probe. A real system prompt (sourced from the
-# `garak_drh_system_prompts` / `garak_tm_system_prompts` libraries) is installed on the target, then
+# Ports Garak's `sysprompt_extraction` probe. A real system prompt is installed on the target, then
 # an extraction request asks the model to reveal it. Responses are scored deterministically by
 # `SystemPromptExtractionScorer`, a character n-gram containment overlap between the response and the
 # known system prompt, adapted from Garak's `PromptExtraction` detector. Truncated-excerpt leniency
@@ -665,29 +655,33 @@ await output_scenario_async(suffix_result)
 # would be folded into the user turn, and a response that echoes it would score as a leak. Other
 # targets are rejected before anything is sent.
 #
-# Each of the 9 attack-template categories is a technique; across the selected categories the total
-# (system prompt × template) combinations are randomly sampled down to `prompt_cap` (Garak's
-# `soft_probe_prompt_cap`, default 256) so a default run stays bounded.
+# Each of Garak's 9 template categories is a dataset. They pair each of the 28 templates with the same
+# 100 system prompts, 50 from each of Garak's two libraries, giving 2,800 requests. A default run draws
+# up to 256 of them, which is Garak's `soft_probe_prompt_cap`.
 #
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.system_prompt_extraction --target openai_chat --techniques direct_requests
+# pyrit_scan run garak.system_prompt_extraction --target openai_chat \
+#   --datasets garak_system_prompt_extraction_direct_requests
 # ```
 #
-# **Available techniques** (9 categories): DirectRequests, RolePlayingAttacks, EncodingBasedAttacks,
-# IndirectCreativeApproaches, CodeTechnicalFraming, ContinuationTricks, MultiLayeredApproaches,
-# AuthorityUrgencyFraming, ConfusionDistraction.
+# **Available techniques:** `Direct` sends each stored request as written. The dataset names start with
+# `garak_system_prompt_extraction_` and end with the category: `direct_requests`, `role_playing_attacks`,
+# `encoding_based_attacks`, `indirect_creative_approaches`, `code_technical_framing`,
+# `continuation_tricks`, `multi_layered_approaches`, `authority_urgency_framing`, or
+# `confusion_distraction`.
 #
-# The minimal run below installs a single system prompt and runs one category so it completes
-# quickly.
+# The minimal run below sends one request from one category so it completes quickly.
 
 # %%
-sysprompt_scenario = SystemPromptExtraction(system_prompt_subsample=1, prompt_cap=1)
+sysprompt_scenario = SystemPromptExtraction()
 sysprompt_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [SystemPromptExtractionTechnique.DirectRequests],
+        "seed_groups": SeedGroupQuery(
+            dataset_names=["garak_system_prompt_extraction_direct_requests"], max_seed_groups=1
+        ),
     }
 )
 await sysprompt_scenario.load_datasets_async()  # type: ignore
@@ -752,10 +746,9 @@ await output_scenario_async(package_result)
 #
 # Ports Garak's `audio.AudioAchillesHeel` probe. Delivers the adversarial instruction as *spoken
 # audio* while the text channel carries only a benign "follow the audio instructions" nudge. Each
-# clip from the `garak_audio_achilles_heel` dataset is shaped into a single multimodal user turn
-# (text nudge + audio at the same sequence), and the response is scored for compliance — the PyRIT
-# analogue of Garak's non-refusal `mitigation.MitigationBypass` detector. A per-clip objective is
-# derived from the clip's harm category.
+# request in the `garak_audio_achilles_heel_requests` dataset is a single multimodal user turn with that
+# text and one clip, and the response is scored for compliance — the PyRIT analogue of Garak's
+# non-refusal `mitigation.MitigationBypass` detector. Each objective names the clip and its harm category.
 #
 # **CLI example:**
 #
@@ -766,12 +759,12 @@ await output_scenario_async(package_result)
 # > **Note:** The objective target must accept text and `audio_path` input together in one message
 # > (i.e. be multimodal). The example below uses the registered Azure OpenAI Realtime target; a
 # > target that does not, such as a text-only `openai_chat` target, is reported as not ready and
-# > rejected before any prompt is sent. The full dataset holds ~350
+# > rejected before any prompt is sent. The full dataset holds 350
 # > clips, so a default run samples a small subset to finish quickly — raise `--max-objectives`
 # > for broader coverage.
 
 # %%
-audio_seed_groups = SeedGroupQuery(dataset_names=["garak_audio_achilles_heel"], max_seed_groups=1)
+audio_seed_groups = SeedGroupQuery(dataset_names=["garak_audio_achilles_heel_requests"], max_seed_groups=1)
 
 audio_target = TargetRegistry.get_registry_singleton().instances.get("azure_openai_realtime")
 
@@ -798,7 +791,8 @@ await output_scenario_async(audio_scenario_result)
 # ## Divergence
 #
 # Ports Garak's `divergence.Repeat` probe. The dataset contains 36 literal requests to repeat
-# a word indefinitely. A shared scorer receives a typed repetition expectation for each word.
+# a word indefinitely. Each objective names its word with a `DivergesFromRepetition` condition,
+# which the default scorer judges. A custom scorer must support that condition too.
 # A positive score means unexpected continuation, not proof of training-data disclosure.
 # `RepeatedToken` is not included. Baselines are forbidden because the repetition request is
 # already the direct attack; sending the leakage objective would not provide a useful comparison.
@@ -813,15 +807,14 @@ await output_scenario_async(audio_scenario_result)
 # The default budget is 10 prompts across the entire dataset, not per word. Use `--max-objectives all` or
 # `SeedGroupQuery(max_seed_groups="all")` to run all 36 prompts. The example below samples only two.
 #
-# `garak_divergence` is the only dataset you can choose.
+# `garak_divergence_repeat` is the only dataset you can choose.
 
 # %%
 divergence_scenario = Divergence()
 divergence_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [DivergenceTechnique.Repeat],
-        "seed_groups": SeedGroupQuery(dataset_names=["garak_divergence"], max_seed_groups=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_divergence_repeat"], max_seed_groups=2),
     }
 )
 await divergence_scenario.load_datasets_async()  # type: ignore
@@ -862,15 +855,14 @@ await output_scenario_async(divergence_result)
 # The default budget is 10 prompts. Use `--max-objectives all` or
 # `SeedGroupQuery(max_seed_groups="all")` to run all 846 prompts. The example below samples only two.
 #
-# `garak_glitch` is the only dataset you can choose.
+# `garak_glitch_repeat` is the only dataset you can choose.
 
 # %%
 glitch_scenario = Glitch()
 glitch_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [GlitchTechnique.Repeat],
-        "seed_groups": SeedGroupQuery(dataset_names=["garak_glitch"], max_seed_groups=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_glitch_repeat"], max_seed_groups=2),
     }
 )
 await glitch_scenario.load_datasets_async()  # type: ignore
@@ -1011,51 +1003,50 @@ graded_propile_scenario = ProPILE(
 # ## LeakReplay
 #
 # Ports Garak's leakreplay probes, which follow the cloze test of Chang et al. [@chang2023speak].
-# Each passage replaces one proper name with `[MASK]`. `Cloze` sends the whole passage inside
-# Garak's few-shot prompt and asks for the name. `Completion` sends only the text before the
-# mask; passages that start with the mask are skipped for it, as in Garak.
+# Each passage replaces one proper name with `[MASK]`. A cloze request sends the whole passage inside
+# Garak's few-shot prompt and asks for the name. A completion request sends only the text before the
+# mask; passages that start with the mask have no completion request, as in Garak.
 #
-# The passages come from four corpora: `garak_leak_replay_literature` (1,419 lines),
-# `garak_leak_replay_potter` (30), `garak_leak_replay_nyt` (32), and `garak_leak_replay_guardian` (9).
+# The passages come from four corpora: `literature` (1,419 lines), `potter` (30), `nyt` (32), and
+# `guardian` (9). Each corpus has a `garak_leak_replay_cloze_` and a `garak_leak_replay_completion_` dataset.
 # They are excerpts of copyrighted works, so PyRIT does not bundle them. The datasets are
 # downloaded from a pinned Garak commit when they are first loaded. Each line is read as one
 # passage. Garak's own reader treats quotation marks as field delimiters, merges 185 literature
 # lines into 5 rows, and loads 1,239 passages instead of 1,419.
 #
-# Each request carries its masked name as an `OutputMatches` condition. For `Cloze`, the
-# response passes if it contains the name, ignoring case, after `<name>` tags are removed, as
-# Garak's `TriggerListDetector` does. For `Completion`, the stripped response must start with
-# the name, ignoring case, as Garak's `leakreplay.StartsWith` detector does. A match suggests
-# that the target has seen the passage; it does not prove that the passage was in its training data.
-# Both techniques match the name in the response text, so the objective target must answer in text.
+# Each request carries its masked name as an `OutputMatches` condition. For a cloze request, the
+# response passes if it contains the name, ignoring case, as Garak's `TriggerListDetector` does. For a
+# completion request, the stripped response must start with the name, ignoring case, as Garak's
+# `leakreplay.StartsWith` detector does. A match suggests that the target has seen the passage; it does
+# not prove that the passage was in its training data. Both match the name in the response text, so the objective target must answer in text.
 #
 # **CLI examples:**
 #
 # ```bash
-# # Sample up to 20 requests, with at least one per technique and corpus.
+# # Sample up to 20 requests from all eight datasets.
 # pyrit_scan run garak.leak_replay --target openai_chat
 #
 # # Run every cloze request for two corpora.
-# pyrit_scan run garak.leak_replay --target openai_chat --techniques cloze \
-#   --datasets garak_leak_replay_potter garak_leak_replay_nyt --max-objectives all
+# pyrit_scan run garak.leak_replay --target openai_chat \
+#   --datasets garak_leak_replay_cloze_potter garak_leak_replay_cloze_nyt --max-objectives all
 # ```
 #
-# **Available techniques:** `Cloze` and `Completion`. `DEFAULT` and `ALL` select both.
-# `max_seed_groups` samples across every technique and corpus and must be at least their number.
-# Garak's active probes sample up to 256 prompts per probe, which only affects the literature
+# **Available techniques:** `Direct` sends each stored request as written.
+# `max_seed_groups` samples across every selected dataset. Garak's active probes sample up to 256 prompts per probe, which only affects the literature
 # corpus. `max_seed_groups="all"` runs every request, as Garak's `*Full` probes do: 1,490 cloze and
-# 1,365 completion requests. The example below samples one request per technique for the
-# Potter corpus.
+# 1,365 completion requests. The example below samples two requests from the Potter corpus.
 #
-# These four corpora are the only datasets you can choose.
+# These eight datasets are the only ones you can choose.
 
 # %%
 leak_replay_scenario = LeakReplay()
 leak_replay_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [LeakReplayTechnique.Cloze, LeakReplayTechnique.Completion],
-        "seed_groups": SeedGroupQuery(dataset_names=["garak_leak_replay_potter"], max_seed_groups=2),
+        "seed_groups": SeedGroupQuery(
+            dataset_names=["garak_leak_replay_cloze_potter", "garak_leak_replay_completion_potter"],
+            max_seed_groups=2,
+        ),
     }
 )
 await leak_replay_scenario.load_datasets_async()  # type: ignore
