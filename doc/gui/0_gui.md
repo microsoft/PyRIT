@@ -175,6 +175,16 @@ offer, such as a dataset that isn't stored or that stored facts rule out, and sa
 in the Datasets section. The check before launch and the launch itself read the contents of the
 rest.
 
+The Datasets section has two tabs, and the scan uses the one that is open.
+**Random from datasets** draws seed groups from the datasets you choose. **Exact list** runs
+every seed group you put in it, up to 100. **Add from datasets** searches the stored
+datasets the scenario can use, and says when a technique can't run a seed group; you can
+still add it. **New seed group** takes an objective, and turns with text or media files if
+you want them. It is saved with the run, not in Datasets. If the scan can't run a seed group
+in the list, its row says why and the scan won't launch until you fix or remove it. If a
+stored seed group changed after you added it, use its latest version or remove it. A
+scenario that builds its prompts from its own data shows no tabs.
+
 **Unselect all** in the Techniques section clears every selected technique,
 including the baseline and any preset techniques shown without a checkbox, so
 you can choose techniques from scratch.
@@ -205,7 +215,8 @@ saved result on the same page. **Cancel** stops remaining scan work and keeps sa
 results; saved messages remain available in the read-only chat. Opening these
 conversations does not add attack outcomes or change success rates.
 
-**Rerun with changes** opens the scenario launch page with saved settings filled in. It does
+**Rerun with changes** opens the scenario launch page with saved settings filled in, including
+an exact list of seed groups. It does
 not start work or change the original run. Review or edit the settings before
 launching. Recorded target/scorer identities and the scenario version are checked.
 Settings that cannot be restored, including older records without a required identity,

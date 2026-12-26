@@ -158,7 +158,7 @@ describe('useScenarioRunEstimate', () => {
 
   const STALE_SEED_GROUP = {
     type: '/errors/seed-group-selection',
-    detail: 'stale: The stored seed group changed. Refresh the dataset or choose the seed group again.',
+    detail: 'stale: The stored seed group changed after it was added. Use its latest version or remove it.',
     code: 'stale',
   }
 
@@ -176,7 +176,7 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.state).toMatchObject({
       status: 'unavailable',
       label: 'Fix the configuration to request an estimate.',
-      note: expect.stringContaining('The stored seed group changed.'),
+      note: expect.stringContaining('The stored seed group changed'),
     })
     // Only the dataset-edit fallback re-estimates; an exact selection is never swapped for scenario defaults.
     expect(estimateRun).toHaveBeenCalledTimes(1)
@@ -205,7 +205,7 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.state).toMatchObject({
       status: 'unavailable',
       label: 'Fix the configuration to request an estimate.',
-      note: expect.stringContaining('The stored seed group changed.'),
+      note: expect.stringContaining('The stored seed group changed'),
     })
   })
 

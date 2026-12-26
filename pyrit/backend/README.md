@@ -299,11 +299,10 @@ can't (for example, a scenario that builds its prompts from its own corpus), and
 `max_seed_groups` (100).
 
 Find stored seed groups with
-`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. By default it searches
-every loaded dataset the scenario draws from: the ones its dataset options permit, without
-the ones it reads in full as required data. Send `dataset_names`, at most 100 names, to
-search other loaded datasets instead, since an exact list can hold rows from any of them. A
-search by default reads at most 1,500 datasets.
+`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches the loaded
+datasets that `dataset_names` lists, at most 1,500. An exact list can hold rows from any of
+them. On a large database, list only datasets whose `seed_types` include `objective`, since
+only those have rows a list can hold.
 
 The request takes the estimate's scan settings (`techniques`, `technique_override`,
 `include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
@@ -311,9 +310,8 @@ The request takes the estimate's scan settings (`techniques`, `technique_overrid
 Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
-`dataset_names` and `seed_group_issues`. Each row is one stored
-seed group with its `dataset_name`, `group_id`, and `fingerprint`. `total` counts every
-match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
+`seed_group_issues`. Each row is one stored seed group with its `dataset_name`, `group_id`,
+and `fingerprint`. `total` counts every match. Rows are marked,
 not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
 page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
@@ -323,11 +321,10 @@ target is set, as at launch.
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the
 scenario requires (Biosafety without `prompt_sending`), is readiness's answer; the search
-still returns its page. A dataset that isn't loaded, a search
-by default over more than 1,500 datasets, or a cursor from a search with other datasets or
-filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
-returns 422. A found row with a stored seed that can't be read or fails its own checks
-returns 500 naming the dataset and the seed.
+still returns its page. A dataset that isn't loaded, or a cursor from a search with other
+datasets or filters, returns 400. A request without `dataset_names`, with more than 1,500 of
+them, or with a field it doesn't define returns 422. A found row with a stored seed that
+can't be read or fails its own checks returns 500 naming the dataset and the seed.
 `GET /api/datasets/seeds?dataset_name=...` lists one dataset's rows the same way. It and its
 detail route return the same 500 only for a stored seed that can't be read, and only without
 `editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
