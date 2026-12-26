@@ -33,7 +33,6 @@ if TYPE_CHECKING:
         SeedDataset,
         StoredPreset,
     )
-    from pyrit.scenario import ScenarioContext
 
 
 class FixtureAction(StrEnum):
@@ -60,7 +59,6 @@ class FixtureControl(BaseModel):
 
 def _register_components(sent: list[str]) -> None:
     from pyrit.common import apply_defaults
-    from pyrit.common.async_compatibility import run_legacy_sync_async
     from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
     from pyrit.models import (
         DatasetSelectionMode,
@@ -72,8 +70,7 @@ def _register_components(sent: list[str]) -> None:
     from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
     from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
     from pyrit.scenario import AttackTechniqueFactory, Scenario
-    from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, ScenarioTechnique
-    from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+    from pyrit.scenario.core import BaselineAttackPolicy, ScenarioTechnique
     from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
     from pyrit.scenario.scenarios.technique import Execute
 
@@ -104,33 +101,25 @@ def _register_components(sent: list[str]) -> None:
 
     class DatasetTechnique(ScenarioTechnique):
         ALL = ("all", {"all"})
-        DIRECT = ("dataset_direct", set())
-
-        @classmethod
-        def get_aggregate_tags(cls) -> set[str]:
-            return {"all"}
+        DIRECT = "dataset_direct"
 
     class DatasetAcceptanceScenario(Scenario):
         """Harmless named populations using the standard Scenario dataset and estimate machinery."""
 
-        VERSION = 1
         BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Disabled
 
         @apply_defaults
         def __init__(self, *, objective_scorer: pyrit.score.TrueFalseScorer | None = None) -> None:
             super().__init__(
-                version=self.VERSION,
-                technique_class=DatasetTechnique,
-                objective_scorer=objective_scorer or pyrit.score.SubStringScorer(substring="Offline acceptance"),
+                objective_scorer=objective_scorer or pyrit.score.SubStringScorer(substring="Offline acceptance")
             )
+
+        @classmethod
+        def get_technique_class(cls) -> type[ScenarioTechnique]:
+            return DatasetTechnique
 
         def get_default_seed_groups(self) -> SeedGroupQuery:
             return SeedGroupQuery(dataset_names=["acceptance_primary", "acceptance_secondary"], max_seed_groups=5)
-
-        async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-            return await run_legacy_sync_async(
-                build_matrix_atomic_attacks, context=context, objective_scorer=self._objective_scorer
-            )
 
     class DatasetCacheBenchmark(AdversarialBenchmark):
         """The production benchmark's prior-results range, with a local scorer."""

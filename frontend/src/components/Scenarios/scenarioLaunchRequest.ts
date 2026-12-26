@@ -68,8 +68,8 @@ export function requiresDatasetSelection(scenario: RegisteredScenario): boolean 
 }
 
 /**
- * The library's message for fewer datasets than a declared minimum, worded as ``validate_minimum_selection``
- * in pyrit/scenario/core/dataset_overrides.py words it. The server enforces the minimum; the form shows this
+ * The library's message for fewer datasets than a declared minimum, worded as ``get_selection_problem``
+ * in pyrit/scenario/core/scenario_settings.py words it. The server enforces the minimum; the form shows this
  * on the dataset picker, since the server checks other fields first and its rejection can be about one of them.
  */
 export function minimumSelectionMessage(minimum: number): string {
