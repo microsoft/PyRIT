@@ -194,7 +194,7 @@ class Biosafety(Scenario):
 
     def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate every objective with every technique, which is the most a run can have.
+        Estimate every objective with every technique, which is the most one trial can have.
 
         Without reading the datasets, nobody knows how many objectives the other techniques don't get.
 
