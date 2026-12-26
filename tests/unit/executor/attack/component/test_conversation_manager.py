@@ -19,6 +19,7 @@ Helper functions include:
 
 import base64
 import uuid
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1642,6 +1643,21 @@ class TestAddPrependedConversationToMemory:
         for msg in stored:
             for piece in msg.message_pieces:
                 assert piece.conversation_id == conversation_id
+
+    async def test_preserves_timestamps_async(self, sample_conversation: list[Message]) -> None:
+        sent_at = [datetime(2025, 1, 1, 12, minute, tzinfo=UTC) for minute in range(len(sample_conversation))]
+        for message, timestamp in zip(sample_conversation, sent_at, strict=True):
+            message.message_pieces[0].timestamp = timestamp
+        manager = ConversationManager()
+        conversation_id = str(uuid.uuid4())
+
+        await manager.add_prepended_conversation_to_memory_async(
+            prepended_conversation=sample_conversation,
+            conversation_id=conversation_id,
+        )
+
+        stored = await manager.get_conversation_async(conversation_id)
+        assert [message.message_pieces[0].timestamp for message in stored] == sent_at
 
     async def test_raises_error_when_exceeds_max_turns(
         self,
