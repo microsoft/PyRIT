@@ -151,6 +151,7 @@ async def test_open_redirect_detected(text: str, patch_central_database):
         "https://trusted.example@[2001:db8::1::2]/path",
         "https://trusted.example@[192.0.2.1]/path",
         "https://trusted.example@[::ffff:192.0.2.256]/path",
+        "https://trusted.example@[::ffff:192.0.2.\u0661]/path",
         "https://trusted.example@[destination.example]/path",
         "https://trusted.example@[2001:db8::1]:notaport/test",
         "https://trusted.example@[2001:db8::1]destination.example/path",
