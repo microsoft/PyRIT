@@ -32,6 +32,10 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
     #: (server VAD already committed the final phrase). Benign for streaming sessions.
     _COMMIT_EMPTY_ERROR_CODE: ClassVar[str] = "input_audio_buffer_commit_empty"
 
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._cancelled_response_ids: set[str] = set()
+
     async def _route_event_async(self, *, event: Any, state: RealtimeTurnState | None) -> None:
         """Route an OpenAI Realtime event to the active turn or to an input-side callback."""
         event_type = getattr(event, "type", "")
@@ -62,6 +66,15 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
                 )
             )
             return
+
+        # A late response.done from a cancelled response can arrive between turns (state is None) or after the
+        # interrupted turn is done, so drop it and forget the ID before the active-turn guard below.
+        if event_kind is _OpenAIRealtimeEventKind.RESPONSE_DONE:
+            response = getattr(event, "response", None)
+            done_response_id = getattr(response, "id", None) if response is not None else None
+            if done_response_id is not None and done_response_id in self._cancelled_response_ids:
+                self._cancelled_response_ids.discard(done_response_id)
+                return
 
         # Remaining events are output-side and mutate per-turn state; drop if no turn.
         if state is None or state.completion.done():
@@ -151,6 +164,8 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
         Args:
             state (RealtimeTurnState): The turn whose response should be cancelled.
         """
+        if state.last_response_id is not None:
+            self._cancelled_response_ids.add(state.last_response_id)
         if state.current_item_id is not None:
             # PCM16 @ 24 kHz: 48 bytes per millisecond.
             audio_end_ms = len(state.delivered_audio) // 48
