@@ -165,9 +165,10 @@ export const useTargetTableStyles = makeStyles({
     textAlign: 'center',
     color: tokens.colorNeutralForeground3,
   },
-  // Narrow, since it sticks over the scrolling columns: just Hide and Delete side by side, wider for touch targets.
+  // Narrow, since it sticks over the scrolling columns: just Edit, Hide, and Delete side by side, wider for touch
+  // targets.
   actionCell: {
-    width: '4rem',
+    width: '6rem',
     paddingLeft: tokens.spacingHorizontalXXS,
     paddingRight: tokens.spacingHorizontalXXS,
     position: 'sticky',
@@ -188,13 +189,14 @@ export const useTargetTableStyles = makeStyles({
       pointerEvents: 'none',
     },
     [TOUCH_INPUT_QUERY]: {
-      width: '7rem',
+      width: '10.25rem',
     },
   },
   rowActions: {
     display: 'flex',
     flexWrap: 'nowrap',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: tokens.spacingHorizontalS,
   },
   actionCellBeforeDetection: {

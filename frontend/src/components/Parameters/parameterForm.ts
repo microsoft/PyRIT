@@ -115,12 +115,15 @@ function parseListValue(raw: string): string[] {
     .filter((entry) => entry.length > 0)
 }
 
+/** The text the backend takes as true for a boolean parameter. */
+const TRUE_TEXT: ReadonlySet<string> = new Set(['true', '1', 'yes'])
+
 /** Derives the initial tri-state boolean form value: `''` (unset), `'true'`, or `'false'`. */
 function initialBooleanValue(source: unknown): string {
   if (source == null) {
     return UNSET_BOOLEAN_VALUE
   }
-  return formatUnknownValue(source).toLowerCase() === 'true' ? 'true' : 'false'
+  return TRUE_TEXT.has(formatUnknownValue(source).trim().toLowerCase()) ? 'true' : 'false'
 }
 
 export function getInitialFormValues(
@@ -189,6 +192,21 @@ export function getInitialFormValues(
     }
   }
   return values
+}
+
+/** Whether two form values are the same, so a setting the user didn't change can be told apart. */
+export function sameFormValue(left: ParameterFormValue | undefined, right: ParameterFormValue | undefined): boolean {
+  if (typeof left === 'string' || typeof right === 'string' || left === undefined || right === undefined) {
+    return left === right
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length
+      && left.every((entry, index) => entry === right[index])
+  }
+  const names = new Set([...Object.keys(left.values), ...Object.keys(right.values)])
+  return left.type === right.type
+    && [...names].every((name) => sameFormValue(left.values[name], right.values[name]))
 }
 
 export type BuildParametersResult =
@@ -398,4 +416,36 @@ export function buildParametersFromForm(
   }
 
   return { ok: true, parameters: Object.keys(parameters).length > 0 ? parameters : null }
+}
+
+/** Stands for a form value that can't be sent, so settings can still be compared before and after a change. */
+export class UnsendableValue {
+  constructor(readonly value: ParameterFormValue | undefined, readonly reason: string) {}
+}
+
+/** What each parameter sends on its own, each part of a structured one too, so one that can't be sent hides no other. */
+export function buildEachParameter(
+  params: Parameter[],
+  values: Record<string, ParameterFormValue>,
+): Record<string, unknown> {
+  const parameters: Record<string, unknown> = {}
+  for (const param of params) {
+    const value = values[param.name]
+    const nested = isStructuredParameterFormValue(value) ? param.variants?.[value.type] : undefined
+    if (nested && isStructuredParameterFormValue(value)) {
+      parameters[param.name] = { type: value.type, parameters: buildEachParameter(nested, value.values) }
+      continue
+    }
+    const built = buildParametersFromForm([param], values)
+    if (built.ok) Object.assign(parameters, built.parameters)
+    else parameters[param.name] = new UnsendableValue(value, built.error)
+  }
+  return parameters
+}
+
+/** Why the first setting that can't be sent can't be, also inside a structured one; null if all of them can. */
+export function unsendableReason(settings: unknown): string | null {
+  if (settings instanceof UnsendableValue) return settings.reason
+  if (typeof settings !== 'object' || settings === null) return null
+  return Object.values(settings).map(unsendableReason).find((reason) => reason !== null) ?? null
 }

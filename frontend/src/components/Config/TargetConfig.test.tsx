@@ -36,12 +36,24 @@ jest.mock("./CreateTargetDialog", () => {
     open,
     onClose,
     onCreated,
+    savedName,
+    onSaved,
   }: {
     open: boolean;
     onClose: () => void;
     onCreated: () => void;
+    savedName?: string;
+    onSaved?: () => void;
   }) => {
     if (!open) return null;
+    if (savedName) {
+      return (
+        <div role="dialog" aria-label={`Edit target '${savedName}'`}>
+          <button onClick={onClose}>Cancel</button>
+          <button onClick={onSaved}>Save Changes</button>
+        </div>
+      );
+    }
     return (
       <div data-testid="create-dialog">
         <button onClick={onClose} data-testid="dialog-close">
@@ -427,6 +439,60 @@ describe("TargetConfig", () => {
 
     expect(mockedTargetsApi.deleteTarget).toHaveBeenCalledWith("saved_chat", "saved_chat-hash");
     await waitFor(() => expect(screen.queryByText("saved_chat")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "New Target" })).toHaveFocus();
+  });
+
+  it("should load the targets again after a change, and return to the row's Edit button", async () => {
+    const user = userEvent.setup();
+    const saved = makeTarget({ target_registry_name: "saved_chat", target_type: "OpenAIChatTarget", origin: "saved" });
+    mockedTargetsApi.listTargets.mockResolvedValue({ items: [saved], pagination: { limit: 200, has_more: false } });
+
+    render(
+      <TestWrapper>
+        <TargetConfig {...defaultProps} />
+      </TestWrapper>
+    );
+    const edit = await screen.findByRole("button", { name: "Edit target saved_chat" });
+    await user.click(edit);
+    await user.click(within(screen.getByRole("dialog", { name: "Edit target 'saved_chat'" })).getByRole("button", { name: "Cancel" }));
+    expect(edit).toHaveFocus();
+    expect(mockedTargetsApi.listTargets).toHaveBeenCalledTimes(1);
+
+    await user.click(edit);
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(mockedTargetsApi.listTargets).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(edit).toHaveFocus();
+  });
+
+  it("should move to New Target when a change takes the target out of the filters", async () => {
+    const user = userEvent.setup();
+    const saved = (name: string, ...inputs: string[]) => makeTarget({
+      target_registry_name: name, target_type: "OpenAIChatTarget", origin: "saved",
+      capabilities: {
+        supports_multi_turn: true, supports_system_prompt: true, supports_json_output: false, supports_json_schema: false,
+        supported_input_modalities: inputs, supported_output_modalities: ["text"],
+      },
+    });
+    const page = (...items: TargetInstance[]) => ({ items, pagination: { limit: 200, has_more: false } });
+    mockedTargetsApi.listTargets
+      .mockResolvedValueOnce(page(saved("saved_chat", "text", "image_path"), saved("text_only", "text")))
+      .mockResolvedValue(page(saved("saved_chat", "text"), saved("text_only", "text")));
+
+    render(
+      <TestWrapper>
+        <TargetConfig {...defaultProps} />
+      </TestWrapper>
+    );
+    const filter = await screen.findByRole("combobox", { name: "Filter by input:" });
+    expect(document.body).toHaveFocus();
+    await user.click(filter);
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "Image" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Edit target saved_chat" }));
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByText("No targets match the selected filters.")).toBeVisible();
     expect(screen.getByRole("button", { name: "New Target" })).toHaveFocus();
   });
 

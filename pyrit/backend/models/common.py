@@ -171,6 +171,9 @@ class ProblemDetail(BaseModel):
 # Problem type for a write refused because the entry changed since it was read, so it should be read again first.
 ENTRY_CHANGED_PROBLEM_TYPE = "/errors/entry-changed"
 
+# Problem type for an edit refused because it would change a target's identity, which the request asked to keep.
+IDENTITY_CHANGE_PROBLEM_TYPE = "/errors/identity-change"
+
 
 class SeedGroupSelectionProblemDetail(ProblemDetail):
     """A problem response for an exact seed-group selection that cannot be resolved."""

@@ -134,6 +134,12 @@ export const useCreateConverterDialogStyles = makeStyles({
     gridColumnEnd: -1,
     justifySelf: 'end',
   },
+  // Keeps Look again, Cancel, and Save Changes on one line.
+  wideActions: {
+    gridColumnStart: 1,
+    gridColumnEnd: -1,
+    justifySelf: 'end',
+  },
   form: {
     display: 'flex',
     flexDirection: 'column',

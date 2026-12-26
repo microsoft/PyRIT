@@ -910,6 +910,9 @@ export interface CreateTechniqueRequest {
   adversarial_prompt_template?: string
 }
 
+/** A saved technique's settings: its create request without the name. */
+export type TechniqueRecipe = Omit<CreateTechniqueRequest, 'name' | 'persist'>
+
 /** A technique to check before saving it, as a create request would give it. */
 export interface TechniqueSaveabilityRequest {
   type: string
@@ -3142,6 +3145,29 @@ export interface RestoreFailure {
   message: string
   version: string | null
   dependency: SavedEntryRef | null
+}
+
+/** What a saved target, converter, or scorer is rebuilt from. */
+export interface ComponentRecipe {
+  schema_version: number
+  class_module: string
+  class_name: string
+  params: Record<string, unknown>
+  /** The converter a saved copy copies; its params are the copy's changes. */
+  source?: string
+  /** How a saved target signs in. */
+  auth_mode?: TargetAuthMode
+  /** The server credential a saved target uses; its key stays on the server. */
+  server_credential?: string
+}
+
+/** A saved entry's file. */
+export interface SavedEntryFile<Recipe> {
+  /** Sent back when changing the file, so a file that changed since isn't overwritten; null if it can't be read. */
+  version: string | null
+  /** Why the file can't be used; its recipe isn't given then. */
+  problem: string | null
+  recipe: Recipe | null
 }
 
 export interface RuntimeStatus {

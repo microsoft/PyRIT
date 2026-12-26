@@ -489,7 +489,8 @@ save one:
   Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
   cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
-  another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
+  another kind's `auth_mode`, `server_credential`, or `source`). A parameter's number that a browser only wrote another
+  way, such as 2 for 2.0, stays as it was saved. Its class or attack type, the converter a copy copies
   (`source`), and who saved it can't change (**422**). The entry is rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
   saved, the **403** for settings only an administrator can use, the checks for a server credential this server
@@ -497,7 +498,10 @@ save one:
   used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
   until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
   settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
-  `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry
+  `version`, and `running`. A target's PUT also takes `"require_same_identity": true`, which refuses settings that would
+  change the target's identity with **409** and `"type": "/errors/identity-change"`, before anything is saved or a test
+  request is sent. An existing chat is tied to its target's identity and needs a new attack once that changes, so a
+  client can warn first and send the request again without it. **404** when no running saved entry the caller can see has the name. **409** when the entry
   isn't a saved one; the file changed since that version, also while the new settings were built, since other saves
   don't wait for that (with `"type": "/errors/entry-changed"`; read it again);
   the file can't be read, isn't a valid entry (delete it and save it again), or was saved by a newer PyRIT (change it

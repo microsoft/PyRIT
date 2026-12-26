@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
-import { convertersApi, targetsApi, techniquesApi } from '@/services/api'
+import { convertersApi, savedRecipesApi, targetsApi, techniquesApi } from '@/services/api'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
   Parameter, SaveabilityResponse, TechniqueInstance, TechniqueListResponse, TechniqueTypeResponse,
@@ -16,6 +16,7 @@ installAutoRefreshTimers()
 let mockRuntime = { generation: 1, ready: true }
 jest.mock('@/hooks/useRuntime', () => ({ useRuntime: () => mockRuntime }))
 jest.mock('@/services/api', () => ({
+  savedRecipesApi: { read: jest.fn(), replace: jest.fn() },
   techniquesApi: { listTechniques: jest.fn(), listTypes: jest.fn(), createTechnique: jest.fn(), checkSaveability: jest.fn() },
   targetsApi: { listTargets: jest.fn() },
   convertersApi: { listConverters: jest.fn() },
@@ -24,6 +25,7 @@ jest.mock('@/services/api', () => ({
 const techniques = jest.mocked(techniquesApi)
 const targets = jest.mocked(targetsApi)
 const converters = jest.mocked(convertersApi)
+const recipes = jest.mocked(savedRecipesApi)
 
 function technique(name: string, attackType = 'PromptSendingAttack', tags = ['basic']): TechniqueInstance {
   return { name, attack_type: attackType, tags, description: `${name} description`,
@@ -104,7 +106,7 @@ describe('TechniqueRegistry', () => {
     jest.clearAllMocks()
     for (const method of [
       ...Object.values(techniques), ...Object.values(targets),
-      ...Object.values(converters),
+      ...Object.values(converters), ...Object.values(recipes),
     ]) method.mockReset()
     mockRuntime = { generation: 1, ready: true }
     techniques.listTechniques.mockResolvedValue(techniquePage([technique('first'), technique('second', 'RedTeamingAttack', ['advanced'])]))
@@ -118,6 +120,10 @@ describe('TechniqueRegistry', () => {
       { converter_id: 'b64', identifier: { class_name: 'Base64Converter', class_module: 'pyrit.converter', hash: 'b64', pyrit_version: '1' } },
       { converter_id: 'rot13', identifier: { class_name: 'ROT13Converter', class_module: 'pyrit.converter', hash: 'rot13', pyrit_version: '1' } },
     ] })
+    recipes.read.mockResolvedValue({
+      version: 'v1', problem: null, recipe: { type: 'PromptSendingAttack', tags: ['basic'], params: {} },
+    })
+    recipes.replace.mockResolvedValue(undefined)
   })
 
   it('loads, filters, expands identity JSON, and refreshes the list', async () => {
@@ -222,6 +228,8 @@ describe('TechniqueRegistry', () => {
     await user.type(screen.getByLabelText('max_attempts_on_failure'), '0')
     await user.selectOptions(screen.getByLabelText('settings'), 'basic')
     await user.selectOptions(screen.getByLabelText('enabled'), 'false')
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('limit is required.')
     await user.type(screen.getByRole('spinbutton', { name: 'limit' }), '0')
     await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
     await user.click(screen.getByTestId('converter-option-b64'))
@@ -436,6 +444,87 @@ describe('TechniqueRegistry', () => {
     await act(async () => { completeCreate?.(technique('previous_runtime')) })
     expect(techniques.listTechniques).toHaveBeenCalledTimes(2)
     expect(screen.queryByText('previous_runtime description')).not.toBeInTheDocument()
+  })
+
+  it('changes only saved techniques, then loads the list again and returns to the Edit button', async () => {
+    const user = userEvent.setup()
+    techniques.listTechniques.mockResolvedValue(techniquePage([
+      { ...technique('saved_one'), origin: 'saved' },
+      { ...technique('startup_one'), origin: 'configuration' },
+      { ...technique('temporary_one'), origin: 'temporary' },
+    ]))
+    render(tree())
+    const table = await screen.findByRole('table', { name: 'Registered techniques' })
+    expect(within(table).getAllByRole('button', { name: /^Edit technique / }).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Edit technique saved_one'])
+    const edit = within(table).getByRole('button', { name: 'Edit technique saved_one' })
+    await user.click(edit)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(edit).toHaveFocus())
+    expect(techniques.listTechniques).toHaveBeenCalledTimes(1)
+
+    await user.click(edit)
+    await user.type(await screen.findByRole('textbox', { name: 'Tags' }), ', slow')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(techniques.listTechniques).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(edit).toHaveFocus())
+  })
+
+  it('moves to New technique when the change takes the row out of the filters', async () => {
+    const user = userEvent.setup()
+    const saved: TechniqueInstance = { ...technique('saved_one', 'PromptSendingAttack', ['basic']), origin: 'saved' }
+    let load!: () => void
+    techniques.listTechniques.mockResolvedValueOnce(techniquePage([saved]))
+      .mockReturnValueOnce(new Promise((resolve) => {
+        load = () => { resolve(techniquePage([{ ...saved, tags: ['slow'] }])) }
+      }))
+    render(tree())
+    await screen.findByRole('table', { name: 'Registered techniques' })
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by tag' }), 'basic')
+    const edit = screen.getByRole('button', { name: 'Edit technique saved_one' })
+    await user.click(edit)
+    const tags = await screen.findByRole('textbox', { name: 'Tags' })
+    await user.clear(tags)
+    await user.type(tags, 'slow')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(edit).toHaveFocus())
+    expect(techniques.listTechniques).toHaveBeenCalledTimes(2)
+    await act(async () => { load() })
+    expect(await screen.findByText('No techniques match these filters.')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New technique' })).toHaveFocus())
+  })
+
+  it("doesn't let a save that finishes late close another edit", async () => {
+    const user = userEvent.setup()
+    techniques.listTechniques.mockResolvedValue(techniquePage([{ ...technique('saved_one'), origin: 'saved' }]))
+    let finish!: () => void
+    recipes.replace.mockReturnValueOnce(new Promise((resolve) => { finish = () => { resolve(undefined) } }))
+    const { rerender } = render(tree())
+    await user.click(await screen.findByRole('button', { name: 'Edit technique saved_one' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Tags' }), ', slow')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    mockRuntime = { generation: 2, ready: true }
+    rerender(tree())
+    await user.click(await screen.findByRole('button', { name: 'Edit technique saved_one' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Tags' }), ', new')
+    await act(async () => { finish() })
+
+    expect(screen.getByRole('textbox', { name: 'Tags' })).toHaveValue('basic, new')
+  })
+
+  it('closes an edit when the runtime generation changes', async () => {
+    const user = userEvent.setup()
+    techniques.listTechniques.mockResolvedValue(techniquePage([{ ...technique('saved_one'), origin: 'saved' }]))
+    const { rerender } = render(tree())
+    await user.click(await screen.findByRole('button', { name: 'Edit technique saved_one' }))
+    await screen.findByRole('textbox', { name: 'Tags' })
+    mockRuntime = { generation: 2, ready: true }
+    rerender(tree())
+    await screen.findByText('saved_one description')
+    expect(screen.queryByRole('dialog', { hidden: true })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
   })
 
   it('says that expanding a name shows where the technique comes from', async () => {
