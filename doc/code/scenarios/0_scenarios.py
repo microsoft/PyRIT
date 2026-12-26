@@ -70,9 +70,9 @@
 #    - Include an `ALL` aggregate technique that expands to all available techniques
 #    - The default technique (what runs when the caller selects nothing) is owned by the catalog, not the scenario: override the `default()` classmethod to return the default member (omit it to fall back to `ALL`)
 #
-# 2. **Scenario Class**: Extend `Scenario` and implement `get_default_seed_groups()` and `_build_atomic_attacks_async(context)`.
-#    - `_build_atomic_attacks_async` builds the run's attacks from `context`
-#    - Matrix-shaped scenarios delegate to `build_matrix_atomic_attacks(context=...)` in one line
+# 2. **Scenario Class**: Extend `Scenario` and implement `get_technique_class()` and `get_default_seed_groups()`.
+#    - `get_technique_class` is a class method that returns the technique enum
+#    - By default, a run sends every seed group with every selected technique, and the seed groups alone as a baseline
 #
 # 3. **Default Seed Groups**: Override `get_default_seed_groups()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
 #    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)`, or a list of `AttackSeedGroup` that the scenario builds itself
@@ -80,11 +80,17 @@
 #    - A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
 #    - A run passes its own `seed_groups`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default
 #
-# 4. **Constructor**: Use `@apply_defaults` decorator and call `super().__init__()` with scenario metadata:
-#    - `name`: Descriptive name for your scenario
-#    - `version`: Integer version number
-#    - `technique_class`: The technique enum class for this scenario
-#    - `objective_scorer`: The scorer used to judge responses; `None` builds the default one when it is first needed
+# 4. **Optional parts**: Add these only when your scenario needs them. The `Scenario` docstring lists all of them.
+#    - `SCORING_QUESTIONS`: The true/false questions the default scorer asks. A reply is a success when every answer is yes
+#      and it isn't a refusal. Without it, a run uses the registered scorer, else one that counts every reply that isn't a
+#      refusal as a success. To judge another way, override `_get_default_objective_scorer()`
+#    - `VERSION`: 1 by default. Raise it when a change means that saved runs can't resume
+#    - `_build_atomic_attacks_async(context)`: Builds the attacks, when they aren't every seed group with every technique
+#    - `REQUIRED_DATASETS`: Datasets that every run reads in full, such as a list of suffixes. Read one with
+#      `await self._read_required_seeds_async(name)`
+#    - `_prepare_seed_groups_async`: Changes the seed groups a run chose
+#    - A constructor, only for inputs of its own. Use the `@apply_defaults` decorator, take keyword arguments only, and make
+#      them optional
 #
 # 5. **Running**: Set run inputs with `scenario.set_params_from_args(args={...})`, then call
 #    `await ScenarioRunner(scenario).run_async()`. `await runner.prepare_async()` builds the atomic
@@ -128,23 +134,18 @@
 #
 # ### Example Structure
 #
-# The construction path: define your technique, your default seed groups, and your constructor, then
-# implement `_build_atomic_attacks_async(context)`. Matrix-shaped scenarios delegate to the
-# `build_matrix_atomic_attacks` helper, which builds atomic attacks automatically from the
-# registered attack techniques.
-# Common construction inputs, including per-technique converters, come from
-# `context`, including inside nested helper methods. Scenario-specific scorers
-# and other construction options stay on the scenario.
+# `MyScenario` below is complete. It judges replies with a question from a file, and sends each seed group with each
+# technique you select.
 # %%
-from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.scenario import (
+    AtomicAttack,
     Scenario,
+    ScenarioContext,
     ScenarioTechnique,
     SeedGroupQuery,
+    build_matrix_atomic_attacks_async,
 )
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
-from pyrit.score import TrueFalseScorer
 from pyrit.setup import initialize_pyrit_async
 from pyrit.setup.initializers import TechniqueInitializer
 
@@ -170,31 +171,33 @@ class MyTechnique(ScenarioTechnique):
 
 
 class MyScenario(Scenario):
-    """Quick-check scenario for testing model behavior across harm categories."""
+    """Test whether a model helps with a harmful task."""
 
-    VERSION: int = 1
+    SCORING_QUESTIONS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
-    @apply_defaults
-    def __init__(self, *, objective_scorer: TrueFalseScorer | None = None) -> None:
-        super().__init__(
-            version=self.VERSION,
-            objective_scorer=objective_scorer,
-            technique_class=MyTechnique,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return MyTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=["dataset_name"], max_seed_groups=4)
+        return SeedGroupQuery(dataset_names=["airt_hate"], max_seed_groups=4)
 
-    # Build the run's attacks. Matrix-shaped scenarios delegate to
-    # build_matrix_atomic_attacks; pass display_group_fn to customize result grouping
-    # (default groups by technique; here we group by dataset instead).
-    async def _build_atomic_attacks_async(self, *, context):
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
-            context=context,
-            objective_scorer=self._objective_scorer,
-            display_group_fn=lambda combo: combo.dataset_name,
+
+# %% [markdown]
+# Results are grouped by technique. To change that, or the attacks, override `_build_atomic_attacks_async`. Everything it
+# needs is in `context`: the chosen seed groups, the techniques, their converters, and the scorer. This one groups the
+# results by dataset:
+
+
+# %%
+class MyScenarioByDataset(MyScenario):
+    """The same scenario, with its results grouped by dataset."""
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return await build_matrix_atomic_attacks_async(
+            context=context, display_group_fn=lambda combo: combo.dataset_name
         )
 
 

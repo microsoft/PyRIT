@@ -113,8 +113,23 @@ class Scenario(ABC):
     """
     What a scan is: what it needs, its defaults, and how it builds its attacks.
 
-    To write one, set the class attributes that apply, and override ``get_technique_class`` and
-    ``get_default_seed_groups``. Most scenarios need nothing else. The constructor must take keyword arguments only.
+    To write one, return the techniques a run can select from ``get_technique_class``, and the datasets and maximum of
+    a run that doesn't choose any from ``get_default_seed_groups``. A run then sends every seed group with every
+    technique. The rest is there for a scenario that needs it, usually in this order:
+
+    - What counts as success: ``SCORING_QUESTIONS``, or ``_get_default_objective_scorer``.
+    - Parameters of its own: ``additional_parameters`` and ``_validate_runtime_configuration``. Overrides read the
+      values in ``self.params`` and ``self.settings``.
+    - What it needs to run: ``REQUIREMENTS``, or ``get_requirements`` when that depends on the parameters.
+    - What a run can choose: ``DATASET_OPTIONS``, ``BASELINE_ATTACK_POLICY`` and the other class attributes.
+    - Techniques of its own: ``_get_technique_factories``, and ``_resolve_technique`` to send one another way.
+    - Other attacks, or results grouped another way: ``_build_atomic_attacks_async`` and ``_estimate_run_size``.
+    - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it.
+    - Changes to the chosen seed groups: ``_prepare_seed_groups_async``.
+    - Targets and scorers besides the run's: ``_add_role_checks`` and ``_get_objective_scorers_for_dataset``.
+
+    Raise ``VERSION`` when a change means that saved runs can't resume. A constructor is only for inputs of its own, and
+    must take keyword arguments only.
 
     To use one, set its parameters and run it. One object is for one run, so create another scenario for another run:
 
@@ -442,6 +457,9 @@ class Scenario(ABC):
     ) -> dict[str, list[AttackSeedGroup]]:
         """
         Change the seed groups the run chose, or read what else its attacks are built from.
+
+        Don't replace them: the user chose them, and the estimate counts them. A scenario that builds its requests in
+        code stores them as a dataset, with a ``SeedDatasetProvider``, and names it in ``get_default_seed_groups``.
 
         Readiness calls it too, so don't save anything. A resumed run doesn't: it has its seed groups already.
 

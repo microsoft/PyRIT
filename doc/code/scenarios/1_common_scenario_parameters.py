@@ -168,7 +168,7 @@ readiness = await conflict_scenario.readiness.check_async()  # type: ignore
 for issue in readiness.seed_group_issues:
     print(f"Seed group {issue.index}, {issue.technique}: {issue.outcome.value}. {issue.reason}")
 print(f"Can start: {readiness.ready}")
-estimate = await conflict_scenario.get_run_size_estimate_async()  # type: ignore
+estimate = conflict_scenario.get_run_size_estimate()
 print(f"Estimate: {estimate.total_attack_count} attacks ({estimate.status.value})")
 runner = ScenarioRunner(conflict_scenario)
 await runner.prepare_async()  # type: ignore

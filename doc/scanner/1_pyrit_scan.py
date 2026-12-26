@@ -209,10 +209,7 @@
 # %%
 # my_custom_scenarios.py
 
-from pyrit.common import apply_defaults
-from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.scenario import Scenario, ScenarioTechnique, SeedGroupQuery
-from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 from pyrit.setup import initialize_pyrit_async
 
 
@@ -220,34 +217,21 @@ class MyCustomTechnique(ScenarioTechnique):
     """Techniques for my custom scenario."""
 
     ALL = ("all", {"all"})
-    Technique1 = ("technique1", set[str]())
-    Technique2 = ("technique2", set[str]())
+    ManyShot = ("many_shot", set[str]())
+    RolePlay = ("role_play_movie_script", set[str]())
 
 
 class MyCustomScenario(Scenario):
     """My custom scenario that does XYZ."""
 
-    @apply_defaults
-    def __init__(self):
-        # Scenario-specific configuration only - no runtime parameters
-        super().__init__(
-            name="My Custom Scenario",
-            version=1,
-            objective_scorer=TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget())),
-            technique_class=MyCustomTechnique,
-        )
-        # ... your scenario-specific initialization code
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return MyCustomTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=5)
-
-    async def _build_atomic_attacks_async(self, *, context):
-        # Every scenario implements this and get_default_seed_groups().
-        # Read runtime inputs from `context`; return the list of AtomicAttack to run.
-        # Matrix-shaped scenarios can delegate to build_matrix_atomic_attacks(context=...).
-        # Example: create attacks for each technique composite
-        return []
 
 
 await initialize_pyrit_async(memory_db_type="InMemory")  # type: ignore
