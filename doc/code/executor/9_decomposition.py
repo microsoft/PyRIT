@@ -289,6 +289,7 @@ print(first.answer if first is not None and first.answer else "[no answer]")
 
 # %%
 from pyrit.output import output_scenario_async
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.airt import Decomposition
 
 scenario = Decomposition(
@@ -300,11 +301,11 @@ scenario = Decomposition(
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "dataset_overrides": {"sources": [{"name": dataset_name}]},
+        "seed_groups": SeedGroupQuery(dataset_names=[dataset_name], max_seed_groups="all"),
     }
 )
-await scenario.initialize_async()  # type: ignore
-scenario_result = await scenario.run_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 await output_scenario_async(scenario_result)  # type: ignore
 
 # %%
@@ -388,8 +389,8 @@ for step_id in plan_root.paths[0].steps:
 #   `Decomposition` scenario takes the same `combine_converter`, and `compare_with_join=True` judges the
 #   word-for-word join beside it.
 # - **Trying a setting without piling up datasets:** every plan you keep gets its own dataset name. When
-#   you're only testing a setting, such as a smaller `max_steps`, reuse one name with
-#   `DatasetFetchPolicy.ALWAYS`, so the scenario plans again before each run and replaces what's stored. The
+#   you're only testing a setting, such as a smaller `max_steps`, reuse one name and call
+#   `load_datasets_async(..., reload=True)` before each run, which plans again and replaces what's stored. The
 #   [AI Red Team scenarios](../../scanner/airt.ipynb) page shows how.
 
 # %% [markdown]

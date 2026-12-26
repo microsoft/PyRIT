@@ -80,6 +80,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -150,6 +151,8 @@ jobs:
         package_name: ["pyrit"]
         package_extras: ["dev", "dev_all"]
     runs-on: ${{ matrix.os }}
+    # Ends a hung run long before GitHub's 6-hour default, which would hold up the merge queue.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 45 }}
     # EnricoMi/publish-unit-test-result-action@v2 requires the following permissions
     permissions:
       contents: read
