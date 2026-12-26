@@ -1,4 +1,4 @@
-import { isMissingDisplayUrl, mapMediaUrl, mediaAccessLink } from './media'
+import { basenameFromValue, isMissingDisplayUrl, mapMediaUrl, mediaAccessLink } from './media'
 
 const SIGNED = 'https://account.blob.core.windows.net/container/seed-prompt-entries/clip.mp4?sig=signed'
 const RAW_BLOB = 'https://account.blob.core.windows.net/container/seed-prompt-entries/clip.mp4'
@@ -186,5 +186,37 @@ describe('mediaAccessLink', () => {
       downloadName: null,
       openInNewTab: true,
     })
+  })
+})
+
+describe('basenameFromValue', () => {
+  it.each([
+    ['/data/results/image.png', 'image.png'],
+    ['C:\\results\\image.png', 'image.png'],
+    ['/api/media?path=%2Fdata%2Fmy%20image.png', 'my image.png'],
+    ['', 'fallback'],
+    ['/data/100%.png', '100%.png'],
+  ])('keeps the existing name for %s', (value, expected) => {
+    expect(basenameFromValue(value, 'fallback')).toBe(expected)
+  })
+
+  it.each([
+    ['https://acct.blob.core.windows.net/results/my%20image.png?sv=2024&sig=abc', 'my image.png'],
+    ['https://example.com/files/report.pdf#page=2', 'report.pdf'],
+    ['https://example.com/files/bad%E0%A4%A.png', 'bad%E0%A4%A.png'],
+    ['data:image/png;base64,iVBORw0KGgo/AAAA', 'fallback'],
+    ['DATA:image/png;base64,iVBORw0KGgo/AAAA', 'fallback'],
+    ['Data:image/png;base64,iVBORw0KGgo/AAAA', 'fallback'],
+  ])('names a download from %s as %s', (value, expected) => {
+    expect(basenameFromValue(value, 'fallback')).toBe(expected)
+  })
+
+  it.each([
+    ['https://example.com?x=1'],
+    ['https://example.com/'],
+    ['https://example.com/files/'],
+    ['https://example.com#top'],
+  ])('uses the fallback as given for %s, which has no file name', (value) => {
+    expect(basenameFromValue(value, 'report%20draft.pdf')).toBe('report%20draft.pdf')
   })
 })
