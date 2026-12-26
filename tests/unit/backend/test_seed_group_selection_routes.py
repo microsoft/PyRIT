@@ -58,10 +58,12 @@ class _RouteScenario(Scenario):
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["unused-default"])
@@ -78,10 +80,12 @@ class _SelectableScenario(Scenario):
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery()

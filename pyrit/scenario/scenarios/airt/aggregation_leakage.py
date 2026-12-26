@@ -213,12 +213,15 @@ class AggregationLeakage(Scenario):
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=AggregationLeakageTechnique,
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             adversarial_target=adversarial_chat,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return AggregationLeakageTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

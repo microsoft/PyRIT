@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults, print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -71,30 +70,10 @@ class RapidResponse(Scenario):
     #: registered. ``use_cached`` only matches prior runs at the current ``VERSION``.
     VERSION: int = 3
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the deprecated Rapid Response scenario.
-
-        Args:
-            objective_scorer: Scorer for evaluating attack success.
-                Defaults to a composite Azure-Content-Filter + refusal
-                scorer. Or a ``CompatibleScorers`` pool, from which each
-                harm dataset selects the first candidate that accepts its objectives.
-            scenario_result_id: Optional ID of an existing scenario
-                result to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            objective_scorer=objective_scorer,
-            technique_class=_build_rapid_response_technique(),
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_rapid_response_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

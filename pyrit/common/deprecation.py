@@ -39,7 +39,7 @@ def print_deprecation_message(
     else:
         new_name = new_item
 
-    # Preserve stacklevel=3 attribution while treating constructor capture wrappers, abc machinery,
+    # Preserve stacklevel=3 attribution while treating the wrappers around a constructor, abc machinery,
     # and the super().__init__ chain of the instance whose constructor warns, as transparent.
     stacklevel = 3
     frame = inspect.currentframe()
@@ -75,11 +75,11 @@ def _is_transparent_frame(*, frame: FrameType, instance: object | None) -> bool:
         instance: The object whose ``__init__`` emitted the warning, or None outside a constructor.
 
     Returns:
-        bool: True for constructor capture wrappers, for ``abc`` frames such as ``ABCMeta.__new__``
-            (which runs ``__init_subclass__`` between a subclass hook and the class statement), and for
-            ``__init__`` frames of the same instance.
+        bool: True for constructor capture and ``apply_defaults`` wrappers, for ``abc`` frames such as
+            ``ABCMeta.__new__`` (which runs ``__init_subclass__`` between a subclass hook and the class
+            statement), and for ``__init__`` frames of the same instance.
     """
-    if frame.f_globals.get("__name__") in ("abc", "pyrit.common.constructor_capture"):
+    if frame.f_globals.get("__name__") in ("abc", "pyrit.common.apply_defaults", "pyrit.common.constructor_capture"):
         return True
     return instance is not None and frame.f_code.co_name == "__init__" and frame.f_locals.get("self") is instance
 

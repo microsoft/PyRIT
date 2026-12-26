@@ -209,13 +209,16 @@ class Multilingual(Scenario):
         """
         self._default_languages = self._get_default_languages()
         super().__init__(
-            version=self.VERSION,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
-            technique_class=_build_multilingual_technique(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_multilingual_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

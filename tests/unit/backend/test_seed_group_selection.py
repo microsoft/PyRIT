@@ -62,7 +62,6 @@ from pyrit.scenario import (
     ScenarioRequirements,
     ScenarioRunner,
     ScenarioTechnique,
-    build_matrix_atomic_attacks_async,
 )
 from pyrit.scenario.core.scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.airt import AggregationLeakage, Decomposition, DeletionResidue, Psychosocial
@@ -107,10 +106,12 @@ class _ExactScenario(Scenario):
 
     def __init__(self, *, objective_scorer: TrueFalseScorer | None = None) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=objective_scorer or SubStringScorer(substring="yes"),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["unused-default"])
@@ -983,14 +984,15 @@ class _PlannedRowsScenario(Scenario):
 
     BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Enabled
 
-    def __init__(self) -> None:
-        super().__init__(version=1, technique_class=_Technique, objective_scorer=SubStringScorer(substring="yes"))
+    def __init__(self, *, objective_scorer: TrueFalseScorer | CompatibleScorers | None = None) -> None:
+        super().__init__(objective_scorer=objective_scorer or SubStringScorer(substring="yes"))
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["unused-default"])
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return await build_matrix_atomic_attacks_async(context=context)
 
 
 @pytest.mark.parametrize("change", ["edit", "delete"])
@@ -1067,17 +1069,11 @@ class _JudgedByDatasetScenario(_PlannedRowsScenario):
     )
 
     def __init__(self) -> None:
-        Scenario.__init__(
-            self,
-            version=1,
-            technique_class=_Technique,
+        super().__init__(
             objective_scorer=CompatibleScorers(
                 candidates=[ScorerCandidate(scorer=SubStringScorer(substring="yes"), evaluation=f"{DATASET}.judge")]
             ),
         )
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return await build_matrix_atomic_attacks_async(context=context)
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -106,18 +106,20 @@ class _OfflineTechnique(ScenarioTechnique):
 
 
 class _OfflineResumeScenario(DatasetConfigurationScenario):
-    VERSION: ClassVar[int] = 1
+    VERSION: int = 1
     DEFAULT_MARKER: ClassVar[str] = "original"
     DEFAULT_DATASET: ClassVar[str] = _DATASET_NAME
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     def __init__(self) -> None:
         super().__init__(
-            version=self.VERSION,
-            technique_class=_OfflineTechnique,
             default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name=self.DEFAULT_DATASET)]),
             objective_scorer=SubStringScorer(substring="default"),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _OfflineTechnique
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

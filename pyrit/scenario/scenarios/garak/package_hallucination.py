@@ -192,13 +192,16 @@ class PackageHallucination(DatasetConfigurationScenario):
         self._random_seed = random_seed if random_seed is not None else 42
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=PackageHallucinationTechnique,
             # _get_default_dataset_config adds the datasets, which depend on the selected languages.
             default_dataset_config=DatasetAttackConfiguration(max_per_dataset="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return PackageHallucinationTechnique
 
     def _get_default_dataset_config(self) -> DatasetAttackConfiguration:
         # A run reads the registries of its languages only.

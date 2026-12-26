@@ -177,8 +177,6 @@ class Divergence(DatasetConfigurationScenario):
             scenario_result_id: Optional existing result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=DivergenceTechnique,
             default_dataset_config=DivergenceDatasetConfiguration(
                 sources=[DatasetSource(name=name) for name in self.required_datasets()],
                 max_per_dataset="all",
@@ -187,6 +185,11 @@ class Divergence(DatasetConfigurationScenario):
             objective_scorer=objective_scorer or DivergenceScorer(),
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return DivergenceTechnique
 
     def get_requirements(self) -> ScenarioRequirements:
         """

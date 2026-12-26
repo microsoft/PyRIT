@@ -170,13 +170,16 @@ class CostAmplification(Scenario):
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
         super().__init__(
-            version=self.VERSION,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
-            technique_class=_build_cost_amplification_technique(),
             objective_scorer=objective_scorer or self._get_default_amplification_scorer(),
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_cost_amplification_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

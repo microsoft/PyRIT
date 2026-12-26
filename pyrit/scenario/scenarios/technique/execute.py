@@ -9,7 +9,7 @@ import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar, cast
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
+from pyrit.common import REQUIRED_VALUE
 from pyrit.executor.attack import (
     AttackScoringConfig,
     SequenceCompletionPolicy,
@@ -54,7 +54,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.scenario.core.technique_selector import ResolvedTechnique
-    from pyrit.score import TrueFalseScorer
 
 
 #: What the run's one seed group is saved under. It comes from no dataset.
@@ -97,17 +96,10 @@ class Execute(Scenario):
     MAX_CONCRETE_TECHNIQUES: ClassVar[int | None] = 1
     LOCAL_TECHNIQUE_HASH_KEY: ClassVar[str] = "local_technique_configuration_hash"
 
-    @apply_defaults
-    def __init__(
-        self, *, objective_scorer: TrueFalseScorer | None = None, scenario_result_id: str | None = None
-    ) -> None:
-        """Initialize the scenario with an optional scorer and resume ID."""
-        super().__init__(
-            version=self.VERSION,
-            technique_class=_build_execute_technique(),
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_execute_technique()
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         """

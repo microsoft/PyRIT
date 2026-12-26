@@ -95,11 +95,13 @@ class BrowserScenario(Scenario):
     def __init__(self) -> None:
         super().__init__(
             name="Offline browser scan",
-            version=self.VERSION,
-            technique_class=BrowserTechnique,
             objective_scorer=SubStringScorer(substring="Offline browser"),
             uses_default_adversarial_target=False,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return BrowserTechnique
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         return [AttackSeedGroup(seeds=[SeedObjective(value="Reply to this local message.")])]

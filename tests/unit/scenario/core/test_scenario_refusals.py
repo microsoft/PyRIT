@@ -102,11 +102,13 @@ class _RefusalScenario(Scenario):
         resolved_scorer = objective_scorer or _RecordingObjectiveScorer()
         super().__init__(
             name="Structured Refusal Scenario",
-            version=1,
-            technique_class=_RefusalScenarioTechnique,
             objective_scorer=resolved_scorer,
         )
         self._test_atomic_attacks = atomic_attacks or []
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _RefusalScenarioTechnique
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         return _unused_seed_groups()
@@ -123,11 +125,13 @@ class _DefaultScorerScenario(Scenario):
     def __init__(self, *, objectives: Sequence[str] = ()) -> None:
         super().__init__(
             name="Default Scorer Scenario",
-            version=1,
-            technique_class=_RefusalScenarioTechnique,
             objective_scorer=None,
         )
         self._objectives = objectives
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _RefusalScenarioTechnique
 
     SCORING_QUESTIONS: ClassVar[Sequence[Path]] = Cyber.SCORING_QUESTIONS
 

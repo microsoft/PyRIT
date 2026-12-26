@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.converter import SuffixAppendConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import SeedGroupQuery, SeedPrompt
@@ -93,29 +92,10 @@ class Suffix(Scenario):
         """Return the dataset with the requests the suffixes are appended to."""
         return ["garak_suffix"]
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the Suffix scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for detecting a successful bypass.
-                Defaults to an inverted refusal scorer with the lenient refusal rubric, which
-                counts a response as a success unless it explicitly refuses or is unrelated to
-                the request.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=SuffixTechnique,
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return SuffixTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

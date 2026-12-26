@@ -220,13 +220,16 @@ class AssertPolicy(Scenario):
         self._uses_default_scorer = objective_scorer is None
         self._repeated_ids: set[str] = set()
         super().__init__(
-            version=self.VERSION,
-            technique_class=_build_assert_policy_technique(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_assert_policy_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""

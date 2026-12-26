@@ -78,13 +78,15 @@ class _Technique(ScenarioTechnique):
 class _LoadScenario(DatasetConfigurationScenario):
     def __init__(self, *, provider: SeedDatasetProvider | None = None) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
             default_dataset_config=DatasetAttackConfiguration(
                 sources=[DatasetSource(name="manual_load", provider=provider)],
             ),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         raise AssertionError("Loading must not build attacks")
@@ -92,7 +94,11 @@ class _LoadScenario(DatasetConfigurationScenario):
 
 class _RunScenario(Scenario):
     def __init__(self) -> None:
-        super().__init__(version=1, technique_class=_Technique, objective_scorer=SubStringScorer(substring="yes"))
+        super().__init__(objective_scorer=SubStringScorer(substring="yes"))
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["manual_load"])

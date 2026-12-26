@@ -259,8 +259,6 @@ class Encoding(DatasetConfigurationScenario):
         )
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=EncodingTechnique,
             default_dataset_config=CompoundDatasetAttackConfiguration(
                 configurations=[
                     EncodingDatasetConfiguration(
@@ -278,6 +276,11 @@ class Encoding(DatasetConfigurationScenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return EncodingTechnique
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

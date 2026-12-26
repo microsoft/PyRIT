@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults, print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.converter import TextJailbreakConverter
 from pyrit.datasets import TextJailBreak
@@ -41,7 +41,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.scenario.core.technique_selector import ResolvedTechnique
-    from pyrit.score import TrueFalseScorer
 
 # Metadata key under which the resolved jailbreak templates are persisted, so a resumed run
 # replays the exact same set even when a random sample was drawn.
@@ -303,27 +302,10 @@ class Jailbreak(Scenario):
         if num_jailbreaks is not None and num_jailbreaks < 1:
             raise ValueError("num_jailbreaks must be at least 1")
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the jailbreak scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for detecting successful jailbreaks
-                (non-refusal). If not provided, defaults to an inverted refusal scorer.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=_build_jailbreak_technique(),
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_jailbreak_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

@@ -68,11 +68,13 @@ class _OneAttackScenario(Scenario):
         scorer = MagicMock(spec=Scorer)
         scorer.get_identifier.return_value = ComponentIdentifier(class_name="MockScorer", class_module="test")
         super().__init__(
-            version=1,
-            technique_class=_TestTechnique,
             objective_scorer=scorer,
         )
         self._atomic_attack = atomic_attack
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _TestTechnique
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         # The attack brings its own seed groups; a run needs some to start.

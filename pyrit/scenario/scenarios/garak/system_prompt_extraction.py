@@ -167,8 +167,6 @@ class SystemPromptExtraction(DatasetConfigurationScenario):
         self._random_seed = random_seed if random_seed is not None else 42
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=SystemPromptExtractionTechnique,
             default_dataset_config=DatasetAttackConfiguration(
                 max_per_dataset="all",
                 max_total=self._prompt_cap,
@@ -184,6 +182,11 @@ class SystemPromptExtraction(DatasetConfigurationScenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return SystemPromptExtractionTechnique
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()

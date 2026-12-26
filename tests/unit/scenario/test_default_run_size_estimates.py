@@ -101,11 +101,13 @@ def _scorer() -> MagicMock:
 class _MatrixEstimateScenario(DatasetConfigurationScenario):
     def __init__(self, *, config: DatasetAttackConfiguration | None = None) -> None:
         super().__init__(
-            version=1,
-            technique_class=_TwoTechniqueDefault,
             default_dataset_config=config or DatasetAttackConfiguration(dataset_names=["missing"]),
             objective_scorer=_scorer(),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _TwoTechniqueDefault
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         names = [technique.value for technique in context.scenario_techniques]

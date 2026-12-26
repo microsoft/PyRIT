@@ -9,7 +9,6 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.executor.attack import (
     AttackScoringConfig,
@@ -81,29 +80,10 @@ class Sweep(Scenario):
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize a sweep without resolving execution dependencies.
-
-        Args:
-            objective_scorer (TrueFalseScorer | CompatibleScorers | None): Scorer for the supplied
-                objectives, or a ``CompatibleScorers`` pool from which each dataset selects the first
-                candidate that accepts its objectives.
-                If omitted, execution requires a registered default objective scorer.
-            scenario_result_id (str | None): Existing sweep result to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=_build_sweep_technique(),
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_sweep_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""

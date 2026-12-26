@@ -520,15 +520,18 @@ class Psychosocial(Scenario):
         self._supplied_scorers_by_harm = dict(self._scorers_by_harm)
 
         super().__init__(
-            version=self.VERSION,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
-            technique_class=PsychosocialTechnique,
             # No single scenario objective scorer -- each sub-harm scores itself. The base contract
             # still requires one for scenario identity; the imminent-crisis scorer stands in.
             objective_scorer=None,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return PsychosocialTechnique
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         self._scorers_by_harm = dict(self._supplied_scorers_by_harm)

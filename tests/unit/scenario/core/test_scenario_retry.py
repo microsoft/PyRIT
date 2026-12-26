@@ -252,15 +252,17 @@ class ConcreteScenario(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     def __init__(self, *, atomic_attacks_to_return=None, objective_scorer=None, **kwargs):
-        technique_class = kwargs.pop("technique_class", None) or _build_test_technique()
-
         # Create a default mock scorer if not provided
         if objective_scorer is None:
             objective_scorer = MagicMock(spec=TrueFalseScorer)
             objective_scorer.get_identifier.return_value = _mock_scorer_id("MockScorer")
 
-        super().__init__(technique_class=technique_class, objective_scorer=objective_scorer, **kwargs)
+        super().__init__(objective_scorer=objective_scorer, **kwargs)
         self._atomic_attacks_to_return = atomic_attacks_to_return or []
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _build_test_technique()
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         # The attacks bring their own seed groups; a run needs some to start.
@@ -270,7 +272,7 @@ class ConcreteScenario(Scenario):
         return self._atomic_attacks_to_return
 
 
-def _build_test_technique():
+def _build_test_technique() -> type[ScenarioTechnique]:
     class TestTechnique(ScenarioTechnique):
         CONCRETE = ("concrete", {"concrete"})
         ALL = ("all", {"all"})
@@ -320,7 +322,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -363,7 +364,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -409,7 +409,7 @@ class TestScenarioRetry:
 
         mock_atomic_attacks[0].run_async = run_pending_then_success_async
         mock_atomic_attacks[1].run_async = run_second_async
-        scenario = ConcreteScenario(name="Test Scenario", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario = ConcreteScenario(name="Test Scenario", atomic_attacks_to_return=mock_atomic_attacks)
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
@@ -454,7 +454,7 @@ class TestScenarioRetry:
 
         first.run_async = AsyncMock(side_effect=return_error_async)
         second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Persistent Error", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Persistent Error", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": max_retries}
         )
@@ -487,7 +487,7 @@ class TestScenarioRetry:
         ).to_metadata()
         for attack, result in zip(mock_atomic_attacks, (pending, create_attack_result(2)), strict=True):
             attack.run_async = create_mock_run_async([result], atomic_attack=attack)
-        scenario = ConcreteScenario(name="Preparation Block", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario = ConcreteScenario(name="Preparation Block", atomic_attacks_to_return=mock_atomic_attacks)
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 0}
         )
@@ -510,7 +510,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -536,7 +535,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -577,7 +575,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -618,7 +615,6 @@ class TestScenarioRetry:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -676,7 +672,7 @@ class TestScenarioFailureBudget:
             first, objective="objective1", incomplete_calls=1, call_order=call_order
         )
         second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Zero Budget", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Zero Budget", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 0}
         )
@@ -703,7 +699,7 @@ class TestScenarioFailureBudget:
                 incomplete_calls=incomplete_calls,
                 call_order=call_order,
             )
-        scenario = ConcreteScenario(name="Keep Going", version=1, atomic_attacks_to_return=attacks)
+        scenario = ConcreteScenario(name="Keep Going", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 2}
         )
@@ -732,7 +728,7 @@ class TestScenarioFailureBudget:
         first.run_async = AsyncMock(side_effect=two_incomplete_async)
         second = create_mock_atomic_attack("attack_2", ["objective3"])
         second.run_async = create_mock_run_async([create_attack_result(3)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Over Budget", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Over Budget", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
@@ -759,7 +755,7 @@ class TestScenarioFailureBudget:
         attack.run_async = _incomplete_then_complete_run_async(
             attack, objective="objective1", incomplete_calls=3, call_order=call_order
         )
-        scenario = ConcreteScenario(name="Fresh Budget", version=1, atomic_attacks_to_return=[attack])
+        scenario = ConcreteScenario(name="Fresh Budget", atomic_attacks_to_return=[attack])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -784,7 +780,7 @@ class TestScenarioFailureBudget:
         )
         second = create_mock_atomic_attack("attack_2", ["objective2"])
         second.run_async = AsyncMock(side_effect=RuntimeError("attack crashed"))
-        scenario = ConcreteScenario(name="Mixed Failures", version=1, atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="Mixed Failures", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
@@ -873,7 +869,6 @@ class TestScenarioRetriesOnlyUnfinishedAttempts:
         c = _ChildAttempt(objective_target=MockPromptTarget())
         scenario = ConcreteScenario(
             name="Compound Retry",
-            version=1,
             atomic_attacks_to_return=[_compound_atomic_attack(children=[a, b, c], objectives=[objective])],
         )
         scenario.set_params_from_args(
@@ -895,7 +890,6 @@ class TestScenarioRetriesOnlyUnfinishedAttempts:
                 fresh_c = _ChildAttempt(objective_target=MockPromptTarget())
                 resumed = ConcreteScenario(
                     name="Compound Retry",
-                    version=1,
                     atomic_attacks_to_return=[
                         _compound_atomic_attack(children=[a, fresh_b, fresh_c], objectives=[objective])
                     ],
@@ -932,7 +926,6 @@ class TestScenarioRetriesOnlyUnfinishedAttempts:
         b = _ChildAttempt(objective_target=MockPromptTarget())
         scenario = ConcreteScenario(
             name="Compound Objectives",
-            version=1,
             atomic_attacks_to_return=[_compound_atomic_attack(children=[a, b], objectives=objectives)],
         )
         scenario.set_params_from_args(
@@ -963,9 +956,7 @@ class TestScenarioResumption:
         pending = create_mock_atomic_attack("pending", ["objective2"])
         completed.run_async = create_mock_run_async([create_attack_result(1)], atomic_attack=completed)
         pending.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=pending)
-        scenario = ConcreteScenario(
-            name="Resume Read Failure", version=1, atomic_attacks_to_return=[completed, pending]
-        )
+        scenario = ConcreteScenario(name="Resume Read Failure", atomic_attacks_to_return=[completed, pending])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -1006,7 +997,7 @@ class TestScenarioResumption:
 
     async def test_resume_loads_one_result_snapshot_for_all_atomic_attacks(self, mock_objective_target):
         attacks = [create_mock_atomic_attack(f"attack_{i}", [f"objective{i}"]) for i in range(10)]
-        scenario = ConcreteScenario(name="Resume Snapshot", version=1, atomic_attacks_to_return=attacks)
+        scenario = ConcreteScenario(name="Resume Snapshot", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -1044,7 +1035,6 @@ class TestScenarioResumption:
         )
         scenario = ConcreteScenario(
             name="Parameter Build Retry",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -1117,7 +1107,6 @@ class TestScenarioResumption:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -1177,7 +1166,6 @@ class TestScenarioResumption:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[attack1, attack2, attack3],
         )
         scenario.set_params_from_args(
@@ -1248,7 +1236,6 @@ class TestScenarioResumption:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=attacks,
         )
         scenario.set_params_from_args(
@@ -1309,7 +1296,6 @@ class TestScenarioForeignKeyResumeRegression:
 
         scenario = ConcreteScenario(
             name="Interrupted Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 0})
@@ -1339,7 +1325,6 @@ class TestScenarioForeignKeyResumeRegression:
 
         scenario_resumed = ConcreteScenario(
             name="Interrupted Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack_resume],
         )
         scenario_resumed.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 0})
@@ -1388,7 +1373,6 @@ class TestScenarioForeignKeyResumeRegression:
 
         scenario = ConcreteScenario(
             name="Dup Name Scenario",
-            version=1,
             atomic_attacks_to_return=[dup1, dup2],
         )
 

@@ -404,12 +404,15 @@ class RedTeamAgent(Scenario):
             )
 
         super().__init__(
-            version=self.VERSION,
             adversarial_target=adversarial_chat,
-            technique_class=FoundryTechnique,
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return FoundryTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

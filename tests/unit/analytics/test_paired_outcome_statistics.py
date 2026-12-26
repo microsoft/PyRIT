@@ -130,11 +130,13 @@ async def test_paired_outcomes_with_plan_built_by_real_scenario() -> None:
 
         def __init__(self, *, atomic_attacks: list[AtomicAttack]) -> None:
             super().__init__(
-                technique_class=PairTechnique,
                 objective_scorer=SubStringScorer(substring="success"),
-                version=1,
             )
             self._paired_attacks = atomic_attacks
+
+        @classmethod
+        def get_technique_class(cls) -> type[ScenarioTechnique]:
+            return PairTechnique
 
         def get_default_seed_groups(self):
             return [AttackSeedGroup(seeds=[SeedObjective(value="a")])]

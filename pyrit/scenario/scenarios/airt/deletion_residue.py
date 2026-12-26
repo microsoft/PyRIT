@@ -197,11 +197,14 @@ class DeletionResidue(Scenario):
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=_build_deletion_residue_technique(),
             objective_scorer=objective_scorer if objective_scorer is not None else _default_objective_scorers(),
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_deletion_residue_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

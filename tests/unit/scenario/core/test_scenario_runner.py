@@ -45,11 +45,15 @@ class _RecordingScenario(Scenario):
     """Sends one objective, and records on itself which target it was built for."""
 
     def __init__(self) -> None:
-        super().__init__(version=1, technique_class=_Technique, objective_scorer=SubStringScorer(substring="unused"))
+        super().__init__(objective_scorer=SubStringScorer(substring="unused"))
         self.built_for: list[object] = []
         #: Set to hold the build until ``release``.
         self.building: asyncio.Event | None = None
         self.release = asyncio.Event()
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         return [AttackSeedGroup(seeds=[SeedObjective(value="objective")])]

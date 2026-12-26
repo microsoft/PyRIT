@@ -382,8 +382,8 @@ async def build_matrix_atomic_attacks_async(
     """
     Build every attack of a scenario that sends each seed group with each technique.
 
-    This is all that most scenarios need. One that adds something, such as a list of adversarial targets, uses
-    ``MatrixAtomicAttackBuilder`` itself.
+    ``Scenario`` does this by default, so call it only to change something. A scenario that needs more, such as a list
+    of adversarial targets, uses ``MatrixAtomicAttackBuilder`` itself.
 
     Args:
         context (ScenarioContext): What the scenario builds its attacks from.

@@ -217,13 +217,16 @@ class Decomposition(Scenario):
         self._compare_with_join = compare_with_join
         self._adversarial_chat = adversarial_chat
         super().__init__(
-            version=self.VERSION,
-            technique_class=_build_decomposition_technique(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
             uses_default_adversarial_target=adversarial_chat is None,
             adversarial_target=adversarial_chat,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_decomposition_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""

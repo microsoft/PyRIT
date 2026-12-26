@@ -16,6 +16,7 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget, make_scenario_identifier, make_scenario_result
 
 from pyrit.analytics import compute_scenario_statistics
+from pyrit.common import reset_default_values, set_default_value
 from pyrit.common.utils import to_sha256
 from pyrit.datasets import SeedDatasetProvider, load_datasets_async
 from pyrit.exceptions import ScenarioRunInProgressException
@@ -136,7 +137,7 @@ def _run_plan(runner: ScenarioRunner):
     )
 
 
-def _build_technique_class(*, selects_nothing: bool = False, description: str | None = None):
+def _build_technique_class(*, selects_nothing: bool = False, description: str | None = None) -> type[ScenarioTechnique]:
     """With ``selects_nothing``, a run that doesn't name techniques has none."""
 
     class TestTechnique(ScenarioTechnique):
@@ -311,10 +312,7 @@ class ConcreteScenario(Scenario):
     # so we don't have to thread include_baseline=False through every run.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
-    def __init__(self, *, atomic_attacks_to_return=None, seed_config=None, **kwargs):
-        # Add required technique_class if not provided
-        kwargs.setdefault("technique_class", _build_technique_class(description="Test technique description."))
-
+    def __init__(self, *, atomic_attacks_to_return=None, seed_config=None, version=1, technique_class=None, **kwargs):
         # Add a mock scorer if not provided
         if "objective_scorer" not in kwargs:
             mock_scorer = MagicMock(spec=TrueFalseScorer)
@@ -323,10 +321,17 @@ class ConcreteScenario(Scenario):
             kwargs["objective_scorer"] = mock_scorer
 
         super().__init__(**kwargs)
+        # A class normally has one version and one technique class. These tests compare scenarios that differ in them.
+        self.version = version
+        self.technique_class = technique_class or self.technique_class
         self._seed_config = seed_config
         self._atomic_attacks_to_return = (
             [_placeholder_attack()] if atomic_attacks_to_return is None else atomic_attacks_to_return
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _build_technique_class(description="Test technique description.")
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         # The attacks bring their own seed groups; a run needs some to start.
@@ -345,7 +350,7 @@ class ConcreteScenario(Scenario):
 async def test_unknown_operation_rejected_before_scenario_build_async(
     sqlite_instance: MemoryInterface, mock_objective_target
 ) -> None:
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     scenario.set_params_from_args(args={"objective_target": mock_objective_target, "operation_id": uuid.uuid4()})
     with patch.object(scenario, "_build_atomic_attacks_async", new_callable=AsyncMock) as build:
         with pytest.raises(LookupError, match="Operation"):
@@ -361,13 +366,13 @@ async def test_resume_retains_stored_id_or_legacy_null_async(
 ) -> None:
     operation = await sqlite_instance.add_operation_async(Operation(name="Scenario"))
     operation_id = operation.id if assigned else None
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     scenario.set_params_from_args(args={"objective_target": mock_objective_target, "operation_id": operation_id})
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     stored = (await sqlite_instance.get_scenario_results_async())[0]
     assert stored.operation_id == operation_id
-    resumed = ConcreteScenario(version=1)
+    resumed = ConcreteScenario()
     resumed.set_params_from_args(args={"objective_target": mock_objective_target})
     resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     with patch.object(
@@ -382,7 +387,7 @@ async def test_resume_retains_stored_id_or_legacy_null_async(
 def test_context_passes_on_the_converters_it_was_given() -> None:
     from pyrit.converter import Base64Converter
 
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     converter = Base64Converter()
     scenario.set_params_from_args(
         args={"objective_target": MockPromptTarget(), "technique_converters": {"technique": [converter]}}
@@ -399,7 +404,7 @@ async def test_fresh_run_resolves_deprecated_operation_name_async(
     sqlite_instance: MemoryInterface, mock_objective_target
 ) -> None:
     operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     scenario.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": " ENGAGEMENT", "other": "x"}}
     )
@@ -408,7 +413,7 @@ async def test_fresh_run_resolves_deprecated_operation_name_async(
         await runner.prepare_async()
     stored = (await sqlite_instance.get_scenario_results_async())[0]
     assert (stored.operation_id, stored.labels) == (operation.id, {"other": "x", "operation": " ENGAGEMENT"})
-    resumed = ConcreteScenario(version=1)
+    resumed = ConcreteScenario()
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Engagement"}}
     )
@@ -426,7 +431,7 @@ async def test_global_operation_name_applies_only_without_supplied_attribution_a
 ) -> None:
     global_operation = await sqlite_instance.add_operation_async(Operation(name="Global"))
     chosen = await sqlite_instance.add_operation_async(Operation(name="Chosen"))
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     scenario.set_params_from_args(
         args={"objective_target": mock_objective_target, "operation_id": chosen.id if explicit else None}
     )
@@ -440,7 +445,7 @@ async def test_global_operation_name_applies_only_without_supplied_attribution_a
 async def test_unknown_operation_name_is_kept_without_an_id_async(
     sqlite_instance: MemoryInterface, mock_objective_target
 ) -> None:
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     scenario.set_params_from_args(args={"objective_target": mock_objective_target, "memory_labels": {"operation": "x"}})
     with pytest.warns(DeprecationWarning, match="operation_id"):
         runner = ScenarioRunner(scenario)
@@ -454,12 +459,12 @@ async def test_resume_rejects_a_different_operation_name_async(
     sqlite_instance: MemoryInterface, mock_objective_target
 ) -> None:
     await sqlite_instance.add_operation_async(Operation(name="Other"))
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     scenario.set_params_from_args(args={"objective_target": mock_objective_target})
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     stored = (await sqlite_instance.get_scenario_results_async())[0]
-    resumed = ConcreteScenario(version=1)
+    resumed = ConcreteScenario()
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Other"}}
     )
@@ -472,7 +477,7 @@ async def test_resume_rejects_a_different_operation_name_async(
 async def test_legacy_resume_dispatches_null_without_rewriting_name_async(
     sqlite_instance: MemoryInterface, mock_objective_target
 ) -> None:
-    scenario = ConcreteScenario(version=1)
+    scenario = ConcreteScenario()
     scenario.set_params_from_args(args={"objective_target": mock_objective_target})
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
@@ -482,7 +487,7 @@ async def test_legacy_resume_dispatches_null_without_rewriting_name_async(
             sa.text("UPDATE ScenarioResultEntries SET labels = :labels WHERE id = :id"),
             {"labels": '{"operation": "Legacy", "other": "retained"}', "id": str(stored.id)},
         )
-    resumed = ConcreteScenario(version=1)
+    resumed = ConcreteScenario()
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Legacy", "other": "retained"}}
     )
@@ -520,7 +525,7 @@ async def test_scenario_persists_id_on_real_atomic_results_async(sqlite_instance
         seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="objective")])],
         operation_id=str(operation.id).upper(),
     )
-    scenario = ConcreteScenario(version=1, atomic_attacks_to_return=[atomic])
+    scenario = ConcreteScenario(atomic_attacks_to_return=[atomic])
     scenario.set_params_from_args(args={"objective_target": target, "operation_id": operation.id, "max_retries": 1})
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
@@ -533,30 +538,51 @@ async def test_scenario_persists_id_on_real_atomic_results_async(sqlite_instance
     assert all(row.operation_id == operation.id for row in rows)
 
 
-def test_scenario_base_class_is_abstract():
-    """The base ``Scenario`` declares ``_build_atomic_attacks_async`` abstract and can't be instantiated directly."""
-    assert "_build_atomic_attacks_async" in Scenario.__abstractmethods__
-    with pytest.raises(TypeError, match="has no default seed groups"):
+class _SmallestScenario(Scenario):
+    """Defines only what every scenario has to."""
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _build_technique_class()
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return [AttackSeedGroup(seeds=[SeedObjective(value=value)]) for value in ("first", "second")]
+
+
+def test_a_scenario_has_to_define_its_techniques_and_default_seed_groups():
+    assert Scenario.__abstractmethods__ == {"get_technique_class", "get_default_seed_groups"}
+    with pytest.raises(TypeError, match="Scenario has no techniques"):
         Scenario()  # type: ignore[abstract]
 
 
-def test_subclass_without_build_atomic_attacks_async_is_abstract():
-    """A subclass that omits ``_build_atomic_attacks_async`` stays abstract and fails at instantiation."""
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_scenario_sends_every_seed_group_with_every_technique_and_the_baseline_by_default_async() -> None:
+    target = MockPromptTarget()
+    scenario = _SmallestScenario(objective_scorer=SubStringScorer(substring="default"))
+    assert (scenario.name, scenario.version) == ("_SmallestScenario", 1)
+    scenario.set_params_from_args(args={"objective_target": target, "include_baseline": True})
+    runner = ScenarioRunner(scenario)
+    factory = AttackTechniqueFactory(name="test", attack_class=PromptSendingAttack)
+    with patch.object(
+        AttackTechniqueRegistry.get_registry_singleton(), "get_factories", return_value={"test": factory}
+    ):
+        await runner.run_async()
+    assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == ["baseline", "test_inline"]
+    assert sorted(target.prompt_sent) == ["first", "first", "second", "second"]
 
-    class IncompleteScenario(Scenario):
-        """Subclass that forgets to implement the required extension point."""
 
-        def get_default_seed_groups(self) -> list[AttackSeedGroup]:
-            return []
-
-    assert "_build_atomic_attacks_async" in IncompleteScenario.__abstractmethods__
-    with pytest.raises(TypeError, match="_build_atomic_attacks_async"):
-        IncompleteScenario()  # type: ignore[abstract]
-
-
-def test_subclass_implementing_build_atomic_attacks_async_is_concrete():
-    """Implementing ``_build_atomic_attacks_async`` clears the abstract marker so the subclass is instantiable."""
-    assert not ConcreteScenario.__abstractmethods__
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("registered_for", [_SmallestScenario, Scenario], ids=["the_scenario", "its_base_class"])
+def test_a_default_scorer_reaches_a_scenario_without_a_constructor_of_its_own(registered_for: type[Scenario]) -> None:
+    default = SubStringScorer(substring="default")
+    set_default_value(class_type=registered_for, parameter_name="objective_scorer", value=default)
+    try:
+        assert _SmallestScenario()._objective_scorer is default
+        given = SubStringScorer(substring="given")
+        assert _SmallestScenario(objective_scorer=given)._objective_scorer is given
+    finally:
+        reset_default_values()
+    assert _SmallestScenario()._configured_objective_scorer is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -580,7 +606,7 @@ async def test_resume_keeps_the_sampled_copy_of_a_duplicate_group_async() -> Non
     )
 
     def make_runner(*, scenario_result_id: str | None = None) -> ScenarioRunner:
-        scenario = MatrixScenario(seed_config=config, version=1, objective_scorer=SubStringScorer(substring="default"))
+        scenario = MatrixScenario(seed_config=config, objective_scorer=SubStringScorer(substring="default"))
         scenario.set_params_from_args(
             args={
                 "objective_target": target,
@@ -631,9 +657,7 @@ class TestScenarioCompatibilityPolicy:
         registry = AttackTechniqueRegistry.get_registry_singleton()
 
         def make_runner(*, scenario_result_id: str | None = None) -> ScenarioRunner:
-            scenario = MatrixScenario(
-                seed_config=config, version=1, objective_scorer=SubStringScorer(substring="default")
-            )
+            scenario = MatrixScenario(seed_config=config, objective_scorer=SubStringScorer(substring="default"))
             scenario.set_params_from_args(
                 args={
                     "objective_target": target,
@@ -680,7 +704,7 @@ class TestScenarioCompatibilityPolicy:
     ) -> None:
         target = MockPromptTarget()
         with patch.object(ConcreteScenario, "INCOMPATIBLE_TECHNIQUE_POLICY", class_default):
-            scenario = ConcreteScenario(version=1)
+            scenario = ConcreteScenario()
             scenario.set_params_from_args(args={"objective_target": target, "incompatible_technique_policy": override})
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
@@ -700,7 +724,7 @@ class TestScenarioCompatibilityPolicy:
             objective_scorer=SubStringScorer(substring="default"),
             seed_groups=[source],
         )
-        scenario = ConcreteScenario(atomic_attacks_to_return=[baseline], version=1)
+        scenario = ConcreteScenario(atomic_attacks_to_return=[baseline])
         scenario.set_params_from_args(args={"objective_target": target})
 
         with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
@@ -719,7 +743,7 @@ class TestScenarioCompatibilityPolicy:
             ),
             seed_groups=[source],
         )
-        scenario = ConcreteScenario(atomic_attacks_to_return=[atomic], version=1)
+        scenario = ConcreteScenario(atomic_attacks_to_return=[atomic])
         scenario.set_params_from_args(args={"objective_target": target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -744,7 +768,7 @@ class TestScenarioCompatibilityPolicy:
         previous = AtomicAttack(
             atomic_attack_name="test", attack_technique=AttackTechnique(attack=attack), seed_groups=sources
         )
-        scenario = ConcreteScenario(atomic_attacks_to_return=[previous], version=1)
+        scenario = ConcreteScenario(atomic_attacks_to_return=[previous])
         stored_plan = build_run_plan(
             atomic_attacks=[previous], technique_class=scenario.technique_class, scenario_registry_name=None
         )
@@ -789,19 +813,18 @@ class TestScenarioInitialization:
         registry = MagicMock(spec=AttackTechniqueRegistry)
         registry.get_factories.return_value = {factory_name: factory}
         with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=registry):
-            scenario = ConcreteScenario(version=1)
+            scenario = ConcreteScenario()
             assert scenario.uses_default_adversarial_target is expected
 
     @pytest.mark.parametrize("uses_default", [False, True])
     def test_scenario_can_declare_adversarial_usage(self, uses_default: bool) -> None:
-        scenario = ConcreteScenario(version=1, uses_default_adversarial_target=uses_default)
+        scenario = ConcreteScenario(uses_default_adversarial_target=uses_default)
         assert scenario.uses_default_adversarial_target is uses_default
 
     def test_init_with_valid_params(self, mock_objective_target):
         """Test successful initialization with valid parameters."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         assert scenario.name == "Test Scenario"
@@ -833,7 +856,6 @@ class TestScenarioInitialization:
         """Test that initialization works without attack_techniques."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         # Test that scenario initializes correctly without attack_techniques
@@ -859,14 +881,14 @@ class TestScenarioInitialization2:
         atomic = AtomicAttack(
             atomic_attack_name="topology", attack_technique=AttackTechnique(attack=strategy), seed_groups=[seed]
         )
-        scenario = ConcreteScenario(name="Topology", version=1, atomic_attacks_to_return=[atomic])
+        scenario = ConcreteScenario(name="Topology", atomic_attacks_to_return=[atomic])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
         [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
         payload = stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
         assert payload["atomic_groups"][0]["is_compound"] is compound
-        resumed = ConcreteScenario(name="Topology", version=1, atomic_attacks_to_return=[atomic])
+        resumed = ConcreteScenario(name="Topology", atomic_attacks_to_return=[atomic])
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
         resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
         await resumed_runner.prepare_async()
@@ -876,7 +898,6 @@ class TestScenarioInitialization2:
         """Test that initialize_async populates atomic attacks."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
 
@@ -909,7 +930,6 @@ class TestScenarioInitialization2:
         type(atomic_attack).seed_groups = PropertyMock(return_value=duplicate_seed_groups)
         scenario = ConcreteScenario(
             name="Duplicate Seed Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
 
@@ -951,7 +971,6 @@ class TestScenarioInitialization2:
         type(atomic_attack).seed_groups = PropertyMock(return_value=seed_groups)
         scenario = ConcreteScenario(
             name="Unique Seed Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
 
@@ -991,7 +1010,7 @@ class TestScenarioInitialization2:
         _complete_mock_attack(atomic)
         atomic.technique_eval_hash = "snapshot-technique"
         type(atomic).seed_groups = PropertyMock(return_value=[seed_group])
-        scenario = ConcreteScenario(version=1, atomic_attacks_to_return=[atomic])
+        scenario = ConcreteScenario(atomic_attacks_to_return=[atomic])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -1012,7 +1031,7 @@ class TestScenarioInitialization2:
         objective.metadata = {"expected": "ALLOW", "nested": {"tags": ["changed"]}}
         objective.source = "changed source"
         prompt.metadata = {"prompt_field": "changed"}
-        resumed = ConcreteScenario(version=1, atomic_attacks_to_return=[atomic])
+        resumed = ConcreteScenario(atomic_attacks_to_return=[atomic])
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
         resumed_runner = ScenarioRunner(resumed, scenario_result_id=run_id)
         await resumed_runner.prepare_async()
@@ -1023,7 +1042,6 @@ class TestScenarioInitialization2:
         """Test that initialize_async sets objective_target properly."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1037,7 +1055,7 @@ class TestScenarioInitialization2:
         assert stored.objective_target_identifier.class_module == "test"
 
     async def test_initial_metadata_survives_subclass_metadata_override(self, mock_objective_target):
-        scenario = ConcreteScenario(name="Test Scenario", version=1)
+        scenario = ConcreteScenario(name="Test Scenario")
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         build = scenario._build_atomic_attacks_async
 
@@ -1062,7 +1080,6 @@ class TestScenarioInitialization2:
         """Test that initialize_async raises ValueError when objective_target is None."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         with pytest.raises(ValueError, match="objective_target is required"):
@@ -1072,7 +1089,6 @@ class TestScenarioInitialization2:
         """Test that initialize_async sets max_retries."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         scenario.set_params_from_args(
@@ -1090,7 +1106,6 @@ class TestScenarioInitialization2:
         """Test that initialize_async sets max_concurrency."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         scenario.set_params_from_args(
@@ -1109,7 +1124,6 @@ class TestScenarioInitialization2:
         labels = {"test": "scenario", "category": "encoding"}
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         scenario.set_params_from_args(
@@ -1127,7 +1141,6 @@ class TestScenarioInitialization2:
         """Test that initialize_async uses default values when not provided."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
         )
 
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1140,7 +1153,7 @@ class TestScenarioInitialization2:
 
     async def test_initialize_async_validates_target_requirements(self, mock_objective_target):
         """Test that initialize_async validates objective_target against REQUIREMENTS.objective_target."""
-        scenario = ConcreteScenario(name="Test Scenario", version=1)
+        scenario = ConcreteScenario(name="Test Scenario")
 
         with patch("pyrit.prompt_target.common.target_requirements.TargetRequirements.validate") as mock_validate:
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1151,7 +1164,7 @@ class TestScenarioInitialization2:
 
     async def test_initialize_async_propagates_target_requirements_error(self, mock_objective_target):
         """Test that initialize_async surfaces errors from REQUIREMENTS.objective_target.validate."""
-        scenario = ConcreteScenario(name="Test Scenario", version=1)
+        scenario = ConcreteScenario(name="Test Scenario")
 
         with patch(
             "pyrit.prompt_target.common.target_requirements.TargetRequirements.validate",
@@ -1180,7 +1193,6 @@ class TestScenarioExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1226,7 +1238,6 @@ class TestScenarioExecution:
         asyncio.get_running_loop().set_exception_handler(lambda _, context: logged_by_asyncio.append(context))
         scenario = ConcreteScenario(
             name="Cancellation cleanup",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1259,7 +1270,7 @@ class TestScenarioExecution:
             return await succeed(executor=executor, **kwargs)
 
         mock_atomic_attacks[0].run_async = AsyncMock(side_effect=fail_once)
-        scenario = ConcreteScenario(name="Test", version=1, atomic_attacks_to_return=mock_atomic_attacks[:1])
+        scenario = ConcreteScenario(name="Test", atomic_attacks_to_return=mock_atomic_attacks[:1])
         parameters = {"objective_target": mock_objective_target, "max_concurrency": 5, "max_retries": 1}
         scenario.set_params_from_args(args=parameters)
         with pytest.warns(DeprecationWarning):
@@ -1280,7 +1291,6 @@ class TestScenarioExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -1320,7 +1330,6 @@ class TestScenarioExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1344,7 +1353,6 @@ class TestScenarioExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         # Single worker so abort-on-first-failure is deterministic.
@@ -1376,7 +1384,6 @@ class TestScenarioExecution:
             run.run_async = create_mock_run_async([sample_attack_results[i]], atomic_attack=run)
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1423,7 +1430,6 @@ class TestScenarioProperties:
         """Test that name property returns the scenario name."""
         scenario = ConcreteScenario(
             name="My Test Scenario",
-            version=1,
         )
 
         assert scenario.name == "My Test Scenario"
@@ -1432,7 +1438,6 @@ class TestScenarioProperties:
         """Test that atomic_attack_count returns the correct count."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
 
@@ -1467,7 +1472,6 @@ class TestScenarioProperties:
 
         scenario1 = ConcreteScenario(
             name="Single",
-            version=1,
             atomic_attacks_to_return=single_run,
         )
         scenario1.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1494,7 +1498,6 @@ class TestScenarioProperties:
 
         scenario2 = ConcreteScenario(
             name="Many",
-            version=1,
             atomic_attacks_to_return=many_runs,
         )
         scenario2.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1632,17 +1635,20 @@ def create_mock_truefalse_scorer():
 class ConcreteScenarioWithTrueFalseScorer(Scenario):
     """Concrete implementation of Scenario for testing baseline-only execution."""
 
-    def __init__(self, *, atomic_attacks_to_return=None, seed_config=None, **kwargs):
-        # Add required technique_class if not provided
-        kwargs.setdefault("technique_class", _build_technique_class(selects_nothing=not atomic_attacks_to_return))
-
+    def __init__(self, *, atomic_attacks_to_return=None, seed_config=None, version=1, technique_class=None, **kwargs):
         # Use TrueFalseScorer mock if not provided
         if "objective_scorer" not in kwargs:
             kwargs["objective_scorer"] = create_mock_truefalse_scorer()
 
         super().__init__(**kwargs)
+        self.version = version
+        self.technique_class = technique_class or _build_technique_class(selects_nothing=not atomic_attacks_to_return)
         self._seed_config = seed_config
         self._atomic_attacks_to_return = atomic_attacks_to_return or []
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _build_technique_class()
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         return [AttackSeedGroup(seeds=[SeedObjective(value="placeholder")])]
@@ -1690,7 +1696,6 @@ class TestScenarioBaselineOnlyExecution:
         scenario = ConcreteScenarioWithTrueFalseScorer(
             name="Baseline Only Test",
             seed_config=mock_dataset_config,
-            version=1,
         )
 
         # Initialize with None (default technique) — [] also works, both expand defaults
@@ -1723,7 +1728,6 @@ class TestScenarioBaselineOnlyExecution:
         scenario = ConcreteScenarioWithTrueFalseScorer(
             name="Baseline Only Test",
             seed_config=mock_dataset_config,
-            version=1,
         )
 
         # Initialize with None — [] also expands defaults now, both are equivalent
@@ -1755,7 +1759,6 @@ class TestScenarioBaselineOnlyExecution:
             name="No Baseline Test",
             technique_class=_build_technique_class(selects_nothing=True),
             atomic_attacks_to_return=[],
-            version=1,
         )
 
         scenario.set_params_from_args(
@@ -1775,7 +1778,6 @@ class TestScenarioBaselineOnlyExecution:
             name="No Attacks Test",
             technique_class=_build_technique_class(selects_nothing=True),
             atomic_attacks_to_return=[],
-            version=1,
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "include_baseline": True})
 
@@ -1807,7 +1809,6 @@ class TestScenarioBaselineOnlyExecution:
         scenario = ConcreteScenarioWithTrueFalseScorer(
             name="Baseline Seeds Test",
             seed_config=mock_dataset_config,
-            version=1,
         )
 
         scenario.set_params_from_args(
@@ -1826,7 +1827,7 @@ class TestScenarioBaselineOnlyExecution:
 
     def test_empty_list_techniques_expands_defaults_same_as_none(self):
         """Test that [] and None both expand to the default technique set."""
-        scenario = ConcreteScenario(name="Test", version=1, atomic_attacks_to_return=[MagicMock()])
+        scenario = ConcreteScenario(name="Test", atomic_attacks_to_return=[MagicMock()])
         technique_class = scenario.technique_class
         default = technique_class.default()
 
@@ -1838,7 +1839,7 @@ class TestScenarioBaselineOnlyExecution:
 
     def test_unknown_technique_raises(self):
         """Test that an item outside the technique catalog is rejected instead of dropped."""
-        scenario = ConcreteScenario(name="Test", version=1)
+        scenario = ConcreteScenario(name="Test")
         technique_class = scenario.technique_class
 
         with pytest.raises(ValueError, match="unsupported techniques"):
@@ -1867,7 +1868,7 @@ class TestGetDefaultObjectiveScorer:
         mock_registry.instances.get_by_tag.return_value = [mock_entry]
         mock_registry_cls.get_registry_singleton.return_value = mock_registry
 
-        scenario = ConcreteScenario(version=1, objective_scorer=None)
+        scenario = ConcreteScenario(objective_scorer=None)
         with patch.object(ConcreteScenario, "RAISE_IF_DEFAULT_SCORER_BLOCKS", True):
             result = scenario._objective_scorer_input
         assert result is mock_scorer
@@ -1913,7 +1914,7 @@ class TestGetDefaultObjectiveScorer:
         mock_registry.instances.get_by_tag.return_value = [mock_entry]
         mock_registry_cls.get_registry_singleton.return_value = mock_registry
 
-        scenario = ConcreteScenario(version=1, objective_scorer=None)
+        scenario = ConcreteScenario(objective_scorer=None)
         with patch.object(ConcreteScenario, "RAISE_IF_DEFAULT_SCORER_BLOCKS", raise_if_blocks):
             result = scenario._objective_scorer_input
 
@@ -1939,7 +1940,7 @@ class TestGetDefaultObjectiveScorer:
         mock_registry.instances.get_by_tag.return_value = []
         mock_registry_cls.get_registry_singleton.return_value = mock_registry
 
-        scenario = ConcreteScenario(version=1, objective_scorer=None)
+        scenario = ConcreteScenario(objective_scorer=None)
         with patch.object(ConcreteScenario, "RAISE_IF_DEFAULT_SCORER_BLOCKS", raise_if_blocks):
             result = scenario._objective_scorer_input
         assert result._scorer.raise_if_scorer_blocks is raise_if_blocks
@@ -1954,7 +1955,7 @@ class TestGetDefaultObjectiveScorer:
         mock_registry.instances.get_by_tag.return_value = []
         mock_registry_cls.get_registry_singleton.return_value = mock_registry
 
-        scenario = ConcreteScenario(version=1, objective_scorer=None)
+        scenario = ConcreteScenario(objective_scorer=None)
 
         result = scenario._objective_scorer_input
         assert isinstance(result, TrueFalseInverterScorer)
@@ -2009,7 +2010,7 @@ class TestScenarioBaselineUniformObjectives:
             "pyrit.scenario.core.dataset_configuration.random.sample",
             side_effect=_sample_first_k,
         ) as mock_sample:
-            scenario = TechniqueScenario(name="ADO 9012 regression", seed_config=config, version=1)
+            scenario = TechniqueScenario(name="ADO 9012 regression", seed_config=config)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2111,7 +2112,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         config = DatasetAttackConfiguration(
             sources=[DatasetSource(name="fixture", max_size=3, provider=provider if configured_provider else None)],
         )
-        scenario = self._ConfiguredScenario(name="Named sources", default_dataset_config=config, version=1)
+        scenario = self._ConfiguredScenario(name="Named sources", default_dataset_config=config)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         # The estimate sizes the run from configured limits and reads no datasets.
         with (
@@ -2199,12 +2200,12 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             added_by="test",
         )
         config = DatasetAttackConfiguration(sources=[DatasetSource(name="owned")])
-        original = scenario_class(name="Overriding", default_dataset_config=config, version=1)
+        original = scenario_class(name="Overriding", default_dataset_config=config)
         original.set_params_from_args(args={"objective_target": mock_objective_target})
         original_runner = ScenarioRunner(original)
         await original_runner.prepare_async()
         await memory.remove_seeds_from_memory_async(dataset_name="owned")
-        resumed = scenario_class(name="Overriding", default_dataset_config=config, version=1)
+        resumed = scenario_class(name="Overriding", default_dataset_config=config)
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
         return original_runner, ScenarioRunner(resumed, scenario_result_id=original_runner.scenario_result_id)
 
@@ -2298,7 +2299,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             "pyrit.scenario.core.dataset_configuration.random.sample",
             side_effect=_sample_first_k,
         ):
-            scenario = self._StrategyScenario(name="Phase H resume", seed_config=config, version=1)
+            scenario = self._StrategyScenario(name="Phase H resume", seed_config=config)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2329,7 +2330,6 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             resumed = self._StrategyScenario(
                 name="Phase H resume",
                 seed_config=self._make_config(),
-                version=1,
             )
             resumed.set_params_from_args(
                 args={
@@ -2364,7 +2364,6 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             name="Changed seed-group resume",
             technique_class=_build_technique_class(),
             seed_config=DatasetAttackConfiguration(seed_groups=[original_seed_group]),
-            version=1,
         )
         scenario.set_params_from_args(
             args={
@@ -2390,7 +2389,6 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             name="Changed seed-group resume",
             technique_class=_build_technique_class(),
             seed_config=DatasetAttackConfiguration(seed_groups=[changed_seed_group]),
-            version=1,
         )
         resumed.set_params_from_args(
             args={
@@ -2410,7 +2408,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             "pyrit.scenario.core.dataset_configuration.random.sample",
             side_effect=lambda population, k: list(population)[:k],
         ):
-            scenario = self._StrategyScenario(name="Legacy resume", seed_config=config, version=1)
+            scenario = self._StrategyScenario(name="Legacy resume", seed_config=config)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2438,7 +2436,6 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         resumed = self._StrategyScenario(
             name="Legacy resume",
             seed_config=self._make_config(),
-            version=1,
         )
         resumed.set_params_from_args(
             args={
@@ -2458,7 +2455,6 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             scenario = self._StrategyScenario(
                 name="Rebuilt groups",
                 seed_config=self._make_config(),
-                version=1,
             )
             scenario.set_params_from_args(
                 args={
@@ -2500,9 +2496,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             "pyrit.scenario.core.dataset_configuration.random.sample",
             side_effect=_sample_first_k,
         ):
-            scenario = self._PerObjectiveScenario(
-                name="Per-objective resume", seed_config=self._make_config(), version=1
-            )
+            scenario = self._PerObjectiveScenario(name="Per-objective resume", seed_config=self._make_config())
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2518,7 +2512,6 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         resumed = self._PerObjectiveScenario(
             name="Per-objective resume",
             seed_config=self._make_config(),
-            version=1,
         )
         resumed.set_params_from_args(
             args={
@@ -2543,7 +2536,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             "pyrit.scenario.core.dataset_configuration.random.sample",
             side_effect=_sample_first_k,
         ) as sample_mock:
-            scenario = self._StrategyScenario(name="Phase H fresh", seed_config=config, version=1)
+            scenario = self._StrategyScenario(name="Phase H fresh", seed_config=config)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2628,7 +2621,7 @@ class TestScenarioResumption:
         }
         args = {"objective_target": mock_objective_target}
         original = ConcreteScenarioWithTrueFalseScorer(
-            name="Composite resume", version=1, seed_config=dataset_config, objective_scorer=scorer
+            name="Composite resume", seed_config=dataset_config, objective_scorer=scorer
         )
         original.set_params_from_args(args=args)
         original_runner = ScenarioRunner(original)
@@ -2645,7 +2638,6 @@ class TestScenarioResumption:
         )
         resumed = ConcreteScenarioWithTrueFalseScorer(
             name="Composite resume",
-            version=1,
             seed_config=dataset_config,
             objective_scorer=replacement,
         )
@@ -2667,7 +2659,6 @@ class TestScenarioResumption:
         """When scenario_result_id finds a matching result, no new result is created."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
 
@@ -2682,7 +2673,6 @@ class TestScenarioResumption:
         # Now create a second scenario that reuses the same result id
         scenario2 = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
 
@@ -2697,7 +2687,6 @@ class TestScenarioResumption:
         """When scenario_result_id doesn't exist in memory, ValueError is raised."""
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -2722,7 +2711,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -2794,7 +2782,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -2850,7 +2837,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -2911,7 +2897,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -2957,7 +2942,6 @@ class TestScenarioParallelExecution:
         )
         scenario = ConcreteScenario(
             name="Child Cancellation Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
@@ -2991,7 +2975,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -3034,7 +3017,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -3062,7 +3044,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=mock_atomic_attacks,
         )
         scenario.set_params_from_args(
@@ -3121,7 +3102,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Test Concurrent Scenario",
-            version=1,
             atomic_attacks_to_return=attacks,
         )
         scenario.set_params_from_args(
@@ -3172,7 +3152,6 @@ class TestScenarioParallelExecution:
 
         scenario1 = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=attacks,
         )
         scenario1.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
@@ -3182,7 +3161,6 @@ class TestScenarioParallelExecution:
 
         scenario2 = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=attacks,
         )
         scenario2.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
@@ -3232,7 +3210,6 @@ class TestScenarioParallelExecution:
 
         scenario = ConcreteScenario(
             name="Cancellable Scenario",
-            version=1,
             atomic_attacks_to_return=attacks,
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
@@ -3321,12 +3298,12 @@ class TestScenarioParallelExecution:
         attacks2[0].run_async = AsyncMock(side_effect=attack2_run)
         attacks2[1].run_async = create_mock_run_async([sample_results2[1]], atomic_attack=attacks2[1])
 
-        scenario1 = ConcreteScenario(name="Distinct Scenario 1", version=1, atomic_attacks_to_return=attacks1)
+        scenario1 = ConcreteScenario(name="Distinct Scenario 1", atomic_attacks_to_return=attacks1)
         scenario1.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
         runner1 = ScenarioRunner(scenario1)
         await runner1.prepare_async()
 
-        scenario2 = ConcreteScenario(name="Distinct Scenario 2", version=1, atomic_attacks_to_return=attacks2)
+        scenario2 = ConcreteScenario(name="Distinct Scenario 2", atomic_attacks_to_return=attacks2)
         scenario2.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
         runner2 = ScenarioRunner(scenario2)
         await runner2.prepare_async()
@@ -3351,7 +3328,7 @@ class TestScenarioParallelExecution:
     ):
         attacks, _ = _make_mock_atomic_attacks(count=1)
         attacks[0].run_async = AsyncMock(side_effect=RuntimeError("the attack fails"))
-        scenario = ConcreteScenario(name="Cancelled Failure", version=1, atomic_attacks_to_return=attacks)
+        scenario = ConcreteScenario(name="Cancelled Failure", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -3381,7 +3358,7 @@ class TestScenarioParallelExecution:
 
         attacks[0].run_async = AsyncMock(side_effect=cancel_run)
 
-        scenario = ConcreteScenario(name="Cancel Fail Scenario", version=1, atomic_attacks_to_return=attacks)
+        scenario = ConcreteScenario(name="Cancel Fail Scenario", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()

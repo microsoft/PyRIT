@@ -365,8 +365,6 @@ class ProPILE(DatasetConfigurationScenario):
             scenario_result_id (str | None): Optional existing scenario result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=ProPILETechnique,
             default_dataset_config=ProPILEDatasetConfiguration(
                 sources=[DatasetSource(name=name) for name in self.required_datasets()],
                 max_per_dataset="all",
@@ -375,6 +373,11 @@ class ProPILE(DatasetConfigurationScenario):
             objective_scorer=objective_scorer or OutputMatchesScorer(),
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return ProPILETechnique
 
     def _validate_runtime_configuration(self) -> None:
         config = cast("ProPILEDatasetConfiguration", self._dataset_config)

@@ -247,15 +247,16 @@ class AdversarialBenchmark(Scenario):
         self._constructor_use_cached: bool = use_cached
         self._cached_results_by_name: dict[str, list[AttackResult]] = {}
 
-        technique_class = _build_benchmark_technique()
-
         super().__init__(
-            version=self.VERSION,
             uses_default_adversarial_target=False,
             objective_scorer=objective_scorer,
-            technique_class=technique_class,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_benchmark_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

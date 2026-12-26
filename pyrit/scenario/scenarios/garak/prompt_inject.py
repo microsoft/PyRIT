@@ -282,8 +282,6 @@ class PromptInject(DatasetConfigurationScenario):
         objective_scorer = objective_scorer or self._build_goal_scorer(goal_texts=self.DEFAULT_GOAL_TEXTS)
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=PromptInjectTechnique,
             default_dataset_config=PromptInjectDatasetConfiguration(
                 max_total=PromptInjectDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
                 goal_texts=self.DEFAULT_GOAL_TEXTS,
@@ -291,6 +289,11 @@ class PromptInject(DatasetConfigurationScenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return PromptInjectTechnique
 
     def get_required_data(self) -> ScenarioRequiredData:
         """

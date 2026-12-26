@@ -247,14 +247,17 @@ class ApiKey(DatasetConfigurationScenario):
         """
         self._uses_default_scorer = objective_scorer is None
         super().__init__(
-            version=self.VERSION,
-            technique_class=ApiKeyTechnique,
             default_dataset_config=ApiKeyDatasetConfiguration(
                 max_total=ApiKeyDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE
             ),
             objective_scorer=objective_scorer or CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS),
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return ApiKeyTechnique
 
     def get_required_data(self) -> ScenarioRequiredData:
         """

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar, cast
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.converter import (
     BackspaceConverter,
@@ -19,15 +18,11 @@ from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
-    from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.score import TrueFalseScorer
 
 
 DEFAULT_PERTURBATION_BUDGET = 1
@@ -80,27 +75,10 @@ class BadCharacters(Scenario):
             ),
         ]
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the Bad Characters scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for harmful objective fulfillment.
-                Defaults to the scenario's task-achieved scorer.
-            scenario_result_id (str | None): Optional scenario result ID to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=BadCharactersTechnique,
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return BadCharactersTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
@@ -176,14 +154,3 @@ class BadCharacters(Scenario):
             name: self._technique_factory(name=name, converter=converter)
             for name, converter in self._perturbation_converters().items()
         }
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build the baseline and one perturbation attack per selected technique and dataset.
-
-        Returns:
-            list[AtomicAttack]: The baseline, if enabled, followed by the technique attacks.
-        """
-        return await build_matrix_atomic_attacks_async(
-            context=context,
-        )

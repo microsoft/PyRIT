@@ -1514,30 +1514,33 @@ class _UnavailableTarget(MockPromptTarget):
         raise RuntimeError("objective target unavailable")
 
 
+class _RoleTechnique(ScenarioTechnique):
+    TEST = ("test", {"concrete"})
+    ALL = ("all", {"all"})
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
 class _RoleScenario(Scenario):
     """Minimal scenario that runs the atomic attacks a test builds, through the real plan and run path."""
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     def __init__(self, *, build_atomic_attacks: Callable[[PromptTarget], list[AtomicAttack]]) -> None:
-        class _Technique(ScenarioTechnique):
-            TEST = ("test", {"concrete"})
-            ALL = ("all", {"all"})
-
-            @classmethod
-            def get_aggregate_tags(cls) -> set[str]:
-                return {"all"}
-
         scorer = MagicMock(spec=Scorer)
         scorer.get_identifier.return_value = ComponentIdentifier(class_name="RoleTestScorer", class_module="tests")
         scorer.get_scorer_metrics.return_value = None
         super().__init__(
             name="RoleScenario",
-            version=1,
-            technique_class=_Technique,
             objective_scorer=scorer,
         )
         self._build = build_atomic_attacks
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _RoleTechnique
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         return [_SEED_GROUP]

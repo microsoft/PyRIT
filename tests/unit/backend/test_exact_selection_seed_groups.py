@@ -116,10 +116,12 @@ class _SeedGroupScenario(Scenario):
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=self.TECHNIQUE_CLASS,
             objective_scorer=SubStringScorer(substring="yes"),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return cls.TECHNIQUE_CLASS
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["unused-default"])

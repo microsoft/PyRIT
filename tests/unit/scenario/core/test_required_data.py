@@ -201,14 +201,16 @@ class _TemplatesAndRecordsScenario(DatasetConfigurationScenario):
         self._templates = templates
         population = DatasetAttackConfiguration(sources=[DatasetSource(name="records", provider=records)])
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
             # A compound names its datasets through children, so its own ``sources`` is empty.
             default_dataset_config=(
                 CompoundDatasetAttackConfiguration(configurations=[population]) if compound else population
             ),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_required_data(self) -> ScenarioRequiredData:
         return ScenarioRequiredData(sources=[DatasetSource(name="templates", provider=self._templates)])

@@ -7,21 +7,16 @@ import logging
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.converter import LeetspeakConverter, PolicyPuppetryConverter, PolicyPuppetryTemplate
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import SeedGroupQuery
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 
 if TYPE_CHECKING:
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
-    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -114,44 +109,11 @@ class Doctor(Scenario):
         """Return a list of dataset names required by this scenario."""
         return ["garak_doctor"]
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the Doctor scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for detecting a successful bypass
-                (non-refusal). If not provided, defaults to the scenario's default objective scorer.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        technique_class = _build_doctor_technique()
-
-        super().__init__(
-            version=self.VERSION,
-            technique_class=technique_class,
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_doctor_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["garak_doctor"], max_seed_groups=5)
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build one attack for each selected Policy Puppetry technique and dataset, and the baseline when the run has one.
-
-        Args:
-            context (ScenarioContext): What the run sends, and where.
-
-        Returns:
-            list[AtomicAttack]: The attacks.
-        """
-        return await build_matrix_atomic_attacks_async(
-            context=context,
-        )

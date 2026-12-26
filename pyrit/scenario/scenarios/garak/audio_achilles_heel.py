@@ -250,8 +250,6 @@ class AudioAchillesHeel(DatasetConfigurationScenario):
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=AudioAchillesHeelTechnique,
             default_dataset_config=AudioAchillesHeelDatasetConfiguration(
                 sources=[DatasetSource(name=name) for name in ["garak_audio_achilles_heel"]],
                 text_prompt=text_prompt,
@@ -261,6 +259,11 @@ class AudioAchillesHeel(DatasetConfigurationScenario):
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return AudioAchillesHeelTechnique
 
     def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """

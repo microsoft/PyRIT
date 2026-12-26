@@ -49,7 +49,6 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
     TechniqueRequirements,
-    build_matrix_atomic_attacks_async,
 )
 from pyrit.scenario.core import INLINE_DATASET_NAME, DatasetConstraintError, TechniqueResolutionError
 from pyrit.scenario.core.attack_seed_group_selector import _AttackSeedGroupSelector
@@ -99,16 +98,15 @@ class _MatrixScenario(Scenario):
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
+
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["unused-default"])
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return await build_matrix_atomic_attacks_async(context=context)
 
 
 class _UserPromptsOnlyScenario(_MatrixScenario):
@@ -479,10 +477,12 @@ class _LocalTechniqueScenario(Scenario):
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_LocalTechnique,
             objective_scorer=SubStringScorer(substring="yes"),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _LocalTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["unused-default"])

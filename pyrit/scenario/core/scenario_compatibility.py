@@ -79,22 +79,28 @@ _MOVED_TO_RUNNER: frozenset[str] = frozenset(
 )
 
 
+_TECHNIQUE_CLASS_ADVICE = (
+    "Define the classmethod get_technique_class(), and return the ScenarioTechnique class that super().__init__() got "
+    "as technique_class. The version it got is now the class attribute VERSION."
+)
 _DEFAULT_SEED_GROUPS_ADVICE = (
     "Define get_default_seed_groups(), and return a SeedGroupQuery with the datasets and maximum of a run that doesn't "
     "choose any. It replaced default_dataset_config."
 )
 
 
-def require_default_seed_groups(scenario_class: type[Scenario]) -> None:
+def require_scenario_definition(scenario_class: type[Scenario]) -> None:
     """
-    Refuse a scenario that doesn't say what it attacks by default. One written for PyRIT 1.2 told the constructor.
+    Refuse a scenario that doesn't say what it can run. One written for PyRIT 1.2 told the constructor.
 
     Args:
         scenario_class (type[Scenario]): The class of the scenario being created.
 
     Raises:
-        TypeError: If it doesn't define ``get_default_seed_groups``.
+        TypeError: If it doesn't define ``get_technique_class`` or ``get_default_seed_groups``.
     """
+    if "get_technique_class" in scenario_class.__abstractmethods__:
+        raise TypeError(f"{scenario_class.__name__} has no techniques. {_TECHNIQUE_CLASS_ADVICE}")
     if "get_default_seed_groups" in scenario_class.__abstractmethods__:
         raise TypeError(f"{scenario_class.__name__} has no default seed groups. {_DEFAULT_SEED_GROUPS_ADVICE}")
 

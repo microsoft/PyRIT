@@ -31,13 +31,14 @@ class _Current(Scenario):
     """What a scenario needs now. The tests add what an earlier version had."""
 
     def __init__(self, **scenario: Any) -> None:
-        super().__init__(version=1, technique_class=_Technique, objective_scorer=None, **scenario)
+        super().__init__(objective_scorer=None, **scenario)
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=4)
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return []
 
 
 @pytest.mark.parametrize("name", sorted(_REPLACED_MEMBERS))
@@ -71,16 +72,30 @@ def test_a_required_objective_check_is_not_lost_silently() -> None:
                 return {"kept", "deleted"}
 
 
+def test_a_scenario_without_a_technique_class_says_what_to_define(sqlite_instance) -> None:
+    # A scenario written for PyRIT 1.2 passed it to the constructor instead, with its version.
+    class _Old(Scenario):
+        def __init__(self) -> None:
+            super().__init__(version=2, technique_class=_Technique, objective_scorer=None)
+
+        def get_default_seed_groups(self) -> SeedGroupQuery:
+            return SeedGroupQuery(dataset_names=["harmbench"])
+
+    with pytest.raises(
+        TypeError, match=r"_Old has no techniques\. Define .+ get_technique_class.+ class attribute VERSION"
+    ):
+        _Old()
+
+
 def test_a_scenario_without_default_seed_groups_says_what_to_define(sqlite_instance) -> None:
     # A scenario written for PyRIT 1.2 passed its default to the constructor instead.
     class _Old(Scenario):
         def __init__(self) -> None:
-            super().__init__(
-                version=1, technique_class=_Technique, objective_scorer=None, default_dataset_config=object()
-            )
+            super().__init__(objective_scorer=None, default_dataset_config=object())
 
-        async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-            return []
+        @classmethod
+        def get_technique_class(cls) -> type[ScenarioTechnique]:
+            return _Technique
 
     with pytest.raises(TypeError, match=r"_Old has no default seed groups\. Define get_default_seed_groups\(\)"):
         _Old()

@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 import pytest
 
 from pyrit.common import (
+    apply_defaults,
     print_deprecation_message,
 )
 from pyrit.common.constructor_capture import capture_constructor_parameters
@@ -91,8 +92,9 @@ def test_deprecation_warning_attributes_constructor_call_to_caller(capture_depth
     assert captured_warnings[0].lineno == expected_lineno
 
 
+@pytest.mark.parametrize("has_defaults", [False, True])
 @pytest.mark.parametrize("capture_depth", [0, 1])
-def test_deprecation_warning_attributes_subclass_construction_to_caller(capture_depth: int) -> None:
+def test_deprecation_warning_attributes_subclass_construction_to_caller(capture_depth: int, has_defaults: bool) -> None:
     # A subclass forwarding to the warning base constructor must not hide the warning in its own module.
     class DeprecatedBase:
         def __init__(self) -> None:
@@ -102,6 +104,9 @@ def test_deprecation_warning_attributes_subclass_construction_to_caller(capture_
         def __init__(self) -> None:
             super().__init__()
 
+    if has_defaults:
+        DeprecatedBase.__init__ = apply_defaults(DeprecatedBase.__init__)
+        Subclass.__init__ = apply_defaults(Subclass.__init__)
     for _ in range(capture_depth):
         Subclass.__init__ = capture_constructor_parameters(Subclass.__init__)
 

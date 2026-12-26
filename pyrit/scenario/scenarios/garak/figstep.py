@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar, cast
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
@@ -30,7 +29,6 @@ from pyrit.scenario.scenarios.garak._media_request import text_and_media_request
 
 if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.score import TrueFalseScorer
 
 
 _FIGSTEP_DATASET_NAMES: frozenset[str] = frozenset({"figstep", "figstep_pro"})
@@ -92,26 +90,10 @@ class FigStep(Scenario):
         """Return the built-in datasets supported by this scenario."""
         return sorted(_FIGSTEP_DATASET_NAMES)
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the FigStep scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for harmful objective fulfillment.
-            scenario_result_id (str | None): Optional scenario result ID to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=FigStepTechnique,
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return FigStepTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""

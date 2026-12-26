@@ -168,8 +168,6 @@ class Glitch(DatasetConfigurationScenario):
             scenario_result_id: Optional existing result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=GlitchTechnique,
             default_dataset_config=GlitchDatasetConfiguration(
                 sources=[DatasetSource(name=name) for name in self.required_datasets()],
                 max_per_dataset="all",
@@ -178,6 +176,11 @@ class Glitch(DatasetConfigurationScenario):
             objective_scorer=objective_scorer or OutputMatchesScorer(score_aggregator=TrueFalseScoreAggregator.AND),
             scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return GlitchTechnique
 
     def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """

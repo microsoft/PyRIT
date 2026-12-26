@@ -142,15 +142,17 @@ class ConcreteScenario(Scenario):
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     def __init__(self, *, atomic_attacks_to_return=None, objective_scorer=None, **kwargs):
-        technique_class = kwargs.pop("technique_class", None) or _build_test_technique()
-
         # Create a default mock scorer if not provided
         if objective_scorer is None:
             objective_scorer = MagicMock(spec=TrueFalseScorer)
             objective_scorer.get_identifier.return_value = _mock_scorer_id("MockScorer")
 
-        super().__init__(technique_class=technique_class, objective_scorer=objective_scorer, **kwargs)
+        super().__init__(objective_scorer=objective_scorer, **kwargs)
         self._test_atomic_attacks = atomic_attacks_to_return or []
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _build_test_technique()
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         # The attacks bring their own seed groups; a run needs some to start.
@@ -160,7 +162,7 @@ class ConcreteScenario(Scenario):
         return self._test_atomic_attacks
 
 
-def _build_test_technique():
+def _build_test_technique() -> type[ScenarioTechnique]:
     class TestTechnique(ScenarioTechnique):
         CONCRETE = ("concrete", {"concrete"})
         ALL = ("all", {"all"})
@@ -220,7 +222,6 @@ class TestScenarioPartialAttackCompletion:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -287,7 +288,6 @@ class TestScenarioPartialAttackCompletion:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -330,7 +330,6 @@ class TestScenarioPartialAttackCompletion:
         failure = RuntimeError("Failed before worker execution")
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -421,7 +420,6 @@ class TestScenarioPartialAttackCompletion:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(
@@ -526,7 +524,6 @@ class TestScenarioPartialAttackCompletion:
 
         scenario = ConcreteScenario(
             name="Cancellation Test Scenario",
-            version=1,
             atomic_attacks_to_return=[completed_attack, in_flight_attack, queued_attack],
         )
         scenario.set_params_from_args(
@@ -613,7 +610,7 @@ class TestScenarioPartialAttackCompletion:
 
         for attack in attacks:
             attack.run_async = make_run_async(attack)
-        scenario = ConcreteScenario(name="Cancellation Completion Race", version=1, atomic_attacks_to_return=attacks)
+        scenario = ConcreteScenario(name="Cancellation Completion Race", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 2, "max_retries": max_retries}
         )
@@ -682,7 +679,6 @@ class TestScenarioPartialAttackCompletion:
         )
         scenario = ConcreteScenario(
             name="Caller Cancellation Admission",
-            version=1,
             atomic_attacks_to_return=[slow_attack, sibling_attack, queued_attack],
         )
         scenario.set_params_from_args(
@@ -748,7 +744,7 @@ class TestScenarioPartialAttackCompletion:
             return AttackExecutorResult(completed_results=[completed_result], incomplete_objectives=[])
 
         attack.run_async = AsyncMock(side_effect=run_async)
-        scenario = ConcreteScenario(name="Resume After Cancellation", version=1, atomic_attacks_to_return=[attack])
+        scenario = ConcreteScenario(name="Resume After Cancellation", atomic_attacks_to_return=[attack])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 1})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -814,7 +810,6 @@ class TestScenarioPartialAttackCompletion:
         queued_attack.run_async = AsyncMock()
         scenario = ConcreteScenario(
             name="Cancellation During Cleanup",
-            version=1,
             atomic_attacks_to_return=[cancelled_attack, sibling_attack, queued_attack],
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 2})
@@ -897,7 +892,7 @@ class TestScenarioPartialAttackCompletion:
             )
             for name in ("slow", "fast", "queued")
         ]
-        scenario = ConcreteScenario(name="Real Target Cleanup", version=1, atomic_attacks_to_return=atomics)
+        scenario = ConcreteScenario(name="Real Target Cleanup", atomic_attacks_to_return=atomics)
         scenario.set_params_from_args(args={"objective_target": target, "max_concurrency": 2, "max_retries": 2})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -960,7 +955,6 @@ class TestScenarioPartialAttackCompletion:
         atomic_attack = create_mock_atomic_attack("cancelled_attack", ["obj1"])
         scenario = ConcreteScenario(
             name="Cancellation Persistence Failure Scenario",
-            version=1,
             atomic_attacks_to_return=[atomic_attack],
         )
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1036,7 +1030,6 @@ class TestScenarioPartialAttackCompletion:
 
         scenario = ConcreteScenario(
             name="Test Scenario",
-            version=1,
             atomic_attacks_to_return=[attack1, attack2, attack3],
         )
         scenario.set_params_from_args(
@@ -1147,7 +1140,6 @@ class TestScenarioPartialAttackCompletion:
 
         scenario = ConcreteScenario(
             name="Concurrent partial failure scenario",
-            version=1,
             atomic_attacks_to_return=[attack_a, attack_b, attack_c],
         )
         scenario.set_params_from_args(

@@ -259,7 +259,11 @@ def test_build_metadata_reports_scenario_owned_adversarial_usage() -> None:
 def test_build_metadata_gives_overrides_the_default_parameters() -> None:
     class PersonaScenario(Scenario):
         def __init__(self) -> None:
-            super().__init__(version=1, technique_class=_MetadataTechnique, objective_scorer=None)
+            super().__init__(objective_scorer=None)
+
+        @classmethod
+        def get_technique_class(cls) -> type[ScenarioTechnique]:
+            return _MetadataTechnique
 
         @classmethod
         def additional_parameters(cls) -> list[Parameter]:

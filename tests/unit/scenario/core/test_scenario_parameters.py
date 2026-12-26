@@ -57,6 +57,10 @@ def _make_scenario(
         BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
         @classmethod
+        def get_technique_class(cls) -> type[ScenarioTechnique]:
+            return _ParamTestTechnique
+
+        @classmethod
         def supported_parameters(cls) -> list[Parameter]:
             base = super().supported_parameters() if include_common_params else []
             if remove_common:
@@ -81,8 +85,6 @@ def _make_scenario(
     mock_scorer.get_scorer_metrics.return_value = None
 
     return _ParamTestScenario(
-        version=1,
-        technique_class=_ParamTestTechnique,
         objective_scorer=mock_scorer,
     )
 

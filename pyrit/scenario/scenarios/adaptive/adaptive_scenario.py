@@ -61,7 +61,7 @@ class AdaptiveScenario(Scenario):
     and dispatcher construction are handled here.
     """
 
-    VERSION: ClassVar[int]
+    VERSION: int
     #: An objective's attempts are its choices of technique, and ``max_attempts_per_objective`` says how many.
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters", "trials_per_objective"})
 
@@ -103,8 +103,6 @@ class AdaptiveScenario(Scenario):
         self._selected_seed_group_adaptations: list[dict[str, str]] = []
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=self.get_technique_class(),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )

@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
-from pyrit.common import print_deprecation_message
+from pyrit.common import apply_defaults, print_deprecation_message
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
@@ -41,6 +41,7 @@ from pyrit.scenario.core.default_objective_scorer import (
     build_question_scorer,
     get_registered_objective_scorer,
 )
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
 from pyrit.scenario.core.run_size_estimate import estimate_run_size, estimate_technique_sweep
 from pyrit.scenario.core.scenario_compatibility import (
@@ -48,7 +49,7 @@ from pyrit.scenario.core.scenario_compatibility import (
     check_replaced_members,
     move_target_requirements,
     refuse_default_dataset_config,
-    require_default_seed_groups,
+    require_scenario_definition,
 )
 from pyrit.scenario.core.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.core.scenario_parameters import get_common_parameters, resolve_objective_target
@@ -112,8 +113,8 @@ class Scenario(ABC):
     """
     What a scan is: what it needs, its defaults, and how it builds its attacks.
 
-    To write one, set the class attributes that apply, and override ``get_default_seed_groups`` and
-    ``_build_atomic_attacks_async``. Most scenarios need nothing else. The constructor must take keyword arguments only.
+    To write one, set the class attributes that apply, and override ``get_technique_class`` and
+    ``get_default_seed_groups``. Most scenarios need nothing else. The constructor must take keyword arguments only.
 
     To use one, set its parameters and run it. One object is for one run, so create another scenario for another run:
 
@@ -126,6 +127,9 @@ class Scenario(ABC):
     """
 
     # ===== For authors: declare =====
+
+    #: The version of the scenario's definition. Raise it when a change means that saved runs can't resume.
+    VERSION: int = 1
 
     #: What the scenario needs from its targets, seed groups, baseline, scorer and techniques.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements()
@@ -168,21 +172,20 @@ class Scenario(ABC):
 
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         """
-        Check that the scenario defines ``get_default_seed_groups``.
+        Check that the scenario defines ``get_technique_class`` and ``get_default_seed_groups``.
 
         Returns:
             Self: The new scenario.
         """
-        require_default_seed_groups(cls)
+        require_scenario_definition(cls)
         return super().__new__(cls)
 
+    @apply_defaults
     def __init__(
         self,
         *,
         name: str = "",
-        version: int,
-        technique_class: type[ScenarioTechnique],
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None,
+        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
         scenario_result_id: uuid.UUID | str | None = None,
         uses_default_adversarial_target: bool | None = None,
         adversarial_target: PromptTarget | None = None,
@@ -193,8 +196,6 @@ class Scenario(ABC):
 
         Args:
             name (str): The scenario's name. Defaults to its class name.
-            version (int): The version of its definition. Raise it when a change means that saved runs can't resume.
-            technique_class (type[ScenarioTechnique]): The techniques a run can select, with the default ones.
             objective_scorer (TrueFalseScorer | CompatibleScorers | None): What decides whether an attack succeeded, or
                 a pool to choose from. None uses ``_get_default_objective_scorer``.
             scenario_result_id (uuid.UUID | str | None): Deprecated: pass it to ``ScenarioRunner``.
@@ -219,8 +220,9 @@ class Scenario(ABC):
                 removed_in="1.5.0",
             )
         self.name = name or type(self).__name__
-        self.version = version
-        self.technique_class = technique_class
+        self.version = self.VERSION
+        #: The techniques a run can select. Read once, because the registry can change while the scenario exists.
+        self.technique_class = self.get_technique_class()
         #: The run's parameters by name, with defaults filled in. Overrides read them here.
         self.params: dict[str, Any] = {}
         #: What the parameters mean for the run: its ``techniques``, ``seed_groups``, ``include_baseline`` and the other
@@ -260,21 +262,14 @@ class Scenario(ABC):
 
     # ===== For authors: override. Most scenarios need the first two =====
 
+    @classmethod
     @abstractmethod
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
         """
-        Build the run's attacks.
-
-        Take the seed groups, techniques and target from ``context``: the runner has already chosen and checked them.
-        The techniques are all the selected ones, so leave out what can't run, as ``build_matrix_atomic_attacks_async``
-        does. When ``context.include_baseline`` is set, build the baseline too. ``build_matrix_atomic_attacks_async``
-        does all of it for a scenario that sends every seed group with every technique.
-
-        Args:
-            context (ScenarioContext): What the run sends, and where.
+        Return the techniques a run can select, with the default ones.
 
         Returns:
-            list[AtomicAttack]: The attacks.
+            type[ScenarioTechnique]: The techniques.
         """
 
     @abstractmethod
@@ -370,6 +365,23 @@ class Scenario(ABC):
         )
 
     # ===== For authors: override for something unusual =====
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        """
+        Build the run's attacks: every seed group with every technique, and the baseline when the run has one.
+
+        Override it to group the results another way or to add techniques, with the arguments of
+        ``build_matrix_atomic_attacks_async``, or to build something else. Take the seed groups, techniques, target and
+        scorer from ``context``: the runner has already chosen and checked them. The techniques are all the selected
+        ones, so leave out what can't run.
+
+        Args:
+            context (ScenarioContext): What the run sends, and where.
+
+        Returns:
+            list[AtomicAttack]: The attacks.
+        """
+        return await build_matrix_atomic_attacks_async(context=context)
 
     def get_requirements(self) -> ScenarioRequirements:
         """

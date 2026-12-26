@@ -59,13 +59,15 @@ class _CrescendoResumeScenario(Scenario):
     ) -> None:
         super().__init__(
             name="Crescendo Resume Scenario",
-            version=1,
-            technique_class=_CrescendoScenarioTechnique,
             objective_scorer=objective_scorer,
         )
         self._adversarial_chat = adversarial_chat
         self._refusal_scorer = refusal_scorer
         self._max_turns = max_turns
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _CrescendoScenarioTechnique
 
     def get_default_seed_groups(self) -> list[AttackSeedGroup]:
         return [

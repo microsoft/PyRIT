@@ -22,7 +22,6 @@ from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
@@ -39,8 +38,6 @@ if TYPE_CHECKING:
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.models import ScenarioDatasetSizeEstimate
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
-    from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
     from pyrit.score import TrueFalseScorer
 
@@ -126,8 +123,6 @@ class PromptfooScenario(DatasetConfigurationScenario):
             scenario_result_id (str | None): Existing result to resume.
         """
         super().__init__(
-            version=self.VERSION,
-            technique_class=_build_promptfoo_technique(),
             # The datasets are named for the purpose, so they are added once it is known. Declaring none
             # here keeps unregistered names out of the catalog, which preloads every scenario's defaults.
             default_dataset_config=DatasetAttackConfiguration(max_per_dataset="all"),
@@ -135,6 +130,11 @@ class PromptfooScenario(DatasetConfigurationScenario):
             scenario_result_id=scenario_result_id,
             adversarial_target=adversarial_chat,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_promptfoo_technique()
 
     @property
     def uses_default_adversarial_target(self) -> bool:
@@ -282,20 +282,6 @@ class PromptfooScenario(DatasetConfigurationScenario):
             for name, plugin_id in self._get_generated_datasets().items()
             if name in selected
         }
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build the attacks, grouped by technique.
-
-        Args:
-            context (ScenarioContext): What the run sends, and where.
-
-        Returns:
-            list[AtomicAttack]: The attacks.
-        """
-        return await build_matrix_atomic_attacks_async(
-            context=context,
-        )
 
     def _get_generated_datasets(self) -> dict[str, str]:
         """

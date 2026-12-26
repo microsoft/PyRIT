@@ -78,7 +78,7 @@ class ImageTechniqueAdaptive(AdaptiveScenario):
 
     _cached_technique_class: ClassVar[type[ScenarioTechnique] | None] = None
 
-    VERSION: ClassVar[int] = 1
+    VERSION: int = 1
 
     # Each image technique sends an image-only payload, while the adaptive text baseline
     # (``BASELINE_ATTACK_POLICY`` is Enabled) sends a text-only message. The target must therefore

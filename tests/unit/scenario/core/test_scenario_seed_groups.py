@@ -92,8 +92,6 @@ class _DirectAttacks:
 class _Scenario(_DirectAttacks, DatasetConfigurationScenario):
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             default_dataset_config=DatasetAttackConfiguration(
                 sources=[DatasetSource(name="a", max_size=2), DatasetSource(name="b")],
                 max_per_dataset=5,
@@ -102,16 +100,22 @@ class _Scenario(_DirectAttacks, DatasetConfigurationScenario):
             objective_scorer=SubStringScorer(substring="yes"),
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
+
 
 class _DrawingScenario(_DirectAttacks, Scenario):
     """PyRIT draws its seed groups."""
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
 
     def get_default_seed_groups(self) -> SeedGroupQuery | list[AttackSeedGroup]:
         return SeedGroupQuery(dataset_names=["a", "b"], max_seed_groups=7)
