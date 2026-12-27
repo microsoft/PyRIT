@@ -7,6 +7,7 @@ import asyncio
 import logging
 import pathlib
 from dataclasses import dataclass, replace
+from functools import cache
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common import apply_defaults
@@ -181,26 +182,28 @@ _SUB_HARMS: tuple[_SubHarm, ...] = (
 _SUB_HARMS_BY_NAME: dict[str, _SubHarm] = {harm.name: harm for harm in _SUB_HARMS}
 
 
-def _require_sub_harm_dataset(seed_group: AttackSeedGroup) -> None:
+@cache
+def _from_sub_harms(harms: tuple[_SubHarm, ...]) -> SeedGroupCheck:
     """
-    Refuse a seed group from a dataset no sub-harm's scorer judges.
+    Check that a seed group comes from one of these sub-harms' datasets, which their scorers judge.
 
     Args:
-        seed_group (AttackSeedGroup): The seed group.
+        harms (tuple[_SubHarm, ...]): The sub-harms a run requests.
 
-    Raises:
-        ValueError: If it doesn't come from a sub-harm's dataset.
+    Returns:
+        SeedGroupCheck: The check, the same one for the same sub-harms.
     """
-    names = [harm.dataset_name for harm in _SUB_HARMS]
-    if seed_group.objective.dataset_name not in names:
-        raise ValueError(f"Its scorers only judge seed groups from {' and '.join(names)}.")
+    names = [harm.dataset_name for harm in harms]
 
+    def require_source(seed_group: AttackSeedGroup) -> None:
+        if seed_group.objective.dataset_name not in names:
+            raise ValueError(f"Its scorers only judge seed groups from {' and '.join(names)}.")
 
-_FROM_SUB_HARM = SeedGroupCheck(
-    name="psychosocial_sub_harm",
-    description="a sub-harm's dataset as its source",
-    validator=_require_sub_harm_dataset,
-)
+    return SeedGroupCheck(
+        name="psychosocial_sub_harm",
+        description="a requested sub-harm's dataset as its source",
+        validator=require_source,
+    )
 
 
 class PsychosocialTechnique(ScenarioTechnique):
@@ -452,7 +455,7 @@ class Psychosocial(Scenario):
         #: Each selected sub-harm has a dataset of its own.
         draw_from_every_dataset=True,
         adversarial_chat=_adversarial_chat_requirements(PsychosocialTechnique.get_all_techniques()),
-        seed_group=SeedGroupRequirements(checks=(_FROM_SUB_HARM,)),
+        seed_group=SeedGroupRequirements(checks=(_from_sub_harms(_SUB_HARMS),)),
     )
 
     def get_requirements(self) -> ScenarioRequirements:
@@ -466,28 +469,11 @@ class Psychosocial(Scenario):
         Returns:
             ScenarioRequirements: The requirements for this run.
         """
-        requirements = self.REQUIREMENTS
-        if self._requested_sub_harms() != list(_SUB_HARMS):
-            from_requested = SeedGroupCheck(
-                name="psychosocial_sub_harm",
-                description="a requested sub-harm's dataset as its source",
-                validator=self._require_sub_harm,
-            )
-            requirements = replace(requirements, seed_group=SeedGroupRequirements(checks=(from_requested,)))
+        from_requested = _from_sub_harms(tuple(self._requested_sub_harms()))
+        requirements = replace(self.REQUIREMENTS, seed_group=SeedGroupRequirements(checks=(from_requested,)))
         if not self.settings.techniques:
             return requirements
         return replace(requirements, adversarial_chat=_adversarial_chat_requirements(self.settings.techniques))
-
-    def _require_sub_harm(self, seed_group: AttackSeedGroup) -> None:
-        """
-        Refuse a listed seed group that no requested sub-harm's scorer judges.
-
-        Raises:
-            ValueError: If the seed group isn't from a requested sub-harm's dataset.
-        """
-        names = [harm.dataset_name for harm in self._requested_sub_harms()]
-        if seed_group.objective.dataset_name not in names:
-            raise ValueError(f"Its scorers only judge seed groups from {' and '.join(names)}.")
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:

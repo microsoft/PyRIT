@@ -57,7 +57,7 @@ export default function ExactSeedGroupList({
   const emptyDatasets = datasets.length === 0
     ? 'No compatible datasets available.'
     : !datasets.some((dataset) => dataset.loaded)
-      ? "None of this scenario's datasets is loaded. Load one on the Datasets page."
+      ? "None of this scenario's datasets is loaded."
       : searchable.length === 0 ? "None of this scenario's datasets holds stored objectives." : null
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 

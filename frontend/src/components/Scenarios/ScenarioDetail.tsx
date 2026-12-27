@@ -1298,10 +1298,10 @@ function ScenarioLaunchForm({
                       : 'Seed groups used by this scan. Limits and filters control which seed groups are selected.'}
                   </ContextualHelpLabel>
                 </Text>
-                {seedGroupList === null && <DatasetActions
+                <DatasetActions
                   scenarioName={scenario.scenario_name}
                   canGenerate={acceptsAnyNamedDataset(scenario, datasetOptions)}
-                />}
+                />
               </div>
               {scenario.exact_selection.unsupported_reason === null && (
                 <TabList aria-label="Seed groups" selectedValue={seedGroupTab} disabled={submitting}
@@ -1330,7 +1330,8 @@ function ScenarioLaunchForm({
                 maxSeedGroups={scenario.exact_selection.max_seed_groups}
                 scan={exactListScan}
                 datasets={datasetMetadata.items.filter((item) => !datasetDefaults.required_datasets.includes(item.name))}
-                datasetsLoading={datasetMetadata.loading} datasetsError={datasetMetadata.error}
+                datasetsLoading={datasetMetadata.loading || datasetMetadata.loadingNames.length > 0}
+                datasetsError={datasetMetadata.error}
                 onReloadDatasets={datasetMetadata.reload} disabled={submitting} onChange={changeExactSeedGroups}
               /> : <ScenarioDatasetTable
                 request={seedGroupEdits} defaults={datasetDefaults}

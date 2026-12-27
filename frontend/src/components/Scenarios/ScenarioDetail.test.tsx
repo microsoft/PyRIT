@@ -684,13 +684,15 @@ describe('ScenarioDetail', () => {
       expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
     })
 
-    it('hides the dataset limit and actions that the list replaces', async () => {
+    it('hides the dataset limit the list replaces and keeps the dataset actions', async () => {
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
       await screen.findByRole('region', { name: 'Selected seed groups' })
       await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
 
       expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
-      expect(screen.queryByRole('group', { name: 'Dataset actions' })).not.toBeInTheDocument()
+      // Browse datasets still reaches the datasets a list picks from, and the ones to load first.
+      const actions = screen.getByRole('group', { name: 'Dataset actions' })
+      expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
     })
 
     it('marks the seed groups the server refuses and lists the refusal under datasets', async () => {
