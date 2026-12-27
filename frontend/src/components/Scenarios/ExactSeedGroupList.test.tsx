@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
@@ -8,6 +8,8 @@ import {
 } from '@/components/Datasets/exactSeedGroups'
 import { datasetsApi, mediaApi, scenariosApi } from '@/services/api'
 import type { DatasetInfo, ScenarioSeedGroupSearchResponse, SeedGroupSummary } from '@/types'
+
+import { AUTO_REFRESH_INTERVAL_MS } from '@/hooks/useAutoRefresh'
 
 import ExactSeedGroupList from './ExactSeedGroupList'
 
@@ -236,6 +238,23 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByText(message)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add from datasets' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'New seed group' })).toBeEnabled()
+  })
+
+  it.each([
+    [[dataset('unloaded', { loaded: false })], 1],
+    [[dataset('ds_a')], 0],
+  ])('looks for datasets loaded elsewhere while it has none to search %#', async (datasets, reloads) => {
+    const reload = jest.fn()
+    renderList([], { datasets, onReloadDatasets: reload })
+
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(performance.now() + AUTO_REFRESH_INTERVAL_MS * 2)
+    try {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    } finally {
+      clock.mockRestore()
+    }
+
+    expect(reload).toHaveBeenCalledTimes(reloads)
   })
 
   it("reads the text of a rerun's stored seed groups and keeps the version the run used", async () => {

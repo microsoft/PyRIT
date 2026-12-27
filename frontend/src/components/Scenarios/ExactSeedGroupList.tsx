@@ -10,6 +10,7 @@ import SeedEditDrawer from '@/components/Datasets/SeedEditDrawer'
 import SeedGroupPickerDialog from '@/components/Datasets/SeedGroupPickerDialog'
 import SelectedSeedGroupsList from '@/components/Datasets/SelectedSeedGroupsList'
 import { useAppToast } from '@/hooks/useAppToast'
+import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { useTypedSeedGroupEditor } from '@/hooks/useTypedSeedGroupEditor'
 import { datasetsApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
@@ -59,6 +60,10 @@ export default function ExactSeedGroupList({
     : !datasets.some((dataset) => dataset.loaded)
       ? "None of this scenario's datasets is loaded."
       : searchable.length === 0 ? "None of this scenario's datasets holds stored objectives." : null
+  // Datasets are loaded in the catalog, which Browse datasets opens in another tab, so a list with nothing to
+  // search looks again while it is the visible tab. Without it, a scenario whose datasets load at launch has
+  // nothing to pick from until the page is loaded again, which loses the form.
+  useAutoRefresh(onReloadDatasets, emptyDatasets !== null && datasetsError === null && !datasetsLoading)
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 
   // A rerun's list names its stored seed groups by ID, so their text is read once; the browser limits how many
