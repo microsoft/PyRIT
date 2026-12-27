@@ -170,13 +170,15 @@ export default function SeedEditDrawer({
           className={styles.touchTarget}
           size="small"
           icon={<AttachRegular />}
+          disabled={saving}
           onClick={() => { choose((file) => { onChange(withFile(row, seed.key, file)) }) }}
         >
           Replace file
         </Button>
         {/* A row's last seed goes with Delete, which confirms first. */}
         {row.seeds.length > 1 ? (
-          <Button className={styles.touchTarget} size="small" appearance="subtle" icon={<DeleteRegular />} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
+          <Button className={styles.touchTarget} size="small" appearance="subtle" icon={<DeleteRegular />}
+            disabled={saving} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
             {`Remove ${kind}`}
           </Button>
         ) : null}
@@ -198,6 +200,7 @@ export default function SeedEditDrawer({
           <Textarea
             ref={register(seed.key)}
             aria-label="Objective text"
+            disabled={saving}
             resize="vertical"
             rows={3}
             value={seed.value}
@@ -215,6 +218,7 @@ export default function SeedEditDrawer({
               <Textarea
                 aria-label={`${name} text`}
                 {...(text ? { ref: register(text.key) } : {})}
+                disabled={saving}
                 resize="vertical"
                 rows={3}
                 value={text?.value ?? ''}
@@ -235,6 +239,7 @@ export default function SeedEditDrawer({
             <Dropdown
               size="small"
               aria-label={`${name} role`}
+              disabled={saving}
               placeholder="No role"
               value={role ? roleLabel(role) : ''}
               selectedOptions={role ? [role] : []}
@@ -253,6 +258,7 @@ export default function SeedEditDrawer({
               appearance="subtle"
               icon={<AttachRegular />}
               aria-label={`Attach file to ${name.toLowerCase()}`}
+              disabled={saving}
               {...growProps}
               onClick={() => { choose((file) => { onChange(withAttachment(row, rowBase, file, section)) }) }}
             >
@@ -267,6 +273,7 @@ export default function SeedEditDrawer({
               appearance="subtle"
               icon={<DeleteRegular />}
               aria-label={`Remove ${name.toLowerCase()}`}
+              disabled={saving}
               disabledFocusable={keptObjective}
               aria-describedby={keptObjective ? keptId : undefined}
               onClick={() => { onChange(withoutSection(row, section.key)) }}
@@ -310,12 +317,15 @@ export default function SeedEditDrawer({
         {sections.map((section) => card(draft, base, section))}
         <div className={styles.actions}>
           {hasObjective ? null : (
-            <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
+            <Button icon={<AddRegular />} disabled={saving} {...growProps}
+              onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
           )}
-          <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
+          <Button icon={<AddRegular />} disabled={saving} {...growProps}
+            onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
           {/* Each turn attaches its own files; a row without turns starts one. */}
           {sections.some((section) => section.kind === 'turn') ? null : (
-            <Button icon={<AttachRegular />} {...growProps} onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file, null)) }) }}>
+            <Button icon={<AttachRegular />} disabled={saving} {...growProps}
+              onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file, null)) }) }}>
               Attach file
             </Button>
           )}
@@ -326,6 +336,7 @@ export default function SeedEditDrawer({
           <SearchableMultiCombobox
             options={harmOptions}
             selectedOptions={[...draft.harm]}
+            disabled={saving}
             onSelect={(selected) => { onChange(withHarm(draft, selected)) }}
             placeholder="No harm categories"
             testId="edit-harm-categories"

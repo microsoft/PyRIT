@@ -49,6 +49,13 @@ export default function ExactSeedGroupList({
   const styles = useScenarioDatasetTableStyles()
   const toast = useAppToast()
   const [picking, setPicking] = useState(false)
+  // Datasets are loaded in the catalog, which Browse datasets opens in another tab, so the picker asks for
+  // the scenario's datasets again each time it opens. The list below does the same while it has none to
+  // search, because then this button is disabled and nothing would ask.
+  const pick = (): void => {
+    onReloadDatasets()
+    setPicking(true)
+  }
   const add = (seedGroup: ExactSeedGroup): void => {
     onChange((current) => (current.some(({ key }) => key === seedGroup.key) ? current : [...current, seedGroup]))
   }
@@ -100,7 +107,7 @@ export default function ExactSeedGroupList({
       {!datasetsLoading && datasetsError === null && emptyDatasets !== null && <Text>{emptyDatasets}</Text>}
       <div className={styles.controls}>
         <Button className={styles.button} disabled={disabled || fullMessage !== null || datasetsLoading || searchable.length === 0}
-          onClick={() => { setPicking(true) }}>Add from datasets</Button>
+          onClick={pick}>Add from datasets</Button>
         <Button className={styles.button} icon={<AddRegular />} disabled={disabled || fullMessage !== null}
           onClick={editor.open}>New seed group</Button>
       </div>

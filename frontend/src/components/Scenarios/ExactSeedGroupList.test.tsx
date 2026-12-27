@@ -148,6 +148,44 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByRole('button', { name: 'New seed group' })).toBeEnabled()
   })
 
+  it('reads the scenario\'s datasets again each time the picker opens', async () => {
+    const user = userEvent.setup()
+    const reload = jest.fn()
+    renderList([], { onReloadDatasets: reload })
+
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
+    expect(reload).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    await user.click(await screen.findByRole('button', { name: 'Add from datasets' }))
+    expect(reload).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes no edits while the files of a typed seed group upload', async () => {
+    const user = userEvent.setup()
+    let finishUpload = (): void => {}
+    mockUpload.mockImplementation(async () => {
+      await new Promise<void>((resolve) => { finishUpload = resolve })
+      return { value: 'pyrit-upload:1' } as Awaited<ReturnType<typeof mediaApi.upload>>
+    })
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'New seed group' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Objective text' }), 'Name the painter')
+    await user.click(screen.getByRole('button', { name: 'Attach file' }))
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
+    await user.upload(input as HTMLInputElement, new File(['png'], 'painting.png', { type: 'image/png' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+
+    // An edit made now would go with the seed group this upload is for, or be lost with the drawer.
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Objective text' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Replace file' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Harm categories' })).toBeDisabled()
+
+    finishUpload()
+    await waitFor(() => expect(list).toHaveLength(1))
+  })
+
   it('shows a failed search and searches again on request', async () => {
     const user = userEvent.setup()
     mockSearch.mockRejectedValueOnce(new Error('Search offline.'))

@@ -49,6 +49,7 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
+    AtomicAttack,
     AttackTechnique,
     AttackTechniqueFactory,
     DatasetConstraintError,
@@ -152,7 +153,7 @@ async def _get_stored_result_async(runner: ScenarioRunner) -> ScenarioResult:
     return stored
 
 
-def _get_only_objective(atomic_attack) -> str:
+def _get_only_objective(atomic_attack: AtomicAttack) -> str:
     [group] = atomic_attack.seed_groups
     return group.objective.value
 

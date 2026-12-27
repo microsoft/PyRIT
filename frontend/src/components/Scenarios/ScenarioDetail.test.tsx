@@ -695,6 +695,20 @@ describe('ScenarioDetail', () => {
       expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
     })
 
+    it('offers Generate datasets only while the scan draws from datasets', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByRole('region', { name: 'Selected seed groups' })
+
+      // Generating a dataset opens in this tab, which would lose the list.
+      const actions = screen.getByRole('group', { name: 'Dataset actions' })
+      expect(within(actions).queryByText('Generate datasets')).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+      expect(await within(actions).findByRole('link', { name: 'Generate datasets' })).toBeInTheDocument()
+      expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
+    })
+
     it('marks the seed groups the server refuses and lists the refusal under datasets', async () => {
       const user = userEvent.setup()
       mockGetReadiness.mockRejectedValue(staleRejection)

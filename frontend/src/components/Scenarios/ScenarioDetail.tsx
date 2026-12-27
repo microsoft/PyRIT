@@ -1298,9 +1298,11 @@ function ScenarioLaunchForm({
                       : 'Seed groups used by this scan. Limits and filters control which seed groups are selected.'}
                   </ContextualHelpLabel>
                 </Text>
+                {/* A generated dataset is picked on the Random tab, and opening the generator would leave the
+                    page with the exact list on it. */}
                 <DatasetActions
                   scenarioName={scenario.scenario_name}
-                  canGenerate={acceptsAnyNamedDataset(scenario, datasetOptions)}
+                  canGenerate={exactList === null && acceptsAnyNamedDataset(scenario, datasetOptions)}
                 />
               </div>
               {scenario.exact_selection.unsupported_reason === null && (

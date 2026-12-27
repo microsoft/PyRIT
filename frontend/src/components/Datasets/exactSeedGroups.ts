@@ -18,6 +18,9 @@ export interface ExactSeedGroupProblem {
   readonly changed: boolean
 }
 
+/** What a technique does with a seed group it adapts: SeedGroupOutcome.ADAPTED. */
+const ADAPTED = 'Sends only the objective.'
+
 let typedCount = 0
 
 export function exactSeedGroup(entry: SeedGroupSelectionEntry): ExactSeedGroup {
@@ -42,23 +45,24 @@ export function exactSeedGroupName({ entry, text }: ExactSeedGroup): string {
 
 /**
  * What techniques do with one row, each reason once after the techniques it applies to.
- * What keeps the scan from starting comes first. A skip and an adaptation for the same reason read the
- * same, so they share a line; the reason says what the technique accepts either way.
+ * What keeps the scan from starting comes first. A technique that adapts the seed group says what it sends
+ * instead of why, because the reason reads like a refusal.
  *
  * @param index - The row's position in the list or page the issues are about.
  */
 export function rowIssueProblems(issues: readonly SeedGroupIssue[], index: number): ExactSeedGroupProblem[] {
-  const groups = new Map<string, { blocksLaunch: boolean, reason: string, techniques: string[] }>()
+  const groups = new Map<string, { blocksLaunch: boolean, text: string, techniques: string[] }>()
   for (const { index: issueIndex, technique, outcome, reason } of issues) {
     if (issueIndex !== index) continue
     const blocksLaunch = outcome === 'rejected'
-    const key = JSON.stringify([blocksLaunch, reason])
-    const group = groups.get(key) ?? { blocksLaunch, reason, techniques: [] }
+    const text = outcome === 'adapted' ? ADAPTED : reason
+    const key = JSON.stringify([blocksLaunch, text])
+    const group = groups.get(key) ?? { blocksLaunch, text, techniques: [] }
     if (technique !== null) group.techniques.push(technique)
     groups.set(key, group)
   }
-  const problems = [...groups.values()].map(({ blocksLaunch, reason, techniques }) => ({
-    message: techniques.length > 0 ? `${techniques.join(', ')}: ${reason}` : reason,
+  const problems = [...groups.values()].map(({ blocksLaunch, text, techniques }) => ({
+    message: techniques.length > 0 ? `${techniques.join(', ')}: ${text}` : text,
     blocksLaunch,
     changed: false,
   }))
