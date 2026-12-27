@@ -35,7 +35,7 @@ from pyrit.executor.attack import (
     SequentialChildAttack,
 )
 from pyrit.models import AtomicAttackEvaluationIdentifier, AtomicAttackIdentifier, AttackResult
-from pyrit.scenario.core.technique_requirements import (
+from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from pyrit.executor.attack import AttackScoringConfig, AttackStrategy
     from pyrit.models import AttackSeedGroup, AttackTechniqueSeedGroup, ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.scenarios.adaptive.selectors import TechniqueSelector
     from pyrit.score import TrueFalseScorer
 

@@ -144,12 +144,12 @@ Not every combination of components works. Crescendo, for example, needs a targe
 
 **Responsibility**: Run PyRIT against something. A scenario pairs the seed groups a user chooses with attack techniques, and runs them against an objective target with its scorers.
 
-- **Declare the scenario; let the base class run it.** Subclass `Scenario` and give the base its technique class and objective scorer. Then define `get_default_seed_groups()`, which returns the default datasets and maximum, and `_build_atomic_attacks_async`, which builds the attacks. Override optional hooks, such as `additional_parameters()`, only when you need them. For a technique × dataset matrix, the build is one call to `build_matrix_atomic_attacks`; `Cyber` is a good model.
-- Leave the run to the base class: run parameters (including the objective target), seed group selection, concurrency, retries, resume, and results. If the base can't express what you need, propose a base change in its own PR.
+- **Declare the scenario; let `ScenarioRunner` run it.** Subclass `Scenario` and implement its two required methods: `get_technique_class`, the techniques a run can select, and `get_default_seed_groups`, the datasets and maximum of a run that doesn't choose any. Where your scenario differs from the base class, override only the member made for that: `SCORING_QUESTION_PATHS` for what counts as success, `additional_parameters()` for inputs of its own, and `_build_atomic_attacks_async` for how seed groups and techniques combine into attacks and how results are grouped. The `Scenario` docstring lists the others.
+- Leave the run to `ScenarioRunner`: preparation, concurrency, retries, resume, and results. The base class handles the run parameters (including the objective target) and seed group selection. If the base can't express what you need, propose a base change in its own PR.
 - Declare the scenario's requirements in `REQUIREMENTS`: what the evaluation needs whichever techniques run.
 - Let the user choose `seed_groups` in one of three ways: a random draw from datasets with one maximum for the run (`SeedGroupQuery`), an exact list, or one generator. A draw or a generator skips seed groups that don't fit, and says how many and why. An exact list is refused if one doesn't.
 - Let the user choose whether a technique that doesn't fit is skipped or stops the run. The scenario sets the default.
-- Put every check that can run before launch in readiness (`get_readiness_async`), so every surface finds the same problems.
+- Put every check that can run before launch in readiness (`scenario.readiness_checker`), so every surface finds the same problems.
 - Keep the results of a run independent; none depends on another. Anything that adapts to results within a run belongs in an attack, such as a compound attack.
 - **Does not own**: conversation logic, new attack algorithms, or new datasets.
 

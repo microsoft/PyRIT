@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from pyrit.registry.components.scenario_registry import ScenarioMetadata
     from pyrit.registry.components.scenario_suite_registry import ScenarioSuitePresetUsage
-    from pyrit.scenario.core.technique_tokens import TechniqueIssueKind
+    from pyrit.scenario.attack_techniques.technique_tokens import TechniqueIssueKind
 
 logger = logging.getLogger(__name__)
 
@@ -521,7 +521,7 @@ def _technique_issues(*, preset: ScenarioPreset, metadata: ScenarioMetadata) -> 
     if not preset.techniques:
         return []
 
-    from pyrit.scenario.core import CONVERTER_MODIFIER_PREFIX, resolve_technique_tokens
+    from pyrit.scenario import CONVERTER_MODIFIER_PREFIX, resolve_technique_tokens
 
     resolution = resolve_technique_tokens(
         tokens=preset.techniques,

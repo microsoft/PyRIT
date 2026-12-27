@@ -25,8 +25,8 @@
 # > runs a set of techniques against a set of objectives.
 #
 # A technique is represented by
-# [`AttackTechnique`](../../../pyrit/scenario/core/attack_technique.py) and built by an
-# [`AttackTechniqueFactory`](../../../pyrit/scenario/core/attack_technique_factory.py). Concretely, in
+# [`AttackTechnique`](../../../pyrit/scenario/attack_techniques/attack_technique.py) and built by an
+# [`AttackTechniqueFactory`](../../../pyrit/scenario/attack_techniques/attack_technique_factory.py). Concretely, in
 # PyRIT terms, a technique can bundle:
 #
 # - the **attack class** (`attack_class`, an `AttackStrategy` subclass) **and all its constructor
@@ -55,7 +55,7 @@
 # Techniques
 # are grouped into small **group modules**, each of which exposes a `get_technique_factories()`
 # function returning a list of
-# [`AttackTechniqueFactory`](../../../pyrit/scenario/core/attack_technique_factory.py) instances:
+# [`AttackTechniqueFactory`](../../../pyrit/scenario/attack_techniques/attack_technique_factory.py) instances:
 #
 # - [`core.py`](../../../pyrit/setup/initializers/techniques/core.py) — the general-purpose techniques
 #   any scenario can use (the `role_play_*` variants, `many_shot`, `tap`, the `crescendo_*` variants, `red_teaming`,
@@ -133,7 +133,7 @@ print(pd.DataFrame(rows).to_string(index=False))
 # can also pull one straight from the registry and run it yourself. This is the smallest end-to-end
 # path: take a registered factory, `create()` a concrete `AttackTechnique` bound to your target and
 # scorer, wrap it with the objective in an
-# [`AtomicAttack`](../../../pyrit/scenario/core/atomic_attack.py), and call `run_async()`.
+# [`AtomicAttack`](../../../pyrit/scenario/attack_techniques/atomic_attack.py), and call `run_async()`.
 #
 # An `AtomicAttack` pairs one configured technique (the *how*) with one or more
 # [`AttackSeedGroup`](../../../pyrit/models/seeds/attack_seed_group.py)s that each carry an objective
@@ -185,7 +185,7 @@ for result in results.completed_results:
 # ## How techniques are selected
 #
 # Scenarios don't reference factories directly. Instead, a scenario's
-# [`ScenarioTechnique`](../../../pyrit/scenario/core/scenario_technique.py) enum is built *from* the
+# [`ScenarioTechnique`](../../../pyrit/scenario/attack_techniques/scenario_technique.py) enum is built *from* the
 # registered factories: every technique becomes an enum member, and the factory's tags become
 # selectable aggregates. That gives you three ways to choose what runs:
 #
@@ -197,7 +197,7 @@ for result in results.completed_results:
 #
 # On the command line this is the `--technique` flag of
 # [`pyrit_scan`](../../scanner/1_pyrit_scan.ipynb); programmatically it's the `scenario_techniques`
-# argument to `initialize_async`. The grouping is what lets `--technique single_turn` or
+# parameter that you pass to `set_params_from_args`. The grouping is what lets `--technique single_turn` or
 # `--technique light` fan out to a whole family of techniques without naming each one.
 
 # %% [markdown] class="col-page-right"
@@ -233,7 +233,7 @@ for result in results.completed_results:
 # ```python
 # from pyrit.executor.attack import PromptSendingAttack
 # from pyrit.registry import AttackTechniqueRegistry
-# from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+# from pyrit.scenario import AttackTechniqueFactory
 #
 # AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
 #     [
