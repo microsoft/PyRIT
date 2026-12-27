@@ -344,14 +344,13 @@ choices must identify the full technique, including its prompts, not only its in
 
 ### Stopping on success
 
-With `stop_on_success`, `build_matrix_atomic_attacks_async` builds one attack per objective, which tries the baseline
-and then each selected technique until one succeeds. A scenario with the default build offers the parameter. One that
-overrides `_build_atomic_attacks_async` doesn't, because its build may not follow it. If yours calls
-`build_matrix_atomic_attacks_async`, return `STOP_ON_SUCCESS_PARAMETER` from `additional_parameters()` to offer it (see
-`Suffix`). A subclass that overrides such a build inherits the parameter, so leave it out of its
-`additional_parameters()` if the new build doesn't follow it. An `_estimate_one_trial` of your own must count with
-`self.settings.stop_on_success` too. When a run can only make one attempt per objective, don't offer it: with the
-default build, add it to `UNSUPPORTED_PARAMETERS`.
+Every scenario offers `stop_on_success`, with no code of its own. The runner takes the attacks that the scenario built,
+joins those on the same objective into one attack that tries them in order, and groups the results by dataset. So build
+every attempt, in the order to try them, from the seed groups in `context.seed_groups_by_dataset` or copies that keep
+their objective. `_estimate_one_trial` counts every attempt too.
+
+Add `stop_on_success` to `UNSUPPORTED_PARAMETERS` when the scenario needs every attempt, such as to compare them, or
+judges the attempts at one objective with different scorers.
 
 ### The default build
 

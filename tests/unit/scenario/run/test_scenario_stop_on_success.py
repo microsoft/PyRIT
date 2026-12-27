@@ -4,7 +4,8 @@
 """
 Tests for the common ``stop_on_success`` parameter.
 
-``scenarios/technique/test_sweep.py`` covers how a run goes with it.
+``scenarios/technique/test_sweep.py`` covers how a run goes with it, and ``test_stop_on_success_support.py`` prepares
+a run of every scenario that offers it.
 """
 
 from collections.abc import Iterator
@@ -18,16 +19,16 @@ from pyrit.executor.attack import PromptSendingAttack, SequentialAttack
 from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
-    Parameter,
+    Message,
     SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
 )
-from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
+from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
-    STOP_ON_SUCCESS_PARAMETER,
     AtomicAttack,
+    AttackTechnique,
     AttackTechniqueFactory,
     Scenario,
     ScenarioContext,
@@ -66,10 +67,32 @@ class _OwnBuildScenario(_DefaultBuildScenario):
         )
 
 
-class _OwnBuildThatOffersIt(_OwnBuildScenario):
-    @classmethod
-    def additional_parameters(cls) -> list[Parameter]:
-        return [STOP_ON_SUCCESS_PARAMETER]
+def _make_attack(
+    name: str, *, context: ScenarioContext, seed_groups: list[AttackSeedGroup], **params: Any
+) -> AtomicAttack:
+    technique = AttackTechnique(attack=PromptSendingAttack(objective_target=context.objective_target))
+    return AtomicAttack(atomic_attack_name=name, attack_technique=technique, seed_groups=seed_groups, **params)
+
+
+class _OwnPrompts(_DefaultBuildScenario):
+    """Sends its own prompts, from copies of the run's seed groups in one attack and as a parameter in the other."""
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        copies = []
+        for group in context.seed_groups:
+            prompt = SeedPrompt(value="from a copy", prompt_group_id=group.objective.prompt_group_id, role="user")
+            copies.append(AttackSeedGroup(seeds=[group.objective, prompt]))
+        message = Message.from_prompt(prompt="from a parameter", role="user")
+        return [
+            _make_attack("copy", context=context, seed_groups=copies),
+            _make_attack("parameter", context=context, seed_groups=list(context.seed_groups), next_message=message),
+        ]
+
+
+class _MakesUpSeedGroups(_DefaultBuildScenario):
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        made_up = AttackSeedGroup(seeds=[SeedObjective(value="Another objective")])
+        return [_make_attack("made_up", context=context, seed_groups=[made_up])]
 
 
 class _BaselineNeedsPrompt(_DefaultBuildScenario):
@@ -105,25 +128,7 @@ def _attempts(attack: AtomicAttack) -> list[str]:
     return [child.result_metadata[AttackResult.TECHNIQUE_NAME_METADATA_KEY] for child in sequence._child_attacks]
 
 
-def test_built_in_scenarios_offer_it_only_when_their_build_can_stop() -> None:
-    registry = ScenarioRegistry()
-    offered = {
-        name
-        for name in registry.get_class_names()
-        if any(p.name == "stop_on_success" for p in registry.get_class(name).supported_parameters())
-    }
-    assert offered == {
-        "airt.cyber",
-        "airt.leakage",
-        "garak.bad_characters",
-        "garak.doctor",
-        "garak.suffix",
-        "promptfoo.hallucination",
-        "technique.sweep",
-    }
-
-
-@pytest.mark.parametrize("scenario_class", [_DefaultBuildScenario, _OwnBuildThatOffersIt])
+@pytest.mark.parametrize("scenario_class", [_DefaultBuildScenario, _OwnBuildScenario])
 @pytest.mark.parametrize("stop_on_success", [False, True])
 @pytest.mark.parametrize("include_baseline", [False, True])
 async def test_the_estimate_counts_the_attacks_that_the_run_builds_async(
@@ -144,9 +149,31 @@ async def test_the_estimate_counts_the_attacks_that_the_run_builds_async(
         assert {attack.display_group for attack in runner.atomic_attacks} == {"inline"}
 
 
-def test_a_scenario_whose_own_build_may_ignore_it_refuses_it() -> None:
-    with pytest.raises(ValueError, match="unknown parameter.*stop_on_success"):
-        _configure(_OwnBuildScenario, stop_on_success=True)
+async def test_a_run_with_one_attempt_per_objective_is_unchanged_async() -> None:
+    args = {"scenario_techniques": [_Technique.ONE], "include_baseline": False, "objective_target": MockPromptTarget()}
+    names = []
+    for stop_on_success in (False, True):
+        runner = ScenarioRunner(_configure(_DefaultBuildScenario, stop_on_success=stop_on_success, **args))
+        await runner.prepare_async()
+        assert runner.scenario.get_run_size_estimate().total_attack_count == 2
+        names.append([attack.atomic_attack_name for attack in runner.atomic_attacks])
+    assert names[0] == names[1]
+
+
+async def test_a_scenario_that_sends_its_own_prompts_still_sends_them_async() -> None:
+    target = MockPromptTarget()
+    runner = ScenarioRunner(_configure(_OwnPrompts, stop_on_success=True, objective_target=target))
+    await runner.prepare_async()
+
+    assert [_attempts(attack) for attack in runner.atomic_attacks] == [["copy", "parameter"]] * 2
+    await runner.run_async()
+    assert sorted(target.prompt_sent) == ["from a copy"] * 2 + ["from a parameter"] * 2
+
+
+async def test_attacks_on_other_seed_groups_are_refused_async() -> None:
+    runner = ScenarioRunner(_configure(_MakesUpSeedGroups, stop_on_success=True))
+    with pytest.raises(ValueError, match="can't tell which objective 'made_up' attacks"):
+        await runner.prepare_async()
 
 
 async def test_it_is_saved_in_the_run_identity_only_when_on_async() -> None:

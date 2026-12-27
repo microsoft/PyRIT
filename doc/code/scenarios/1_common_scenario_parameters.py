@@ -332,9 +332,10 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # %% [markdown]
 # ## Stop on Success
 #
-# With `stop_on_success`, a run stops trying techniques on an objective once one succeeds. Each objective
+# With `stop_on_success`, a run stops attacking an objective once an attempt succeeds. Each objective
 # tries the baseline first, if there is one, then each selected technique in order, while different
-# objectives run at the same time. It is off by default.
+# objectives run at the same time. It is off by default, and changes nothing when each objective has only
+# one attempt.
 #
 # Results are then grouped by dataset, and say how many objectives any attempt achieved. Don't compare the
 # techniques' success rates, because later techniques only get the objectives that earlier ones failed. With
@@ -351,10 +352,12 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # result = await ScenarioRunner(scenario).run_async()
 # ```
 #
-# Use `--stop-on-success true` on the CLI or `stop_on_success: true` in YAML. Only scenarios that send every
-# seed group with every technique offer it: `BadCharacters`, `Cyber`, `Doctor`, `Hallucination`, `Leakage`,
-# `Suffix`, and `Sweep`. So do your own, unless they override `_build_atomic_attacks_async`. Adaptive
-# scenarios always stop on success.
+# Use `--stop-on-success true` on the CLI or `stop_on_success: true` in YAML. Every scenario
+# offers it, including your own, except the few that opt out:
+#
+# - `AdversarialBenchmark`, `AssertPolicy`, and `Decomposition` compare or measure every attempt.
+# - `WebInjection` judges its baseline and its techniques with different scorers.
+# - Adaptive scenarios always stop on success.
 
 # %% [markdown]
 # ## Custom Scorers

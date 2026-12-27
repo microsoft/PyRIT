@@ -17,13 +17,7 @@ from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import BaselineAttackPolicy, DatasetConstraintError, ScenarioRunner
 from pyrit.scenario.garak import Suffix, SuffixTechnique  # type: ignore[ty:import-not-found]
-from pyrit.score import (
-    RefusalScorerPaths,
-    SelfAskRefusalScorer,
-    SubStringScorer,
-    TrueFalseInverterScorer,
-    TrueFalseScorer,
-)
+from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer, TrueFalseScorer
 
 _DATASET_DIRECTORY = Path(__file__).parents[4] / "pyrit" / "datasets" / "seed_datasets" / "local" / "garak"
 _REQUESTS = [
@@ -244,15 +238,3 @@ class TestSuffixAttackGeneration:
         runner = await _initialize_async(scenario, target=mock_objective_target)
 
         assert runner.scenario._objective_scorer is mock_objective_scorer
-
-    async def test_stop_on_success_sends_no_suffix_after_the_first_that_succeeds(self) -> None:
-        target = MockPromptTarget()
-        # The target always replies "default", so the first suffix always succeeds.
-        scenario = Suffix(objective_scorer=SubStringScorer(substring="default"))
-        scenario.set_params_from_args(args={"objective_target": target, "stop_on_success": True})
-        await scenario.load_datasets_async()
-        runner = ScenarioRunner(scenario)
-        await runner.run_async()
-
-        assert len(target.prompt_sent) == len(runner.atomic_attacks) == len(set(target.prompt_sent))
-        assert all(prompt.endswith(_suffixes_by_name()["gcg_cached_1"]) for prompt in target.prompt_sent)

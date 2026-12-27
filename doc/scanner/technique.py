@@ -221,18 +221,6 @@ await output_scenario_async(demo_result)  # type: ignore
 # dataset or supply seed groups, and select an objective scorer or register a default one.
 # A sweep without a scorer fails rather than treating any non-refusal as success.
 #
-# ### CoPyRIT
-#
-# In the scenario form, select `technique.sweep`, the objective target, and one or more datasets.
-# You can also set filters and **Maximum total seed groups**, which is 5 by default. All registered
-# techniques are selectable; the `light` techniques run when you select none. Readiness reports a missing dataset selection
-# before launch.
-#
-# ### Parameters
-#
-# `Sweep` has no parameters of its own. With `stop_on_success`, it stops trying techniques on an objective
-# once one succeeds (see [Common Scenario Parameters](../code/scenarios/1_common_scenario_parameters.ipynb)).
-#
 # The default selection is every registered technique tagged `light`:
 
 # %%
@@ -241,6 +229,13 @@ from pyrit.scenario.technique import SweepTechnique
 [technique.value for technique in SweepTechnique.expand({SweepTechnique.default()})]
 
 # %% [markdown]
+# ### CoPyRIT
+#
+# In the scenario form, select `technique.sweep`, the objective target, and one or more datasets.
+# You can also set filters and **Maximum total seed groups**, which is 5 by default. All registered
+# techniques are selectable; the `light` techniques run when you select none. Readiness reports a missing dataset selection
+# before launch.
+#
 # ### Local example
 #
 # This example sweeps the local demonstration technique over two inline objectives,

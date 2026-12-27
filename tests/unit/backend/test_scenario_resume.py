@@ -78,7 +78,7 @@ from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurat
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.scenario.scenarios.foundry import RedTeamAgent
-from pyrit.score import SubStringScorer, TrueFalseScorer
+from pyrit.score import SubStringScorer
 from unit.async_utils import TEST_WATCHDOG_SECONDS, get_defined_tasks, wait_for_completion_async, wait_for_event_async
 from unit.mocks import MockPromptTarget
 
@@ -1085,8 +1085,9 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        # The identity leaves out a single trial, which the restore reads as one.
+        # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
+        "stop_on_success": False,
     }
     assert request.labels == _LABELS
     assert response.scenario_result_id == run_id
@@ -1721,40 +1722,23 @@ async def test_saved_seed_groups_round_trip_async(
     assert validated.seed_groups == seed_groups
 
 
-class _DefaultBuildScenario(Scenario):
-    @classmethod
-    def get_technique_class(cls) -> type[ScenarioTechnique]:
-        return _OfflineTechnique
-
-    def get_default_seed_groups(self) -> SeedGroupQuery:
-        return SeedGroupQuery(dataset_names=[_DATASET_NAME])
-
-    def _get_default_objective_scorer(self) -> TrueFalseScorer:
-        return SubStringScorer(substring="default")
-
-
 @pytest.mark.parametrize("stop_on_success", [False, True])
 async def test_the_launch_configuration_returns_the_parameters_that_the_run_started_with_async(
     resume_environment: tuple[ScenarioRunService, MockPromptTarget], stop_on_success: bool
 ) -> None:
     service, _ = resume_environment
-    ScenarioRegistry.get_registry_singleton().register_class(_DefaultBuildScenario, name="offline.default_build")
-    techniques = AttackTechniqueRegistry()
-    techniques.register_from_factories([AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)])
     launched = {
+        "marker": "launched",
         "incompatible_technique_policy": "skip",
         "stop_on_success": stop_on_success,
         "trials_per_objective": 1,
     }
-    with patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=techniques):
-        run = await service.start_run_async(
-            request=RunScenarioRequest(
-                scenario_name="offline.default_build", target_name=_TARGET_NAME, scenario_params=launched
-            )
-        )
-        await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
-        finished = await service.get_run_async(scenario_result_id=run.scenario_result_id)
-        configuration = await service.get_launch_configuration_async(run.scenario_result_id)
+    run = await service.start_run_async(
+        request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, scenario_params=launched)
+    )
+    await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+    finished = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    configuration = await service.get_launch_configuration_async(run.scenario_result_id)
 
     assert finished is not None and finished.status is ScenarioRunState.COMPLETED, finished
     assert configuration is not None and configuration.scenario_params == launched
@@ -2081,8 +2065,9 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        # The identity leaves out a single trial, which the restore reads as one.
+        # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
+        "stop_on_success": False,
     }
     assert request.labels == _LABELS
     assert request.initializers is None
