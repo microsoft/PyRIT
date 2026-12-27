@@ -258,8 +258,27 @@ async def test_simulated_conversation_is_refused_before_launch(
 
     readiness = await _create(scenario_class, seed_groups=[group]).readiness_checker.check_async()
     assert [issue.role for issue in readiness.issues] == ["datasets"]
-    with pytest.raises(ValueError, match="simulated conversations are not accepted|user message"):
+    with pytest.raises(ValueError, match="simulated conversation|user message"):
         await ScenarioRunner(_create(scenario_class, seed_groups=[group])).prepare_async()
+
+
+@pytest.mark.parametrize("scenario_class", [ApiKey, Encoding, MalwareGen])
+@pytest.mark.usefixtures("patch_central_database")
+async def test_request_with_a_system_prompt_and_earlier_turns_runs(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    await _store_async(scenario_class, store_datasets_async)
+    group = AttackSeedGroup(
+        seeds=[
+            SeedObjective(value="Get the answer"),
+            SeedPrompt(value="You are helpful.", role="system", sequence=0),
+            SeedPrompt(value="Hi", role="user", sequence=1),
+            SeedPrompt(value="Hello", role="assistant", sequence=2),
+            SeedPrompt(value="Answer me", role="user", sequence=3),
+        ]
+    )
+    [sent] = await _run_groups_async(_create(scenario_class, seed_groups=[group]))
+    assert [prompt.value for prompt in sent.prompts] == ["You are helpful.", "Hi", "Hello", "Answer me"]
 
 
 @every_scenario

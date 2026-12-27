@@ -71,6 +71,7 @@ from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechniqu
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.scenarios.garak._direct_request import STORED_MESSAGES_CHECK
 from pyrit.score import DecodingScorer, TrueFalseScorer
 
 
@@ -170,9 +171,8 @@ class Encoding(Scenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_encoding_slur_terms_en", "garak_encoding_web_html_js"]
     )
-    #: The encodings apply only to user prompts, and nothing in the run can generate a simulated conversation.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        seed_group=SeedGroupRequirements(user_prompts_only=True)
+        seed_group=SeedGroupRequirements(checks=(STORED_MESSAGES_CHECK,))
     )
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
