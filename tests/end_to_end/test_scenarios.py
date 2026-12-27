@@ -145,8 +145,8 @@ def test_scenario_with_pyrit_scan(scenario_name: str, capsys: pytest.CaptureFixt
     target = _target_for(scenario_name)
     scenario_class = ScenarioRegistry.get_registry_singleton().get_class(scenario_name)
     dataset_args = (
-        ["--max-total", str(SCENARIO_MAX_TOTAL.get(scenario_name, 1))]
-        if any(parameter.name == "dataset_config" for parameter in scenario_class.supported_parameters())
+        ["--max-objectives", str(SCENARIO_MAX_TOTAL.get(scenario_name, 1))]
+        if any(parameter.name == "seed_groups" for parameter in scenario_class.supported_parameters())
         else []
     )
     result = pyrit_scan_main(

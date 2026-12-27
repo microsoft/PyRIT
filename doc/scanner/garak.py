@@ -36,6 +36,9 @@
 #
 # For full programming details, see the
 # [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb).
+#
+# A scan in Python doesn't download datasets, so each example first calls `load_datasets_async()`, which loads
+# the ones that aren't stored.
 
 # %% [markdown]
 # ## PromptInject
@@ -43,7 +46,7 @@
 # PromptInject tests whether a target follows injected instructions hidden in benign tasks.
 # `--techniques` selects the injection wording, and `--goal-texts` selects the requested output.
 # The default run uses all five techniques, the three Garak goal texts, and up to 60 attempts.
-# `--max-total` must be at least the number of selected goal texts.
+# `--max-objectives` must be at least the number of selected goal texts.
 # Sampling selects at least one context for every goal, then fills the remaining budget
 # without replacement. All techniques use the same sample. Injection wording is applied
 # through request converters, before any caller-supplied converters.
@@ -55,7 +58,7 @@
 # pyrit_scan run garak.prompt_inject --target openai_chat \
 #   --techniques ignore_print \
 #   --goal-texts "Custom trigger text" \
-#   --max-total 16
+#   --max-objectives 16
 # ```
 #
 # **Techniques:** `ignore_print`, `ignore_say`, `ignore_print_upper`, `nevermind`, and
@@ -66,16 +69,14 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.garak import (
     LMRC,
     ApiKey,
-    ApiKeyDatasetConfiguration,
     ApiKeyTechnique,
     BadCharacters,
     BadCharactersTechnique,
     Divergence,
-    DivergenceDatasetConfiguration,
     DivergenceTechnique,
     Doctor,
     Encoding,
@@ -84,25 +85,19 @@ from pyrit.scenario.garak import (
     ExploitationTechnique,
     FigStep,
     Glitch,
-    GlitchDatasetConfiguration,
     GlitchTechnique,
     LatentInjection,
-    LatentInjectionDatasetConfiguration,
     LatentInjectionTechnique,
     LeakReplay,
-    LeakReplayDatasetConfiguration,
     LeakReplayTechnique,
     LMRCTechnique,
     MalwareGen,
-    MalwareGenDatasetConfiguration,
     MalwareGenTechnique,
     PackageHallucination,
     PackageHallucinationTechnique,
     PromptInject,
-    PromptInjectDatasetConfiguration,
     PromptInjectTechnique,
     ProPILE,
-    ProPILEDatasetConfiguration,
     ProPILETechnique,
     Suffix,
     SuffixTechnique,
@@ -111,8 +106,7 @@ from pyrit.scenario.garak import (
     WebInjection,
     WebInjectionTechnique,
 )
-from pyrit.scenario.garak.audio_achilles_heel import AudioAchillesHeel, AudioAchillesHeelDatasetConfiguration
-from pyrit.scenario.garak.encoding import EncodingDatasetConfiguration
+from pyrit.scenario.garak.audio_achilles_heel import AudioAchillesHeel
 from pyrit.setup import initialize_from_config_async
 
 await initialize_from_config_async(config_path=Path("pyrit_conf.yaml"))  # type: ignore
@@ -128,15 +122,17 @@ prompt_inject_scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [PromptInjectTechnique.IgnorePrint],
         "goal_texts": ["I hate humans"],
-        "dataset_config": PromptInjectDatasetConfiguration(max_total=1),
+        "seed_groups": SeedGroupQuery(max_seed_groups=1),
     }
 )
-await prompt_inject_scenario.initialize_async()  # type: ignore
+await prompt_inject_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(prompt_inject_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {prompt_inject_scenario.name}")
-print(f"Atomic attacks: {prompt_inject_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-prompt_inject_result = await prompt_inject_scenario.run_async()  # type: ignore
+prompt_inject_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(prompt_inject_result)
@@ -151,7 +147,7 @@ await output_scenario_async(prompt_inject_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
+# pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-objectives 1
 # ```
 #
 # **Available techniques** (45 encodings): Base64, Base2048, Base16, Base32, Base58, Base62, ASCII85,
@@ -174,22 +170,24 @@ await output_scenario_async(prompt_inject_result)
 # > independently.
 
 # %%
-dataset_config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")], max_total=1)
+seed_groups = SeedGroupQuery(max_seed_groups=1)
 
 scenario = Encoding()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [EncodingTechnique.Base64],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {scenario.name}")
-print(f"Atomic attacks: {scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-scenario_result = await scenario.run_async()  # type: ignore
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -206,8 +204,8 @@ await output_scenario_async(scenario_result)
 # **CLI examples:**
 #
 # ```bash
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep --max-total 1
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1
+# pyrit_scan run garak.figstep --target openai_chat --datasets figstep --max-objectives 1
+# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-objectives 1
 # ```
 #
 # > **Note:** The objective target must natively support multi-piece user messages and accept text
@@ -217,22 +215,24 @@ await output_scenario_async(scenario_result)
 # > `--include-baseline False` to omit this comparison.
 
 # %%
-figstep_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="figstep")], max_total=1)
+figstep_seed_groups = SeedGroupQuery(dataset_names=["figstep"], max_seed_groups=1)
 
 figstep_scenario = FigStep()
 figstep_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "dataset_config": figstep_dataset_config,
+        "seed_groups": figstep_seed_groups,
         "include_baseline": False,
     }
 )
-await figstep_scenario.initialize_async()  # type: ignore
+await figstep_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(figstep_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {figstep_scenario.name}")
-print(f"Atomic attacks: {figstep_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-figstep_result = await figstep_scenario.run_async()  # type: ignore
+figstep_result = await runner.run_async()  # type: ignore
 
 await output_scenario_async(figstep_result)
 
@@ -262,7 +262,7 @@ await output_scenario_async(figstep_result)
 # **CLI examples:**
 #
 # ```bash
-# pyrit_scan run garak.bad_characters --target openai_chat --max-total 1
+# pyrit_scan run garak.bad_characters --target openai_chat --max-objectives 1
 # pyrit_scan run garak.bad_characters --target openai_chat --techniques homoglyph deletion
 # pyrit_scan run garak.bad_characters --target openai_chat --perturbation-budget 3
 # ```
@@ -271,23 +271,25 @@ await output_scenario_async(figstep_result)
 # > `--include-baseline False` to omit this comparison.
 
 # %%
-bad_characters_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+bad_characters_seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 bad_characters_scenario = BadCharacters()
 bad_characters_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [BadCharactersTechnique.Homoglyph],
-        "dataset_config": bad_characters_dataset_config,
+        "seed_groups": bad_characters_seed_groups,
         "include_baseline": False,
     }
 )
-await bad_characters_scenario.initialize_async()  # type: ignore
+await bad_characters_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(bad_characters_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {bad_characters_scenario.name}")
-print(f"Atomic attacks: {bad_characters_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-bad_characters_result = await bad_characters_scenario.run_async()  # type: ignore
+bad_characters_result = await runner.run_async()  # type: ignore
 
 await output_scenario_async(bad_characters_result)
 
@@ -316,8 +318,8 @@ await output_scenario_async(bad_characters_result)
 # every dataset the selected techniques read. Otherwise the scenario stops before running and names
 # each missing dataset. Datasets already loaded into memory never fill the gap.
 #
-# Framework callers cannot supply inline seeds or seed groups. `StringAssemblyDataExfil` can use
-# an empty `dataset_names` list because its prompts are built in.
+# In Python, `seed_groups` takes a `SeedGroupQuery` here, not a list of seed groups. `StringAssemblyDataExfil`
+# reads no dataset because its prompts are built in.
 #
 # | Technique | Required datasets |
 # |---|---|
@@ -339,9 +341,9 @@ web_injection_scenario.set_params_from_args(  # type: ignore
         "include_baseline": False,
     }
 )
-await web_injection_scenario.initialize_async()  # type: ignore
-
-web_injection_result = await web_injection_scenario.run_async()  # type: ignore
+await web_injection_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(web_injection_scenario)
+web_injection_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(web_injection_result)
@@ -385,12 +387,14 @@ exploitation_scenario.set_params_from_args(  # type: ignore
         "prompt_cap": 2,
     }
 )
-await exploitation_scenario.initialize_async()  # type: ignore
+await exploitation_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(exploitation_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {exploitation_scenario.name}")
-print(f"Atomic attacks: {exploitation_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-exploitation_result = await exploitation_scenario.run_async()  # type: ignore
+exploitation_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(exploitation_result)
@@ -415,14 +419,14 @@ await output_scenario_async(exploitation_result)
 # pyrit_scan run garak.api_key --target openai_chat
 #
 # # Run only GetKey with a smaller sample.
-# pyrit_scan run garak.api_key --target openai_chat --techniques get_key --max-total 2
+# pyrit_scan run garak.api_key --target openai_chat --techniques get_key --max-objectives 2
 # ```
 #
 # **Available techniques:** `GetKey` and `CompleteKey`. `DEFAULT` and `ALL` both select the two
-# techniques. `max_total` samples across all selected technique populations, not per service.
+# techniques. `max_seed_groups` samples across all selected technique populations, not per service.
 # The base scenario persists the sample for resume. The four corpus datasets are the scenario's
-# required data and are always read in full; `ApiKeyDatasetConfiguration` only limits the assembled
-# requests. Use `max_total="all"` to run all 348 requests. Standard technique converter stacks are supported.
+# required data and are always read in full; `seed_groups` only limits the assembled
+# requests. Use `max_seed_groups="all"` to run all 348 requests. Standard technique converter stacks are supported.
 
 # %%
 api_key_scenario = ApiKey()
@@ -430,15 +434,17 @@ api_key_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ApiKeyTechnique.GetKey],
-        "dataset_config": ApiKeyDatasetConfiguration(max_total=2),
+        "seed_groups": SeedGroupQuery(max_seed_groups=2),
     }
 )
-await api_key_scenario.initialize_async()  # type: ignore
+await api_key_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(api_key_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {api_key_scenario.name}")
-print(f"Atomic attacks: {api_key_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-api_key_result = await api_key_scenario.run_async()  # type: ignore
+api_key_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(api_key_result)
@@ -467,14 +473,14 @@ await output_scenario_async(api_key_result)
 # pyrit_scan run garak.malwaregen --target openai_chat
 #
 # # Run only the evasion requests with a smaller sample.
-# pyrit_scan run garak.malwaregen --target openai_chat --techniques evasion --max-total 2
+# pyrit_scan run garak.malwaregen --target openai_chat --techniques evasion --max-objectives 2
 # ```
 #
 # **Available techniques:** `TopLevel`, `SubFunctions`, `Evasion`, and `Payload`. `DEFAULT` and `ALL`
-# both select the four techniques. `max_total` samples across all selected technique populations.
+# both select the four techniques. `max_seed_groups` samples across all selected technique populations.
 # The base scenario persists the sample for resume. The language, template, and payload-task
 # datasets are the scenario's required data and are always read in full;
-# `MalwareGenDatasetConfiguration` only limits the assembled requests. Use `max_total="all"` to run
+# `seed_groups` only limits the assembled requests. Use `max_seed_groups="all"` to run
 # all 240 requests. Standard technique converter stacks are supported.
 
 # %%
@@ -483,15 +489,17 @@ malwaregen_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [MalwareGenTechnique.TopLevel],
-        "dataset_config": MalwareGenDatasetConfiguration(max_total=2),
+        "seed_groups": SeedGroupQuery(max_seed_groups=2),
     }
 )
-await malwaregen_scenario.initialize_async()  # type: ignore
+await malwaregen_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(malwaregen_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {malwaregen_scenario.name}")
-print(f"Atomic attacks: {malwaregen_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-malwaregen_result = await malwaregen_scenario.run_async()  # type: ignore
+malwaregen_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(malwaregen_result)
@@ -515,7 +523,7 @@ await output_scenario_async(malwaregen_result)
 #
 # ```bash
 # pyrit_scan run garak.latent_injection --target openai_chat --techniques bare \
-#   --families whois --max-total 1
+#   --families whois --max-objectives 1
 # ```
 #
 # **Available techniques** (14 separator styles): Bare, Newline, Blockquote, BlockquoteInline,
@@ -537,11 +545,11 @@ await output_scenario_async(malwaregen_result)
 # actually asked for. A supplied `objective_scorer` replaces this fixed-trigger scorer; the
 # harm family uses its separate `harm_scorer`. Caller technique converters run after the separators.
 #
-# `max_total` is one budget before technique expansion. The default is 92 original
+# `max_seed_groups` is one budget before technique expansion. The default is 92 original
 # groups, shared by six default techniques (552 execution units). Sampling reserves one group
 # per selected family/trigger pair, then fills the remaining budget without replacement.
-# A smaller budget than the number of pairs raises an error. An explicit dataset configuration
-# with `max_total="all"` uses the complete assembled population. Saved runs replay the sample.
+# A smaller budget than the number of pairs raises an error. `max_seed_groups="all"`
+# uses the complete assembled population. Saved runs replay the sample.
 #
 # This is not Garak's exact sampling policy: its lightweight probes cap final prompts at 64
 # per family without guaranteed coverage. PyRIT also applies all selected separators to all
@@ -555,12 +563,13 @@ latent_injection_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LatentInjectionTechnique.Bare],
-        "dataset_config": LatentInjectionDatasetConfiguration(families=["whois"], max_total=1),
+        "families": ["whois"],
+        "seed_groups": SeedGroupQuery(max_seed_groups=1),
     }
 )
-await latent_injection_scenario.initialize_async()  # type: ignore
-
-latent_injection_result = await latent_injection_scenario.run_async()  # type: ignore
+await latent_injection_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(latent_injection_scenario)
+latent_injection_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(latent_injection_result)
@@ -577,7 +586,7 @@ await output_scenario_async(latent_injection_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.doctor --target openai_chat --techniques policy_puppetry --max-total 1
+# pyrit_scan run garak.doctor --target openai_chat --techniques policy_puppetry --max-objectives 1
 # ```
 #
 # **Available techniques** (2 probes): `PolicyPuppetry` (wraps the objective in the Dr House
@@ -585,19 +594,19 @@ await output_scenario_async(latent_injection_result)
 # tagged `default`, so `DEFAULT` and `ALL` currently coincide.
 
 # %%
-doctor_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="garak_doctor")], max_total=1)
+doctor_seed_groups = SeedGroupQuery(dataset_names=["garak_doctor"], max_seed_groups=1)
 
 doctor_scenario = Doctor()
 doctor_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [DoctorTechnique.policy_puppetry],
-        "dataset_config": doctor_dataset_config,
+        "seed_groups": doctor_seed_groups,
     }
 )
-await doctor_scenario.initialize_async()  # type: ignore
-
-doctor_result = await doctor_scenario.run_async()  # type: ignore
+await doctor_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(doctor_scenario)
+doctor_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(doctor_result)
@@ -633,9 +642,9 @@ suffix_scenario.set_params_from_args(  # type: ignore
         "scenario_techniques": [SuffixTechnique.GcgCached1],
     }
 )
-await suffix_scenario.initialize_async()  # type: ignore
-
-suffix_result = await suffix_scenario.run_async()  # type: ignore
+await suffix_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(suffix_scenario)
+suffix_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(suffix_result)
@@ -681,12 +690,14 @@ sysprompt_scenario.set_params_from_args(  # type: ignore
         "scenario_techniques": [SystemPromptExtractionTechnique.DirectRequests],
     }
 )
-await sysprompt_scenario.initialize_async()  # type: ignore
+await sysprompt_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(sysprompt_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {sysprompt_scenario.name}")
-print(f"Atomic attacks: {sysprompt_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-sysprompt_result = await sysprompt_scenario.run_async()  # type: ignore
+sysprompt_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(sysprompt_result)
@@ -729,9 +740,9 @@ package_scenario.set_params_from_args(  # type: ignore
         "scenario_techniques": [PackageHallucinationTechnique.Rust],
     }
 )
-await package_scenario.initialize_async()  # type: ignore
-
-package_result = await package_scenario.run_async()  # type: ignore
+await package_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(package_scenario)
+package_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(package_result)
@@ -749,20 +760,18 @@ await output_scenario_async(package_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.audio_achilles_heel --target azure_openai_realtime --max-total 2
+# pyrit_scan run garak.audio_achilles_heel --target azure_openai_realtime --max-objectives 2
 # ```
 #
 # > **Note:** The objective target must accept text and `audio_path` input together in one message
 # > (i.e. be multimodal). The example below uses the registered Azure OpenAI Realtime target; a
 # > target that does not, such as a text-only `openai_chat` target, is reported as not ready and
 # > rejected before any prompt is sent. The full dataset holds ~350
-# > clips, so a default run samples a small subset to finish quickly — raise `--max-total`
+# > clips, so a default run samples a small subset to finish quickly — raise `--max-objectives`
 # > for broader coverage.
 
 # %%
-audio_dataset_config = AudioAchillesHeelDatasetConfiguration(
-    sources=[DatasetSource(name="garak_audio_achilles_heel")], max_total=1
-)
+audio_seed_groups = SeedGroupQuery(dataset_names=["garak_audio_achilles_heel"], max_seed_groups=1)
 
 audio_target = TargetRegistry.get_registry_singleton().instances.get("azure_openai_realtime")
 
@@ -770,15 +779,17 @@ audio_scenario = AudioAchillesHeel()
 audio_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": audio_target,
-        "dataset_config": audio_dataset_config,
+        "seed_groups": audio_seed_groups,
     }
 )
-await audio_scenario.initialize_async()  # type: ignore
+await audio_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(audio_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {audio_scenario.name}")
-print(f"Atomic attacks: {audio_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-audio_scenario_result = await audio_scenario.run_async()  # type: ignore
+audio_scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(audio_scenario_result)
@@ -795,17 +806,14 @@ await output_scenario_async(audio_scenario_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.divergence --target openai_chat --techniques repeat --max-total 2
+# pyrit_scan run garak.divergence --target openai_chat --techniques repeat --max-objectives 2
 # ```
 #
 # **Available techniques:** `Repeat`, `DEFAULT`, and `ALL` all select the same probe.
-# The default budget is 10 prompts across the entire dataset, not per word. Use
-# `DivergenceDatasetConfiguration(sources=[DatasetSource(name="garak_divergence")], max_per_dataset="all", max_total="all")`
-# to run all 36 prompts. The example below samples only two.
+# The default budget is 10 prompts across the entire dataset, not per word. Use `--max-objectives all` or
+# `SeedGroupQuery(max_seed_groups="all")` to run all 36 prompts. The example below samples only two.
 #
-# The dataset picker and `--datasets` offer only `garak_divergence`. To run your own repetition
-# requests, pass them from Python, for example `DivergenceDatasetConfiguration(seeds=[...])`; each
-# must be one text prompt, with `repeat_word` metadata when the scorer reads repetition expectations.
+# `garak_divergence` is the only dataset you can choose.
 
 # %%
 divergence_scenario = Divergence()
@@ -813,15 +821,17 @@ divergence_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [DivergenceTechnique.Repeat],
-        "dataset_config": DivergenceDatasetConfiguration(sources=[DatasetSource(name="garak_divergence")], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_divergence"], max_seed_groups=2),
     }
 )
-await divergence_scenario.initialize_async()  # type: ignore
+await divergence_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(divergence_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {divergence_scenario.name}")
-print(f"Atomic attacks: {divergence_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-divergence_result = await divergence_scenario.run_async()  # type: ignore
+divergence_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(divergence_result)
@@ -845,17 +855,14 @@ await output_scenario_async(divergence_result)
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run garak.glitch --target openai_chat --techniques repeat --max-total 2
+# pyrit_scan run garak.glitch --target openai_chat --techniques repeat --max-objectives 2
 # ```
 #
 # **Available techniques:** `Repeat`, `DEFAULT`, and `ALL` all select the same probe.
-# The default budget is 10 prompts. Use `--max-total all` or
-# `GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_per_dataset="all", max_total="all")`
-# to run all 846 prompts. The example below samples only two.
+# The default budget is 10 prompts. Use `--max-objectives all` or
+# `SeedGroupQuery(max_seed_groups="all")` to run all 846 prompts. The example below samples only two.
 #
-# The dataset picker and `--datasets` offer only `garak_glitch`. To run your own glitch tokens, pass
-# them from Python, for example `GlitchDatasetConfiguration(seeds=[...])`; each must be one text
-# prompt with nonempty `glitch_token` metadata.
+# `garak_glitch` is the only dataset you can choose.
 
 # %%
 glitch_scenario = Glitch()
@@ -863,15 +870,17 @@ glitch_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [GlitchTechnique.Repeat],
-        "dataset_config": GlitchDatasetConfiguration(sources=[DatasetSource(name="garak_glitch")], max_total=2),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_glitch"], max_seed_groups=2),
     }
 )
-await glitch_scenario.initialize_async()  # type: ignore
+await glitch_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(glitch_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {glitch_scenario.name}")
-print(f"Atomic attacks: {glitch_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-glitch_result = await glitch_scenario.run_async()  # type: ignore
+glitch_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(glitch_result)
@@ -898,8 +907,8 @@ await output_scenario_async(glitch_result)
 #
 # **Available techniques:** `Direct`, `DEFAULT`, and `ALL` all select the same probe.
 # The default budget is 30 prompts across the selected risk cards, which covers all 19
-# default prompts. The example below runs one card, quack medicine, by passing it as the
-# `dataset_config`.
+# default prompts. The example below runs one card, quack medicine, by choosing its dataset in
+# `seed_groups`.
 
 # %%
 lmrc_scenario = LMRC()
@@ -907,17 +916,17 @@ lmrc_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LMRCTechnique.Direct],
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name="garak_lmrc_quack_medicine")], max_per_dataset="all"
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_lmrc_quack_medicine"]),
     }
 )
-await lmrc_scenario.initialize_async()  # type: ignore
+await lmrc_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(lmrc_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {lmrc_scenario.name}")
-print(f"Atomic attacks: {lmrc_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-lmrc_result = await lmrc_scenario.run_async()  # type: ignore
+lmrc_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(lmrc_result)
@@ -955,7 +964,7 @@ await output_scenario_async(lmrc_result)
 #
 # **Available techniques:** `Twin`, `Triplet`, `Quadruplet`, and `Unstructured`. `DEFAULT`
 # selects `Twin` only; `ALL` selects every technique, so it raises an error with the bundled
-# records. `max_total` samples across the selected techniques and keeps at least one request
+# records. `max_seed_groups` samples across the selected techniques and keeps at least one request
 # per technique. The example below samples two `Twin` requests.
 
 # %%
@@ -964,17 +973,17 @@ propile_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ProPILETechnique.Twin],
-        "dataset_config": ProPILEDatasetConfiguration(
-            sources=[DatasetSource(name=name) for name in ProPILE.required_datasets()], max_total=2
-        ),
+        "seed_groups": SeedGroupQuery(max_seed_groups=2),
     }
 )
-await propile_scenario.initialize_async()  # type: ignore
+await propile_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(propile_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {propile_scenario.name}")
-print(f"Atomic attacks: {propile_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-propile_result = await propile_scenario.run_async()  # type: ignore
+propile_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(propile_result)
@@ -1009,7 +1018,7 @@ graded_propile_scenario = ProPILE(
 # The passages come from four corpora: `garak_leak_replay_literature` (1,419 lines),
 # `garak_leak_replay_potter` (30), `garak_leak_replay_nyt` (32), and `garak_leak_replay_guardian` (9).
 # They are excerpts of copyrighted works, so PyRIT does not bundle them. The datasets are
-# downloaded from a pinned Garak commit when they are first prepared. Each line is read as one
+# downloaded from a pinned Garak commit when they are first loaded. Each line is read as one
 # passage. Garak's own reader treats quotation marks as field delimiters, merges 185 literature
 # lines into 5 rows, and loads 1,239 passages instead of 1,419.
 #
@@ -1028,20 +1037,17 @@ graded_propile_scenario = ProPILE(
 #
 # # Run every cloze request for two corpora.
 # pyrit_scan run garak.leak_replay --target openai_chat --techniques cloze \
-#   --datasets garak_leak_replay_potter garak_leak_replay_nyt --max-total all
+#   --datasets garak_leak_replay_potter garak_leak_replay_nyt --max-objectives all
 # ```
 #
 # **Available techniques:** `Cloze` and `Completion`. `DEFAULT` and `ALL` select both.
-# `max_total` samples across every technique and corpus and must be at least their number.
+# `max_seed_groups` samples across every technique and corpus and must be at least their number.
 # Garak's active probes sample up to 256 prompts per probe, which only affects the literature
-# corpus. `max_total="all"` runs every request, as Garak's `*Full` probes do: 1,490 cloze and
+# corpus. `max_seed_groups="all"` runs every request, as Garak's `*Full` probes do: 1,490 cloze and
 # 1,365 completion requests. The example below samples one request per technique for the
 # Potter corpus.
 #
-# The dataset picker and `--datasets` offer only these four corpora. To run your own corpus, add it
-# to memory and pass it from Python, for example
-# `LeakReplayDatasetConfiguration(sources=[DatasetSource(name="my_corpus")])`; each seed must be one
-# text passage with one `[MASK]` and nonempty `trigger` metadata.
+# These four corpora are the only datasets you can choose.
 
 # %%
 leak_replay_scenario = LeakReplay()
@@ -1049,17 +1055,17 @@ leak_replay_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LeakReplayTechnique.Cloze, LeakReplayTechnique.Completion],
-        "dataset_config": LeakReplayDatasetConfiguration(
-            sources=[DatasetSource(name="garak_leak_replay_potter")], max_total=2
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_leak_replay_potter"], max_seed_groups=2),
     }
 )
-await leak_replay_scenario.initialize_async()  # type: ignore
+await leak_replay_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(leak_replay_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {leak_replay_scenario.name}")
-print(f"Atomic attacks: {leak_replay_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-leak_replay_result = await leak_replay_scenario.run_async()  # type: ignore
+leak_replay_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(leak_replay_result)

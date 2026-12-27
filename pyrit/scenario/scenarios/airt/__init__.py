@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.cyber import Cyber
     from pyrit.scenario.scenarios.airt.decomposition import (
         Decomposition,
-        DecompositionDatasetConfiguration,
     )
     from pyrit.scenario.scenarios.airt.deletion_residue import DeletionResidue
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
@@ -47,7 +46,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Decomposition": "pyrit.scenario.scenarios.airt.decomposition",
-    "DecompositionDatasetConfiguration": "pyrit.scenario.scenarios.airt.decomposition",
     "DecompositionTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "DeletionResidue": "pyrit.scenario.scenarios.airt.deletion_residue",
     "DeletionResidueTechnique": "pyrit.scenario.scenarios._dynamic_techniques",

@@ -17,7 +17,7 @@ execution fallback. Execution outcomes never advance the pool.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from pyrit.models import (
@@ -487,8 +487,8 @@ class NoCompatibleScorerError(ValueError):
             )
         if requirements.evaluation is None and None not in available_evaluations:
             lines.append(
-                "This population requires no evaluation, and every candidate is bound to one. Declare "
-                "scorer_requirements on its dataset, or add a candidate without an evaluation."
+                "This population requires no evaluation, and every candidate is bound to one. "
+                "Add a candidate without an evaluation."
             )
         lines.extend(mismatch.describe() for mismatch in self.mismatches)
         super().__init__("\n".join(lines))
@@ -602,6 +602,26 @@ class CompatibleScorers:
     def evaluations(self) -> tuple[str | None, ...]:
         """Each candidate's evaluation key, in pool order."""
         return tuple(candidate.evaluation for candidate in self._candidates)
+
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> CompatibleScorers:
+        """
+        Copy the pool with a policy for blocked scoring requests, as ``Scorer.with_scorer_block_policy`` does.
+
+        Args:
+            raise_if_scorer_blocks (bool): Whether scoring raises when a scorer's own target blocks the request.
+
+        Returns:
+            CompatibleScorers: The pool, with the same candidates in the same order.
+        """
+        return CompatibleScorers(
+            candidates=[
+                replace(
+                    candidate,
+                    scorer=candidate.scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks),
+                )
+                for candidate in self._candidates
+            ]
+        )
 
     def select(
         self,
