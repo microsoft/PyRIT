@@ -8,9 +8,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import SeedGroupRequirements
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 
 if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
@@ -22,6 +24,10 @@ class _DirectRequestScenario(Scenario):
 
     #: What the names of the scenario's datasets start with. Results are grouped by the rest of the name.
     _DATASET_PREFIX: ClassVar[str]
+    #: Nothing in the run can generate a simulated conversation.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(user_prompts_only=True)
+    )
     _DIRECT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
         name="direct",
         attack_class=PromptSendingAttack,

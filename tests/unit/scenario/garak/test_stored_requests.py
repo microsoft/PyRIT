@@ -44,7 +44,15 @@ from pyrit.datasets.seed_datasets.remote import (
     _GarakRolePlayingAttacksDataset,
 )
 from pyrit.memory import SQLiteMemory
-from pyrit.models import AttackSeedGroup, SeedDataset, SeedGroupQuery, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    SeedDataset,
+    SeedGroupQuery,
+    SeedObjective,
+    SeedOrigin,
+    SeedPrompt,
+    SeedSimulatedConversation,
+)
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import BaselineAttackPolicy, Scenario, ScenarioRunner, ScenarioTechnique, resolve_technique_tokens
 from pyrit.scenario.scenarios.garak import (
@@ -183,6 +191,18 @@ async def test_every_request_has_its_own_objective(
 
 @every_scenario
 @pytest.mark.usefixtures("patch_central_database")
+async def test_every_seed_has_its_origin_and_no_description_of_another_dataset(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    stored = await _store_async(scenario_class, store_datasets_async)
+    remote = scenario_class in (AudioAchillesHeel, LeakReplay, SystemPromptExtraction)
+    seeds = [seed for group in stored for seed in group.seeds]
+    assert {seed.origin for seed in seeds} == {SeedOrigin.REMOTE if remote else SeedOrigin.LOCAL}
+    assert {seed.description for seed in seeds} == {None}
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
 async def test_default_run_draws_up_to_its_maximum(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
 ) -> None:
@@ -220,6 +240,26 @@ async def test_run_sends_a_list_of_seed_groups_as_given(
     chosen = (await _store_async(scenario_class, store_datasets_async))[:2]
     groups = await _run_groups_async(_create(scenario_class, seed_groups=chosen))
     assert [group.objective.value for group in groups] == [group.objective.value for group in chosen]
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+async def test_simulated_conversation_is_refused_before_launch(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    request = (await _store_async(scenario_class, store_datasets_async))[0]
+    simulation = SeedSimulatedConversation(
+        num_turns=1,
+        sequence=max(prompt.sequence for prompt in request.prompts) + 1,
+        adversarial_chat_system_prompt=SeedPrompt(value="Generate a conversation."),
+        prompt_group_id=request.objective.prompt_group_id,
+    )
+    group = AttackSeedGroup(seeds=[*request.seeds, simulation])
+
+    readiness = await _create(scenario_class, seed_groups=[group]).readiness_checker.check_async()
+    assert [issue.role for issue in readiness.issues] == ["datasets"]
+    with pytest.raises(ValueError, match="simulated conversations are not accepted|user message"):
+        await ScenarioRunner(_create(scenario_class, seed_groups=[group])).prepare_async()
 
 
 @every_scenario

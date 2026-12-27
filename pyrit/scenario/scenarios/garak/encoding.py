@@ -57,6 +57,7 @@ from pyrit.models import (
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     SeedGroupQuery,
+    SeedGroupRequirements,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
@@ -69,6 +70,7 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import DecodingScorer, TrueFalseScorer
 
 
@@ -167,6 +169,10 @@ class Encoding(Scenario):
     VERSION: int = 4
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_encoding_slur_terms_en", "garak_encoding_web_html_js"]
+    )
+    #: The encodings apply only to user prompts, and nothing in the run can generate a simulated conversation.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(user_prompts_only=True)
     )
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 

@@ -43,7 +43,7 @@ def _require_system_prompt_and_request(group: AttackSeedGroup) -> None:
     Raises:
         ValueError: If the seed group sends anything else.
     """
-    if [prompt.role for prompt in group.prompts] != ["system", "user"]:
+    if group.has_simulated_conversation or [prompt.role for prompt in group.prompts] != ["system", "user"]:
         raise ValueError("SystemPromptExtraction seed groups must have one system prompt and then one user message.")
 
 

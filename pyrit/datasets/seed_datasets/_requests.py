@@ -24,8 +24,9 @@ def build_request(
 
     Args:
         objective (str): What sending the prompts should achieve.
-        prompts (Sequence[SeedPrompt]): What to send, which is copied. The objective gets the last one's source, harm
-            categories, and metadata, because it holds the attack.
+        prompts (Sequence[SeedPrompt]): What to send, which is copied without its description, because that is about
+            the file it came from. The objective gets the last one's origin, source, harm categories, and metadata,
+            because it holds the attack.
         conditions (Sequence[Condition]): How a scorer judges the reply. Defaults to none.
 
     Returns:
@@ -40,6 +41,7 @@ def build_request(
         seeds=[
             SeedObjective(
                 value=objective,
+                origin=attack.origin,
                 source=attack.source,
                 authors=attack.authors,
                 groups=attack.groups,
@@ -48,7 +50,14 @@ def build_request(
                 conditions=tuple(conditions),
             ),
             *(
-                prompt.model_copy(update={"id": uuid.UUID(int=first_id + position), "prompt_group_id": None}, deep=True)
+                prompt.model_copy(
+                    update={
+                        "id": uuid.UUID(int=first_id + position),
+                        "prompt_group_id": None,
+                        "description": None,
+                    },
+                    deep=True,
+                )
                 for position, prompt in enumerate(prompts)
             ),
         ]
