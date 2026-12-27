@@ -36,6 +36,7 @@ const SCENARIO: RegisteredScenario = {
   default_techniques: ['prompt_sending'],
   technique_summaries: [{ name: 'prompt_sending', description: null, tags: [] }],
   default_datasets: ['harmbench'],
+  exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
   dataset_defaults: DATASET_DEFAULTS,
   dataset_options: DATASET_OPTIONS,
   baseline_policy: 'disabled',

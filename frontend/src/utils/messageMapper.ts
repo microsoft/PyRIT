@@ -98,10 +98,12 @@ export function subscribeAttachmentUpload(
 /**
  * The staged value of a file, uploading it unless a recent upload of the same file can be reused.
  *
- * A failed upload is kept until the file is picked again, so `retry` uploads it again instead.
+ * A failed upload is kept until the file is picked again, so `retryFailed` uploads that file again.
+ * A file that uploaded fine is never sent twice.
  */
-export async function uploadedFileValue(file: File, retry = false): Promise<string> {
-  const outcome = await startAttachmentUpload(file, retry)
+export async function uploadedFileValue(file: File, retryFailed = false): Promise<string> {
+  const failed = ATTACHMENT_UPLOADS.get(file)?.outcome?.status === 'failed'
+  const outcome = await startAttachmentUpload(file, retryFailed && failed)
   if (outcome.status === 'failed') throw new Error(`Upload failed for ${file.name}: ${outcome.detail}`)
   return outcome.value
 }

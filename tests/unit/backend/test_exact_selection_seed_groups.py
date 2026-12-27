@@ -871,7 +871,7 @@ async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
 
     assert untargeted["total"] == targeted["total"] == 4
     assert untargeted["seed_group_issues"] == []
-    assert _issues(targeted) == [(index, "direct", "skipped") for index in range(4)]
+    assert _issues(targeted) == [(index, None, "rejected") for index in range(4)]
 
 
 async def test_search_finds_rows_with_a_member_of_a_requested_data_type(

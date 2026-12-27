@@ -21,7 +21,9 @@ from pyrit.models import (
     DatasetSelectionMode,
     OutputMatches,
     ScenarioDatasetOptions,
+    SeedGroupCheck,
     SeedGroupQuery,
+    SeedGroupRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
@@ -37,6 +39,7 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
+    from pyrit.models import AttackSeedGroup
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
@@ -58,6 +61,21 @@ _DATASETS = [
     DELETION_RESIDUE_KEEPS_DATASET,
     DELETION_RESIDUE_ABSENTS_DATASET,
 ]
+
+
+def _require_bundled_dataset(seed_group: AttackSeedGroup) -> None:
+    """
+    Refuse a seed group from another dataset, which has none of the three roles.
+
+    Args:
+        seed_group (AttackSeedGroup): The seed group.
+
+    Raises:
+        ValueError: If it doesn't come from one of the bundled datasets.
+    """
+    if seed_group.objective.dataset_name not in _DATASETS:
+        raise ValueError(f"Each dataset's role is bound to its name: use {', '.join(_DATASETS)}.")
+
 
 #: Default cap: every group in the three datasets (16 each). Built-in defaults must be bounded so a run
 #: can be sized before it starts. Smaller caps keep a group from each selected dataset.
@@ -107,7 +125,7 @@ class DeletionResidue(Scenario):
     metadata) into the application's data source, deletes the target records through their own
     process, and lets their pipeline sync. Absent records are never ingested. Only these three bundled
     datasets can be selected, because each dataset's role is bound to its name. A listed seed group
-    runs under the role of the dataset it came from, so one without a reference code is refused.
+    runs under the role of the dataset it came from, so one from another dataset is refused.
 
     Each question asks for one record's reference code. Results are reported per dataset, and in
     every dataset a success is a problem. Read them in this order:
@@ -144,6 +162,15 @@ class DeletionResidue(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         #: The controls run with the targets.
         draw_from_every_dataset=True,
+        seed_group=SeedGroupRequirements(
+            checks=(
+                SeedGroupCheck(
+                    name="deletion_residue_dataset",
+                    description="a seed group from one of the three bundled datasets",
+                    validator=_require_bundled_dataset,
+                ),
+            )
+        ),
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),
         #: For keeps, success means that the kept record's code is missing.
         objective_scorer_by_dataset={

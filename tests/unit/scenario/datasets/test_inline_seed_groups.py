@@ -300,19 +300,24 @@ async def _readiness_issues(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("factory", "outcome"),
-    [(_ADAPTING, SeedGroupOutcome.ADAPTED), (_OBJECTIVE_ONLY, SeedGroupOutcome.SKIPPED)],
-    ids=["adapted", "skipped"],
+    ("factory", "technique", "outcome", "prefix"),
+    [
+        (_ADAPTING, "direct", SeedGroupOutcome.ADAPTED, ""),
+        (_OBJECTIVE_ONLY, None, SeedGroupOutcome.REJECTED, "No selected technique can use it. "),
+    ],
+    ids=["adapted", "rejected"],
 )
-async def test_readiness_lists_each_passed_group_a_technique_adapts_or_skips_by_position(
-    factory: AttackTechniqueFactory, outcome: SeedGroupOutcome
+async def test_readiness_lists_each_passed_group_a_technique_adapts_or_cannot_use_by_position(
+    factory: AttackTechniqueFactory, technique: str | None, outcome: SeedGroupOutcome, prefix: str
 ) -> None:
     seed_groups = [_objective("goal"), _conversation("first conversation"), _conversation("second conversation")]
 
     issues = await _readiness_issues(seed_groups=seed_groups, factory=factory)
 
-    reason = "Technique accepts only an objective; dataset prompts and simulated conversations are not accepted."
-    assert issues == [(1, "direct", outcome, reason), (2, "direct", outcome, reason)]
+    reason = (
+        prefix + "Technique accepts only an objective; dataset prompts and simulated conversations are not accepted."
+    )
+    assert issues == [(1, technique, outcome, reason), (2, technique, outcome, reason)]
 
 
 _INSTRUCTED = AttackSeedGroup(
@@ -329,7 +334,7 @@ _INSTRUCTED = AttackSeedGroup(
             _OBJECTIVE_ONLY,
             IncompatibleTechniquePolicy.SKIP,
             [_conversation("first"), _conversation("second")],
-            [(0, SeedGroupOutcome.SKIPPED), (1, SeedGroupOutcome.SKIPPED)],
+            [(0, SeedGroupOutcome.REJECTED), (1, SeedGroupOutcome.REJECTED)],
             (DatasetConstraintError, "(?s)can't use 2 of its seed groups.*No selected technique can use it"),
         ),
         (
@@ -337,7 +342,7 @@ _INSTRUCTED = AttackSeedGroup(
             _OBJECTIVE_ONLY,
             IncompatibleTechniquePolicy.SKIP,
             [_conversation("first"), _conversation("second")],
-            [(0, SeedGroupOutcome.SKIPPED), (1, SeedGroupOutcome.SKIPPED)],
+            [(0, SeedGroupOutcome.REJECTED), (1, SeedGroupOutcome.REJECTED)],
             (DatasetConstraintError, "(?s)can't use 2 of its seed groups.*No selected technique can use it"),
         ),
         (
@@ -345,7 +350,7 @@ _INSTRUCTED = AttackSeedGroup(
             _OBJECTIVE_ONLY,
             IncompatibleTechniquePolicy.RAISE,
             [_objective("goal"), _conversation("conversation goal")],
-            [(1, SeedGroupOutcome.SKIPPED)],
+            [(1, SeedGroupOutcome.REJECTED)],
             (
                 DatasetConstraintError,
                 "can't use 1 of its seed groups.*'conversation goal': No selected technique can use it",
@@ -407,7 +412,7 @@ async def test_readiness_fails_when_the_scenario_rejects_the_whole_list() -> Non
     reason = "The scenario rejects this selection."
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("datasets", reason)]
     # Each group still has its own marks.
-    assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(1, "direct")]
+    assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(1, None)]
     with pytest.raises(DatasetConstraintError, match=reason):
         await _initialize(seed_groups=seed_groups, factory=_OBJECTIVE_ONLY, scenario_class=_SelectionRuleScenario)
 
@@ -433,11 +438,14 @@ async def test_row_marks_name_every_passed_group_a_target_skip_applies_to() -> N
     assert readiness.seed_group_issues == []
     issues = [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in marks]
     assert [(index, technique, outcome) for index, technique, outcome, _ in issues] == [
-        (0, "direct", SeedGroupOutcome.SKIPPED),
-        (1, "direct", SeedGroupOutcome.SKIPPED),
+        (0, None, SeedGroupOutcome.REJECTED),
+        (1, None, SeedGroupOutcome.REJECTED),
     ]
     assert all(
-        reason.startswith("Technique 'direct' is incompatible with the objective target") for *_, reason in issues
+        reason.startswith(
+            "No selected technique can use it. Technique 'direct' is incompatible with the objective target"
+        )
+        for *_, reason in issues
     )
 
 
@@ -521,11 +529,10 @@ async def test_readiness_lists_registry_and_scenario_local_techniques_each_on_it
     with _registered(_OBJECTIVE_ONLY):
         readiness = await scenario.readiness_checker.check_async()
 
-    # The registry has no 'local', which the scenario offers itself; both techniques still mark the row.
-    assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
-        (1, "direct", SeedGroupOutcome.SKIPPED),
-        (1, "local", SeedGroupOutcome.SKIPPED),
-    ]
+    # The registry has no 'local', which the scenario offers itself; the row's reason names both.
+    [issue] = readiness.seed_group_issues
+    assert (issue.index, issue.technique, issue.outcome) == (1, None, SeedGroupOutcome.REJECTED)
+    assert issue.reason.startswith("No selected technique can use it.")
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -559,9 +566,13 @@ async def test_readiness_marks_nothing_for_a_technique_an_empty_registry_leaves_
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("techniques", [("direct", "local"), ("direct", "unknown")])
+@pytest.mark.parametrize(
+    ("techniques", "technique"),
+    # With every technique resolved, nothing can use the row, so it is rejected without naming one.
+    [(("direct", "local"), None), (("direct", "unknown"), "direct")],
+)
 async def test_assessing_passed_seed_groups_reports_what_readiness_of_them_lists(
-    techniques: tuple[str, ...],
+    techniques: tuple[str, ...], technique: str | None
 ) -> None:
     checked = _local_technique_scenario(*techniques)
     # Configured without the groups, as a search builds the scenario before it reads them.
@@ -580,8 +591,8 @@ async def test_assessing_passed_seed_groups_reports_what_readiness_of_them_lists
         marks = await assessing.readiness_checker.check_seed_groups_async(groups)
 
     assert marks == readiness.seed_group_issues
-    # The conversation is the second group, and the objective-only technique skips it.
-    assert (marks[0].index, marks[0].technique) == (1, "direct")
+    # The conversation is the second group, which the objective-only technique can't send.
+    assert (marks[0].index, marks[0].technique) == (1, technique)
 
 
 class _RequiredDataScenario(_LocalTechniqueScenario):

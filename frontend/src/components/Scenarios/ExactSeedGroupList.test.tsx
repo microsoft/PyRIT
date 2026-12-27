@@ -197,6 +197,8 @@ describe('ExactSeedGroupList', () => {
     expect(await screen.findByText('Upload failed for painting.png: Too large.')).toBeInTheDocument()
     expect(list).toEqual([])
 
+    // Editing the seed group first doesn't keep the failed file from being uploaded again.
+    await user.type(screen.getByRole('textbox', { name: 'Objective text' }), ' of this')
     mockUpload.mockResolvedValue({ value: 'pyrit-upload:2' } as Awaited<ReturnType<typeof mediaApi.upload>>)
     await user.click(screen.getByRole('button', { name: 'Add' }))
 

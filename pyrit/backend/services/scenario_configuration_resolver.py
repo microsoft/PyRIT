@@ -447,8 +447,7 @@ class ScenarioConfigurationResolver:
             seed_groups: The request's query or list.
             memory: Memory to read. Defaults to the central memory instance.
             scenario_result_id: The run to resume or rerun. Its planned seed groups replace a list, so an
-                edited or deleted row doesn't stop it, and the run is configured with what it sends. A run
-                that has none planned, because it never started, falls back to reading the list.
+                edited or deleted row doesn't stop it, and the run is configured with what it sends.
             inspect_only: Build simulated conversations from stored inspection data, so no
                 prompt template is loaded. Estimates and readiness set it.
 
@@ -468,11 +467,7 @@ class ScenarioConfigurationResolver:
         if scenario_result_id is not None:
             memory = memory or CentralMemory.get_memory_instance()
             stored = await memory.get_planned_seed_groups_async(scenario_result_id=scenario_result_id)
-            planned = [seed_group for groups in stored.values() for seed_group in groups]
-            # A run cancelled or failed before its seed groups were planned has none stored, so the list
-            # it was launched with is read again, and a row that changed since is reported as stale.
-            if planned:
-                return planned
+            return [seed_group for groups in stored.values() for seed_group in groups]
         entries = await resolve_seed_group_list_async(entries=seed_groups, memory=memory)
         return await asyncio.to_thread(build_listed_seed_groups, entries, inspect_only=inspect_only)
 

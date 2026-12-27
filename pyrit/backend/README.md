@@ -361,8 +361,8 @@ technique can run any group; under `incompatible_technique_policy=raise`, any te
 skip fails the launch. A failed launch returns 400, or, for a run started with
 `prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
 these conflicts in `seed_group_issues`: each has the entry's `index` in the list, the `technique`
-(a technique name, `baseline`, or null when the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
-`rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
+(a technique name, `baseline`, or null when the run rejects the group), the `outcome`
+(`adapted`, `skipped`, or `rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
 `issues`, which name what launch would fail on, with launch's wording. A technique selection
 that leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is one
 of them. Readiness

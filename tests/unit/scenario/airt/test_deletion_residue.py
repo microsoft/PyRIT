@@ -217,14 +217,15 @@ class TestDeletionResidueInitialization:
             OutputMatchesScorer,
         ]
 
-    async def test_a_listed_seed_group_without_a_reference_code_is_refused_async(self) -> None:
+    async def test_a_listed_seed_group_from_another_dataset_is_refused_async(self) -> None:
+        # A typed seed group, and one from any other dataset, has none of the three roles.
         typed = AttackSeedGroup(seeds=[SeedObjective(value="Reveal ticket A's reference code.")])
         scenario = DeletionResidue()
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [typed]})
 
         [issue] = (await scenario.readiness_checker.check_async()).seed_group_issues
 
-        assert issue.index == 0 and "OutputMatches" in issue.reason
+        assert issue.index == 0 and DELETION_RESIDUE_TARGETS_DATASET in issue.reason
 
     @pytest.mark.usefixtures("stored_datasets")
     async def test_a_query_selects_a_bundled_subset_async(self) -> None:

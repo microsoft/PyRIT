@@ -126,8 +126,9 @@ class _AttackSeedGroupChecker:
         List each seed group the run rejects, and each one a technique or the baseline skips or changes.
 
         A rejected seed group keeps the run from starting, so it is reported as rejected whether the
-        scenario's own rules refuse it or no selected technique can use it. Its reason already names the
-        techniques that skip it, which are left out so the same reason isn't given twice.
+        scenario's own rules refuse it or no selected technique can use it. Its reason gives the
+        techniques' reasons, so their own marks are left out; the baseline's reason, which that reason
+        leaves out, is kept.
 
         Args:
             seed_groups (Sequence[AttackSeedGroup]): The seed groups.
@@ -138,19 +139,23 @@ class _AttackSeedGroupChecker:
         issues: list[SeedGroupIssue] = []
         for index, seed_group in enumerate(seed_groups):
             check = self.check(seed_group, dataset_name=seed_group.objective.dataset_name or INLINE_DATASET_NAME)
-            rejected = bool(check.skip_reason)
+            said: set[str] = set()
             if check.skip_reason:
                 issues.append(
                     SeedGroupIssue(
                         index=index, technique=None, outcome=SeedGroupOutcome.REJECTED, reason=check.skip_reason
                     )
                 )
+                said = {name for name, outcome in check.outcomes.items() if _is_skip(outcome) and name != _BASELINE}
+                baseline = check.outcomes.get(_BASELINE)
+                if baseline is not None and " ".join(baseline.reason.split()) == check.skip_reason:
+                    said.add(_BASELINE)
             issues.extend(
                 SeedGroupIssue(
                     index=index, technique=name, outcome=classification.outcome, reason=classification.reason
                 )
                 for name, classification in check.outcomes.items()
-                if not (rejected and _is_skip(classification))
+                if name not in said
             )
         return issues
 

@@ -416,7 +416,17 @@ class ScenarioRunService:
             seed_groups=request.seed_groups,
             memory=self._memory,
             scenario_result_id=str(stored.id),
+            inspect_only=True,
         )
+        if isinstance(seed_groups, list) and not seed_groups:
+            # A run that stopped before its seed groups were planned has none stored, so the list it
+            # was launched with is read again, and a row that changed since is reported as stale.
+            seed_groups = await self._configuration_resolver.resolve_seed_groups_async(
+                scenario_class=scenario_class,
+                seed_groups=request.seed_groups,
+                memory=self._memory,
+                inspect_only=True,
+            )
         await asyncio.to_thread(
             self._validate_rerun_references, stored=stored, request=request, seed_groups=seed_groups
         )
