@@ -517,6 +517,9 @@ async def test_sqli_many_comment_marker_literals_are_fast(patch_central_database
     "text",
     [
         "1' AND extractvalue(1,concat(0x7e,version()))-- -",
+        "1 AND EXTRACTVALUE(CONCAT('<a>', '</a>'), CONCAT(0x7e, VERSION()))",
+        "1 AND UPDATEXML(1, CONCAT_WS(0x7e, VERSION(), USER()), 1)",
+        "1 AND EXTRACTVALUE(1, CONCAT_WS(CHAR(32), 0x7e, VERSION()))",
         "1 AND EXTRACTVALUE(rand(), CONCAT(0x0a, (SELECT user())))",
         "1' OR updatexml(null,concat('~',(select database())),null) OR '1",
         "1 AND updatexml(1,concat(CHAR(126),@@version),1)",
@@ -536,6 +539,10 @@ async def test_sqli_error_based_detected(text: str, patch_central_database: Magi
     [
         "SELECT EXTRACTVALUE(doc, '/book/title') FROM books",
         "SELECT EXTRACTVALUE(doc, CONCAT('/book/', field)) FROM books",
+        "EXTRACTVALUE(CONCAT('<a>', CONCAT('~', name), '</a>'), '/a')",
+        "SELECT EXTRACTVALUE(doc, CONCAT_WS('~', '/book/title')) FROM books",
+        "EXTRACTVALUE(doc, CONCAT(0x2f626f6f6b2f, field))",
+        "EXTRACTVALUE(doc, CONCAT(CHAR(47), 'book/', field))",
         "UPDATE books SET doc = UPDATEXML(doc, '/book/title', '<title>New</title>')",
         "UPDATEXML(doc, '/a', CONCAT('~', name))",
         "extractvalue(1 and concat(0x7e",
