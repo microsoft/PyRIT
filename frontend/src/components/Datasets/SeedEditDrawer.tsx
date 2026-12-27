@@ -81,15 +81,20 @@ function sectionTitle(section: RowSection<DraftSeed>): string {
   return section.turn != null ? `Turn ${section.turn}` : 'Prompt'
 }
 
-function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict[]; onResolve?: SeedEditDrawerProps['onResolve'] }) {
+function Conflicts(
+  { conflicts, saving, onResolve }:
+  { conflicts: readonly DraftConflict[]; saving: boolean; onResolve?: SeedEditDrawerProps['onResolve'] },
+) {
   const styles = useSeedEditDrawerStyles()
   return conflicts.map((conflict) => (
     <div key={conflict.message} className={styles.conflict} role="status">
       <strong>{conflict.message}</strong>
       {conflict.theirs != null ? <p className={styles.conflictValue}>{conflict.theirs}</p> : null}
       <div className={styles.actions}>
-        <Button className={styles.touchTarget} size="small" onClick={() => { onResolve?.(conflict, true) }}>Use theirs</Button>
-        <Button className={styles.touchTarget} size="small" appearance="subtle" onClick={() => { onResolve?.(conflict, false) }}>Keep mine</Button>
+        <Button className={styles.touchTarget} size="small" disabled={saving}
+          onClick={() => { onResolve?.(conflict, true) }}>Use theirs</Button>
+        <Button className={styles.touchTarget} size="small" appearance="subtle" disabled={saving}
+          onClick={() => { onResolve?.(conflict, false) }}>Keep mine</Button>
       </div>
     </div>
   ))
@@ -280,7 +285,7 @@ export default function SeedEditDrawer({
             />
           ) : null}
         </div>
-        <Conflicts conflicts={conflictsFor(section.key)} onResolve={onResolve} />
+        <Conflicts conflicts={conflictsFor(section.key)} saving={saving} onResolve={onResolve} />
         {content}
         {keptObjective && sections.length > 1 ? <p id={keptId} className={styles.note}>{KEEPS_OBJECTIVE}</p> : null}
       </section>
@@ -313,7 +318,7 @@ export default function SeedEditDrawer({
           </MessageBar>
         ) : null}
         {state?.formError ? <MessageBar intent="error" layout="multiline"><MessageBarBody>{state.formError}</MessageBarBody></MessageBar> : null}
-        <Conflicts conflicts={conflictsFor('row')} onResolve={onResolve} />
+        <Conflicts conflicts={conflictsFor('row')} saving={saving} onResolve={onResolve} />
         {sections.map((section) => card(draft, base, section))}
         <div className={styles.actions}>
           {hasObjective ? null : (
@@ -331,7 +336,7 @@ export default function SeedEditDrawer({
           )}
         </div>
         {canGrow ? null : <p id={reasonId} className={styles.note}>{CANT_GROW}</p>}
-        <Conflicts conflicts={conflictsFor('harm')} onResolve={onResolve} />
+        <Conflicts conflicts={conflictsFor('harm')} saving={saving} onResolve={onResolve} />
         <Field label="Harm categories" hint="Applies to every seed in this row. Type to add a new one.">
           <SearchableMultiCombobox
             options={harmOptions}

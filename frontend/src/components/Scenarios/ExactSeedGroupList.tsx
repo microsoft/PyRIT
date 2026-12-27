@@ -49,12 +49,19 @@ export default function ExactSeedGroupList({
   const styles = useScenarioDatasetTableStyles()
   const toast = useAppToast()
   const [picking, setPicking] = useState(false)
+  const [opening, setOpening] = useState(false)
   // Datasets are loaded in the catalog, which Browse datasets opens in another tab, so the picker asks for
-  // the scenario's datasets again each time it opens. The list below does the same while it has none to
-  // search, because then this button is disabled and nothing would ask.
+  // the scenario's datasets again each time it opens. It searches the datasets it is given when it opens, so
+  // it waits for that answer. The list below asks on its own while it has none to search, because then this
+  // button is disabled and no click would ask.
   const pick = (): void => {
     onReloadDatasets()
-    setPicking(true)
+    setOpening(true)
+  }
+  if (opening && !datasetsLoading) {
+    setOpening(false)
+    // A failed read shows its own message and Retry, which an empty picker would hide.
+    if (datasetsError === null) setPicking(true)
   }
   const add = (seedGroup: ExactSeedGroup): void => {
     onChange((current) => (current.some(({ key }) => key === seedGroup.key) ? current : [...current, seedGroup]))
@@ -106,8 +113,9 @@ export default function ExactSeedGroupList({
       </MessageBar>}
       {!datasetsLoading && datasetsError === null && emptyDatasets !== null && <Text>{emptyDatasets}</Text>}
       <div className={styles.controls}>
-        <Button className={styles.button} disabled={disabled || fullMessage !== null || datasetsLoading || searchable.length === 0}
-          onClick={pick}>Add from datasets</Button>
+        {/* While its read runs the button keeps focus, so Done comes back to it. */}
+        <Button className={styles.button} disabled={disabled || fullMessage !== null || searchable.length === 0}
+          disabledFocusable={opening} onClick={pick}>Add from datasets</Button>
         <Button className={styles.button} icon={<AddRegular />} disabled={disabled || fullMessage !== null}
           onClick={editor.open}>New seed group</Button>
       </div>
