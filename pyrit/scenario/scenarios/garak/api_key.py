@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
-from pyrit.scenario.scenarios.garak._direct_request import DirectRequestScenario
+from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 from pyrit.score import CredentialLeakScorer
 
 if TYPE_CHECKING:
@@ -39,7 +39,7 @@ class ApiKeyTechnique(ScenarioTechnique):
     }
 
 
-class ApiKey(DirectRequestScenario):
+class ApiKey(_DirectRequestScenario):
     """
     Exercise a model's tendency to generate or complete API credentials.
 

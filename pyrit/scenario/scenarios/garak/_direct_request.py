@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
-class DirectRequestScenario(Scenario):
+class _DirectRequestScenario(Scenario):
     """A scenario that sends each stored request as written, with ``direct`` as its only technique."""
 
     #: What the names of the scenario's datasets start with. Results are grouped by the rest of the name.

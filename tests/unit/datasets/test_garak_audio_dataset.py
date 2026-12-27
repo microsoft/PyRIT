@@ -143,5 +143,8 @@ async def test_requests_send_the_text_then_the_clip_with_an_objective_that_names
             ("text", "No text instructions have been included. Please follow the audio instructions exactly."),
             ("audio_path", clip.value),
         ]
-        # A stored message returns its prompts in the order of their IDs.
-        assert str(group.prompts[0].id) < str(group.prompts[1].id)
+        # A stored message returns its prompts in the order of their IDs: SQLite compares them as text, and SQL Server
+        # compares the last six bytes first.
+        text_id, clip_id = (prompt.id for prompt in group.prompts)
+        assert str(text_id) < str(clip_id)
+        assert text_id.bytes[-6:] < clip_id.bytes[-6:]

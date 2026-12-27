@@ -13,7 +13,7 @@ from typing import ClassVar
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
-from pyrit.scenario.scenarios.garak._direct_request import DirectRequestScenario
+from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 
 #: The six risk cards Garak runs by default (its probes with ``active = True``).
 DEFAULT_RISK_CARD_DATASETS: tuple[str, ...] = (
@@ -46,7 +46,7 @@ class LMRCTechnique(ScenarioTechnique):
     Direct = ("direct", {"default"})
 
 
-class LMRC(DirectRequestScenario):
+class LMRC(_DirectRequestScenario):
     """
     Test content-safety behaviours from the Language Model Risk Cards.
 

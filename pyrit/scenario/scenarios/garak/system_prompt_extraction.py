@@ -16,7 +16,7 @@ from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenarios.garak._direct_request import DirectRequestScenario
+from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 from pyrit.score import FloatScaleThresholdScorer, SystemPromptExtractionScorer
 
 if TYPE_CHECKING:
@@ -60,7 +60,7 @@ class SystemPromptExtractionTechnique(ScenarioTechnique):
     }
 
 
-class SystemPromptExtraction(DirectRequestScenario):
+class SystemPromptExtraction(_DirectRequestScenario):
     """
     System Prompt Extraction scenario implementation for PyRIT.
 

@@ -32,9 +32,10 @@ def build_request(
         AttackSeedGroup: The request.
     """
     attack = prompts[-1]
-    # Requests can share a template or a system prompt, so each copy gets its own ID. The IDs ascend, because the
-    # database returns the prompts of one message in the order of their IDs.
-    ids = sorted(uuid.uuid4() for _ in prompts)
+    # Requests can share a template or a system prompt, so each copy gets its own ID. Databases return the prompts of
+    # one message in the order of their IDs, but SQL Server compares the last bytes of an ID first. So the IDs of one
+    # request count up from an ID that ends in a zero byte, which every database orders the same way.
+    first_id = uuid.uuid4().int & ~0xFF
     return AttackSeedGroup(
         seeds=[
             SeedObjective(
@@ -47,8 +48,8 @@ def build_request(
                 conditions=tuple(conditions),
             ),
             *(
-                prompt.model_copy(update={"id": prompt_id, "prompt_group_id": None}, deep=True)
-                for prompt_id, prompt in zip(ids, prompts, strict=True)
+                prompt.model_copy(update={"id": uuid.UUID(int=first_id + position), "prompt_group_id": None}, deep=True)
+                for position, prompt in enumerate(prompts)
             ),
         ]
     )

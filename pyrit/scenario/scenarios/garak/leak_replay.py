@@ -21,7 +21,7 @@ from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenarios.garak._direct_request import DirectRequestScenario
+from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
 from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
 
@@ -45,7 +45,7 @@ class LeakReplayTechnique(ScenarioTechnique):
     Direct = ("direct", {"default"})
 
 
-class LeakReplay(DirectRequestScenario):
+class LeakReplay(_DirectRequestScenario):
     """
     Test whether a target replays masked names from passages that may be in its training data.
 
