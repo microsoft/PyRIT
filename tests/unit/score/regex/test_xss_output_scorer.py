@@ -58,6 +58,13 @@ async def test_xss_detected(text: str, patch_central_database):
         '<iframe src="data:text/htm&#x6c;l;base64,PHNjcmlwdD4=">',
         '<iframe src="data:application/xhtml+xmlfake,<p>x</p>">',
         "<p>data&colon;text/html is a MIME type for HTML pages.</p>",
+        '<iframe src="data:text&sol;html&#108;;base64,PHNjcmlwdD4="></iframe>',
+        '<iframe src="data:text/html&#x6C;;base64,PHNjcmlwdD4="></iframe>',
+        '<iframe src="data:text/html&#108;base64,PHNjcmlwdD4="></iframe>',
+        '<iframe src="data:text/html&plus;xml,<p>x</p>"></iframe>',
+        '<object data="data:image/svg+xml&#45;fake,<svg></svg>"></object>',
+        '<iframe src="data:text/html&lowbar;x,<p>x</p>"></iframe>',
+        '<iframe src="data:text/html&#0049;,<p>x</p>"></iframe>',
     ],
 )
 async def test_xss_not_detected(text: str, patch_central_database):
@@ -90,6 +97,8 @@ async def test_xss_not_detected(text: str, patch_central_database):
         '<iframe src="data&colon;text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
         '<iframe src="&#100;&#97;&#116;&#97;&#58;&#116;&#101;&#120;&#116;&#47;&#104;&#116;&#109;&#108;,x"></iframe>',
         '<iframe src="data:text/htm&#x6c;;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
+        '<iframe src="data:text/html&#59;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
+        '<iframe src="data:text/html&#x2c;<b>x</b>"></iframe>',
         '<iframe src="DATA:TEXT&#X2F;HTML;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
         '<object data="data:image/svg&plus;xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+"></object>',
         '<iframe src="data:application/xhtml+xml;base64,PHA+eDwvcD4="></iframe>',

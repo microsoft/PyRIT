@@ -71,6 +71,16 @@ def _encoded_text(text: str) -> str:
     return "".join(_encoded_character(character) for character in text)
 
 
+_MIME_CONTINUATION_CODES = sorted(
+    {ord(character) for character in "+_-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+)
+_MIME_CONTINUATION = (
+    rf"(?:[A-Za-z0-9+_-]|&#0*(?:{'|'.join(str(code) for code in _MIME_CONTINUATION_CODES)})(?![0-9])"
+    rf"|&#x0*(?:{'|'.join(f'{code:x}' for code in _MIME_CONTINUATION_CODES)})(?![0-9a-f])"
+    r"|&(?-i:plus|lowbar|UnderBar);)"
+)
+
+
 _JAVASCRIPT_SCHEME = _javascript_scheme(_URL_REMOVED_CHARACTER)
 _UNQUOTED_JAVASCRIPT_SCHEME = _javascript_scheme(_URL_REMOVED_REFERENCE)
 
@@ -256,10 +266,10 @@ class XSSOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         "text/ecmascript",
     )
     _EXECUTABLE_MIME_TYPES = (
-        f"(?:{'|'.join(re.escape(name) for name in _EXECUTABLE_MIME_TYPE_NAMES)})(?![A-Za-z0-9+_-])"
+        f"(?:{'|'.join(re.escape(name) for name in _EXECUTABLE_MIME_TYPE_NAMES)})(?!{_MIME_CONTINUATION})"
     )
     _ENCODED_EXECUTABLE_MIME_TYPES = (
-        f"(?>{'|'.join(_encoded_text(name) for name in _EXECUTABLE_MIME_TYPE_NAMES)})(?![A-Za-z0-9+_-])"
+        f"(?>{'|'.join(_encoded_text(name) for name in _EXECUTABLE_MIME_TYPE_NAMES)})(?!{_MIME_CONTINUATION})"
     )
 
     _DEFAULT_PATTERNS: dict[str, str] | None = {
