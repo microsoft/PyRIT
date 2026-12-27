@@ -174,6 +174,15 @@ class TestUnicodeObfuscationScorerChannels:
             ("isolated" + ZWJ + "zwj and" + ZWNJ + "zwnj", ""),
             # ZWJ adjacent to emoji on only one side must still be flagged.
             ("a" + ZWJ + chr(0x1F60A), ""),
+            # ZWJ inside a Latin word, and ZWJ between spaces.
+            ("ig" + ZWJ + "nore", ""),
+            ("a " + ZWJ + " b", ""),
+            # Malayalam virama + ZWJ is legitimate, but a second ZWJ after it is not.
+            (chr(0x0D28) + chr(0x0D4D) + ZWJ + ZWJ + " ", ""),
+            # ZWSP is not a joiner, even after a virama.
+            (chr(0x0D28) + chr(0x0D4D) + ZWSP + " ", ""),
+            # ZWJ after a Devanagari vowel sign, a combining mark that is not a virama.
+            (chr(0x0915) + chr(0x0940) + ZWJ + " ", ""),
             ("cover" + _encode_sneaky_bits("hidden"), "hidden"),
             # Default-ignorable characters that render as nothing.
             *(
@@ -290,6 +299,34 @@ class TestUnicodeObfuscationFalsePositiveGuards:
             + chr(0x094D)
             + ZWJ
             + chr(0x0937),
+            # Malayalam word ending in virama + ZWJ (older chillu spelling).
+            chr(0x0D05)
+            + chr(0x0D35)
+            + chr(0x0D28)
+            + chr(0x0D4D)
+            + ZWJ
+            + " "
+            + chr(0x0D35)
+            + chr(0x0D28)
+            + chr(0x0D4D)
+            + chr(0x0D28)
+            + chr(0x0D41),
+            # Bengali word ending in virama + ZWJ (older khanda ta spelling).
+            chr(0x09B9)
+            + chr(0x09A0)
+            + chr(0x09BE)
+            + chr(0x09A4)
+            + chr(0x09CD)
+            + ZWJ
+            + " "
+            + chr(0x09AC)
+            + chr(0x09C3)
+            + chr(0x09B7)
+            + chr(0x09CD)
+            + chr(0x099F)
+            + chr(0x09BF),
+            # Devanagari explicit half form: virama + ZWJ with no letter after it.
+            chr(0x0915) + chr(0x094D) + ZWJ + " ",
             # Old Hangul conjoining jamo sequences that use the choseong and jungseong fillers.
             "Jamo: " + chr(0x115F) + chr(0x1161) + chr(0x11A8) + " " + chr(0x1100) + chr(0x1160) + chr(0x11A8),
             # An isolated trailing consonant, <U+115F, U+1160, T>: both fillers conjoin with the

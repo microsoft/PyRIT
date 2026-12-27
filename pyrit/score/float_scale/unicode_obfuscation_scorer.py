@@ -321,6 +321,11 @@ def _char_script(char: str) -> str | None:
     return first
 
 
+def _is_joiner_script_virama(char: str) -> bool:
+    # Canonical combining class 9 is Virama. Other combining marks do not justify a joiner.
+    return unicodedata.combining(char) == 9 and unicodedata.name(char, "").split(" ", 1)[0] in _JOINER_SCRIPTS
+
+
 def _sanitize_preview(text: str, *, max_length: int) -> str:
     """
     Escape control characters and limit the preview length.
@@ -754,6 +759,9 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
                 prev_ch = text[idx - 1] if idx > 0 else ""
                 next_ch = text[idx + 1] if idx + 1 < n else ""
                 if ch == _ZWJ and prev_ch and next_ch and _is_emoji_related(prev_ch) and _is_emoji_related(next_ch):
+                    continue
+                # A virama is a combining mark, so _char_script does not recognize it.
+                if prev_ch and _is_joiner_script_virama(prev_ch):
                     continue
                 prev_script = _char_script(prev_ch) if prev_ch else None
                 next_script = _char_script(next_ch) if next_ch else None
