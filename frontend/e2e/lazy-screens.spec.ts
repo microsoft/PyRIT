@@ -76,3 +76,21 @@ test('The first page does not ask for any screen file', async ({ request }) => {
     expect(html, screen).not.toContain(`/assets/${screen}-`)
   }
 })
+
+test('Opening Home does not download any screen', async ({ page }) => {
+  // pretend "data saver" is on, so the app skips the early downloads
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'connection', { value: { saveData: true } })
+  })
+
+  const files: string[] = []
+  page.on('request', (request) => files.push(request.url()))
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible()
+  await page.waitForTimeout(3000)
+
+  for (const screen of screens) {
+    expect(files.join(), screen).not.toContain(`/assets/${screen}-`)
+  }
+})
