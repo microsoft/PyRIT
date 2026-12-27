@@ -9,7 +9,7 @@ import {
 import { useScenarioSeedGroupSearch } from '@/hooks/useScenarioSeedGroupSearch'
 import type { DatasetInfo, ScenarioRunSizeEstimateRequest } from '@/types'
 
-import { issueProblem, storedSeedGroup, storedSeedGroupKey, type ExactSeedGroup } from './exactSeedGroups'
+import { rowIssueProblems, storedSeedGroup, storedSeedGroupKey, type ExactSeedGroup } from './exactSeedGroups'
 import SeedGroupFilters from './SeedGroupFilters'
 import SeedGroupPages from './SeedGroupPages'
 import { useSeedGroupPickerDialogStyles } from './SeedGroupPickerDialog.styles'
@@ -102,8 +102,7 @@ export default function SeedGroupPickerDialog({
               <TableCell className={styles.cell}>
                 <Text block className={styles.text}>{item.preview}</Text>
                 {item.attached_prompts > 0 && <Text block size={200} className={styles.note}>{attachedLabel(item.attached_prompts)}</Text>}
-                {searched.marked && <SeedGroupProblems
-                  problems={page.seed_group_issues.filter((issue) => issue.index === index).map(issueProblem)} />}
+                {searched.marked && <SeedGroupProblems problems={rowIssueProblems(page.seed_group_issues, index)} />}
               </TableCell>
               <TableCell className={mergeClasses(styles.cell, styles.datasetCell)}><Text>{item.dataset_name}</Text></TableCell>
             </TableRow>

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import {
-  issueProblem, selectionProblem, type ExactSeedGroup, type ExactSeedGroupProblem,
+  rowIssueProblems, selectionProblem, type ExactSeedGroup, type ExactSeedGroupProblem,
 } from '@/components/Datasets/exactSeedGroups'
 
 import type { Readiness } from './useReadinessCheck'
@@ -11,16 +11,11 @@ const NO_PROBLEMS: ReadonlyMap<string, readonly ExactSeedGroupProblem[]> = new M
 function problemsByRow(
   readiness: Readiness, seedGroups: readonly ExactSeedGroup[],
 ): ReadonlyMap<string, readonly ExactSeedGroupProblem[]> {
-  const found = readiness.state === 'ready'
-    ? (readiness.readiness.seed_group_issues ?? []).map((issue) => ({ index: issue.index, problem: issueProblem(issue) }))
-    : readiness.state === 'error'
-      ? (readiness.selectionProblems ?? []).map((item) => ({ index: item.index, problem: selectionProblem(item) })) : []
-  const problems = new Map<string, ExactSeedGroupProblem[]>()
-  for (const { index, problem } of found) {
-    const key = seedGroups[index]?.key
-    if (key !== undefined) problems.set(key, [...(problems.get(key) ?? []), problem])
-  }
-  return problems
+  const issues = readiness.state === 'ready' ? readiness.readiness.seed_group_issues ?? [] : []
+  const refused = readiness.state === 'error' ? readiness.selectionProblems ?? [] : []
+  return new Map(seedGroups.map(({ key }, index) => [key, [
+    ...refused.filter((item) => item.index === index).map(selectionProblem), ...rowIssueProblems(issues, index),
+  ]]))
 }
 
 /**

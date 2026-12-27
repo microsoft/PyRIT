@@ -40,8 +40,27 @@ export function exactSeedGroupName({ entry, text }: ExactSeedGroup): string {
   return 'objective' in entry ? entry.objective : text ?? entry.group_id
 }
 
-export function issueProblem({ technique, outcome, reason }: SeedGroupIssue): ExactSeedGroupProblem {
-  return { message: technique === null ? reason : `${technique}: ${reason}`, blocksLaunch: outcome === 'rejected', changed: false }
+/**
+ * What techniques do with one row, each reason once after the techniques it applies to.
+ * What keeps the scan from starting comes first.
+ *
+ * @param index - The row's position in the list or page the issues are about.
+ */
+export function rowIssueProblems(issues: readonly SeedGroupIssue[], index: number): ExactSeedGroupProblem[] {
+  const groups = new Map<string, { issue: SeedGroupIssue, techniques: string[] }>()
+  for (const issue of issues) {
+    if (issue.index !== index) continue
+    const key = JSON.stringify([issue.outcome, issue.reason])
+    const group = groups.get(key) ?? { issue, techniques: [] }
+    if (issue.technique !== null) group.techniques.push(issue.technique)
+    groups.set(key, group)
+  }
+  const problems = [...groups.values()].map(({ issue: { outcome, reason }, techniques }) => ({
+    message: techniques.length > 0 ? `${techniques.join(', ')}: ${reason}` : reason,
+    blocksLaunch: outcome === 'rejected',
+    changed: false,
+  }))
+  return [...problems.filter((problem) => problem.blocksLaunch), ...problems.filter((problem) => !problem.blocksLaunch)]
 }
 
 export function selectionProblem({ code, detail }: SeedGroupSelectionProblem): ExactSeedGroupProblem {
