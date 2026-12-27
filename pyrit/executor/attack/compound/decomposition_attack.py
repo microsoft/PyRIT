@@ -510,9 +510,13 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             attack_converter_config=attack_converter_config,
             attack_scoring_config=AttackScoringConfig(objective_scorer=self._step_scorer),
         )
-        # Sends the steps that the step scorer can't judge.
+        # Sends the steps that the step scorer can't judge. The empty config keeps out a registered default scorer.
         self._unjudged_step_attack = (
-            PromptSendingAttack(objective_target=objective_target, attack_converter_config=attack_converter_config)
+            PromptSendingAttack(
+                objective_target=objective_target,
+                attack_converter_config=attack_converter_config,
+                attack_scoring_config=AttackScoringConfig(),
+            )
             if step_attack is None
             else None
         )

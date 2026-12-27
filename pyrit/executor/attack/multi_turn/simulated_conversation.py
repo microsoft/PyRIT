@@ -39,6 +39,7 @@ from pyrit.executor.attack.component.adversarial_conversation_manager import _ra
 from pyrit.executor.attack.core.attack_config import (
     AttackAdversarialConfig,
     AttackConverterConfig,
+    AttackScoringConfig,
 )
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
@@ -294,10 +295,12 @@ async def generate_simulated_conversation_async(
     )
 
     # Nothing scores the simulated target. Only what the objective target replies later is judged.
+    # The empty config keeps out a registered default scorer.
     attack = RedTeamingAttack(
         objective_target=simulated_target,
         attack_adversarial_config=adversarial_config,
         attack_converter_config=attack_converter_config,
+        attack_scoring_config=AttackScoringConfig(),
         max_turns=num_turns,
         score_last_turn_only=True,
     )

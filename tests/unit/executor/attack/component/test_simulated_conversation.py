@@ -15,6 +15,7 @@ from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import AdversarialChatResponseBlockedException, InvalidJsonException
 from pyrit.executor.attack import (
     AttackConverterConfig,
+    AttackScoringConfig,
     RTASystemPromptPaths,
     SimulatedConversationResult,
     generate_simulated_conversation_async,
@@ -1568,7 +1569,7 @@ class TestSimulatedConversationWithTools:
                 objective_scorer=scorer,
             )
 
-        assert "attack_scoring_config" not in attack_class.call_args.kwargs
+        assert attack_class.call_args.kwargs["attack_scoring_config"] == AttackScoringConfig()
 
     async def test_empty_stand_in_turns_are_dropped_with_the_user_turns_they_answer_async(
         self, adversarial_system_prompt: SeedPrompt
