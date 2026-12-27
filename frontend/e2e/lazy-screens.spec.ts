@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 
 test('Analytics is downloaded only when clicked', async ({ page }) => {
@@ -92,5 +93,14 @@ test('Opening Home does not download any screen', async ({ page }) => {
 
   for (const screen of screens) {
     expect(files.join(), screen).not.toContain(`/assets/${screen}-`)
+  }
+})
+
+test('Every screen has its own file', async () => {
+  // the folder where the built website ends up
+  const builtFiles = readdirSync('dist/assets')
+
+  for (const screen of screens) {
+    expect(builtFiles.some((file) => file.startsWith(`${screen}-`)), screen).toBe(true)
   }
 })

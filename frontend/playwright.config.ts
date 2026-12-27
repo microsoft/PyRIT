@@ -52,7 +52,7 @@ const E2E_BACKEND_URL = `http://127.0.0.1:${E2E_BACKEND_PORT}`;
  * its saved targets, converters, scorers, and techniques, so a run never reads
  * or writes the ones saved on the machine running it.
  */
-function createSeededBackendConfigFile(): string {
+export function createSeededBackendConfigFile(): string {
   const folder = mkdtempSync(path.join(tmpdir(), "pyrit-seeded-backend-"));
   // The runner stops the backend before it exits, so nothing still uses the folder by then.
   process.once("exit", () => rmSync(folder, { recursive: true, force: true }));
