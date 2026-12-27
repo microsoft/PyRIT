@@ -156,9 +156,7 @@ async def test_a_listed_seed_group_nothing_can_run_is_marked_rejected_for_its_ro
     scenario.set_params_from_args(args={**resolved, "objective_target": MockPromptTarget()})
     issues = await scenario.readiness_checker.check_seed_groups_async(resolved["seed_groups"])
 
-    assert [(issue.index, issue.technique, issue.outcome) for issue in issues] == [
-        (0, None, SeedGroupOutcome.REJECTED)
-    ]
+    assert [(issue.index, issue.technique, issue.outcome) for issue in issues] == [(0, None, SeedGroupOutcome.REJECTED)]
     assert "No selected technique can use it." in issues[0].reason
 
 
