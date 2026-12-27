@@ -251,6 +251,15 @@ def test_completions_adapter_contract():
     assert adapter.is_content_filtered(response=unfiltered) is False
     assert adapter.extract_partial_content(response=response) == "partial"
     assert adapter.extract_partial_content(response=empty) is None
+    no_choices = Completion(
+        id="completion-4",
+        object="text_completion",
+        created=0,
+        model="gpt-3.5-turbo-instruct",
+        choices=[],
+    )
+    assert adapter.is_content_filtered(response=no_choices) is False
+    assert adapter.extract_partial_content(response=no_choices) is None
     assert adapter.is_truncated(response=response) is False
     adapter.validate(response=response, is_truncated=adapter.is_truncated(response=response))
 
