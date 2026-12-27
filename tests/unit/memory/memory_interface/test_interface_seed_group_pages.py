@@ -649,6 +649,14 @@ async def test_seed_group_page_binds_the_dataset_names_once_whatever_the_filters
     assert all(parameters.count("alpha") <= 1 for parameters in bound)
 
 
+@pytest.mark.parametrize("limit", [0, -1])
+async def test_seed_group_page_rejects_nonpositive_limit(sqlite_instance: MemoryInterface, limit: int) -> None:
+    await _add(sqlite_instance, SeedPrompt(value="prompt", dataset_name=DATASET))
+
+    with pytest.raises(ValueError, match="Seed group page limit must be positive"):
+        await sqlite_instance.get_seed_group_page_async(dataset_names=[DATASET], limit=limit)
+
+
 async def test_seed_group_page_needs_one_to_1500_datasets_and_a_cursor_with_a_tiebreaker(
     sqlite_instance: MemoryInterface,
 ) -> None:

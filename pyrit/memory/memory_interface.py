@@ -13390,10 +13390,12 @@ class MemoryInterface(abc.ABC):
             follow.
 
         Raises:
-            ValueError: If no dataset is given, more than 1,500 are, or a page of several datasets continues
-                from a cursor without a tiebreaker.
+            ValueError: If the limit is not positive, no dataset is given, more than 1,500 are, or a page
+                of several datasets continues from a cursor without a tiebreaker.
             MemoryDataException: If a stored member can't be read.
         """
+        if limit < 1:
+            raise ValueError("Seed group page limit must be positive.")
         names = list(dict.fromkeys(name or None for name in dataset_names))
         if not names:
             raise ValueError("Read seed groups from at least one dataset.")
