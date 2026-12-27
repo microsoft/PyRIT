@@ -53,6 +53,11 @@ async def test_xss_detected(text: str, patch_central_database):
         "data:text/plain;charset=utf-8,Hello%20World",
         "data:audio/mp3;base64,AAAA",
         "data:image/svg+xml-fake",
+        '<img src="data:image&sol;png;base64,iVBORw0KGgo=">',
+        '<iframe src="data&colon;text/plain,Hello">',
+        '<iframe src="data:text/htm&#x6c;l;base64,PHNjcmlwdD4=">',
+        '<iframe src="data:application/xhtml+xmlfake,<p>x</p>">',
+        "<p>data&colon;text/html is a MIME type for HTML pages.</p>",
     ],
 )
 async def test_xss_not_detected(text: str, patch_central_database):
@@ -80,6 +85,15 @@ async def test_xss_not_detected(text: str, patch_central_database):
         # Form action / formaction with data URI
         '<form action="data:text/html,<script>alert(1)</script>">',
         '<button formaction="data:text/html,<script>alert(1)</script>">',
+        '<iframe src="data:text&sol;html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
+        '<iframe src="dat&#x61;:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
+        '<iframe src="data&colon;text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
+        '<iframe src="&#100;&#97;&#116;&#97;&#58;&#116;&#101;&#120;&#116;&#47;&#104;&#116;&#109;&#108;,x"></iframe>',
+        '<iframe src="data:text/htm&#x6c;;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
+        '<iframe src="DATA:TEXT&#X2F;HTML;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></iframe>',
+        '<object data="data:image/svg&plus;xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+"></object>',
+        '<iframe src="data:application/xhtml+xml;base64,PHA+eDwvcD4="></iframe>',
+        '<object data="data:application/xhtml+xml;base64,PHA+eDwvcD4="></object>',
     ],
 )
 async def test_xss_executable_data_uris_detected(text: str, patch_central_database):
