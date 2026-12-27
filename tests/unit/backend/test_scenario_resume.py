@@ -1744,6 +1744,71 @@ async def test_the_launch_configuration_returns_the_parameters_that_the_run_star
     assert configuration is not None and configuration.scenario_params == launched
 
 
+class _UnsortedTechnique(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    SECOND_BY_NAME = ("second", set[str]())
+    FIRST_BY_NAME = ("first", set[str]())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
+class _TwoTechniqueScenario(_OfflineResumeScenario):
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _UnsortedTechnique
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return [
+            AtomicAttack(
+                atomic_attack_name=technique.value,
+                attack_technique=AttackTechnique(
+                    attack=PromptSendingAttack(
+                        objective_target=context.objective_target,
+                        attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                        # Tells the techniques apart.
+                        max_attempts_on_failure=len(technique.value),
+                    )
+                ),
+                seed_groups=list(context.seed_groups),
+            )
+            for technique in context.scenario_techniques
+        ]
+
+
+@pytest.mark.parametrize("stop_on_success", [False, True])
+async def test_a_run_of_the_default_techniques_resumes_in_the_order_it_started_with_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], stop_on_success: bool
+) -> None:
+    service, target = resume_environment
+    ScenarioRegistry.get_registry_singleton().register_class(_TwoTechniqueScenario, name="offline.two_techniques")
+    original_send = target._send_prompt_to_target_async
+
+    async def fail_second_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        if normalized_conversation[-1].get_value() == _SECOND_OBJECTIVE:
+            raise RuntimeError("Synthetic target failure")
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_second_async):
+        run = await service.start_run_async(
+            request=RunScenarioRequest(
+                scenario_name="offline.two_techniques",
+                target_name=_TARGET_NAME,
+                scenario_params={"stop_on_success": stop_on_success},
+            )
+        )
+        await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+    failed = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    assert failed is not None and failed.status is ScenarioRunState.FAILED, failed
+
+    await service.resume_run_async(scenario_result_id=run.scenario_result_id)
+    await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+
+    resumed = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    assert resumed is not None and resumed.status is ScenarioRunState.COMPLETED, resumed
+
+
 # The launch record v1.2.1 stored for a run with dataset settings, with this fixture's names. Main added one key.
 _SAVED_REQUEST_V1_2_1: dict[str, Any] = {
     "adversarial_target_name": None,

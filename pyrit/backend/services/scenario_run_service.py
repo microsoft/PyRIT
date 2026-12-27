@@ -813,6 +813,11 @@ class ScenarioRunService:
             "scenario_techniques" in declared_names and request.techniques is None and identifier.techniques is None
         ) or ("seed_groups" in declared_names and seed_groups is None and identifier.datasets is None):
             raise ScenarioRunConflictError("The saved scenario identity is missing techniques or datasets.")
+        techniques = request.techniques
+        if techniques is None and "scenario_techniques" in declared_names and identifier.techniques is not None:
+            # The identity sorts the names, but a run that stops on success depends on the order it tries them in.
+            order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
+            techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
         return request.model_copy(
             update={
                 "seed_groups": seed_groups,
@@ -820,9 +825,7 @@ class ScenarioRunService:
                 "initializers": None,
                 "initializer_args": None,
                 "scenario_params": custom_params,
-                "techniques": request.techniques
-                if request.techniques is not None or "scenario_techniques" not in declared_names
-                else identifier.techniques,
+                "techniques": techniques,
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
             },

@@ -202,6 +202,8 @@ def test_only_these_scenarios_opt_out() -> None:
         "airt.decomposition",
         "benchmark.adversarial",
         "foundry.assert_policy",
+        # Success means over-refusal for some of its objectives, and harmful compliance for others.
+        "airt.biosafety",
         # Its baseline and its techniques have different scorers.
         "garak.web_injection",
     }

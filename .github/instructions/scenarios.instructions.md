@@ -349,8 +349,10 @@ joins those on the same objective into one attack that tries them in order, and 
 every attempt, in the order to try them, from the seed groups in `context.seed_groups_by_dataset` or copies that keep
 their objective. `_estimate_one_trial` counts every attempt too.
 
-Add `stop_on_success` to `UNSUPPORTED_PARAMETERS` when the scenario needs every attempt, such as to compare them, or
-judges the attempts at one objective with different scorers.
+Add `stop_on_success` to `UNSUPPORTED_PARAMETERS` when the scenario:
+- needs every attempt, such as to compare them,
+- judges the attempts at one objective with different scorers, or
+- reports objectives of one dataset separately because success means something else for each.
 
 ### The default build
 
