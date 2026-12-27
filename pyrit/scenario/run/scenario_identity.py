@@ -13,7 +13,7 @@ from pyrit.models import (
     ScorerEvaluationIdentifier,
     config_hash,
 )
-from pyrit.scenario.core.scenario_parameters import _COMMON_PARAMETER_NAMES, STOP_ON_SUCCESS_PARAMETER
+from pyrit.scenario.core.scenario_parameters import _COMMON_PARAMETER_NAMES
 from pyrit.score import CompatibleScorers
 
 if TYPE_CHECKING:
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 # A missing one means the run used this value, even where the scenario's default differs.
 _VALUES_LEFT_OUT_OF_IDENTIFIER: dict[str, Any] = {
     "trials_per_objective": 1,
-    STOP_ON_SUCCESS_PARAMETER.name: False,
+    "stop_on_success": False,
 }
 
 

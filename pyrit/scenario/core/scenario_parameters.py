@@ -17,23 +17,9 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario import Scenario
 
 
-#: Offered with the default build. A scenario whose own build calls ``build_matrix_atomic_attacks_async`` offers it by
-#: returning it from ``additional_parameters``.
-STOP_ON_SUCCESS_PARAMETER = Parameter(
-    name="stop_on_success",
-    description=(
-        "Stop trying techniques on an objective once one succeeds. Each objective tries the baseline first, if there "
-        "is one, then each technique in order. Results are grouped by dataset. Don't compare the techniques' success "
-        "rates, because later techniques only get the objectives that earlier ones failed."
-    ),
-    param_type=bool,
-    default=False,
-)
-
-
 def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
     """
-    Declare the common parameters. ``Scenario.supported_parameters`` leaves out the ones a scenario doesn't take.
+    Declare the parameters every scenario takes.
 
     Opaque ones are live objects that are passed on as they are. The others are converted to their type.
 
@@ -118,7 +104,16 @@ def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
             param_type=int,
             default=default_trials,
         ),
-        STOP_ON_SUCCESS_PARAMETER,
+        Parameter(
+            name="stop_on_success",
+            description=(
+                "Stop attacking an objective once an attempt succeeds. Each objective tries the baseline first, if "
+                "there is one, then each technique in order. Results are grouped by dataset. Don't compare the "
+                "techniques' success rates, because later techniques only get the objectives that earlier ones failed."
+            ),
+            param_type=bool,
+            default=False,
+        ),
     ]
 
 

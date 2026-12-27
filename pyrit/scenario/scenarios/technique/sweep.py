@@ -7,11 +7,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.models import Parameter, ScenarioDatasetOptions, SeedGroupQuery
+from pyrit.models import ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
-from pyrit.scenario.core.scenario_parameters import STOP_ON_SUCCESS_PARAMETER
 
 if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
@@ -53,16 +52,6 @@ class Sweep(Scenario):
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return a query without datasets, so a run needs one chosen."""
         return SeedGroupQuery(max_seed_groups=5)
-
-    @classmethod
-    def additional_parameters(cls) -> list[Parameter]:
-        """
-        Offer ``stop_on_success``, which this scenario's build supports.
-
-        Returns:
-            list[Parameter]: The parameter.
-        """
-        return [STOP_ON_SUCCESS_PARAMETER]
 
     def _validate_runtime_configuration(self) -> None:
         """

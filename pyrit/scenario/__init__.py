@@ -73,9 +73,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import (
         ScenarioContext,
     )
-    from pyrit.scenario.core.scenario_parameters import (
-        STOP_ON_SUCCESS_PARAMETER,
-    )
     from pyrit.scenario.core.scenario_requirements import (
         ScenarioRequirements,
     )
@@ -195,7 +192,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "INLINE_DATASET_NAME": "pyrit.scenario.datasets.dataset_configuration",
     "MatrixAtomicAttackBuilder": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "MatrixCombo": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
-    "STOP_ON_SUCCESS_PARAMETER": "pyrit.scenario.core.scenario_parameters",
     "ScorerOverridePolicy": "pyrit.scenario.attack_techniques.attack_technique_factory",
     "TechniqueResolutionError": "pyrit.scenario.attack_techniques.technique_resolution",
     "TechniqueToken": "pyrit.scenario.attack_techniques.technique_tokens",

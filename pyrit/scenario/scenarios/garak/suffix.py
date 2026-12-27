@@ -8,13 +8,12 @@ from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.converter import SuffixAppendConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-from pyrit.models import Parameter, SeedGroupQuery, SeedPrompt
+from pyrit.models import SeedGroupQuery, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.scenario_parameters import STOP_ON_SUCCESS_PARAMETER
 from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
 from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer
 
@@ -86,16 +85,6 @@ class Suffix(Scenario):
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["garak_suffix"], max_seed_groups=5)
-
-    @classmethod
-    def additional_parameters(cls) -> list[Parameter]:
-        """
-        Offer ``stop_on_success``, which this scenario's build supports.
-
-        Returns:
-            list[Parameter]: The parameter.
-        """
-        return [STOP_ON_SUCCESS_PARAMETER]
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """

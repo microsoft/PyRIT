@@ -41,6 +41,7 @@ from pyrit.scenario.run._scenario_run_plan import (
     match_attacks_to_plan,
 )
 from pyrit.scenario.run._scenario_run_progress import copy_cached_results_async, drop_finished_objectives_async
+from pyrit.scenario.run._stop_on_success import join_objective_attempts
 from pyrit.scenario.run.scenario_identity import (
     _build_scenario_identifier,
     _hash_role_bindings,
@@ -312,6 +313,8 @@ class ScenarioRunner:
             )
         if not attacks:
             raise ValueError(f"{type(self.scenario).__name__}: _build_atomic_attacks_async returned no attacks.")
+        if context.stop_on_success:
+            attacks = await asyncio.to_thread(join_objective_attempts, attacks, context=context)
         trials = self._components.settings.trials_per_objective
         if trials == 1:
             return attacks

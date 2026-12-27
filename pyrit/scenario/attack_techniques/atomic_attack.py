@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections import Counter
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import print_deprecation_message
@@ -48,6 +49,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+    from pyrit.executor.attack import SequentialChildAttack
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
     from pyrit.score import ScorerSelection, TrueFalseScorer
@@ -386,6 +388,26 @@ class AtomicAttack:
         trial.atomic_attack_name = f"{self.atomic_attack_name}_trial_{trial_index}"
         trial._trial_index = trial_index
         return trial
+
+    def to_sequential_child(self, *, seed_group: AttackSeedGroup) -> SequentialChildAttack:
+        """
+        Package this attack on one of its seed groups as an attempt of a ``SequentialAttack``.
+
+        Args:
+            seed_group (AttackSeedGroup): The seed group.
+
+        Returns:
+            SequentialChildAttack: The attempt, which sends and records what this attack would.
+        """
+        is_baseline = self._group_kind is ScenarioRunPlanGroupKind.BASELINE
+        child = self._attack_technique.to_sequential_child(
+            seed_group=seed_group,
+            adversarial_chat=self._adversarial_chat,
+            objective_scorer=self._objective_scorer,
+            memory_labels=self._memory_labels,
+            technique_name="baseline" if is_baseline else self._technique_name or self.atomic_attack_name,
+        )
+        return replace(child, execute_params=self._attack_execute_params)
 
     @property
     def objective_scorer_binding(self) -> ScenarioRunPlanScorerBinding | None:

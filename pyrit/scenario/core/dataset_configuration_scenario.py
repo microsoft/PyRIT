@@ -177,7 +177,7 @@ class DatasetConfigurationScenario(Scenario):
         estimate = estimate_from_seed_group_count(
             budget,
             estimate_one_trial=lambda count: self._estimate_one_trial(seed_group_count=count),
-            trials=self.settings.trials_per_objective,
+            settings=self.settings,
             datasets=self._describe_datasets(),
             maximum=describe_maximum(maximum, options=options),
         )
@@ -227,7 +227,7 @@ class DatasetConfigurationScenario(Scenario):
             requirements=self.get_requirements(),
             technique_checker=components.technique_checker,
             scorer_selector=components.scorer_selector,
-            uses_default_build=self._uses_default_build(),
+            uses_default_build=self._uses_default_build,
             add_target_and_scorer_checks=self._check_own_targets_and_scorers,
             datasets=datasets,
             seed_group_selector=seed_group_selector,

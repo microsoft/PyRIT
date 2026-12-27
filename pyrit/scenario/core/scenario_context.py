@@ -43,7 +43,8 @@ class ScenarioContext:
             order.
         seed_groups_by_dataset (Mapping[str, list[AttackSeedGroup]]): The seed groups to attack, by dataset name.
         include_baseline (bool): Whether to also build the baseline.
-        stop_on_success (bool): Whether each objective stops at the first technique that succeeds.
+        stop_on_success (bool): Whether each objective stops at the first attempt that succeeds. The runner does this
+            with the attacks that the scenario builds, so the scenario builds them as usual.
         incompatible_technique_policy (IncompatibleTechniquePolicy): Whether to skip a technique that can't run.
         requirements (ScenarioRequirements): What the scenario needs, for the parts that a builder checks.
         adversarial_chat (PromptTarget | None): The chat that writes the techniques' adversarial messages. None when the

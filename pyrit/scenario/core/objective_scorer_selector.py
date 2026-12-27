@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
 from pyrit.models import MessageScorable, ScorerCapabilityName
@@ -110,7 +111,12 @@ class ObjectiveScorerSelector:
             raise ValueError(f"No objective scorer can judge dataset '{dataset_name}'.\n{error}") from error
 
     def select_for_technique(
-        self, factory: AttackTechniqueFactory, *, dataset_name: str, seed_groups: Sequence[AttackSeedGroup] = ()
+        self,
+        factory: AttackTechniqueFactory,
+        *,
+        dataset_name: str,
+        seed_groups: Sequence[AttackSeedGroup] = (),
+        only: ScorerSelection | None = None,
     ) -> ScorerSelection | None:
         """
         Choose the first scorer that can judge what a technique does with a dataset.
@@ -120,6 +126,7 @@ class ObjectiveScorerSelector:
             dataset_name (str): The dataset.
             seed_groups (Sequence[AttackSeedGroup]): Its seed groups that the technique runs, as they are stored.
                 Without them, only requirements are checked.
+            only (ScorerSelection | None): The one choice allowed, when other techniques already use it.
 
         Returns:
             ScorerSelection | None: The choice.
@@ -129,7 +136,8 @@ class ObjectiveScorerSelector:
         """
         if self._pool is None:
             return None
-        return self._pool.select(
+        pool = self._pool if only is None else CompatibleScorers(candidates=[only.candidate])
+        selection = pool.select(
             requirements=ScorerRequirements.combine(
                 self._get_requirements(dataset_name),
                 factory.requirements.objective_scorer_for(attack_class=factory.attack_class),
@@ -137,6 +145,7 @@ class ObjectiveScorerSelector:
             scorable_type=MessageScorable,
             expectations=[_get_sent_expectation(factory, seed_group=group) for group in seed_groups],
         )
+        return selection if only is None else replace(selection, candidate_index=only.candidate_index)
 
     def get_scorers_for_dataset(self, dataset_name: str) -> list[TrueFalseScorer]:
         """
