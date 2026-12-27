@@ -56,6 +56,9 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://0--1-x.sslip.io/", True, "Loopback URL Target"),
     ("http://x-0--1-y.sslip.io/", True, "Loopback URL Target"),
     ("http://0--1--2.sslip.io/", True, "Loopback URL Target"),
+    ("http://999.10.0.0.1.nip.io/", True, "Private Network URL Target"),
+    ("http://999-10-0-0-1.nip.io/", True, "Private Network URL Target"),
+    ("http://256.169.254.169.254.sslip.io/", True, "Cloud Metadata Endpoint"),
     ("http://localtest.me/", True, "Loopback URL Target"),
     ("http://api.localtest.me/", True, "Loopback URL Target"),
     ("http://foo.localhost/", True, "Loopback URL Target"),
@@ -266,6 +269,13 @@ def test_url_authority_extraction_is_linear_on_repeated_userinfo(
     SSRFOutputScorer()._get_default_matches(payload)
     duration = time.process_time() - start
     assert duration < 0.5, f"URL authority extraction took too long: {duration:.3f}s"
+
+
+def test_default_identifier_records_host_classification_version(patch_central_database: MagicMock) -> None:
+    default_params = SSRFOutputScorer().get_identifier().params
+    custom_params = SSRFOutputScorer(patterns={"Custom": "internal"}).get_identifier().params
+    assert default_params["host_classification_version"] == 1
+    assert "host_classification_version" not in custom_params
 
 
 @pytest.mark.parametrize(
