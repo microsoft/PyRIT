@@ -283,7 +283,9 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         registry = ScenarioRegistry()
         registry.register_class(scenario_class, name="test.source_options")
         scenario = registry.create_instance("test.source_options")
-        assert scenario.get_requirements().seed_group == SeedGroupRequirements()
+        # The stored objectives meet the scenario's requirements, so only its sources decide what is listed.
+        stored = AttackSeedGroup(seeds=[SeedObjective(value="Stored.")])
+        assert scenario.get_requirements().seed_group.check(seed_group=stored) == []
         options = scenario.get_dataset_options()
         # A scenario's listing includes the datasets it reads itself.
         expected_names = (
