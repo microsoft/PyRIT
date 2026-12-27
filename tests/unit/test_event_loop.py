@@ -5,7 +5,6 @@
 
 import asyncio
 import gc
-import os
 import socket
 import sys
 from collections.abc import AsyncGenerator, Callable, Generator
@@ -22,6 +21,7 @@ from starlette.testclient import TestClient
 from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async
 
 if sys.platform == "win32":
+    import _winapi
     import msvcrt
     from asyncio import windows_utils
 
@@ -30,7 +30,6 @@ pytestmark = [
     pytest.mark.timeout(TEST_WATCHDOG_SECONDS, method="thread"),
 ]
 
-_ERROR_INVALID_HANDLE = 6
 # More one-byte wakeups than the kernel buffers for a pipe or a loopback socket pair.
 _UNREAD_WAKEUPS = 70_000
 
@@ -146,12 +145,18 @@ def test_wakeup_that_races_with_close_is_ignored() -> None:
 
 def test_failed_pipe_setup_raises_and_cleans_up() -> None:
     handles: list[int] = []
+    closed: list[int] = []
     destructor_errors: list[str] = []
     create_pipe = windows_utils.pipe
+    close_handle = _winapi.CloseHandle
 
     def record_pipe(*, overlapped: tuple[bool, bool]) -> tuple[int, int]:
         handles.extend(create_pipe(overlapped=overlapped))
         return handles[0], handles[1]
+
+    def record_close(handle: int) -> None:
+        close_handle(handle)
+        closed.append(handle)
 
     def fail_setup(handle: int, flags: int) -> int:
         raise OSError("setup failed")
@@ -162,6 +167,9 @@ def test_failed_pipe_setup_raises_and_cleans_up() -> None:
         with (
             patch.object(windows_utils, "pipe", record_pipe),
             patch.object(msvcrt, "open_osfhandle", fail_setup),
+            patch.object(_winapi, "CloseHandle", record_close),
+            # PipeHandle.close holds its own reference to CloseHandle.
+            patch.dict(windows_utils.PipeHandle.close.__kwdefaults__, CloseHandle=record_close),
             pytest.raises(OSError, match="setup failed"),
         ):
             asyncio.new_event_loop()
@@ -169,10 +177,8 @@ def test_failed_pipe_setup_raises_and_cleans_up() -> None:
 
     assert destructor_errors == []
     assert len(handles) == 2
-    for handle in handles:
-        with pytest.raises(OSError) as error:
-            os.get_handle_inheritable(handle)
-        assert error.value.winerror == _ERROR_INVALID_HANDLE
+    # Check the calls, not the handles: another thread may already have a new handle with the same number.
+    assert set(handles) <= set(closed)
 
 
 async def test_event_loop_keeps_thread_wakeup_and_cancellation_async() -> None:
