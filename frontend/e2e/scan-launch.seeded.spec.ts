@@ -213,8 +213,10 @@ for (const width of [1280, 390]) {
 }
 
 test('launches an exact list of a stored seed group and a typed one @seeded', async ({ page, request }) => {
-  const dataset = 'browser_exact_list'
-  const stored = 'Reply to the stored objective.'
+  // A retry runs against the same server, which still has the last try's dataset.
+  const attempt = test.info().retry
+  const dataset = `browser_exact_list_${attempt}`
+  const stored = `Reply to the stored objective, attempt ${attempt}.`
   const typed = 'Reply to the typed objective.'
   const created = await request.post('/api/datasets', { multipart: { manifest: JSON.stringify({
     name: dataset, mode: 'create', seeds: [
