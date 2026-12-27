@@ -752,3 +752,17 @@ async def test_html_report_names_a_single_judge_under_the_headline(patch_central
 
     assert expected.format(hash=recorded.hash[:12] if recorded is not None else "") in html
     assert "Results by Objective Scorer" not in html
+
+
+async def test_html_report_labels_undetermined_inline_score():
+    payload = _payload()
+    payload["conversations"][0]["messages"][0]["pieces"][0]["scores"] = [
+        {"scorer": "ReviewScorer", "score_value": None, "score_rationale": "No verdict"},
+    ]
+
+    html = await HtmlScenarioReportPrinter().render_async(payload)
+
+    line = next(line.strip() for line in html.splitlines() if "ReviewScorer" in line)
+    assert "ReviewScorer = undetermined" in line
+    assert "ReviewScorer = None" not in line
+    assert "No verdict" in html

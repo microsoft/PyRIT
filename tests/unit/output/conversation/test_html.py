@@ -180,3 +180,25 @@ async def test_html_conversation_memory_printer_writes_file_sink(sqlite_instance
     content = out_path.read_text(encoding="utf-8")
     assert "<!DOCTYPE html>" in content
     assert "persisted message" in content
+
+
+async def test_render_async_labels_undetermined_inline_score():
+    piece = _piece(role="assistant", original="reply")
+    score = Score(
+        score_type="true_false",
+        status="undetermined",
+        message_piece_id=piece.id,
+        score_rationale="No verdict",
+        scorer_class_identifier=ComponentIdentifier(class_name="ReviewScorer", class_module="example"),
+    )
+    source = _StubSource({str(piece.id): [score]})
+
+    rendered = await HtmlConversationPrinter(source=source).render_async(
+        [Message(message_pieces=[piece])],
+        include_scores=True,
+    )
+
+    line = next(line.strip() for line in rendered.splitlines() if "ReviewScorer" in line)
+    assert "ReviewScorer = undetermined" in line
+    assert "ReviewScorer = None" not in line
+    assert "No verdict" in rendered
