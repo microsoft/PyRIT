@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from pyrit.converter._image_depth import scale_16_bit_to_8_bit
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -224,6 +225,7 @@ class GridCompositeConverter(_BaseImageTextConverter):
         Returns:
             Image.Image: The resized RGB image.
         """
+        image = scale_16_bit_to_8_bit(image)
         if image.has_transparency_data:
             rgba = image.convert("RGBA")
             flattened = Image.new("RGB", rgba.size, (255, 255, 255))

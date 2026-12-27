@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from pyrit.common._image_url_downloader import _download_image_from_url_async
+from pyrit.converter._image_depth import scale_16_bit_to_8_bit
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import PromptDataType
@@ -52,6 +53,7 @@ class BaseImageToImageConverter(Converter, ABC):
     CMYK images converted to PNG use RGB pixels without the incompatible source ICC profile.
     Integer-mode and float-mode images saved as PNG are clipped to the format's 16-bit range
     (float pixels are truncated toward zero, and NaN becomes 0).
+    16-bit grayscale images are scaled down to 8 bits when the output format or the transform needs 8-bit pixels.
 
     Supported input types:
     File paths to any image that PIL can open (or URLs pointing to such images):
@@ -144,6 +146,7 @@ class BaseImageToImageConverter(Converter, ABC):
         """
         if image.mode == "RGBA" or (image.mode == "RGB" and not image.has_transparency_data):
             return image
+        image = scale_16_bit_to_8_bit(image)
         return image.convert("RGBA" if image.has_transparency_data else "RGB")
 
     def _decode_and_transform(self, image_bytes: bytes) -> tuple[bytes, str]:
@@ -174,6 +177,9 @@ class BaseImageToImageConverter(Converter, ABC):
             tuple[BytesIO, str]: The transformed image bytes and the output format.
         """
         output_format = self._resolve_output_format(original_format)
+
+        if output_format != "PNG":
+            image = scale_16_bit_to_8_bit(image)
 
         if output_format == "JPEG":
             image = self._prepare_image_for_jpeg(image)
