@@ -42,22 +42,24 @@ export function exactSeedGroupName({ entry, text }: ExactSeedGroup): string {
 
 /**
  * What techniques do with one row, each reason once after the techniques it applies to.
- * What keeps the scan from starting comes first.
+ * What keeps the scan from starting comes first. A skip and an adaptation for the same reason read the
+ * same, so they share a line; the reason says what the technique accepts either way.
  *
  * @param index - The row's position in the list or page the issues are about.
  */
 export function rowIssueProblems(issues: readonly SeedGroupIssue[], index: number): ExactSeedGroupProblem[] {
-  const groups = new Map<string, { issue: SeedGroupIssue, techniques: string[] }>()
-  for (const issue of issues) {
-    if (issue.index !== index) continue
-    const key = JSON.stringify([issue.outcome, issue.reason])
-    const group = groups.get(key) ?? { issue, techniques: [] }
-    if (issue.technique !== null) group.techniques.push(issue.technique)
+  const groups = new Map<string, { blocksLaunch: boolean, reason: string, techniques: string[] }>()
+  for (const { index: issueIndex, technique, outcome, reason } of issues) {
+    if (issueIndex !== index) continue
+    const blocksLaunch = outcome === 'rejected'
+    const key = JSON.stringify([blocksLaunch, reason])
+    const group = groups.get(key) ?? { blocksLaunch, reason, techniques: [] }
+    if (technique !== null) group.techniques.push(technique)
     groups.set(key, group)
   }
-  const problems = [...groups.values()].map(({ issue: { outcome, reason }, techniques }) => ({
+  const problems = [...groups.values()].map(({ blocksLaunch, reason, techniques }) => ({
     message: techniques.length > 0 ? `${techniques.join(', ')}: ${reason}` : reason,
-    blocksLaunch: outcome === 'rejected',
+    blocksLaunch,
     changed: false,
   }))
   return [...problems.filter((problem) => problem.blocksLaunch), ...problems.filter((problem) => !problem.blocksLaunch)]

@@ -11,8 +11,7 @@ describe('rowIssueProblems', () => {
       { index: 0, technique: null, outcome: 'rejected', reason: 'No selected technique can use it.' },
     ], 0)).toEqual([
       { message: 'No selected technique can use it.', blocksLaunch: true, changed: false },
-      { message: `many_shot, role_play: ${objectiveOnly}`, blocksLaunch: false, changed: false },
-      { message: `crescendo: ${objectiveOnly}`, blocksLaunch: false, changed: false },
+      { message: `many_shot, crescendo, role_play: ${objectiveOnly}`, blocksLaunch: false, changed: false },
     ])
   })
 })
