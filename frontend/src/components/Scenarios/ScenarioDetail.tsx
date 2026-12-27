@@ -54,7 +54,7 @@ import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
 import { PRESET_QUERY_PARAM, presetScannerRoutePath } from '@/components/ScenarioPresets/presetRoutes'
 import type { ViewName } from '@/components/Sidebar/Navigation'
 import { attacksApi, scenariosApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { selectionProblemsMessage, toApiError } from '@/services/errors'
 import type {
   AddMessageResponse,
   Parameter,
@@ -720,7 +720,7 @@ function ScenarioLaunchForm({
   // Too few datasets is the picker's own problem; readiness would report it again as a configuration issue.
   // While readiness checks an edit, the form keeps what its last answer found, so the list and the field messages
   // don't vanish and come back with each change.
-  const { readiness, shown: shownReadiness, retry: retryReadiness } = useReadinessCheck({
+  const { readiness, shown: shownReadiness, retry: retryReadiness, refuse: refuseReadiness } = useReadinessCheck({
     request: estimateRequest,
     requestKey: readinessKey,
     check: checkReadiness,
@@ -743,7 +743,7 @@ function ScenarioLaunchForm({
   // A refusal of the exact seed groups belongs to their list, and goes with it once the scan uses datasets.
   const selectionProblems = rejection?.selectionProblems
   const selectionRejection = seedGroupList !== null && selectionProblems
-    ? [...new Set(selectionProblems.map(({ detail }) => detail))].join(' ') || readinessRejection : null
+    ? selectionProblemsMessage(selectionProblems) ?? readinessRejection : null
   const otherRejection = selectionProblems ? null : readinessRejection
   const launchRequestResult = useMemo(
     () => withReadinessProblems(requestResult, [
@@ -905,6 +905,7 @@ function ScenarioLaunchForm({
     awaitingReadiness: requestResult.ok && (readiness.state === 'loading' || readiness.state === 'idle'
       || readinessRetryable(readiness)),
     recheckReadiness: requestResult.ok ? recheckReadiness : null,
+    onSelectionRefused: refuseReadiness,
     revealProblems: revealLaunchProblems,
     submitBlocked: conversationBusy || Boolean(techniqueEditError),
     launchBlocked: conversationBusy || Boolean(techniqueEditError) || !runtime.ready || !defaultsReady

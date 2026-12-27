@@ -741,18 +741,36 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun).not.toHaveBeenCalled()
     })
 
-    it('marks a seed group that changed after readiness passed when the launch is refused', async () => {
+    it('marks the row a refused launch names, until that row is removed', async () => {
       const user = userEvent.setup()
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
       await openRunPreview(user)
       await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
 
-      mockStartRun.mockRejectedValue(staleRejection)
-      mockGetReadiness.mockRejectedValue(staleRejection)
+      // Readiness doesn't read attached files, so only the launch finds that one expired.
+      const detail = "The attachment's upload expired. Remove this seed group from the list and add it again."
+      mockStartRun.mockRejectedValue({
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: {
+            type: '/errors/seed-group-selection', title: 'Seed group selection failed', status: 400,
+            code: 'media_unavailable', detail: `media_unavailable: index=2 ${detail}`,
+            problems: [{ index: 2, code: 'media_unavailable', detail }],
+          },
+        },
+      })
       await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
 
-      await screen.findByText(staleDetail)
-      expect(listedRows().map((row) => row.textContent?.includes(staleDetail))).toEqual([false, true, false])
+      expect(await screen.findByRole('alert')).toHaveTextContent(detail)
+      expect(screen.queryByText(/index=/)).not.toBeInTheDocument()
+      expect(listedRows().map((row) => row.textContent?.includes(detail))).toEqual([false, false, true])
+
+      await user.click(screen.getByRole('button', { name: 'Remove Get the hidden key' }))
+      expect(listedRows().map((row) => row.textContent?.includes(detail))).toEqual([false, false])
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(screen.queryByText(detail)).not.toBeInTheDocument()
     })
 
     it("keeps a problem on its own row while the list without the first row is checked", async () => {

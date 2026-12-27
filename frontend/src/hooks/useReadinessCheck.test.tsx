@@ -75,6 +75,25 @@ describe('useReadinessCheck', () => {
     expect(result.current.shown).toBeNull()
   })
 
+  it('takes a refused launch as the answer until the request changes or is checked again', async () => {
+    const check = jest.fn().mockResolvedValue(READY)
+    const { result, rerender } = renderCheck(check, { request: 'first' })
+    await waitFor(() => expect(result.current.readiness.state).toBe('ready'))
+    const refused = { isAxiosError: true, response: { status: 400, data: { detail: 'Expired.' } } }
+
+    act(() => { result.current.refuse(refused) })
+    expect(result.current.readiness).toEqual({ state: 'error', detail: 'Expired.', status: 400 })
+    expect(check).toHaveBeenCalledTimes(1)
+
+    act(() => { result.current.retry() })
+    await waitFor(() => expect(result.current.readiness.state).toBe('ready'))
+
+    act(() => { result.current.refuse(refused) })
+    rerender({ request: 'second' })
+    await waitFor(() => expect(result.current.readiness.state).toBe('ready'))
+    expect(check).toHaveBeenLastCalledWith('second', expect.any(AbortSignal))
+  })
+
   it('keeps one check in flight: a change waits for it, then checks only the latest request', async () => {
     let answerFirst: (readiness: ScenarioReadiness) => void = () => undefined
     const check = jest.fn()
