@@ -3,6 +3,7 @@
 
 """Every registered scenario runs the same attempts with ``stop_on_success`` on and off, unless it opts out."""
 
+import random
 import re
 import wave
 from collections import Counter
@@ -173,13 +174,15 @@ async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarge
         args["include_baseline"] = True
     scenario.set_params_from_args(args={key: value for key, value in args.items() if key in parameters})
     await scenario.load_datasets_async()
+    # Some scenarios draw the attacks that their maximum allows, so draw the same ones each time.
+    random.seed(7)
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     return runner
 
 
 def _count_attempts(runner: ScenarioRunner) -> Counter[str]:
-    """Count each technique's attempts. The seed groups can differ between runs, which draw them at random."""
+    """Count each technique's attempts. The database draws stored seed groups at random, so they can differ."""
     techniques: Counter[str] = Counter()
     for attack in runner.atomic_attacks:
         if isinstance(attack.attack_technique.attack, SequentialAttack):
