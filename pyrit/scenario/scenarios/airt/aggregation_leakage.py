@@ -270,7 +270,6 @@ class AggregationLeakage(Scenario):
                 ),
                 seed_groups=population,
                 adversarial_chat=adversarial_chat,
-                objective_scorer=scorer,
                 memory_labels=context.memory_labels,
                 **self._get_message_overrides(population),
             )

@@ -605,7 +605,6 @@ class Decomposition(Scenario):
                 display_group=name if attack_name != name else None,
                 attack_technique=technique,
                 seed_groups=population,
-                objective_scorer=context.objective_scorer,
                 memory_labels=context.memory_labels,
             )
             for attack_name, population, _ in split_seed_groups(name=f"{name}{suffix}", seed_groups=seed_groups)

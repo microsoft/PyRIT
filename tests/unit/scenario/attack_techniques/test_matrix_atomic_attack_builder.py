@@ -47,7 +47,7 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import filter_compatible_seed_groups
 from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
-from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring, make_scenario_context
+from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring, get_judging_scorer, make_scenario_context
 
 
 def _mock_factory(*, name: str, seed_technique=None, adversarial_chat=None) -> MagicMock:
@@ -479,7 +479,7 @@ class TestBuildBaselineHelper:
         )
         assert baseline.atomic_attack_name == "harm_a_baseline"
         assert baseline.display_group == "harm_a"
-        assert baseline._objective_scorer is scorer
+        assert get_judging_scorer(baseline) is scorer
 
     def test_repeated_objective_baselines_share_the_given_display_group(self):
         groups = [_seed_group(objective="o1"), _seed_group(objective="o1")]

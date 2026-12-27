@@ -244,7 +244,6 @@ class TestLeakReplay:
             request = [item for config in strategy.get_request_converters() for item in config.converters]
             response = [item for config in strategy._response_converters for item in config.converters]
             assert attack.display_group == technique
-            assert attack._objective_scorer is scorer
             assert strategy._objective_scorer is scorer
             assert request == ([converter] if technique == "completion" else [])
             if technique == "cloze":

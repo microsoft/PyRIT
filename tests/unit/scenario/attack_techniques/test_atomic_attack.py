@@ -134,6 +134,15 @@ class TestAtomicAttackInitialization:
         assert atomic_attack._memory_labels == {}
         assert atomic_attack._attack_execute_params == {}
 
+    def test_objective_scorer_is_deprecated(self, mock_attack, sample_seed_groups):
+        with pytest.warns(DeprecationWarning, match="AtomicAttack.objective_scorer=...."):
+            AtomicAttack(
+                attack_technique=AttackTechnique(attack=mock_attack),
+                seed_groups=sample_seed_groups,
+                atomic_attack_name="Test Attack Run",
+                objective_scorer=MagicMock(),
+            )
+
     def test_direct_atomic_rejects_dataset_and_full_merge_mismatches(self) -> None:
         attack = PromptSendingAttack(objective_target=MockPromptTarget())
         source = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="context")])

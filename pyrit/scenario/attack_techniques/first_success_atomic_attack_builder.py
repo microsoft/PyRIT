@@ -166,15 +166,12 @@ def _build_sequences(
         children: list[SequentialChildAttack] = []
         if context.include_baseline:
             children.append(
-                baseline.to_sequential_child(
-                    seed_group=seed_group, objective_scorer=judge.scorer, technique_name=_BASELINE_TECHNIQUE_NAME
-                )
+                baseline.to_sequential_child(seed_group=seed_group, technique_name=_BASELINE_TECHNIQUE_NAME)
             )
         children.extend(
             cell.attack_technique.to_sequential_child(
                 seed_group=seed_group,
                 adversarial_chat=cell.adversarial_chat,
-                objective_scorer=cell.objective_scorer,
                 technique_name=cell.technique_name,
             )
             for cell in cells_by_objective.get(seed_group.logical_id, {}).values()
@@ -198,7 +195,6 @@ def _build_sequences(
                     adversarial_prompts=seed_group.adversarial_prompts,
                 ),
                 seed_groups=[seed_group],
-                objective_scorer=judge.scorer,
                 memory_labels=dict(context.memory_labels),
                 objective_scorer_selection=(
                     judge if isinstance(context.objective_scorer_selector.scorer_or_pool, CompatibleScorers) else None

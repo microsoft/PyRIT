@@ -624,7 +624,6 @@ class AssertPolicy(Scenario):
             attack_technique=attack_technique,
             seed_groups=[group],
             adversarial_chat=adversarial_chat or factory.resolve_adversarial_chat(),
-            objective_scorer=context.objective_scorer,
             memory_labels=context.memory_labels,
             expectation=self._get_expectation(group, context=context),
         )
@@ -689,7 +688,6 @@ class AssertPolicy(Scenario):
                     # The prompt case doesn't use the group's tester prompts; this records that on the technique.
                     attack_technique=AttackTechnique(attack=attack, adversarial_prompts=group.adversarial_prompts),
                     seed_groups=[group],
-                    objective_scorer=context.objective_scorer,
                     memory_labels=context.memory_labels,
                     group_kind=ScenarioRunPlanGroupKind.BASELINE,
                     expectation=self._get_expectation(group, context=context),
