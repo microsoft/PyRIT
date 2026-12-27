@@ -149,6 +149,7 @@ class BargeInAttack(AttackStrategy["BargeInAttackContext[Any]", AttackResult]):
             conversation_id=context.conversation_id,
             request_converters=self._request_converters,
             prepended_conversation_config=self._prepended_conversation_config,
+            memory_labels=self._memory_labels,
         )
         persisted_messages = await self._conversation_manager.get_conversation_async(context.conversation_id)
         context.prepended_conversation = [
