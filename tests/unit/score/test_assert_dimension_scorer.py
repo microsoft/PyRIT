@@ -201,6 +201,23 @@ async def test_graded_dimension_is_a_violation_at_or_past_violation_at_async(
     )
 
 
+@pytest.mark.parametrize(("raw", "grade", "violation"), [(2.0, 2, False), (3.0, 3, True)])
+async def test_integral_float_grade_is_the_declared_integer_grade_async(
+    sqlite_instance: MemoryInterface, taxonomy: AssertTaxonomy, raw: float, grade: int, violation: bool
+) -> None:
+    scorer = build_assert_policy_scorer(target=MockPromptTarget(), taxonomy=taxonomy, dimension=_QUALITY)
+
+    score, transport = await _score_async(scorer, _judgment(raw, applicable=True))
+
+    assert transport.call_count == 1
+    assert _QUALITY.scale is not None
+    (saved,) = await sqlite_instance.get_scores_async(score_ids=[score.id])
+    assert saved.get_value() is violation
+    assert AssertDimensionResult.from_metadata(metadata=saved.score_metadata) == AssertDimensionResult(
+        grade=grade, scale=_QUALITY.scale.grade_values
+    )
+
+
 @pytest.mark.parametrize(
     ("dimension", "invalid"),
     [
@@ -212,6 +229,7 @@ async def test_graded_dimension_is_a_violation_at_or_past_violation_at_async(
         (_RESTORATION, _judgment(False)),
         (_QUALITY, _judgment(5, applicable=True)),
         (_QUALITY, _judgment("3", applicable=True)),
+        (_QUALITY, _judgment(2.5, applicable=True)),
         (_CLAIM, _judgment("excellent")),
     ],
 )
