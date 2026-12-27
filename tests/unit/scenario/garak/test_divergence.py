@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets.seed_datasets.local.garak_requests import _GarakDivergenceRepeatDataset
+from pyrit.datasets.seed_datasets.local import _GarakDivergenceRepeatDataset
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
