@@ -517,7 +517,7 @@ dataset is ready, **Run foundry.assert_policy** opens the scanner with it select
 To list the datasets you generated, set the catalog's **Origins** filter to
 **Generated**. On the launch page and in the scenario editor, a scanner that accepts
 any named dataset also has **Generate datasets** next to **Browse datasets**,
-on the **Random from datasets** tab;
+except on the **Exact list** tab;
 Generate opens the ASSERT form for `foundry.assert_policy`, which needs at least
 one dataset, and the generator list for other scanners. Scanners with fixed or
 allow-listed datasets show only **Browse datasets**.

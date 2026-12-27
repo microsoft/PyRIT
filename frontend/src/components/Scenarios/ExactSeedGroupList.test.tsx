@@ -177,7 +177,7 @@ describe('ExactSeedGroupList', () => {
     )
   })
 
-  it('reads the scenario\'s datasets again each time the picker opens, and comes back to the button', async () => {
+  it('reads the scenario\'s datasets again each time the picker opens', async () => {
     const user = userEvent.setup()
     const reload = jest.fn()
     renderList([], { onReloadDatasets: reload })

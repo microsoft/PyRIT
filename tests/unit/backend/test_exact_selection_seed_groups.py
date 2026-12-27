@@ -370,8 +370,9 @@ async def test_launch_names_the_typed_row_whose_upload_expired(client: AsyncClie
     assert launch.status_code == 400
     problem = launch.json()
     assert problem["code"] == "media_unavailable"
-    assert problem["detail"].startswith("media_unavailable: index=1 Attachment upload expired.")
-    assert problem["problems"][0]["detail"].endswith("This seed group has to be removed from the list and typed again.")
+    assert problem["problems"][0]["detail"] == (
+        "The attachment's upload expired. Remove this seed group from the list and add it again."
+    )
     assert [(item["index"], item["code"], item.get("group_id")) for item in problem["problems"]] == [
         (1, "media_unavailable", None)
     ]

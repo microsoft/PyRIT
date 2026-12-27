@@ -17,6 +17,7 @@ from pyrit.backend.services.media_persistence import (
     validate_local_media_path_async,
 )
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
+from pyrit.backend.services.staged_media import StagedUploadExpiredError
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -260,9 +261,11 @@ async def _stored_media_value_async(*, media: SeedGroupInputMedia, index: int, c
                 result = await persist_media_value_async(
                     value=value, data_type=media.data_type, mime_type=media.mime_type, created_paths=created_paths
                 )
-            except ValueError as exc:
-                # A typed seed group's file can't be uploaded again from the list, so say what can be done.
-                raise ValueError(f"{exc} This seed group has to be removed from the list and typed again.") from exc
+            except StagedUploadExpiredError as exc:
+                # A typed seed group's file can't be attached again from the list, so say what can be done.
+                raise ValueError(
+                    "The attachment's upload expired. Remove this seed group from the list and add it again."
+                ) from exc
             if result.value.lower().startswith(("http://", "https://")):
                 return result.value
             # Save the canonical path a rerun's check of this file gives, so a rerun saves the same value.
