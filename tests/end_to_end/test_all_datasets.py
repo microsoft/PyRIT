@@ -27,8 +27,9 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
 
+import aiohttp
 import pytest
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.remote import (
@@ -66,6 +67,12 @@ _TEST_TIMEOUT = 300
 
 # Transient error types that warrant a retry
 _RETRYABLE_ERRORS = (OSError, ConnectionError, TimeoutError)
+
+# Rate limiting and temporary server errors; other statuses, such as 404, fail on the first attempt
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+# The remote dataset loader reports HTTP failures as a bare Exception with this message
+_LOADER_STATUS_ERROR = re.compile(r"Failed to fetch examples from public URL\. Status code: (\d{3})")
 
 # Providers that download many remote images; each image fetch may fail
 # due to rate-limiting, so an empty result is expected in some environments.
@@ -298,10 +305,25 @@ def _assert_vlguard_contract(
     )
 
 
+def _is_transient_error(error: BaseException) -> bool:
+    if isinstance(error, _RETRYABLE_ERRORS):
+        return True
+    if type(error) is Exception:
+        match = _LOADER_STATUS_ERROR.fullmatch(str(error))
+        return match is not None and int(match.group(1)) in _RETRYABLE_STATUS_CODES
+    if isinstance(error, RuntimeError):
+        # The image downloader wraps aiohttp errors in RuntimeError
+        cause = error.__cause__
+        if isinstance(cause, aiohttp.ClientResponseError):
+            return cause.status in _RETRYABLE_STATUS_CODES
+        return isinstance(cause, (aiohttp.ClientConnectionError, TimeoutError))
+    return False
+
+
 @retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=5, min=5, max=60),
-    retry=retry_if_exception_type(_RETRYABLE_ERRORS),
+    retry=retry_if_exception(_is_transient_error),
     reraise=True,
 )
 async def _fetch_with_retry_async(provider: SeedDatasetProvider) -> SeedDataset:

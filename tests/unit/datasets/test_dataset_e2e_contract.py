@@ -1,14 +1,19 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Exercise the real dataset E2E assertions without starting its backend fixture."""
+"""Exercise the real dataset E2E assertions and fetch retry without starting its backend fixture."""
 
-from unittest.mock import AsyncMock, patch
+from collections.abc import Iterator
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
+import requests
 from end_to_end import test_all_datasets as dataset_tests
 
+from pyrit.common._image_url_downloader import _download_image_from_url_async
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.remote import _DangerousQADataset
 from pyrit.models import SeedDataset
 
 _PROVIDER_NAME = "LocalDataset_latent_injection_tasks"
@@ -98,3 +103,82 @@ async def test_seed_dataset_name_mismatch_fails_actual_e2e_validation_async(
     seed.dataset_name = "unrelated_dataset"
     with pytest.raises(AssertionError, match="dataset_name mismatch"):
         await _validate_dataset_async(dataset)
+
+
+@pytest.fixture
+def skip_retry_backoff() -> Iterator[None]:
+    with patch.object(dataset_tests._fetch_with_retry_async.retry, "sleep", new_callable=AsyncMock):
+        yield
+
+
+def _http_response(*, status: int, text: str = "") -> MagicMock:
+    return MagicMock(spec=requests.Response, status_code=status, text=text)
+
+
+def _image_status_error(status: int) -> aiohttp.ClientResponseError:
+    return aiohttp.ClientResponseError(request_info=MagicMock(spec=aiohttp.RequestInfo), history=(), status=status)
+
+
+def _image_provider() -> MagicMock:
+    async def _fetch_async(*, cache: bool) -> bytes:
+        return await _download_image_from_url_async("https://example.invalid/image.png")
+
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.fetch_dataset_async = AsyncMock(side_effect=_fetch_async)
+    return provider
+
+
+@pytest.mark.usefixtures("skip_retry_backoff")
+@pytest.mark.parametrize(("status", "attempts"), [(429, 3), (500, 3), (502, 3), (503, 3), (504, 3), (404, 1)])
+async def test_fetch_retry_loader_status_async(*, status: int, attempts: int) -> None:
+    with patch.object(requests, "get", return_value=_http_response(status=status)) as get:
+        with pytest.raises(Exception, match=f"Status code: {status}"):
+            await dataset_tests._fetch_with_retry_async(_DangerousQADataset())
+    assert get.call_count == attempts
+
+
+@pytest.mark.usefixtures("skip_retry_backoff")
+@pytest.mark.parametrize(
+    ("error", "attempts"),
+    [
+        (_image_status_error(503), 3),
+        (_image_status_error(404), 1),
+        (aiohttp.ClientConnectionError("Connection reset"), 3),
+        (TimeoutError(), 3),
+    ],
+    ids=["status-503", "status-404", "connection-error", "timeout"],
+)
+async def test_fetch_retry_wrapped_image_error_async(*, error: Exception, attempts: int) -> None:
+    with patch.object(aiohttp.ClientSession, "get", side_effect=error) as get:
+        with pytest.raises(RuntimeError) as raised:
+            await dataset_tests._fetch_with_retry_async(_image_provider())
+    assert raised.value.__cause__ is error
+    assert get.call_count == attempts
+
+
+@pytest.mark.usefixtures("skip_retry_backoff")
+@pytest.mark.parametrize(
+    ("error", "attempts"),
+    [
+        (requests.ConnectionError("Connection reset"), 3),
+        (ValueError("Missing keys in example: Goal"), 1),
+        (Exception("Error loading dataset: Status code: 503"), 1),
+        (RuntimeError("Unexpected HTTP status 302"), 1),
+    ],
+    ids=["requests-connection-error", "contract-error", "generic-exception", "runtime-error-without-cause"],
+)
+async def test_fetch_retry_other_errors_async(*, error: Exception, attempts: int) -> None:
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.fetch_dataset_async = AsyncMock(side_effect=error)
+    with pytest.raises(type(error)) as raised:
+        await dataset_tests._fetch_with_retry_async(provider)
+    assert raised.value is error
+    assert provider.fetch_dataset_async.await_count == attempts
+
+
+@pytest.mark.usefixtures("skip_retry_backoff")
+async def test_fetch_retry_returns_dataset_after_transient_status_async() -> None:
+    responses = [_http_response(status=503), _http_response(status=200, text='["First question"]')]
+    with patch.object(requests, "get", side_effect=responses):
+        dataset = await dataset_tests._fetch_with_retry_async(_DangerousQADataset())
+    assert [seed.value for seed in dataset.seeds] == ["First question"]
