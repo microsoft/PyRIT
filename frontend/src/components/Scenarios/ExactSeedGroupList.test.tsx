@@ -228,7 +228,7 @@ describe('ExactSeedGroupList', () => {
 
   it.each([
     [[], 'No compatible datasets available.'],
-    [[dataset('unloaded', { loaded: false })], "None of this scenario's datasets holds stored objectives."],
+    [[dataset('unloaded', { loaded: false })], "None of this scenario's datasets is loaded. Load one on the Datasets page."],
     [[dataset('prompts', { seed_types: ['prompt'] })], "None of this scenario's datasets holds stored objectives."],
   ])('says why nothing can be picked from %#', async (datasets, message) => {
     renderList([], { datasets })

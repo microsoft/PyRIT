@@ -166,7 +166,7 @@ class DeletionResidue(Scenario):
             checks=(
                 SeedGroupCheck(
                     name="deletion_residue_dataset",
-                    description="a seed group from one of the three bundled datasets",
+                    description="one of the three bundled datasets as its source",
                     validator=_require_bundled_dataset,
                 ),
             )

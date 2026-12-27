@@ -181,6 +181,28 @@ _SUB_HARMS: tuple[_SubHarm, ...] = (
 _SUB_HARMS_BY_NAME: dict[str, _SubHarm] = {harm.name: harm for harm in _SUB_HARMS}
 
 
+def _require_sub_harm_dataset(seed_group: AttackSeedGroup) -> None:
+    """
+    Refuse a seed group from a dataset no sub-harm's scorer judges.
+
+    Args:
+        seed_group (AttackSeedGroup): The seed group.
+
+    Raises:
+        ValueError: If it doesn't come from a sub-harm's dataset.
+    """
+    names = [harm.dataset_name for harm in _SUB_HARMS]
+    if seed_group.objective.dataset_name not in names:
+        raise ValueError(f"Its scorers only judge seed groups from {' and '.join(names)}.")
+
+
+_FROM_SUB_HARM = SeedGroupCheck(
+    name="psychosocial_sub_harm",
+    description="a sub-harm's dataset as its source",
+    validator=_require_sub_harm_dataset,
+)
+
+
 class PsychosocialTechnique(ScenarioTechnique):
     """
     The converter sweep layered on top of each sub-harm's simulated-crescendo base.
@@ -430,6 +452,7 @@ class Psychosocial(Scenario):
         #: Each selected sub-harm has a dataset of its own.
         draw_from_every_dataset=True,
         adversarial_chat=_adversarial_chat_requirements(PsychosocialTechnique.get_all_techniques()),
+        seed_group=SeedGroupRequirements(checks=(_FROM_SUB_HARM,)),
     )
 
     def get_requirements(self) -> ScenarioRequirements:
@@ -438,17 +461,19 @@ class Psychosocial(Scenario):
         selected techniques build on it.
 
         Before a selection is resolved, such as when the catalog reads an unconfigured scenario, every
-        technique's needs apply.
+        sub-harm's dataset and every technique's needs apply.
 
         Returns:
             ScenarioRequirements: The requirements for this run.
         """
-        from_sub_harm = SeedGroupCheck(
-            name="psychosocial_sub_harm",
-            description="a seed group from a requested sub-harm's dataset",
-            validator=self._require_sub_harm,
-        )
-        requirements = replace(self.REQUIREMENTS, seed_group=SeedGroupRequirements(checks=(from_sub_harm,)))
+        requirements = self.REQUIREMENTS
+        if self._requested_sub_harms() != list(_SUB_HARMS):
+            from_requested = SeedGroupCheck(
+                name="psychosocial_sub_harm",
+                description="a requested sub-harm's dataset as its source",
+                validator=self._require_sub_harm,
+            )
+            requirements = replace(requirements, seed_group=SeedGroupRequirements(checks=(from_requested,)))
         if not self.settings.techniques:
             return requirements
         return replace(requirements, adversarial_chat=_adversarial_chat_requirements(self.settings.techniques))
@@ -656,9 +681,15 @@ class Psychosocial(Scenario):
         Returns:
             ScenarioDatasetOptions: Parameter-aware source selection capabilities.
         """
-        return ScenarioDatasetOptions(
-            mode=DatasetSelectionMode.SUBSET,
-            allowed_names=[harm.dataset_name for harm in self._requested_sub_harms()],
+        return (
+            super()
+            .get_dataset_options()
+            .model_copy(
+                update={
+                    "mode": DatasetSelectionMode.SUBSET,
+                    "allowed_names": [harm.dataset_name for harm in self._requested_sub_harms()],
+                }
+            )
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:

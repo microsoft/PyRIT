@@ -258,7 +258,7 @@ class ScenarioTechniqueSummary(BaseModel):
 class SeedGroupOutcome(StrEnum):
     """How a scenario treats a passed seed group that it won't run as given."""
 
-    #: A technique or the baseline can't run the group, and the rest of the run still sends it.
+    #: A technique or the baseline can't run the group, and the run sends it without them.
     SKIPPED = "skipped"
     #: A technique sends only the group's objective instead of the whole group.
     ADAPTED = "adapted"

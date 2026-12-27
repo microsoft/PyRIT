@@ -529,7 +529,7 @@ async def test_readiness_lists_registry_and_scenario_local_techniques_each_on_it
     with _registered(_OBJECTIVE_ONLY):
         readiness = await scenario.readiness_checker.check_async()
 
-    # The registry has no 'local', which the scenario offers itself; the row's reason names both.
+    # The registry has no 'local', which the scenario offers itself; it is assessed, so the row is rejected.
     [issue] = readiness.seed_group_issues
     assert (issue.index, issue.technique, issue.outcome) == (1, None, SeedGroupOutcome.REJECTED)
     assert issue.reason.startswith("No selected technique can use it.")

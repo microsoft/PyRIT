@@ -527,7 +527,7 @@ async def test_a_converter_the_user_picks_can_rule_out_a_group_async(tmp_path: P
     assert (await plain.readiness_checker.check_async()).seed_group_issues == []
     assert [
         (issue.index, issue.reason) for issue in (await converted.readiness_checker.check_async()).seed_group_issues
-    ] == [(1, "_AnyTypeConverter doesn't accept audio_path input.")]
+    ] == [(1, "No selected technique can use it. _AnyTypeConverter doesn't accept audio_path input.")]
 
 
 @pytest.mark.usefixtures("registries")

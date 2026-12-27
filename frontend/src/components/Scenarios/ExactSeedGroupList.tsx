@@ -56,7 +56,9 @@ export default function ExactSeedGroupList({
   const searchable = datasets.filter((dataset) => dataset.loaded && dataset.seed_types.includes('objective'))
   const emptyDatasets = datasets.length === 0
     ? 'No compatible datasets available.'
-    : searchable.length === 0 ? "None of this scenario's datasets holds stored objectives." : null
+    : !datasets.some((dataset) => dataset.loaded)
+      ? "None of this scenario's datasets is loaded. Load one on the Datasets page."
+      : searchable.length === 0 ? "None of this scenario's datasets holds stored objectives." : null
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 
   // A rerun's list names its stored seed groups by ID, so their text is read once; the browser limits how many

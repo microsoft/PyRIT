@@ -93,13 +93,7 @@ def technique_catalog() -> Iterator[None]:
 
 
 #: Scenarios that build every seed group themselves, so a passed list can't run.
-_RUNS_ONLY_ITS_OWN_SEED_GROUPS = {
-    "airt.decomposition",
-    "airt.deletion_residue",
-    "airt.psychosocial",
-    "foundry.assert_policy",
-    "technique.execute",
-}
+_RUNS_ONLY_ITS_OWN_SEED_GROUPS = {"technique.execute"}
 
 #: Constructor arguments a scenario has no default for.
 _CONSTRUCTOR_ARGS: dict[str, dict[str, Any]] = {
@@ -229,7 +223,7 @@ async def test_scenario_starts_from_its_default_seed_groups(name: str, tmp_path:
 @pytest.mark.usefixtures("patch_central_database", "technique_catalog")
 @pytest.mark.parametrize("name", sorted(_RUNS_ONLY_ITS_OWN_SEED_GROUPS))
 async def test_scenario_that_builds_its_own_seed_groups_refuses_a_list(name: str) -> None:
-    """Each one says no: Execute doesn't take ``seed_groups`` at all, and the rest refuse the list at launch."""
+    """Execute runs the objective from its own fields, so it doesn't take ``seed_groups`` at all."""
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how bread is baked.")])
 
     with pytest.raises((ValueError, SeedGroupSelectionError)):

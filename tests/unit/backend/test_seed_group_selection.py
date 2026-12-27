@@ -833,9 +833,24 @@ async def test_rerun_keeps_a_list_whose_stored_seed_group_changed(sqlite_instanc
 async def test_rerun_of_a_run_that_never_planned_its_seed_groups_reads_the_list(
     sqlite_instance: MemoryInterface,
 ) -> None:
-    seed = _objective("goal")
-    await _store(sqlite_instance, seed)
-    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
+    group = uuid4()
+    objective = _objective("goal", prompt_group_id=group)
+    # A legacy simulated conversation whose template file is gone: rerun inspects the rows, so it isn't loaded.
+    conversation = SeedSimulatedConversation(
+        num_turns=1,
+        adversarial_chat_system_prompt=SeedPrompt(value="adversary", parameters=["objective"]),
+        simulated_target_system_prompt=SeedPrompt(value="target", parameters=["objective", "num_turns"]),
+        dataset_name=DATASET,
+        prompt_group_id=group,
+        added_by="test",
+    )
+    await _store(sqlite_instance, objective, conversation)
+    await _mutate(
+        sqlite_instance,
+        conversation.id,
+        value=json.dumps({"num_turns": 1, "adversarial_chat_system_prompt_path": "/no/such/pyrit-2757-template.yaml"}),
+    )
+    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
     registry = MagicMock(spec=ScenarioRegistry)
     registry.get_class.return_value = _ExactScenario
     registry.get_class_metadata.return_value.scenario_version = 7
@@ -857,7 +872,7 @@ async def test_rerun_of_a_run_that_never_planned_its_seed_groups_reads_the_list(
     assert restored is not None
     assert restored.seed_groups == selection
     # The scan is checked with the listed seed group, not with no seed groups at all.
-    assert [group.objective.value for group in bindings.call_args.kwargs["seed_groups"]] == ["goal"]
+    assert [listed.objective.value for listed in bindings.call_args.kwargs["seed_groups"]] == ["goal"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
