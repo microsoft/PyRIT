@@ -116,8 +116,10 @@ class SSTIOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         ),
         # Razor (ASP.NET) expressions and blocks: the arithmetic probe, or an `@` construct that starts a process.
         "Razor Code Execution": (
-            r"(?:@\(\s*\d+\s*\*\s*\d+\s*\)"
-            r"|@(?:\(\s*|\{[^@\n]{0,300}?)?System\.Diagnostics\.Process(?:\.Start|StartInfo)\s*\()"
+            # An even run of @ is literal text. A block may span lines and nest braces one level.
+            r"(?<!@)(?:@@)*@(?:\(\s*\d+\s*\*\s*\d+\s*\)"
+            r"|(?:\(\s*(?:new\s+)?|\{(?:[^@{}]|\{[^@{}]{0,100}\}){0,300}?)?"
+            r"System\.Diagnostics\.Process(?:\.Start|StartInfo)\s*\()"
         ),
         # Pug / JavaScript interpolation expressions accessing Node process or child_process.
         "Pug / Node Expression Execution": (

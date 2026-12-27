@@ -279,6 +279,23 @@ async def test_ssti_scorer_scales_on_unclosed_openers(text: str, expected: bool,
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("@@(7*7)", False),
+        ('@@System.Diagnostics.Process.Start("cmd.exe")', False),
+        ("@@@(7*7)", True),
+        ('@{\n    System.Diagnostics.Process.Start("calc");\n}', True),
+        ('@{ if (x) { } System.Diagnostics.Process.Start("calc"); }', True),
+        ('@{ var name = "World"; } Call System.Diagnostics.Process.Start(path)', False),
+        ('@(new System.Diagnostics.ProcessStartInfo("cmd.exe"))', True),
+    ],
+)
+async def test_ssti_scorer_razor_boundaries(text: str, expected: bool, patch_central_database):
+    score = (await SSTIOutputScorer().score_text_async(text))[0]
+    assert score.get_value() is expected
+
+
+@pytest.mark.parametrize(
     ("name", "text", "expected"),
     [
         ("Python Gadget Chain", "{{ x }} __class__", False),
