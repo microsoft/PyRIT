@@ -65,8 +65,11 @@ class ScenarioSettings:
             ValueError: If one is too small.
         """
         for name in ("trials_per_objective", "max_concurrency"):
-            if getattr(self, name) < 1:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be at least 1.")
+        if isinstance(self.max_retries, bool) or not isinstance(self.max_retries, int) or self.max_retries < 0:
+            raise ValueError("max_retries must be at least 0.")
 
     @property
     def technique_names(self) -> list[str]:
