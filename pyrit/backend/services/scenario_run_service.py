@@ -432,7 +432,18 @@ class ScenarioRunService:
         )
         metadata = registry.get_class_metadata(scenario_class)
         if metadata.scenario_version != stored.scenario_version:
-            raise ScenarioRunConflictError("The scenario version changed. Start a new configuration explicitly.")
+            message = "The scenario version changed. Start a new configuration explicitly."
+            try:
+                if request.techniques:
+                    self._configuration_resolver.resolve_techniques_and_converters(
+                        tokens=request.techniques,
+                        technique_class=metadata.technique_class,
+                        scenario_name=request.scenario_name,
+                    )
+            except ValueError as exc:
+                # The new version may lack a saved technique, and its error says what to select instead.
+                raise ScenarioRunConflictError(f"{message} {exc}") from exc
+            raise ScenarioRunConflictError(message)
         references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY)
         if isinstance(references, dict):
             # Identity only: whether the run can start is the launch's own check.
@@ -444,7 +455,7 @@ class ScenarioRunService:
                 )
             except ValueError as exc:
                 raise ScenarioRunConflictError(
-                    "The saved scan dependencies changed or are unavailable. Review a new configuration explicitly."
+                    f"The saved scan can't run as it was saved. Review a new configuration explicitly. {exc}"
                 ) from exc
             current_references = {f"{binding.role}_hash": binding.identifier.hash for binding in bindings}
             if current_references != references:
@@ -548,11 +559,13 @@ class ScenarioRunService:
         if not isinstance(technique_class, type):
             return [local_factory] if local_factory is not None else []
         if configured_techniques is None:
-            selectors = (
-                [technique_class(token.partition(":")[0]) for token in request.techniques]
-                if request.techniques
-                else None
-            )
+            selectors = None
+            if request.techniques:
+                selectors, _ = ScenarioConfigurationResolver.resolve_techniques_and_converters(
+                    tokens=request.techniques,
+                    technique_class=technique_class,
+                    scenario_name=request.scenario_name,
+                )
             configured_techniques = technique_class.resolve(selectors, default=technique_class.default())
         else:
             configured_techniques = technique_class.resolve(configured_techniques, default=technique_class.default())

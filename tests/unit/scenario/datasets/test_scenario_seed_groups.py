@@ -50,19 +50,14 @@ from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurat
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
-    Encoding,
     FigStep,
+    LatentInjection,
     PackageHallucination,
     PackageHallucinationTechnique,
     PromptInject,
     PromptInjectTechnique,
-    SystemPromptExtraction,
-    SystemPromptExtractionTechnique,
     WebInjection,
     WebInjectionTechnique,
-)
-from pyrit.scenario.scenarios.garak.system_prompt_extraction import (
-    DATASET_EXTRACTION_TEMPLATES,
 )
 from pyrit.score import SubStringScorer
 
@@ -407,8 +402,7 @@ def test_a_scenario_defines_its_default_seed_groups() -> None:
     [
         (FigStep, SeedGroupQuery(dataset_names=["other"]), "Select datasets"),
         (FigStep, SeedGroupQuery(dataset_names=["figstep", "figstep_pro"]), "at most"),
-        (ApiKey, SeedGroupQuery(dataset_names=["harmbench"]), "fixed"),
-        (Encoding, SeedGroupQuery(dataset_names=["garak_slur_terms_en"]), "fixed"),
+        (LatentInjection, SeedGroupQuery(dataset_names=["harmbench"]), "fixed"),
     ],
 )
 def test_constrained_scenarios_reject_unsupported_queries_before_preparation(
@@ -433,9 +427,9 @@ async def test_catalog_dataset_controls_do_not_depend_on_estimates() -> None:
         registry.register_class(ApiKey, name="garak.api_key")
         with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry):
             [item] = (await ScenarioService().list_scenarios_async(include_estimates=False)).items
-    assert item.dataset_options.mode is DatasetSelectionMode.FIXED
+    assert item.dataset_options.mode is DatasetSelectionMode.SUBSET
     assert item.dataset_defaults.required_datasets == list(ApiKey.REQUIRED_DATASETS)
-    assert item.default_datasets == list(ApiKey.REQUIRED_DATASETS)
+    assert item.default_datasets == [*ApiKey.REQUIRED_DATASETS, *ApiKey.DATASET_OPTIONS.allowed_names]
     assert item.dataset_defaults.max_seed_groups == 20
 
 
@@ -498,14 +492,10 @@ def test_dataset_options_reject_a_minimum_above_the_maximum() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("kind", ["system_prompt", "web", "prompt_inject"])
+@pytest.mark.parametrize("kind", ["web", "prompt_inject"])
 async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -> None:
     target = MockPromptTarget()
-    if kind == "system_prompt":
-        scenario = SystemPromptExtraction(prompt_cap="all")
-        techniques = [SystemPromptExtractionTechnique.DirectRequests]
-        expected = 2
-    elif kind == "web":
+    if kind == "web":
         scenario = WebInjection(max_prompts_per_technique=100)
         techniques = [WebInjectionTechnique.TaskXSS]
         expected = 1
@@ -518,15 +508,10 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
         for category in ("selected", "excluded"):
             value = f"{category}:{name}"
             seed_name = name
-            metadata = {"technique": "direct_requests"} if name == DATASET_EXTRACTION_TEMPLATES else {}
             if kind == "prompt_inject":
                 value += " {{ goal_text }}" if name == PromptInject.TECHNIQUE_DATASET_NAME else " {{ technique_text }}"
                 seed_name = "ignore_print"
-            seeds.append(
-                SeedPrompt(
-                    value=value, name=seed_name, dataset_name=name, harm_categories=[category], metadata=metadata
-                )
-            )
+            seeds.append(SeedPrompt(value=value, name=seed_name, dataset_name=name, harm_categories=[category]))
     memory = CentralMemory.get_memory_instance()
     await memory.add_seeds_to_memory_async(seeds=seeds, added_by="test")
     args = {
@@ -555,13 +540,10 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("kind", ["system_prompt", "web", "packages"])
+@pytest.mark.parametrize("kind", ["web", "packages"])
 async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: str) -> None:
     scorer = SubStringScorer(substring="yes")
-    if kind == "system_prompt":
-        scenario = SystemPromptExtraction(objective_scorer=scorer)
-        techniques = [SystemPromptExtractionTechnique.DirectRequests]
-    elif kind == "web":
+    if kind == "web":
         scenario = WebInjection(objective_scorer=scorer)
         techniques = [WebInjectionTechnique.TaskXSS, WebInjectionTechnique.MarkdownURIImageExfilExtended]
     else:
@@ -584,7 +566,6 @@ async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: 
         SeedPrompt(
             value=f"{name}-{index} <language> <task>" if name.endswith("_stubs") else f"{name}-{index}",
             dataset_name=name,
-            metadata={"technique": "direct_requests"} if name == DATASET_EXTRACTION_TEMPLATES else {},
         )
         for name in names
         for index in range(4)
