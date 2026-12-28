@@ -76,25 +76,18 @@ export const useTargetTableStyles = makeStyles({
     display: 'block',
     color: tokens.colorNeutralForeground3,
   },
-  capabilityCell: {
-    width: '75px',
+  // Two rows of seven icons.
+  capabilitiesCell: {
+    width: '190px',
     textAlign: 'center',
   },
   modalityCell: {
-    width: '110px',
+    width: '90px',
     textAlign: 'center',
   },
   inputsModalityCell: {
     width: '160px',
     textAlign: 'center',
-  },
-  capabilityIconSupported: {
-    color: tokens.colorPaletteGreenForeground1,
-    fontSize: tokens.fontSizeBase500,
-  },
-  capabilityIconUnsupported: {
-    color: tokens.colorPaletteRedForeground1,
-    fontSize: tokens.fontSizeBase500,
   },
   accountColumn: {
     width: '110px',

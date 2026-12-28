@@ -1,6 +1,6 @@
 import { act, render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { FluentProvider, tokens, webLightTheme } from '@fluentui/react-components'
 
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { useTargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
@@ -13,6 +13,7 @@ import {
   userPreferencesStorageKey,
   writeUserPreferences,
 } from '@/utils/userPreferences'
+import { CAPABILITIES } from './targetFilters'
 import TargetTableView from './TargetTable'
 
 function TargetTable({
@@ -413,7 +414,7 @@ describe('TargetTable', () => {
     expect(screen.queryByText('https://a.example.test')).not.toBeInTheDocument()
   })
 
-  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Actions last', () => {
+  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, Capabilities and Actions last', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} />
@@ -427,12 +428,7 @@ describe('TargetTable', () => {
     expect(screen.getByText('Endpoint')).toBeInTheDocument()
     expect(screen.getByText('Inputs')).toBeInTheDocument()
     expect(screen.getByText('Outputs')).toBeInTheDocument()
-    expect(screen.getByText('Multi-turn')).toBeInTheDocument()
-    expect(screen.getByText('Multi-piece')).toBeInTheDocument()
-    expect(screen.getByText('JSON Schema')).toBeInTheDocument()
-    expect(screen.getByText('JSON Output')).toBeInTheDocument()
-    expect(screen.getByText('Edit History')).toBeInTheDocument()
-    expect(screen.getByText('System Prompt')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Capabilities' })).toBeInTheDocument()
     // Parameters stay in each target's identity JSON, so they have no column; Hide is the last column.
     expect(screen.queryByText('Parameters')).not.toBeInTheDocument()
     const headers = screen.getAllByRole('columnheader')
@@ -615,22 +611,25 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    // Dashes for model, endpoint, inputs, outputs, and 6 capability columns (all unknown)
+    // Dashes for model, endpoint, inputs, outputs, and capabilities (all unknown)
     const dashes = screen.getAllByText('—')
-    expect(dashes).toHaveLength(10)
+    expect(dashes).toHaveLength(5)
   })
 
-  it('should show dash for capability columns when capabilities is absent', () => {
+  it('should show every capability, saying which ones the target does not support', () => {
     render(
       <TestWrapper>
-        <TargetTable {...defaultProps} targets={[sampleTargets[2]]} />
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], { supports_web_search: true, supports_logprobs: false }),
+        ]} />
       </TestWrapper>
     )
 
-    // TextTarget has no capabilities — all 6 should be dashes
-    const dashes = screen.getAllByText('—')
-    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) = 10
-    expect(dashes).toHaveLength(10)
+    expect(screen.getAllByLabelText(/: (supports|does not support) /)).toHaveLength(CAPABILITIES.length)
+    const supported = screen.getByLabelText(/^Web Search: supports searching the web while it answers/)
+    const unsupported = screen.getByLabelText('Log Probabilities: does not support the log probability of each token in a reply')
+    expect(getComputedStyle(unsupported).color).toBe(tokens.colorNeutralForegroundDisabled)
+    expect(getComputedStyle(supported).color).toBe(tokens.colorNeutralForeground2)
   })
 
   it('should render modality icons with tooltips for inputs and outputs', () => {
