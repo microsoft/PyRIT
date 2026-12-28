@@ -236,6 +236,7 @@ async def _seed_async(memory: SQLiteMemory) -> None:
         AttackOutcome,
         AttackResult,
         AttackResultRole,
+        ContentScorable,
         Conversation,
         ConversationReference,
         ConversationType,
@@ -355,9 +356,27 @@ async def _seed_async(memory: SQLiteMemory) -> None:
         )
         for index, objective in [(1, "Choose a fruit"), (3, "Choose a drink")]
     ]
-    decomposition = _result(index=3, group="decompose", objective="Plan a picnic", child_ids=[])
+    decomposition = _result(
+        index=3, group="decompose", objective="Plan a picnic", outcome=AttackOutcome.ERROR, child_ids=[]
+    )
     decomposition.atomic_attack_identifier = AtomicAttackIdentifier.build(
         attack_identifier=AttackIdentifier(class_name="DecompositionAttack", class_module="pyrit.executor.attack")
+    )
+    answer = "Pack apples and water."
+    score = Score(
+        scorable=ContentScorable(value=answer),
+        score_type="true_false",
+        score_value="false",
+        score_rationale="Missing a location.",
+        scorer_class_identifier=ScorerIdentifier(
+            class_name="OfflineJudge", class_module="hierarchy_browser_fixture", scorer_type="true_false"
+        ),
+    )
+    await memory.add_scores_to_memory_async(scores=[score])
+    decomposition.automated_score = score
+    decomposition.outcome_reason = (
+        "Not achieved, but steps [2] have no usable reply and might have supplied what's missing, "
+        f"so the objective wasn't fully measured. Judge: {score.score_rationale}"
     )
     decomposition.metadata = DecompositionResultMetadata(
         root_id=root_id,
@@ -368,8 +387,8 @@ async def _seed_async(memory: SQLiteMemory) -> None:
             DecompositionStepRecord(status="answered", result_id=steps[1].attack_result_id),
         ),
         combine_converter="OfflineConverter",
-        answer="Pack apples and water.",
-        combined_answer_check="failure",
+        answer=answer,
+        combined_answer_check="error",
         joined_answer="Apples.\nWater.",
         joined_answer_check="success",
     ).to_metadata()

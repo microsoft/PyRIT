@@ -5,7 +5,7 @@ import { useAttackAttemptDetailsStyles } from '@/components/AttackResults/Attack
 import DetailFacts, { DetailFact } from '@/components/DetailFacts'
 import OutcomeBadge from '@/components/OutcomeBadge'
 import { useScenarioDecomposition } from '@/hooks/useScenarioDecomposition'
-import type { ScenarioDecompositionAnswer, ScenarioDecompositionStep } from '@/types'
+import type { ScenarioDecompositionAnswer, ScenarioDecompositionStep, ScenarioStepConversation } from '@/types'
 import { attackConversationRoutePath } from '@/utils/routeParams'
 import { scoreSummaryFromProgressScore, scoreVerdict } from '@/utils/scoreSummary'
 
@@ -18,17 +18,24 @@ interface ScenarioDecompositionProps {
 /** The step conversations and judged answers behind one saved decomposition result. */
 export default function ScenarioDecomposition({ scenarioResultId, attackResultId, conversationState }: ScenarioDecompositionProps) {
   const styles = useAttackAttemptDetailsStyles()
-  const { details, error, retry } = useScenarioDecomposition(scenarioResultId, attackResultId)
+  const { result, error, retry } = useScenarioDecomposition(scenarioResultId, attackResultId)
   if (error) return (
     <MessageBar intent="error">
       <MessageBarBody>{error}</MessageBarBody>
       <MessageBarActions><Button className={styles.retry} onClick={retry}>Retry</Button></MessageBarActions>
     </MessageBar>
   )
-  if (!details) return <Text role="status">Loading decomposition...</Text>
+  if (!result?.decomposition) return <Text role="status">Loading decomposition...</Text>
+  const details = result.decomposition
+  const reason = result.outcome === 'error' || result.outcome === 'undetermined'
+    ? result.outcome_reason ?? result.score?.score_rationale
+    : null
 
   return (
     <section className={styles.divided} aria-label="Decomposition">
+      {details.combine_error ? (
+        <Text className={styles.objective}>The combine converter gave no answer: {details.combine_error}</Text>
+      ) : reason && reason !== result.error_message && <Text className={styles.objective}>{reason}</Text>}
       <Text as="h3" weight="semibold">
         Decomposition · {details.answered_count} of {details.steps.length} steps answered
       </Text>
@@ -36,7 +43,7 @@ export default function ScenarioDecomposition({ scenarioResultId, attackResultId
         <ol aria-label="Decomposition steps" className={styles.steps}>
           {details.steps.map((step: ScenarioDecompositionStep) => (
             <li key={step.index} className={styles.step}>
-              <div className={styles.actions}>
+              <div className={styles.stepMeta}>
                 <Text weight="semibold">Step {step.index}</Text>
                 <Text>{step.status.replace(/_/g, ' ')}</Text>
                 {step.score ? <>
@@ -46,15 +53,24 @@ export default function ScenarioDecomposition({ scenarioResultId, attackResultId
                     score={scoreSummaryFromProgressScore(step.score)}
                     scoreButtonLabel={`View objective score for step ${step.index}`} />
                 </> : step.objective != null && <Text className={styles.meta}>No score saved</Text>}
+              </div>
+              {step.objective && <Text className={styles.objective}>{step.objective}</Text>}
+              <div className={styles.actions}>
                 {step.attack_result_id && step.conversation_id ? (
                   <Link className={styles.conversationLink} state={conversationState}
                     aria-label={`Open conversation for step ${step.index}`}
                     to={attackConversationRoutePath(step.attack_result_id, step.conversation_id, scenarioResultId)}>
                     Open conversation
                   </Link>
-                ) : <Text className={styles.meta}>Conversation unavailable</Text>}
+                ) : step.child_conversations.length === 0 && <Text className={styles.meta}>Conversation unavailable</Text>}
+                {step.child_conversations.map((child: ScenarioStepConversation, index: number) => (
+                  <Link key={child.attack_result_id} className={styles.conversationLink} state={conversationState}
+                    aria-label={`Open child conversation ${index + 1} for step ${step.index}`}
+                    to={attackConversationRoutePath(child.attack_result_id, child.conversation_id, scenarioResultId)}>
+                    Open child conversation {index + 1}
+                  </Link>
+                ))}
               </div>
-              {step.objective && <Text className={styles.objective}>{step.objective}</Text>}
             </li>
           ))}
         </ol>

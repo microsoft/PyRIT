@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 
 import { scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type { ScenarioDecompositionDetails, ScenarioHierarchyNode } from '@/types'
+import type { ScenarioHierarchyNode } from '@/types'
 
 /** Load step evidence only while the corresponding saved result is open. */
 export function useScenarioDecomposition(scenarioResultId: string, attackResultId: string) {
-  const [details, setDetails] = useState<ScenarioDecompositionDetails | null>(null)
+  const [result, setResult] = useState<ScenarioHierarchyNode | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
 
@@ -19,7 +19,7 @@ export function useScenarioDecomposition(scenarioResultId: string, attackResultI
           setError('Saved decomposition details are unavailable.')
           return
         }
-        setDetails(node.decomposition)
+        setResult(node)
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(`Could not load decomposition: ${toApiError(cause).detail}`)
@@ -31,5 +31,5 @@ export function useScenarioDecomposition(scenarioResultId: string, attackResultI
     setError(null)
     setRevision((current: number) => current + 1)
   }
-  return { details, error, retry }
+  return { result, error, retry }
 }

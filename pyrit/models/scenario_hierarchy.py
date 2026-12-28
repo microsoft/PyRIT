@@ -54,8 +54,15 @@ class ScenarioOrchestrationParentSummary(BaseModel):
         return self
 
 
+class ScenarioStepConversation(BaseModel):
+    """A saved conversation and the result that owns it."""
+
+    attack_result_id: str
+    conversation_id: str
+
+
 class ScenarioDecompositionStep(BaseModel):
-    """A recorded step, with a Chat destination only when the saved conversation is available."""
+    """A recorded step and any saved conversations from its own or its children's results."""
 
     index: int
     status: str
@@ -63,6 +70,7 @@ class ScenarioDecompositionStep(BaseModel):
     score: ScenarioProgressScore | None = None
     attack_result_id: str | None = None
     conversation_id: str | None = None
+    child_conversations: list[ScenarioStepConversation] = Field(default_factory=list)
 
 
 class ScenarioDecompositionAnswer(BaseModel):
@@ -79,6 +87,7 @@ class ScenarioDecompositionDetails(BaseModel):
 
     steps: list[ScenarioDecompositionStep]
     answers: list[ScenarioDecompositionAnswer]
+    combine_error: str | None = None
 
     @computed_field
     @property

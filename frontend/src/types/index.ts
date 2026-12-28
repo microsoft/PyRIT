@@ -2990,6 +2990,11 @@ export interface ScenarioOrchestrationParentSummary {
   retries_truncated: boolean
 }
 
+export interface ScenarioStepConversation {
+  attack_result_id: string
+  conversation_id: string
+}
+
 export interface ScenarioDecompositionStep {
   index: number
   status: string
@@ -2997,6 +3002,7 @@ export interface ScenarioDecompositionStep {
   score: ScenarioProgressScore | null
   attack_result_id: string | null
   conversation_id: string | null
+  child_conversations: ScenarioStepConversation[]
 }
 
 export interface ScenarioDecompositionAnswer {
@@ -3010,6 +3016,7 @@ export interface ScenarioDecompositionDetails {
   steps: ScenarioDecompositionStep[]
   answered_count: number
   answers: ScenarioDecompositionAnswer[]
+  combine_error?: string | null
 }
 
 export interface ScenarioHierarchyNode {

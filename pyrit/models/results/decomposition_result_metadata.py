@@ -141,3 +141,28 @@ class DecompositionResultMetadata(_NamespacedMetadata):
 
     steps: tuple[DecompositionStepRecord, ...] = ()
     """One record per step that has run, in path order."""
+
+    def validate_step_placement(
+        self,
+        *,
+        placement: DecompositionStepResultMetadata,
+        index: int,
+        interrupted: bool,
+        first: DecompositionStepResultMetadata,
+    ) -> None:
+        """
+        Check a saved step against its parent, which may only record the path so far after an error.
+
+        Raises:
+            ValueError: If the step does not belong at this position in the recorded path.
+        """
+        if not placement.step_id or not placement.root_id or placement.index != index:
+            raise ValueError("The saved step has missing or inconsistent placement.")
+        if (self.root_id or not interrupted) and placement.root_id != self.root_id:
+            raise ValueError("The saved step belongs to another decomposition.")
+        if placement.steps_total is None or placement.steps_total < len(self.steps):
+            raise ValueError("The saved step does not cover the recorded path.")
+        if self.steps_total is not None and placement.steps_total != self.steps_total:
+            raise ValueError("The saved step count differs from its parent's.")
+        if placement.root_id != first.root_id or placement.steps_total != first.steps_total:
+            raise ValueError("The saved steps do not share one decomposition path.")

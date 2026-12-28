@@ -72,6 +72,8 @@ export default function AttackAttemptDetails({
     typeof seed.parameters.dataset_name === 'string' ? [seed.parameters.dataset_name] : []))]
   const outcome: AttackDisplayOutcome = completed ? completed.outcome
     : attempt ? 'in_progress' : preparing ? 'preparing' : 'undetermined'
+  const explainedBySteps = stepDetails && (outcome === 'error' || outcome === 'undetermined')
+  const errorDetail = completed?.error_message ?? (stepDetails ? null : 'No error detail was persisted.')
   const rationale = completed
     ? completed.outcome === 'error' ? 'This attack did not produce a scored outcome.' : formatScoreRationale(completed.score?.score_rationale)
     : attempt || preparing ? 'The outcome will appear after scoring.' : 'Attack details are not available.'
@@ -87,13 +89,13 @@ export default function AttackAttemptDetails({
             label={!attempt && !preparing ? 'Not available' : undefined}
             score={completed?.score ? scoreSummaryFromProgressScore(completed.score) : null}
             scoreButtonLabel="View attack score" />
-          <Text className={styles.rationale}>{rationale}</Text>
+          {!explainedBySteps && <Text className={styles.rationale}>{rationale}</Text>}
           {completed && <Text size={200} className={styles.meta} aria-label="Attack timing">
             {formatAttemptTiming(completed)}
           </Text>}
-          {completed?.outcome === 'error' && <MessageBar intent="error" className={styles.error}>
+          {completed?.outcome === 'error' && (errorDetail || completed.error_type) && <MessageBar intent="error" className={styles.error}>
             <MessageBarBody>
-              {completed.error_type ? `${completed.error_type}: ` : ''}{completed.error_message ?? 'No error detail was persisted.'}
+              {completed.error_type}{completed.error_type && errorDetail ? ': ' : ''}{errorDetail}
             </MessageBarBody>
           </MessageBar>}
         </DetailFact>

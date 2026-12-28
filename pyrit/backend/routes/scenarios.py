@@ -664,6 +664,7 @@ async def get_scenario_run_hierarchy(  # pyrit-async-suffix-exempt
     responses={
         400: {"model": ProblemDetail, "description": "Invalid child cursor"},
         404: {"model": ProblemDetail, "description": "Node or run not found"},
+        500: {"model": ProblemDetail, "description": "Stored decomposition evidence is unreadable"},
     },
 )
 async def get_scenario_run_hierarchy_node(  # pyrit-async-suffix-exempt

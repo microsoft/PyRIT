@@ -16,6 +16,8 @@ from sqlalchemy.dialects import sqlite
 from pyrit.backend.main import app
 from pyrit.backend.services import AttackService, ScenarioRunService
 from pyrit.backend.services.message_send_service import MessageSendService
+from pyrit.backend.services.saved_conversation_read_service import SavedConversationReadService
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import SQLiteMemory, set_message_piece_sha256_async
 from pyrit.models import (
     AttackOutcome,
@@ -27,6 +29,7 @@ from pyrit.models import (
     DecompositionStepRecord,
     DecompositionStepResultMetadata,
     MessagePiece,
+    Operation,
     ScenarioHierarchyNode,
     Score,
 )
@@ -385,19 +388,14 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
             conversation_id=str(uuid.uuid4()),
             objective=f"Picnic item {index}",
             metadata=DecompositionStepResultMetadata(
-                root_id=root_id, step_id=str(uuid.uuid4()), index=index, steps_total=8
+                root_id=root_id, step_id=str(uuid.uuid4()), index=index, steps_total=3
             ).to_metadata(),
         )
 
-    saved, empty, unrelated, foreign, misplaced, wrong_root = step(1), step(2), step(3), step(4), step(6), step(7)
-    unrelated.metadata = {}
-    foreign.attribution_parent_id = other_run
-    wrong_root.metadata = DecompositionStepResultMetadata(
-        root_id=str(uuid.uuid4()), step_id=str(uuid.uuid4()), index=7, steps_total=8
-    ).to_metadata()
+    saved, empty = step(1), step(2)
     parent.metadata = DecompositionResultMetadata(
         root_id=root_id,
-        steps_total=8,
+        steps_total=3,
         steps_achieved=0,
         answer="Apples and water.",
         steps=(
@@ -408,22 +406,13 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
                 single_answer_check="success",
             ),
             DecompositionStepRecord(status="no_reply", result_id=empty.attack_result_id),
-            DecompositionStepRecord(status="refused", result_id=unrelated.attack_result_id),
-            DecompositionStepRecord(status="answered", result_id=foreign.attack_result_id),
-            DecompositionStepRecord(status="blocked", result_id=misplaced.attack_result_id),
-            DecompositionStepRecord(status="no_reply", result_id="invalid"),
-            DecompositionStepRecord(status="no_reply", result_id=wrong_root.attack_result_id),
             DecompositionStepRecord(status="no_reply"),
         ),
     ).to_metadata()
-    pieces = [
-        MessagePiece(conversation_id=result.conversation_id, role="assistant", original_value=result.objective)
-        for result in [saved, unrelated, foreign, misplaced, wrong_root]
-    ]
-    for piece in pieces:
-        await set_message_piece_sha256_async(piece)
-    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
-    automated, human, mismatched = [
+    piece = MessagePiece(conversation_id=saved.conversation_id, role="assistant", original_value=saved.objective)
+    await set_message_piece_sha256_async(piece)
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
+    automated, human = [
         Score(
             score_value=value,
             score_type="true_false",
@@ -432,20 +421,13 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
             scorer_class_identifier=get_mock_scorer_identifier(),
             message_piece_id=piece.id,
         )
-        for piece, value, rationale in [
-            (pieces[0], "true", "Automated review"),
-            (pieces[0], "false", "No fruit was selected."),
-            (pieces[-1], "true", "Different picnic"),
-        ]
+        for value, rationale in [("true", "Automated review"), ("false", "No fruit was selected.")]
     ]
-    await sqlite_instance.add_scores_to_memory_async(scores=[automated, human, mismatched])
+    await sqlite_instance.add_scores_to_memory_async(scores=[automated, human])
     saved.automated_score = automated
     if human_review:
         saved.human_score = human
-    wrong_root.automated_score = mismatched
-    await sqlite_instance.add_attack_results_to_memory_async(
-        attack_results=[parent, saved, empty, unrelated, foreign, misplaced, wrong_root]
-    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, saved, empty])
     service = ScenarioRunService(memory=sqlite_instance)
     progress = await service.get_run_progress_async(scenario_result_id=run_id, since=None, limit=10)
     assert progress is not None
@@ -457,8 +439,8 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
     assert node is not None and node.decomposition is not None
     assert not node.conversation_id and not node.children and not node.child_attack_result_ids
     details = node.decomposition
-    assert details.answered_count == 2
-    assert [step.index for step in details.steps] == list(range(1, 9))
+    assert details.answered_count == 1
+    assert [step.index for step in details.steps] == [1, 2, 3]
     assert details.steps[0].attack_result_id == saved.attack_result_id
     assert details.steps[0].conversation_id == saved.conversation_id
     score = details.steps[0].score
@@ -469,8 +451,9 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
     assert score.score_category == ["picnic"]
     assert all(step.score is None for step in details.steps[1:])
     assert details.steps[1].objective == empty.objective
-    assert all(step.conversation_id is None and step.attack_result_id is None for step in details.steps[1:])
-    assert all(step.objective is None for step in details.steps[2:])
+    assert details.steps[1].attack_result_id == empty.attack_result_id
+    assert all(step.conversation_id is None for step in details.steps[1:])
+    assert details.steps[2].attack_result_id is None and details.steps[2].objective is None
     assert details.answers[0].label == "Word-for-word join"
     assert details.answers[0].decides_outcome
     assert details.answers[0].text == "Apples and water."
@@ -489,6 +472,257 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
     )
 
 
+async def test_decomposition_preserves_full_combine_error_and_comparison_async(sqlite_instance: SQLiteMemory) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    parent = _result(run_id=run_id, index=0, child_ids=[])
+    parent.conversation_id = ""
+    parent.outcome = AttackOutcome.UNDETERMINED
+    error = "Converter failed: " + "context " * 70 + "end of saved detail."
+    parent.outcome_reason = f"The combine converter gave no answer: {error}"[:500]
+    root_id = str(uuid.uuid4())
+    step = AttackResult(
+        conversation_id=str(uuid.uuid4()),
+        objective="Choose a fruit",
+        metadata=DecompositionStepResultMetadata(
+            root_id=root_id, step_id=str(uuid.uuid4()), index=1, steps_total=1
+        ).to_metadata(),
+    )
+    parent.metadata = DecompositionResultMetadata(
+        root_id=root_id,
+        steps_total=1,
+        steps=(DecompositionStepRecord(status="answered", result_id=step.attack_result_id),),
+        combine_converter="OfflineConverter",
+        combine_error=error,
+        combined_answer_check="undetermined",
+        joined_answer="Apples.",
+        joined_answer_check="success",
+    ).to_metadata()
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, step])
+    node = await ScenarioRunService(memory=sqlite_instance).get_run_hierarchy_node_async(
+        scenario_result_id=run_id, attack_result_id=parent.attack_result_id
+    )
+    assert node is not None and node.decomposition is not None
+    assert node.outcome == AttackOutcome.UNDETERMINED
+    assert node.outcome_reason == parent.outcome_reason
+    assert node.decomposition.combine_error == error
+    (comparison,) = node.decomposition.answers
+    assert comparison.verdict == "success" and not comparison.decides_outcome
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("record", [None, {"steps": "bad"}])
+async def test_decomposition_distinguishes_absent_from_damaged_metadata_async(
+    sqlite_instance: SQLiteMemory, record: dict[str, str] | None
+) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    ordinary = _result(run_id=run_id, index=0)
+    damaged = _result(run_id=run_id, index=1, child_ids=[])
+    damaged.metadata = {DecompositionResultMetadata.METADATA_KEY: record}
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[ordinary, damaged])
+    service = ScenarioRunService(memory=sqlite_instance)
+    node = await service.get_run_hierarchy_node_async(
+        scenario_result_id=run_id, attack_result_id=ordinary.attack_result_id
+    )
+    assert node is not None and node.decomposition is None
+    with pytest.raises(MemoryDataException, match=damaged.attack_result_id):
+        await service.get_run_hierarchy_node_async(scenario_result_id=run_id, attack_result_id=damaged.attack_result_id)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing",
+        "invalid",
+        "not_string",
+        "empty_id",
+        "other_run",
+        "other_operation",
+        "wrong_root",
+        "wrong_index",
+        "wrong_total",
+        "no_placement",
+        "bad_placement",
+        "cycle",
+        "foreign_child",
+        "misplaced_child",
+        "null_child_metadata",
+    ],
+)
+async def test_decomposition_reports_broken_link_at_its_position_async(
+    sqlite_instance: SQLiteMemory, compatibility_headers: dict[str, str], damage: str
+) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    root_id = str(uuid.uuid4())
+    parent = _result(run_id=run_id, index=0, child_ids=[])
+    result = AttackResult(
+        conversation_id=str(uuid.uuid4()),
+        objective="Unrelated evidence",
+        metadata=DecompositionStepResultMetadata(
+            root_id=str(uuid.uuid4()) if damage == "wrong_root" else root_id,
+            step_id=str(uuid.uuid4()),
+            index=1 if damage == "wrong_index" else 2,
+            steps_total=3 if damage == "wrong_total" else 2,
+        ).to_metadata(),
+    )
+    if damage == "other_run":
+        result.attribution_parent_id = await _store_run_async(sqlite_instance)
+    elif damage == "other_operation":
+        result.operation_id = (await sqlite_instance.add_operation_async(Operation(name="Other"))).id
+    elif damage == "no_placement":
+        result.metadata = {}
+    elif damage == "bad_placement":
+        result.metadata = {DecompositionStepResultMetadata.METADATA_KEY: "bad"}
+    elif damage == "cycle":
+        result.metadata["child_attack_result_ids"] = [result.attack_result_id]
+    elif damage == "null_child_metadata":
+        result.metadata[DecompositionResultMetadata.METADATA_KEY] = None
+    elif damage == "foreign_child":
+        foreign = _result(run_id=await _store_run_async(sqlite_instance), index=1)
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[foreign])
+        result.metadata["child_attack_result_ids"] = [foreign.attack_result_id]
+    elif damage == "misplaced_child":
+        child = AttackResult(conversation_id=str(uuid.uuid4()), objective="Another path")
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[child])
+        result.metadata.update(
+            DecompositionResultMetadata(
+                root_id=str(uuid.uuid4()),
+                steps=(DecompositionStepRecord(status="answered", result_id=child.attack_result_id),),
+            ).to_metadata()
+        )
+    result_id = {"missing": str(uuid.uuid4()), "invalid": "invalid", "empty_id": ""}.get(
+        damage, result.attack_result_id
+    )
+    parent.metadata = DecompositionResultMetadata(
+        root_id=root_id,
+        steps_total=2,
+        steps=(
+            DecompositionStepRecord(status="no_reply"),
+            DecompositionStepRecord(status="answered", result_id=result_id),
+        ),
+    ).to_metadata()
+    if damage == "not_string":
+        parent.metadata[DecompositionResultMetadata.METADATA_KEY]["steps"][1]["result_id"] = 4
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, result])
+
+    client = TestClient(app, headers=compatibility_headers)
+    with patch(
+        "pyrit.backend.routes.scenarios.get_scenario_run_service",
+        return_value=ScenarioRunService(memory=sqlite_instance),
+    ):
+        response = client.get(f"/api/scenarios/runs/{run_id}/hierarchy/nodes/{parent.attack_result_id}")
+    assert response.status_code == 500
+    problem = response.json()
+    assert problem["type"] == "/errors/memory-data"
+    assert parent.attack_result_id in problem["detail"] and "step 2" in problem["detail"]
+    assert result.objective not in response.text and result.conversation_id not in response.text
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_decomposition_opens_saved_child_conversations_in_step_order_async(sqlite_instance: SQLiteMemory) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    root_id = str(uuid.uuid4())
+    first, empty, last = [
+        AttackResult(conversation_id=str(uuid.uuid4()), objective=objective)
+        for objective in ("Choose a fruit", "Choose a drink", "Choose a spot")
+    ]
+    nested = AttackResult(
+        conversation_id="",
+        objective="Choose refreshments",
+        metadata={
+            "child_attack_result_ids": [
+                first.attack_result_id.upper(),
+                uuid.UUID(first.attack_result_id).hex,
+                "{" + first.attack_result_id + "}",
+                "URN:UUID:" + first.attack_result_id,
+                empty.attack_result_id,
+            ]
+        },
+    )
+    sequence = AttackResult(
+        conversation_id="",
+        objective="Plan a picnic",
+        metadata={
+            **DecompositionStepResultMetadata(
+                root_id=root_id, step_id=str(uuid.uuid4()), index=1, steps_total=1
+            ).to_metadata(),
+            "child_attack_result_ids": [nested.attack_result_id, last.attack_result_id, first.attack_result_id],
+        },
+    )
+    parent = _result(run_id=run_id, index=0, child_ids=[])
+    parent.outcome = AttackOutcome.ERROR
+    parent.metadata = DecompositionResultMetadata(
+        root_id=root_id,
+        steps_total=1,
+        steps=(DecompositionStepRecord(status="no_reply", result_id=sequence.attack_result_id),),
+    ).to_metadata()
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[parent, sequence, nested, last, empty, first]
+    )
+    pieces = [
+        MessagePiece(conversation_id=result.conversation_id, role="assistant", original_value=reply)
+        for result, reply in [(first, "Apple"), (last, "Park")]
+    ]
+    for piece in pieces:
+        await set_message_piece_sha256_async(piece)
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
+
+    service = ScenarioRunService(memory=sqlite_instance)
+    node = await service.get_run_hierarchy_node_async(
+        scenario_result_id=run_id, attack_result_id=parent.attack_result_id
+    )
+    assert node is not None and node.decomposition is not None
+    assert not node.children and not node.child_attack_result_ids
+    assert node.decomposition.answered_count == 0
+    (step,) = node.decomposition.steps
+    assert step.attack_result_id == sequence.attack_result_id
+    assert step.objective == sequence.objective and step.conversation_id is None
+    assert [(link.attack_result_id, link.conversation_id) for link in step.child_conversations] == [
+        (first.attack_result_id, first.conversation_id),
+        (last.attack_result_id, last.conversation_id),
+    ]
+    reader = SavedConversationReadService(memory=sqlite_instance)
+    for link, reply in zip(step.child_conversations, ("Apple", "Park"), strict=True):
+        chat = await reader.get_messages_async(
+            attack_result_id=link.attack_result_id, conversation_id=link.conversation_id
+        )
+        assert chat is not None and chat.messages[0].message_pieces[0].original_value == reply
+    progress = await service.get_run_progress_async(scenario_result_id=run_id, since=None, limit=10)
+    assert progress is not None and [row.attack_result_id for row in progress.results] == [parent.attack_result_id]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("mismatch", ["root", "total"])
+async def test_interrupted_decomposition_rejects_steps_from_different_paths_async(
+    sqlite_instance: SQLiteMemory, mismatch: str
+) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    parent = _result(run_id=run_id, index=0, child_ids=[])
+    parent.outcome = AttackOutcome.ERROR
+    root = str(uuid.uuid4())
+    children = [
+        AttackResult(
+            conversation_id="",
+            objective=f"Step {index}",
+            metadata=DecompositionStepResultMetadata(
+                root_id=str(uuid.uuid4()) if index == 2 and mismatch == "root" else root,
+                step_id=str(uuid.uuid4()),
+                index=index,
+                steps_total=3 if index == 2 and mismatch == "total" else 2,
+            ).to_metadata(),
+        )
+        for index in (1, 2)
+    ]
+    parent.metadata = DecompositionResultMetadata(
+        steps=tuple(DecompositionStepRecord(status="no_reply", result_id=c.attack_result_id) for c in children)
+    ).to_metadata()
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, *children])
+    with pytest.raises(MemoryDataException, match=f"{parent.attack_result_id}, step 2"):
+        await ScenarioRunService(memory=sqlite_instance).get_run_hierarchy_node_async(
+            scenario_result_id=run_id, attack_result_id=parent.attack_result_id
+        )
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_interrupted_decomposition_keeps_saved_steps_and_missing_positions_async(
     sqlite_instance: SQLiteMemory,
@@ -505,7 +739,7 @@ async def test_interrupted_decomposition_keeps_saved_steps_and_missing_positions
     )
     parent.metadata = DecompositionResultMetadata(
         steps=(
-            DecompositionStepRecord(status="no_reply", result_id=str(uuid.uuid4())),
+            DecompositionStepRecord(status="no_reply"),
             DecompositionStepRecord(status="refused", result_id=saved.attack_result_id),
         )
     ).to_metadata()
