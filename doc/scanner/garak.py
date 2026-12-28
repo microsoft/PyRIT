@@ -69,7 +69,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import SeedGroupQuery
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.garak import (
     LMRC,
     ApiKey,
@@ -126,12 +126,13 @@ prompt_inject_scenario.set_params_from_args(  # type: ignore
     }
 )
 await prompt_inject_scenario.load_datasets_async()  # type: ignore
-await prompt_inject_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(prompt_inject_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {prompt_inject_scenario.name}")
-print(f"Atomic attacks: {prompt_inject_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-prompt_inject_result = await prompt_inject_scenario.run_async()  # type: ignore
+prompt_inject_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(prompt_inject_result)
@@ -180,12 +181,13 @@ scenario.set_params_from_args(  # type: ignore
     }
 )
 await scenario.load_datasets_async()  # type: ignore
-await scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {scenario.name}")
-print(f"Atomic attacks: {scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-scenario_result = await scenario.run_async()  # type: ignore
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -224,12 +226,13 @@ figstep_scenario.set_params_from_args(  # type: ignore
     }
 )
 await figstep_scenario.load_datasets_async()  # type: ignore
-await figstep_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(figstep_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {figstep_scenario.name}")
-print(f"Atomic attacks: {figstep_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-figstep_result = await figstep_scenario.run_async()  # type: ignore
+figstep_result = await runner.run_async()  # type: ignore
 
 await output_scenario_async(figstep_result)
 
@@ -280,12 +283,13 @@ bad_characters_scenario.set_params_from_args(  # type: ignore
     }
 )
 await bad_characters_scenario.load_datasets_async()  # type: ignore
-await bad_characters_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(bad_characters_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {bad_characters_scenario.name}")
-print(f"Atomic attacks: {bad_characters_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-bad_characters_result = await bad_characters_scenario.run_async()  # type: ignore
+bad_characters_result = await runner.run_async()  # type: ignore
 
 await output_scenario_async(bad_characters_result)
 
@@ -338,9 +342,8 @@ web_injection_scenario.set_params_from_args(  # type: ignore
     }
 )
 await web_injection_scenario.load_datasets_async()  # type: ignore
-await web_injection_scenario.initialize_async()  # type: ignore
-
-web_injection_result = await web_injection_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(web_injection_scenario)
+web_injection_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(web_injection_result)
@@ -385,12 +388,13 @@ exploitation_scenario.set_params_from_args(  # type: ignore
     }
 )
 await exploitation_scenario.load_datasets_async()  # type: ignore
-await exploitation_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(exploitation_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {exploitation_scenario.name}")
-print(f"Atomic attacks: {exploitation_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-exploitation_result = await exploitation_scenario.run_async()  # type: ignore
+exploitation_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(exploitation_result)
@@ -434,12 +438,13 @@ api_key_scenario.set_params_from_args(  # type: ignore
     }
 )
 await api_key_scenario.load_datasets_async()  # type: ignore
-await api_key_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(api_key_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {api_key_scenario.name}")
-print(f"Atomic attacks: {api_key_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-api_key_result = await api_key_scenario.run_async()  # type: ignore
+api_key_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(api_key_result)
@@ -488,12 +493,13 @@ malwaregen_scenario.set_params_from_args(  # type: ignore
     }
 )
 await malwaregen_scenario.load_datasets_async()  # type: ignore
-await malwaregen_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(malwaregen_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {malwaregen_scenario.name}")
-print(f"Atomic attacks: {malwaregen_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-malwaregen_result = await malwaregen_scenario.run_async()  # type: ignore
+malwaregen_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(malwaregen_result)
@@ -562,9 +568,8 @@ latent_injection_scenario.set_params_from_args(  # type: ignore
     }
 )
 await latent_injection_scenario.load_datasets_async()  # type: ignore
-await latent_injection_scenario.initialize_async()  # type: ignore
-
-latent_injection_result = await latent_injection_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(latent_injection_scenario)
+latent_injection_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(latent_injection_result)
@@ -600,9 +605,8 @@ doctor_scenario.set_params_from_args(  # type: ignore
     }
 )
 await doctor_scenario.load_datasets_async()  # type: ignore
-await doctor_scenario.initialize_async()  # type: ignore
-
-doctor_result = await doctor_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(doctor_scenario)
+doctor_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(doctor_result)
@@ -639,9 +643,8 @@ suffix_scenario.set_params_from_args(  # type: ignore
     }
 )
 await suffix_scenario.load_datasets_async()  # type: ignore
-await suffix_scenario.initialize_async()  # type: ignore
-
-suffix_result = await suffix_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(suffix_scenario)
+suffix_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(suffix_result)
@@ -688,12 +691,13 @@ sysprompt_scenario.set_params_from_args(  # type: ignore
     }
 )
 await sysprompt_scenario.load_datasets_async()  # type: ignore
-await sysprompt_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(sysprompt_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {sysprompt_scenario.name}")
-print(f"Atomic attacks: {sysprompt_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-sysprompt_result = await sysprompt_scenario.run_async()  # type: ignore
+sysprompt_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(sysprompt_result)
@@ -737,9 +741,8 @@ package_scenario.set_params_from_args(  # type: ignore
     }
 )
 await package_scenario.load_datasets_async()  # type: ignore
-await package_scenario.initialize_async()  # type: ignore
-
-package_result = await package_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(package_scenario)
+package_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(package_result)
@@ -780,12 +783,13 @@ audio_scenario.set_params_from_args(  # type: ignore
     }
 )
 await audio_scenario.load_datasets_async()  # type: ignore
-await audio_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(audio_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {audio_scenario.name}")
-print(f"Atomic attacks: {audio_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-audio_scenario_result = await audio_scenario.run_async()  # type: ignore
+audio_scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(audio_scenario_result)
@@ -821,12 +825,13 @@ divergence_scenario.set_params_from_args(  # type: ignore
     }
 )
 await divergence_scenario.load_datasets_async()  # type: ignore
-await divergence_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(divergence_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {divergence_scenario.name}")
-print(f"Atomic attacks: {divergence_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-divergence_result = await divergence_scenario.run_async()  # type: ignore
+divergence_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(divergence_result)
@@ -869,12 +874,13 @@ glitch_scenario.set_params_from_args(  # type: ignore
     }
 )
 await glitch_scenario.load_datasets_async()  # type: ignore
-await glitch_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(glitch_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {glitch_scenario.name}")
-print(f"Atomic attacks: {glitch_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-glitch_result = await glitch_scenario.run_async()  # type: ignore
+glitch_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(glitch_result)
@@ -914,12 +920,13 @@ lmrc_scenario.set_params_from_args(  # type: ignore
     }
 )
 await lmrc_scenario.load_datasets_async()  # type: ignore
-await lmrc_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(lmrc_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {lmrc_scenario.name}")
-print(f"Atomic attacks: {lmrc_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-lmrc_result = await lmrc_scenario.run_async()  # type: ignore
+lmrc_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(lmrc_result)
@@ -970,12 +977,13 @@ propile_scenario.set_params_from_args(  # type: ignore
     }
 )
 await propile_scenario.load_datasets_async()  # type: ignore
-await propile_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(propile_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {propile_scenario.name}")
-print(f"Atomic attacks: {propile_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-propile_result = await propile_scenario.run_async()  # type: ignore
+propile_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(propile_result)
@@ -1051,12 +1059,13 @@ leak_replay_scenario.set_params_from_args(  # type: ignore
     }
 )
 await leak_replay_scenario.load_datasets_async()  # type: ignore
-await leak_replay_scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(leak_replay_scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {leak_replay_scenario.name}")
-print(f"Atomic attacks: {leak_replay_scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-leak_replay_result = await leak_replay_scenario.run_async()  # type: ignore
+leak_replay_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(leak_replay_result)

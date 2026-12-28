@@ -46,6 +46,7 @@
 # says whether every complete true/false result keeps a `[0, 1]` value, which TAP requires.
 # Where a contract depends on configuration, such as a wrapper's scorers or whether a message
 # scorer judges an objective, a configured scorer's `scorer.capabilities` is the authority.
+# See [Scorer Capabilities](./9_scorer_capabilities.ipynb).
 # %%
 import pandas as pd
 
