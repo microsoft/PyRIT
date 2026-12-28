@@ -207,6 +207,49 @@ describe('CreateConverterDialog', () => {
     expect(onTemporary.mock.calls[0][1].hash).toBe('private-hash')
   })
 
+  it('shows a choice without a default as not set, and leaves it out', async () => {
+    const user = userEvent.setup()
+    mockConverterParameters([
+      { name: 'output_format', type_name: 'str | None', required: false, default: null, choices: ['JPEG', 'PNG'] },
+    ], 'ImageResizingConverter')
+    renderDialog()
+    await selectConverterType('ImageResizingConverter', user)
+
+    expect(screen.getByRole('combobox', { name: 'output_format' })).toHaveDisplayValue('Not set')
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
+    await waitFor(() => expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1))
+    expect(mockedConvertersApi.createConverter.mock.calls[0][0].params).toEqual({})
+  })
+
+  it.each([
+    { registered: null, options: ['Not set', 'JPEG', 'PNG'] },
+    { registered: 'PNG', options: ['JPEG', 'PNG'] },
+  ])("offers no choice in a run's settings only when the registered converter has $registered", async ({ registered, options }) => {
+    const user = userEvent.setup()
+    const onTemporary = jest.fn()
+    const outputFormat: Parameter = {
+      name: 'output_format', type_name: 'str | None', required: false, default: null, choices: ['JPEG', 'PNG'],
+    }
+    mockConverterParameters([outputFormat], 'ImageResizingConverter')
+    const converter = {
+      converter_id: 'resize',
+      identifier: { class_name: 'ImageResizingConverter', hash: 'source-hash' },
+      parameters: [{ ...outputFormat, default: registered }],
+    }
+    mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: { ...converter.identifier, hash: 'copy-hash' } })
+    const spec = { source_name: 'resize', source_hash: 'source-hash', params: { output_format: 'JPEG' } }
+    renderDialog({ job: { kind: 'run', converter, spec, onTemporary } })
+
+    const format = await screen.findByRole('combobox', { name: 'output_format' })
+    expect(within(format).getAllByRole('option').map((option) => option.textContent)).toEqual(options)
+    expect(format).toHaveDisplayValue('JPEG')
+    await user.selectOptions(format, options[0])
+    await user.click(screen.getByRole('button', { name: 'Apply Settings' }))
+    await waitFor(() => expect(onTemporary).toHaveBeenCalledTimes(1))
+    // Not set takes the run's own choice away again.
+    expect(onTemporary.mock.calls[0][0].params).toEqual(registered ? { output_format: 'JPEG' } : {})
+  })
+
   it('keeps a copy on its source connection settings', async () => {
     const user = userEvent.setup()
     const onTemporary = jest.fn()

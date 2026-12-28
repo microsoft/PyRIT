@@ -188,6 +188,24 @@ describe('CreateConverterDialog changing a saved converter', () => {
     expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
+  it("shows a choice the saved converter doesn't have as not set, and can take one away", async () => {
+    const user = userEvent.setup()
+    mockConverterType('ImageResizingConverter', [parameter('output_format', 'str | None', { choices: ['JPEG', 'PNG'] })])
+    const saved = recipe({}, { class_name: 'ImageResizingConverter' })
+    mockRecipe([saved, 'v1'])
+    renderEdit()
+
+    const format = await screen.findByRole('combobox', { name: 'output_format' })
+    expect(format).toHaveDisplayValue('Not set')
+    await user.selectOptions(format, 'JPEG')
+    await user.click(saveButton())
+    await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
+    expect(sentRecipe()).toEqual({ ...saved, params: { output_format: 'JPEG' } })
+
+    await user.selectOptions(format, 'Not set')
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('keeps an empty replacement, which means deleting the match', async () => {
     const user = userEvent.setup()
     mockConverterType('SearchReplaceConverter', [

@@ -129,6 +129,8 @@ interface ParameterInputProps {
   parameter: Parameter
   referenceOptions: Array<{ name: string; type: string; isDefault?: boolean; isTemporary?: boolean }>
   value: string
+  /** Whether a choice can be left unset. */
+  canBeUnset: boolean
   showError: boolean
   onChange: (value: string) => void
   onBrowse: () => void
@@ -270,6 +272,7 @@ function ParameterInput({
   parameter,
   referenceOptions,
   value,
+  canBeUnset,
   showError,
   onChange,
   onBrowse,
@@ -348,7 +351,7 @@ function ParameterInput({
     return (
       <HelpField label={label} help={help} validationMessage={showError ? 'Required' : undefined}>
         <Select disabled={disabled} value={value || parameterDefaultValue(parameter)} onChange={(_, data) => onChange(data.value)}>
-          {parameter.required && !parameter.default && <option value="">Select a value</option>}
+          {canBeUnset && <option value="">{parameter.required ? 'Select a value' : 'Not set'}</option>}
           {parameter.choices.map((choice) => (
             <option key={choice} value={choice}>{choice}</option>
           ))}
@@ -671,6 +674,9 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
     && !parameter.default
     && !acceptsEmptySearchReplaceValue(selectedType, parameter.name)
     && !formValueIsSet(parameterValues[parameter.name])
+  // In a run's settings, an empty choice keeps the registered converter's value, so it's only offered if that isn't set.
+  const registered = editing ? registeredSettings(editing.converter) : {}
+  const canBeUnset = ({ name, default: fallback }: Parameter): boolean => !fallback && (registered[name] ?? '') === ''
   /** What create would send for each setting, without one that's no longer set. */
   const buildSavedParams = (): Record<string, unknown> => Object.fromEntries(editableParameters.map((parameter) => {
     const { name } = parameter
@@ -1098,6 +1104,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
                           parameter={parameter}
                           referenceOptions={referenceOptions(parameter)}
                           value={stringFormValue(parameterValues[parameter.name])}
+                          canBeUnset={canBeUnset(parameter)}
                           showError={showValidation && isMissing(parameter)}
                           onChange={(value) => {
                             forgetFileRead(parameter.name)
