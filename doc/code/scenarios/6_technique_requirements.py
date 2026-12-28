@@ -166,6 +166,9 @@ print("adapted:", *atomic_attack.seed_group_adaptations.values())
 # | `TARGET_REQUIREMENTS` | The target being attacked |
 # | `OBJECTIVE_SCORER_REQUIREMENTS` | The scorer that decides success |
 # | `ADVERSARIAL_TARGET_REQUIREMENTS` | The adversarial chat that writes the attack's prompts |
+#
+# If the attack judges something other than a message, such as an answer that it builds from several replies, set
+# `OBJECTIVE_SCORABLE_TYPE` too. If its algorithm can't use some seed groups, override `validate_seed_group` to say why.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack

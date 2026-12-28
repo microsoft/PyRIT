@@ -14,6 +14,7 @@ from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
 
 if TYPE_CHECKING:
+    import uuid
     from collections.abc import Sequence
 
     from pyrit.models import AttackSeedGroup
@@ -41,11 +42,18 @@ def join_objective_attempts(attacks: Sequence[AtomicAttack], *, context: Scenari
     """
     # A build can copy a seed group or leave its prompts out, but the objective keeps its ID.
     planned = {id(group): group for group in context.seed_groups}
-    by_objective_id = {group.objective.id: group for group in context.seed_groups}
+    by_objective_id: dict[uuid.UUID | None, list[AttackSeedGroup]] = {}
+    for group in context.seed_groups:
+        by_objective_id.setdefault(group.objective.id, []).append(group)
     attempts: dict[int, list[tuple[AtomicAttack, AttackSeedGroup]]] = {}
     for attack in attacks:
         for group in attack.seed_groups:
-            source = planned.get(id(group)) or by_objective_id.get(group.objective.id)
+            # A seed group listed twice has the same ID twice, so its copies take turns.
+            source = planned.get(id(group)) or min(
+                by_objective_id.get(group.objective.id, ()),
+                key=lambda candidate: len(attempts.get(id(candidate), ())),
+                default=None,
+            )
             if source is None:
                 raise ValueError(
                     f"stop_on_success can't tell which objective '{attack.atomic_attack_name}' attacks. Build it from "
@@ -85,7 +93,6 @@ def _build_sequence(
         ),
         seed_groups=[seed_group],
         memory_labels=dict(context.memory_labels),
-        # One scorer judges every attempt.
-        objective_scorer=first.objective_scorer,
+        # With several scorers, the run chooses one for the whole dataset, so every attempt has the same choice.
         objective_scorer_selection=first.objective_scorer_selection,
     )

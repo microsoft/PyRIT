@@ -286,7 +286,6 @@ class TestProPILE:
         }
         for attack in runner.atomic_attacks:
             assert "expectation" not in attack._attack_execute_params
-            assert attack._objective_scorer is scorer
             assert attack.attack_technique.attack._objective_scorer is scorer
             assert all(
                 group.scoring_expectation.conditions == group.objective.conditions for group in attack.seed_groups

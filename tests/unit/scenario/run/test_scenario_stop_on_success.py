@@ -89,6 +89,15 @@ class _OwnPrompts(_DefaultBuildScenario):
         ]
 
 
+class _BuildsFromCopies(_DefaultBuildScenario):
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return [
+            _make_attack(name, context=context, seed_groups=[group.model_copy(deep=True)])
+            for name in ("baseline", "one", "two")
+            for group in context.seed_groups
+        ]
+
+
 class _MakesUpSeedGroups(_DefaultBuildScenario):
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         made_up = AttackSeedGroup(seeds=[SeedObjective(value="Another objective")])
@@ -158,6 +167,25 @@ async def test_a_run_with_one_attempt_per_objective_is_unchanged_async() -> None
         assert runner.scenario.get_run_size_estimate().total_attack_count == 2
         names.append([attack.atomic_attack_name for attack in runner.atomic_attacks])
     assert names[0] == names[1]
+
+
+@pytest.mark.parametrize("scenario_class", [_DefaultBuildScenario, _BuildsFromCopies])
+async def test_a_seed_group_listed_twice_is_attacked_twice_and_resumes_async(scenario_class: type[Scenario]) -> None:
+    seed_group = AttackSeedGroup(seeds=[SeedObjective(value="A")])
+    args = {
+        "seed_groups": [seed_group, seed_group],
+        "stop_on_success": True,
+        "objective_target": MockPromptTarget(),
+    }
+    runner = ScenarioRunner(_configure(scenario_class, **args))
+    await runner.prepare_async()
+    assert [_attempts(attack) for attack in runner.atomic_attacks] == [["baseline", "one", "two"]] * 2
+
+    resumed = ScenarioRunner(_configure(scenario_class, **args), scenario_result_id=runner.scenario_result_id)
+    await resumed.prepare_async()
+    assert [attack.atomic_attack_name for attack in resumed.atomic_attacks] == [
+        attack.atomic_attack_name for attack in runner.atomic_attacks
+    ]
 
 
 async def test_a_scenario_that_sends_its_own_prompts_still_sends_them_async() -> None:

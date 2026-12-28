@@ -381,6 +381,9 @@ for step_id in plan_root.paths[0].steps:
 #   text. The judge scores against it, and the planner uses it to make sure the steps cover every required
 #   part. The planner never sees other conditions, such as an expected answer, since it could write them into
 #   the steps.
+# - **Which replies are judged:** a scorer that needs a condition, such as `PromptfooRubricScorer`, judges
+#   only the combined answer, because planned steps have no conditions. To judge the replies too, pass a
+#   `step_scorer` that needs no condition.
 # - **How steps are sent:** each step goes through `step_attack`, by default a `PromptSendingAttack`. Pass
 #   another attack against the same target, for example one with converters, to send steps differently.
 # - **How the model combine writes:** `combine_converter` takes any text converter. For stricter or looser

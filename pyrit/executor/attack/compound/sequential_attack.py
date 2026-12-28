@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from pydantic import Field
 
+from pyrit.common import print_deprecation_message
 from pyrit.common.utils import to_sha256
 from pyrit.exceptions import PyritException
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
@@ -212,8 +213,8 @@ class SequentialChildAttack:
             for inner attacks that need an adversarial chat target (e.g.
             multi-turn attacks, or seed groups with simulated-conversation
             configs).
-        objective_scorer (TrueFalseScorer | None): Forwarded to the
-            executor for inner attacks that need an objective scorer.
+        objective_scorer (TrueFalseScorer | None): Deprecated and unused. The inner
+            attack's own scoring configuration judges it.
         memory_labels (Mapping[str, str]): Per-entry labels merged on top
             of the compound's ``context.memory_labels`` for this call.
         atomic_attack_identifier (AtomicAttackIdentifier | None): Caller-prepared source
@@ -238,6 +239,15 @@ class SequentialChildAttack:
     technique_identifier: ComponentIdentifier | None = None
     identity_seed_group: AttackSeedGroup | None = None
     execute_params: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Warn when the deprecated ``objective_scorer`` is given."""
+        if self.objective_scorer is not None:
+            print_deprecation_message(
+                old_item="SequentialChildAttack(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
 
 
 class SequentialAttackResult(AttackResult):
@@ -404,7 +414,6 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 attack=child.strategy,
                 seed_groups=[child.seed_group],
                 adversarial_chat=child.adversarial_chat,
-                objective_scorer=child.objective_scorer,
                 overrides={**overrides, **child.execute_params},
             )
         ]
@@ -751,7 +760,6 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             attack=child_attack.strategy,
             seed_groups=[child_attack.seed_group],
             adversarial_chat=child_attack.adversarial_chat,
-            objective_scorer=child_attack.objective_scorer,
             memory_labels=memory_labels,
             operation_id=operation_id,
             return_partial_on_failure=True,

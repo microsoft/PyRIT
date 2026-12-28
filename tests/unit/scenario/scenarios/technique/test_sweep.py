@@ -701,12 +701,13 @@ async def test_stop_on_success_runs_every_technique_the_datasets_pool_judge_can_
         "plain": ["baseline", "light_probe", "prompted_probe"],
     }
     for attack in attacks:
-        assert attack.objective_scorer is general
         assert attack.objective_scorer_binding is not None
         assert attack.objective_scorer_binding.candidate_index == 1
         sequence = attack.attack_technique.attack
         assert isinstance(sequence, SequentialAttack)
-        assert {id(child.objective_scorer) for child in sequence._child_attacks} == {id(general)}
+        assert {
+            id(child.strategy.get_attack_scoring_config().objective_scorer) for child in sequence._child_attacks
+        } == {id(general)}
 
 
 @pytest.mark.parametrize(("stop_on_success", "max_seed_groups"), [(False, 4), (True, "all")])
@@ -819,7 +820,7 @@ async def test_stop_on_success_skips_a_technique_the_datasets_judge_cannot_score
 
     (attack,) = runner.atomic_attacks
     assert _child_names(attack) == ["baseline", "light_probe"]
-    assert attack.objective_scorer is judge
+    assert attack.objective_scorer_selection.scorer is judge
     assert "Skipping Technique 'ranked_probe'" in caplog.text
 
 

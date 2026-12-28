@@ -154,7 +154,6 @@ class _DefaultScorerScenario(Scenario):
             AtomicAttack(
                 attack_technique=AttackTechnique(attack=attack),
                 seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=objective)]) for objective in self._objectives],
-                objective_scorer=self._objective_scorer,
                 atomic_attack_name=_ATOMIC_ATTACK_NAME,
             )
         ]
@@ -262,7 +261,6 @@ def _build_scenario(
             )
         ),
         seed_groups=seed_groups,
-        objective_scorer=scorer,
         atomic_attack_name=_ATOMIC_ATTACK_NAME,
     )
     scenario = _RefusalScenario(atomic_attacks=[atomic_attack], objective_scorer=scorer)

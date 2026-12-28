@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""The parameters every scenario takes, and the objective target they name."""
+"""The parameters a scenario takes unless it leaves one out, and the objective target they name."""
 
 from __future__ import annotations
 
