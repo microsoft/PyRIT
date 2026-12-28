@@ -1053,13 +1053,12 @@ def _paths_use_rendered_sub_findings(entry: FindingReportEntry) -> bool:
 
 
 @pytest.mark.parametrize("change_at", ["subtree-read", "evidence-read"])
-async def test_export_reads_one_consistent_tree_while_findings_change(tmp_path: Path, change_at: str) -> None:
-    db_path = tmp_path / "export-race.db"
+async def test_export_reads_one_consistent_tree_while_findings_change(migrated_db_path: Path, change_at: str) -> None:
     # A second connection needs a real file, and SQLiteMemory(...) would return the fixture's singleton.
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=db_path, silent=True)
-    other_writer = sa.create_engine(f"sqlite:///{db_path}", connect_args={"timeout": 0.2})
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
+    other_writer = sa.create_engine(f"sqlite:///{migrated_db_path}", connect_args={"timeout": 0.2})
     try:
         operation = await memory.add_operation_async(Operation(name="Racing export"))
         parent = await _add_finding_async(memory=memory, operation=operation, title="Parent")

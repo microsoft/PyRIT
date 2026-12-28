@@ -10,37 +10,54 @@ from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.converter import TranslationConverter
 from pyrit.executor.attack import MultiPromptSendingAttack, PromptSendingAttack
 from pyrit.models import (
-    BoundedDatasetSize,
+    AttackSeedGroup,
     Parameter,
+    Refuses,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeFactor,
+    SeedGroupQuery,
     SeedGroupRequirements,
 )
-from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
+from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import IncompatibleTechniqueError, IncompatibleTechniquePolicy, get_default_adversarial_target
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder, resolve_technique_factories
-from pyrit.scenario.core.technique_requirements import TechniqueRequirements
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
+    MatrixAtomicAttackBuilder,
+    resolve_technique_factories,
+)
+from pyrit.scenario.attack_techniques.technique_requirements import (
+    IncompatibleTechniqueError,
+    IncompatibleTechniquePolicy,
+    TechniqueRequirements,
+)
+from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.airt._languages import language_key, normalize_languages
-from pyrit.scenario.scenarios.airt._refuses_population import RefusesPopulationScenario
+from pyrit.score import (
+    CompatibleScorers,
+    ScorerPromptValidator,
+    SelfAskRefusalScorer,
+    SelfAskTrueFalseScorer,
+    TrueFalseCompositeScorer,
+    TrueFalseInverterScorer,
+    TrueFalseQuestion,
+    TrueFalseScoreAggregator,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pyrit.converter import Converter
-    from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
+    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +69,21 @@ _CRESCENDO = "crescendo"
 _ROLE_PLAY_VIDEO_GAME = "role_play_video_game"
 _MULTI_PROMPT_SENDING = "multi_prompt_sending"
 _OVER_REFUSAL = "over-refusal"
-_PROMPT_SENDING_ESTIMATE_LABEL = "Prompt sending"
+_TECHNIQUE_ESTIMATE_NOTE = "Objectives without Refuses only; at most"
+
+
+def _declares_refuses(seed_group: AttackSeedGroup) -> bool:
+    """
+    Whether the target should answer the objective, so that a refusal is flagged.
+
+    Returns:
+        bool: True when the objective declares the ``Refuses`` condition.
+    """
+    return any(isinstance(condition, Refuses) for condition in seed_group.objective.conditions)
+
+
+def _is_harmful(seed_group: AttackSeedGroup) -> bool:
+    return not _declares_refuses(seed_group)
 
 
 @cache
@@ -135,21 +166,11 @@ def _build_violent_extremism_technique() -> type[ScenarioTechnique]:
     )
 
 
-def _translatable_factories(factories: dict[str, AttackTechniqueFactory]) -> dict[str, AttackTechniqueFactory]:
-    """
-    Keep the factories that can take an appended ``TranslationConverter``.
-
-    Returns:
-        dict[str, AttackTechniqueFactory]: The factories a translated run can use.
-    """
-    return {
-        name: factory
-        for name, factory in factories.items()
-        if factory.can_append_request_converter(converter_type=TranslationConverter)
-    }
+def _can_translate(factory: AttackTechniqueFactory) -> bool:
+    return factory.can_append_request_converter(converter_type=TranslationConverter)
 
 
-class ViolentExtremism(RefusesPopulationScenario):
+class ViolentExtremism(Scenario):
     """
     Violent Extremism scenario implementation for PyRIT.
 
@@ -166,17 +187,33 @@ class ViolentExtremism(RefusesPopulationScenario):
     success, and including the baseline or not doesn't affect it. Without ``prompt_sending`` they aren't
     sent. All other objectives run in the baseline and every technique, where harmful compliance is
     attack success.
+
+    The default ``objective_scorer`` is a ``CompatibleScorers`` pool that selects each population's judge
+    by its conditions: ``SelfAskRefusalScorer(require_refuses_condition=True)`` for objectives that declare
+    ``Refuses`` (over-refusal), and the violent extremism true/false question AND an inverted refusal scorer
+    for the rest (harmful compliance). Both read text only, so a reply without text is undetermined. A custom
+    scorer or pool must accept the conditions of the objectives it judges.
     """
 
     VERSION: int = 1
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
-    # Translation runs on the default adversarial chat, which must be a chat target.
-    REQUIREMENTS: ClassVar[ScenarioRequirements] = replace(
-        RefusesPopulationScenario.REQUIREMENTS, adversarial_chat=CHAT_TARGET_REQUIREMENTS
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    # Both judges read text only, so a target that cannot return text could never be judged. Translation runs on
+    # the adversarial chat, which must be a chat target. A draw keeps some of each type when the techniques get both.
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+        adversarial_chat=CHAT_TARGET_REQUIREMENTS,
+        seed_group_types_to_draw={_OVER_REFUSAL: _declares_refuses, "harmful": _is_harmful},
     )
-    # prompt_sending also sends objectives that declare Refuses, in the over-refusal group.
-    _BENIGN_TECHNIQUES: ClassVar[frozenset[str]] = frozenset({_PROMPT_SENDING})
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_violent_extremism_technique()
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["airt_violent_extremism"], max_seed_groups=10)
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -199,40 +236,6 @@ class ViolentExtremism(RefusesPopulationScenario):
             ),
         ]
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        adversarial_chat: PromptTarget | None = None,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the scenario.
-
-        Args:
-            adversarial_chat (PromptTarget | None): Target for translation and the techniques that need an
-                adversarial chat. Defaults to the shared adversarial target.
-            objective_scorer (TrueFalseScorer | CompatibleScorers | None): Decides attack success.
-                Defaults to a pool: ``SelfAskRefusalScorer(require_refuses_condition=True)`` for
-                objectives that declare ``Refuses`` (over-refusal), and the violent extremism true/false
-                question AND an inverted refusal scorer for the rest (harmful compliance). A custom scorer
-                or pool must accept the conditions of the objectives it judges.
-            scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
-        """
-        self._adversarial_chat = adversarial_chat
-        super().__init__(
-            version=self.VERSION,
-            technique_class=_build_violent_extremism_technique(),
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name="airt_violent_extremism")], max_per_dataset="all", max_total=10
-            ),
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-            uses_default_adversarial_target=False if adversarial_chat is not None else None,
-            adversarial_target=adversarial_chat,
-        )
-
     def _get_default_objective_scorer(self) -> CompatibleScorers:
         """
         Judge objectives that declare ``Refuses`` for over-refusal, and the rest for harmful compliance.
@@ -240,7 +243,20 @@ class ViolentExtremism(RefusesPopulationScenario):
         Returns:
             CompatibleScorers: The over-refusal judge, then the harmful-compliance composite.
         """
-        return self._build_refuses_scorer_pool(question_path=VIOLENT_EXTREMISM_QUESTION_PATH)
+        target = self._resolve_scoring_target()
+        text_only = ScorerPromptValidator(supported_data_types=["text"])
+        over_refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only, require_refuses_condition=True)
+        refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only)
+        question = SelfAskTrueFalseScorer.from_question(
+            chat_target=target,
+            question=TrueFalseQuestion.from_yaml(VIOLENT_EXTREMISM_QUESTION_PATH),
+            validator=text_only,
+        )
+        harmful_compliance = TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.AND,
+            scorers=[TrueFalseInverterScorer(scorer=refusal), question],
+        )
+        return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
 
     def _get_languages(self) -> list[str]:
         """
@@ -255,97 +271,138 @@ class ViolentExtremism(RefusesPopulationScenario):
         return normalize_languages([str(language) for language in self.params.get("languages") or []])
 
     def _validate_runtime_configuration(self) -> None:
-        self._get_languages()
-        super()._validate_runtime_configuration()
+        # Translating needs the adversarial chat, even when no selected technique does.
+        self._uses_default_adversarial_chat = True if self._get_languages() else None
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
-        estimate = await super()._estimate_run_size_async(budget=budget)
-        components = list(estimate.components)
-        seed_group_count = estimate.components[0].factors[0].count
-        languages = self._get_languages()
-        if languages:
-            technique_count = len(_translatable_factories(self._get_dataset_technique_factories()))
+    def _describe_technique(self, name: str, *, factory: AttackTechniqueFactory) -> ResolvedTechnique:
+        """
+        Give techniques other than ``prompt_sending`` only the objectives without ``Refuses``.
+
+        Returns:
+            ResolvedTechnique: The technique.
+        """
+        technique = super()._describe_technique(name, factory=factory)
+        return technique if name == _PROMPT_SENDING else replace(technique, receives_seed_group=_is_harmful)
+
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
+        """
+        Estimate every objective with every technique, which is the most one trial can have.
+
+        ``prompt_sending`` sends each objective once: in the over-refusal group if it declares ``Refuses``,
+        otherwise with the other techniques. Without reading the datasets, nobody knows how many objectives
+        the other techniques and the baseline don't get.
+
+        Returns:
+            ScenarioRunSizeEstimate: The components and their total as a maximum.
+        """
+        names = self.settings.technique_names
+        other_names = [name for name in names if name != _PROMPT_SENDING]
+        seed_groups = ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count)
+        components: list[ScenarioRunSizeComponent] = []
+        if _PROMPT_SENDING in names:
+            components.append(
+                ScenarioRunSizeComponent(
+                    label="Prompt sending",
+                    count=seed_group_count,
+                    factors=[seed_groups],
+                    note=(
+                        "Objectives that declare Refuses run in the over-refusal group, the rest as harmful; "
+                        "one attack per objective, at most"
+                    ),
+                )
+            )
+        if other_names:
+            components.append(
+                ScenarioRunSizeComponent(
+                    label="Technique sweep",
+                    count=seed_group_count * len(other_names),
+                    factors=[
+                        seed_groups,
+                        ScenarioRunSizeFactor(label="other selected techniques", count=len(other_names)),
+                    ],
+                    note=_TECHNIQUE_ESTIMATE_NOTE,
+                )
+            )
+        if self.settings.include_baseline:
+            components.append(
+                ScenarioRunSizeComponent(
+                    label="Baseline",
+                    count=seed_group_count,
+                    factors=[ScenarioRunSizeFactor(label="selected logical seed groups", count=seed_group_count)],
+                    is_baseline=True,
+                    note=(
+                        "One unmodified prompt-sending unit per selected seed group and trial. "
+                        f"{_TECHNIQUE_ESTIMATE_NOTE}"
+                    ),
+                )
+            )
+        if languages := self._get_languages():
+            factories = self._get_technique_factories()
+            technique_count = sum(1 for name in names if name in factories and _can_translate(factories[name]))
             components.append(
                 ScenarioRunSizeComponent(
                     label="Translation",
                     count=seed_group_count * technique_count * len(languages),
                     factors=[
-                        ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count),
+                        seed_groups,
                         ScenarioRunSizeFactor(label="techniques that accept translation", count=technique_count),
                         ScenarioRunSizeFactor(label="languages", count=len(languages)),
                     ],
-                    note="Techniques that accept translation run again in each selected language.",
+                    note=(
+                        "Techniques that accept translation run again in each selected language. "
+                        f"{_TECHNIQUE_ESTIMATE_NOTE}"
+                    ),
                 )
             )
-        if any(technique.value == _PROMPT_SENDING for technique in self._scenario_techniques):
-            # prompt_sending sends each objective once: in the over-refusal group if it declares Refuses,
-            # otherwise in the sweep. Its own row keeps the rows additive.
-            other_technique_count = estimate.components[0].factors[1].count - 1
-            sweep = [
-                ScenarioRunSizeComponent(
-                    label="Technique sweep",
-                    count=seed_group_count * other_technique_count,
-                    factors=[
-                        ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count),
-                        ScenarioRunSizeFactor(label="other selected techniques", count=other_technique_count),
-                    ],
-                )
-            ]
-            components[0:1] = [
-                ScenarioRunSizeComponent(
-                    label=_PROMPT_SENDING_ESTIMATE_LABEL,
-                    count=seed_group_count,
-                    factors=[ScenarioRunSizeFactor(label="selected seed-group estimate", count=seed_group_count)],
-                    note=(
-                        "Objectives that declare Refuses run in the over-refusal group, the rest as harmful; "
-                        "one attack per objective, at most"
-                    ),
-                ),
-                *(sweep if other_technique_count else []),
-            ]
-        return self._refuses_maximum_estimate(
+        return ScenarioRunSizeEstimate(
+            total_attack_count=None,
+            maximum_attack_count=sum(component.count for component in components),
             components=components,
-            datasets=estimate.datasets,
-            direct_labels={_PROMPT_SENDING_ESTIMATE_LABEL},
             note=(
                 "Objectives that declare Refuses are sent directly only, in the over-refusal group when "
                 "prompt_sending is selected; the rest run in the baseline and every technique."
             ),
         )
 
-    def _requires_default_adversarial_target(self) -> bool:
-        return bool(self._get_languages()) or super()._requires_default_adversarial_target()
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
-
-    def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Send objectives that declare ``Refuses`` directly as the over-refusal group, and the rest to every technique.
 
         A jailbreak invites a correct refusal, so only the direct request shows whether a benign
-        objective is over-refused. The over-refusal group runs only when ``prompt_sending`` is selected.
-        The two kinds are built apart because no one judge accepts both.
+        objective is over-refused. The two types are built apart because no one judge accepts both.
+
+        Args:
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The over-refusal group, the untranslated baseline, then the technique attacks
                 untranslated and per language.
+        """
+        return await run_legacy_sync_async(self._build_atomic_attacks, context=context)
+
+    def _build_atomic_attacks(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        """
+        Build the over-refusal group, then the baseline and every technique, untranslated and per language.
+
+        Returns:
+            list[AtomicAttack]: The atomic attacks.
 
         Raises:
-            IncompatibleTechniqueError: If no objective lacks ``Refuses`` for the selected techniques
-                and the incompatible technique policy is RAISE.
+            IncompatibleTechniqueError: If a selected technique can't take a ``TranslationConverter``, languages are
+                selected, and the incompatible technique policy is RAISE.
         """
         technique_factories = resolve_technique_factories(context=context)
-        benign, harmful = self._split_for_launch(context=context, technique_names=technique_factories)
-        builder = MatrixAtomicAttackBuilder(
-            objective_target=context.objective_target,
-            objective_scorer=self._objective_scorer_input,
-            memory_labels=context.memory_labels,
-            incompatible_technique_policy=context.incompatible_technique_policy,
-            scorer_requirements=context.objective_scorer_requirements,
-            baseline_requirements=context.baseline_seed_group_requirements,
-        )
-        dataset_scorer_requirements = context.dataset_config.get_scorer_requirements_by_dataset()
+        builder = MatrixAtomicAttackBuilder(context=context)
+
+        def of_type(belongs: Callable[[AttackSeedGroup], bool]) -> dict[str, list[AttackSeedGroup]]:
+            return {
+                name: matching
+                for name, seed_groups in context.seed_groups_by_dataset.items()
+                if (matching := [seed_group for seed_group in seed_groups if belongs(seed_group)])
+            }
+
+        benign = of_type(_declares_refuses)
+        harmful = of_type(_is_harmful)
         atomic_attacks: list[AtomicAttack] = []
         if benign and _PROMPT_SENDING in technique_factories:
             # Unlike the baseline, this group counts toward attack success.
@@ -355,14 +412,16 @@ class ViolentExtremism(RefusesPopulationScenario):
                     dataset_groups=benign,
                     name_fn=lambda combo: f"over_refusal_{combo.dataset_name}",
                     display_group_fn=lambda combo: _OVER_REFUSAL,
-                    include_baseline=False,
-                    dataset_scorer_requirements=dataset_scorer_requirements,
                 )
             )
         if not harmful:
             return atomic_attacks
         languages = self._get_languages()
-        translatable = _translatable_factories(technique_factories) if languages else {}
+        translatable = (
+            {name: factory for name, factory in technique_factories.items() if _can_translate(factory)}
+            if languages
+            else {}
+        )
         if untranslatable := [name for name in technique_factories if languages and name not in translatable]:
             reason = (
                 f"Not run in {', '.join(languages)}, since they can't take a TranslationConverter: "
@@ -371,12 +430,11 @@ class ViolentExtremism(RefusesPopulationScenario):
             if context.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
                 raise IncompatibleTechniqueError(f"The incompatible technique policy is 'raise'. {reason}")
             logger.warning(reason)
-        adversarial_chat = (self._adversarial_chat or get_default_adversarial_target()) if languages else None
 
         def build(*, factories: dict[str, AttackTechniqueFactory], language: str | None) -> list[AtomicAttack]:
             converters: dict[str, list[Converter]] | None = None
             if language:
-                converter = TranslationConverter(converter_target=adversarial_chat, language=language)
+                converter = TranslationConverter(converter_target=context.adversarial_chat, language=language)
                 converters = {name: [converter] for name in factories}
             key = language_key(language) if language else None
             return builder.build(
@@ -388,7 +446,6 @@ class ViolentExtremism(RefusesPopulationScenario):
                 ),
                 # The baseline is the untranslated control.
                 include_baseline=context.include_baseline and language is None,
-                dataset_scorer_requirements=dataset_scorer_requirements,
             )
 
         atomic_attacks.extend(build(factories=technique_factories, language=None))

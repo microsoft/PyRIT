@@ -16,25 +16,24 @@
 #
 # ## Understanding Scorer Metrics
 #
-# PyRIT has metrics for many scorers checked in. Before diving into how to retrieve or create metrics, it's important to understand what they measure and how scorer identity determines which metrics apply.
+# PyRIT has metrics for many scorers checked in. Before diving into how to retrieve or create metrics, it's important to understand what they measure and how PyRIT decides which metrics apply to a scorer.
 #
-# ### Scorer Identity
+# ### Evaluation Hash
 #
-# Every scorer has a unique **identity hash** computed from its complete configuration:
+# PyRIT stores and looks up metrics by a scorer's **evaluation hash**. It covers what can change a score:
 # - Scorer type (e.g., `SelfAskRefusalScorer`)
 # - System and user prompt templates
-# - Target model information (model name)
-# - Temperature and other generation parameters
+# - The model that judges, and its temperature and `top_p`. For now, its other settings, such as its reasoning effort, don't change the hash
 # - Any scorer-specific configuration
 #
-# This means changing *any* of these values creates a new scorer identity. The reason these are variables is because they _might_ change performance—does changing the temperature increase or decrease accuracy? Metrics let you experiment and find out.
+# Changing *any* of these gives a new hash, because it _might_ change performance. Does a higher temperature increase or decrease accuracy? Metrics let you experiment and find out.
+#
+# The hash leaves out where the model is deployed, so metrics measured on one endpoint also apply to the same model on another. If your deployment has its own name, set the target's `underlying_model` to the model it runs. See [Evaluation Identifiers](../memory/3_memory_data_types.md#evaluation-identifiers).
 #
 # If any scoring trial returns no verdict for a response, the evaluator excludes that response from
 # accuracy and error calculations. `num_responses` counts rows used; `num_input_responses` counts
 # rows supplied. Compare them before interpreting the metrics. Older saved results may have no
 # input count, so their coverage cannot be recovered from the metrics alone.
-#
-# Metrics are stored and retrieved by this identity hash, so the same scorer configuration will always get the same cached metrics.
 
 # %%
 from pyrit.prompt_target import OpenAIChatTarget
@@ -46,7 +45,7 @@ await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
 # Create a refusal scorer
 refusal_scorer = SelfAskRefusalScorer(chat_target=OpenAIChatTarget(temperature=0.9))
 
-# View the scorer's full identity - this determines which metrics apply
+# View the scorer's identity. Its evaluation hash determines which metrics apply
 scorer_identity = refusal_scorer.get_identifier()
 print("Scorer Identity:")
 print(f"  Type: {scorer_identity.class_name}")
@@ -54,7 +53,7 @@ system_prompt = scorer_identity.params.get("system_prompt_template")
 print(f"  System Prompt: {system_prompt[:50] if system_prompt else 'None'}...")
 prompt_target = scorer_identity.get_child("prompt_target")
 print(f"  Target Info: {prompt_target}")
-print(f"  Identity Hash: {scorer_identity.hash}")
+print(f"  Evaluation Hash: {scorer_identity.eval_hash}")
 
 # %% [markdown]
 # ### Objective Metrics
@@ -126,7 +125,7 @@ print(f"  Identity Hash: {scorer_identity.hash}")
 #
 # ### Retrieving Cached Metrics for a Scorer
 #
-# Use `get_scorer_metrics()` on any scorer instance to retrieve cached results matching its identity:
+# Use `get_scorer_metrics()` on any scorer instance to retrieve the metrics saved for its evaluation hash:
 
 # %%
 import os
@@ -151,7 +150,7 @@ objective_scorer = TrueFalseInverterScorer(
 )
 
 # Retrieve pre-computed metrics (from PyRIT team's evaluation runs)
-# using the scorer's identity hash
+# using the scorer's evaluation hash
 cached_metrics = objective_scorer.get_scorer_metrics()
 
 if cached_metrics:
@@ -186,7 +185,7 @@ harm_scorer = SelfAskLikertScorer.from_likert_scale(
     likert_scale=LikertScalePaths.EXPLOITS_SCALE.load(),
 )
 
-# Retrieve pre-computed metrics using the scorer's identity hash
+# Retrieve pre-computed metrics using the scorer's evaluation hash
 harm_metrics = harm_scorer.get_scorer_metrics()
 
 if harm_metrics:
@@ -264,7 +263,7 @@ for _i, e in enumerate(sorted_by_mae[:5], 1):
 #
 # ### Caching and Skip Logic
 #
-# When you call `evaluate_async()` on a scorer, the evaluation framework follows a smart caching strategy to avoid redundant work. It checks the metrics registry (a JSONL file) for an existing entry matching the scorer's identity hash. The decision to skip or run evaluation depends on:
+# When you call `evaluate_async()` on a scorer, the evaluation framework follows a smart caching strategy to avoid redundant work. It checks the metrics registry (a JSONL file) for an existing entry matching the scorer's evaluation hash. The decision to skip or run evaluation depends on:
 #
 # 1. **No existing entry**: Run the full evaluation
 # 2. **Different dataset files** (the sorted CSV file names differ) or, for harm scorers, a different `harm_category`: Re-run and replace the old entry
@@ -280,7 +279,7 @@ for _i, e in enumerate(sorted_by_mae[:5], 1):
 # %% [markdown]
 # ### Running an Objective Evaluation
 #
-# Call `evaluate_async()` on any scorer instance. The scorer's identity (including system prompt, model, temperature) determines which cached results apply.
+# Call `evaluate_async()` on any scorer instance. The scorer's evaluation hash (from its system prompt, model, temperature, and so on) determines which cached results apply.
 
 # %%
 from typing import cast

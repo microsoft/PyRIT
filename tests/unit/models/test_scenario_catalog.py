@@ -77,8 +77,8 @@ def test_run_size_estimate_preserves_legacy_total_and_serializes_additively() ->
     assert estimate.maximum_attack_count == 6
     payload = estimate.model_dump(mode="json")
     assert payload.pop("dataset_options")["supports_overrides"] is True
-    assert payload.pop("dataset_defaults")["sources"] == []
-    assert payload.pop("effective_datasets")["sources"] == []
+    assert payload.pop("dataset_defaults")["dataset_names"] == []
+    assert payload.pop("effective_datasets")["dataset_names"] == []
     assert list(payload["effective_parameters"]) == ["include_baseline", "techniques"]
     assert payload == {
         "status": "exact",
@@ -437,12 +437,6 @@ def test_estimate_preserves_ordered_datasets_structurally() -> None:
             "dataset_name": "harmbench",
         }
     ]
-
-
-def test_estimate_request_reuses_dataset_filter_validation() -> None:
-    """Configured estimates reject the same unsupported dataset filters as launches."""
-    with pytest.raises(ValidationError, match="Unknown dataset filter 'unknown'"):
-        ScenarioRunSizeEstimateRequest(dataset_filters={"unknown": ["value"]})
 
 
 def test_exact_selection_support_follows_the_reason() -> None:

@@ -12,7 +12,7 @@ import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
 import { DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
 import type {
   AttackFindingItem, ScenarioActiveConversation, ScenarioHierarchyNode, ScenarioHierarchyProjection,
-  ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunPlan, ScenarioRunSummary,
+  ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunPlan, ScenarioRunSummary, SeedGroupDrawReport,
 } from '@/types'
 import { scenarioRunAttackRoutePath, scenarioRunRoutePath } from '@/utils/routeParams'
 import { INITIAL_SCENARIO_RUN_PROGRESS_STATE, type ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
@@ -1193,6 +1193,30 @@ describe('ScenarioRunPage', () => {
     const wrapper = progress.closest('[aria-hidden="true"]')
     expect(wrapper).not.toBeNull()
     expect(wrapper).toHaveAttribute('inert')
+  })
+
+  it.each([
+    ['with', TECHNIQUE, ['Identity for test.scenario', 'Seed groups']],
+    ['without', null, ['Seed groups']],
+  ])('expands what the run kept and skipped as JSON %s a saved identity, also with a single atomic attack', async (
+    _, identity, rowNames,
+  ) => {
+    const user = userEvent.setup()
+    const seedGroupDraw: SeedGroupDrawReport = {
+      checked_count: 3, kept_count: 2, max_seed_groups: 'all' as const, reached_check_limit: false, datasets: [],
+      skip_reasons: [{ reason: 'no audio', count: 1 }], techniques_without_compatible_seed_groups: [], techniques_left_out_by_maximum: [],
+    }
+    state = makeState({
+      plan: SINGLE_PLAN, run: { ...RUN, scenario_identity: identity, seed_group_draw: seedGroupDraw }, results: [ATTEMPT],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+
+    const rows = within(screen.getByRole('table', { name: 'Scenario configuration' })).getAllByRole('button')
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(rowNames)
+    expect(screen.queryByRole('region', { name: 'Seed groups' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Seed groups' }))
+    const report = screen.getByRole('region', { name: 'Seed groups' })
+    expect(JSON.parse(report.textContent ?? '')).toEqual(seedGroupDraw)
   })
 
   it('shows a single completed atomic attack as one framed card without group sections', async () => {
