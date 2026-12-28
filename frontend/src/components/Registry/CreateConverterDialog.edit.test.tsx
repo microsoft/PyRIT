@@ -125,7 +125,7 @@ describe('CreateConverterDialog changing a saved converter', () => {
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
   })
 
-  it("puts emptied text back to the converter's default, and needs a required setting", async () => {
+  it('saves cleared text empty, and needs a required setting', async () => {
     const user = userEvent.setup()
     mockRecipe([SAVED, 'v1'])
     renderEdit()
@@ -149,7 +149,43 @@ describe('CreateConverterDialog changing a saved converter', () => {
     await user.selectOptions(target, 'chat')
     await user.click(saveButton())
     await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
-    expect(sentRecipe()).toEqual(recipe({ offset: 6, words: ['a, b', 'c'], converter_target: 'chat', opaque: { keep: null } }))
+    expect(sentRecipe()).toEqual({ ...SAVED, params: { ...SAVED.params, offset: 6, suffix: '' } })
+  })
+
+  it("fills in a default the file leaves out, and puts what isn't text back to it when it's cleared", async () => {
+    const user = userEvent.setup()
+    mockConverterType('UrlConverter', [
+      parameter('safe', 'str', { default: '/' }), parameter('note', 'str | None'), parameter('retries', 'int', { default: '3' }),
+    ])
+    const saved = recipe({ note: 'x', retries: 5 }, { class_name: 'UrlConverter' })
+    mockRecipe([saved, 'v1'])
+    renderEdit()
+
+    const safe = await textbox(/^safe/)
+    expect(safe).toHaveValue('/')
+    await user.clear(await textbox(/^note/))
+    const retries = await textbox(/^retries/)
+    await user.clear(retries)
+    expect(retries).toHaveAttribute('placeholder', '3')
+    await user.click(saveButton())
+    await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
+    expect(sentRecipe()).toEqual({ ...saved, params: {} })
+
+    mockedRecipesApi.replace.mockClear()
+    await user.clear(safe)
+    await user.click(saveButton())
+    await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(2) })
+    expect(sentRecipe()).toEqual({ ...saved, params: { safe: '' } })
+  })
+
+  it("doesn't show the default where the saved text is empty", async () => {
+    mockRecipe([recipe({ ...SAVED.params, suffix: '' }), 'v1'])
+    renderEdit()
+
+    const suffix = await textbox(/^suffix/)
+    expect(suffix).toHaveValue('')
+    expect(suffix).not.toHaveAttribute('placeholder')
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('keeps an empty replacement, which means deleting the match', async () => {
@@ -180,9 +216,7 @@ describe('CreateConverterDialog changing a saved converter', () => {
     await user.click(saveButton())
 
     await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
-    expect(sentRecipe()).toEqual(recipe({
-      offset: 5, words: ['a, b', 'c'], converter_target: 'chat', opaque: { keep: null }, seed,
-    }))
+    expect(sentRecipe()).toEqual(recipe({ ...SAVED.params, suffix: '', seed }))
   })
 
   it('changes one part of a structured setting and leaves the rest as saved', async () => {

@@ -201,6 +201,11 @@ function sendsTypedValue(parameter: Parameter): boolean {
   return TYPED_CONTROL_KINDS.has(getParameterControlKind(parameter))
 }
 
+/** Text is saved as the field shows it, so an empty one doesn't show the default, which it wouldn't use. */
+function withoutTextDefault(parameter: Parameter): Parameter {
+  return sendsTypedValue(parameter) ? parameter : { ...parameter, default: null }
+}
+
 /** A registered converter's own settings, as its identifier and its editable parameters give them. */
 function registeredSettings(converter: ConverterInstance): Record<string, unknown> {
   return {
@@ -559,7 +564,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
   const fillFromSaved = ({ class_name: className, params }: ComponentRecipe): void => {
     const parameters = converterTypes.find((item) => item.converter_type === className)?.parameters ?? []
     setSelectedType(className)
-    setParameterValues(getInitialFormValues(parameters, params, { prefillDefaults: false }))
+    setParameterValues(getInitialFormValues(parameters, params))
   }
 
   // Hand the keyboard to the failure once React has committed it. A frame
@@ -666,14 +671,14 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
     && !parameter.default
     && !acceptsEmptySearchReplaceValue(selectedType, parameter.name)
     && !formValueIsSet(parameterValues[parameter.name])
-  /** What create would send for each setting, without one that goes back to its default. */
+  /** What create would send for each setting, without one that's no longer set. */
   const buildSavedParams = (): Record<string, unknown> => Object.fromEntries(editableParameters.map((parameter) => {
     const { name } = parameter
     const value = parameterValues[name]
     if (isMissing(parameter)) return [name, new UnsendableValue(value, `${name} is required.`)]
     if (sendsTypedValue(parameter)) return [name, buildEachParameter([parameter], parameterValues)[name]]
-    const emptied = value === '' && !acceptsEmptySearchReplaceValue(selectedType, name)
-    return [name, emptied ? undefined : value]
+    const cleared = value === '' && parameter.default == null && !acceptsEmptySearchReplaceValue(selectedType, name)
+    return [name, cleared ? undefined : value]
   }))
   const savedForm = useSavedEntryForm<ComponentRecipe>({
     reading: savedEdit.reading,
@@ -1075,7 +1080,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
                     </Text>
                   )}
                   <div className={styles.parameterGrid}>
-                    {editableParameters.map((parameter) => (
+                    {(changingSaved ? editableParameters.map(withoutTextDefault) : editableParameters).map((parameter) => (
                       <div key={`${selectedType}:${parameter.name}`} className={styles.parameterRow}>
                         {parameter.variants || parameter.multiline ? (
                           <ParameterField
