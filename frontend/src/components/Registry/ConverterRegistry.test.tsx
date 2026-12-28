@@ -27,12 +27,10 @@ jest.mock('./CreateConverterDialog', () => {
   const fluent = jest.requireActual('@fluentui/react-components')
   return {
     __esModule: true,
-    default: ({ open, onClose, onCreated, savedName, onSaved }: {
+    default: ({ open, onClose, job }: {
       open: boolean
       onClose: () => void
-      onCreated: (converterId: string) => void
-      savedName?: string
-      onSaved?: () => void
+      job: { kind: 'create', onCreated: (converterId: string) => void } | { kind: 'saved', name: string, onSaved: () => void }
     }) => (
       <fluent.Dialog
         open={open}
@@ -40,14 +38,15 @@ jest.mock('./CreateConverterDialog', () => {
       >
         <fluent.DialogSurface>
           <fluent.DialogBody>
-            <fluent.DialogTitle>{savedName ? `Edit converter '${savedName}'` : 'Create converter'}</fluent.DialogTitle>
+            <fluent.DialogTitle>{job.kind === 'saved' ? `Edit converter '${job.name}'` : 'Create converter'}</fluent.DialogTitle>
             <fluent.DialogActions>
               <fluent.Button onClick={onClose}>Cancel</fluent.Button>
-              {savedName && <fluent.Button onClick={onSaved}>Save Changes</fluent.Button>}
-              <fluent.Button onClick={() => onCreated('base64-default')}>Create</fluent.Button>
-              <fluent.Button onClick={() => { mockPendingCreate = onCreated }}>
-                Create slowly
-              </fluent.Button>
+              {job.kind === 'saved' ? <fluent.Button onClick={job.onSaved}>Save Changes</fluent.Button> : <>
+                <fluent.Button onClick={() => job.onCreated('base64-default')}>Create</fluent.Button>
+                <fluent.Button onClick={() => { mockPendingCreate = job.onCreated }}>
+                  Create slowly
+                </fluent.Button>
+              </>}
             </fluent.DialogActions>
           </fluent.DialogBody>
         </fluent.DialogSurface>

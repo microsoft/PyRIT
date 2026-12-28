@@ -99,17 +99,24 @@ interface DialogError {
   fileReadParameter?: string
 }
 
+/** What the dialog is opened for: a new converter, a registered one's settings for one run, or a change to a saved one. */
+type ConverterDialogJob =
+  | { kind: 'create'; onCreated: (converterId: string, isCurrentOpening: boolean) => void }
+  | {
+    kind: 'run'
+    converter: ConverterInstance
+    /** The settings the run already has. */
+    spec?: SourceInstanceSpec | undefined
+    /** Defaults to true. */
+    allowUploads?: boolean
+    onTemporary: (spec: SourceInstanceSpec, identifier: ConverterIdentifier) => void
+  }
+  | { kind: 'saved'; name: string; onSaved: () => void }
+
 interface CreateConverterDialogProps {
   open: boolean
   onClose: () => void
-  onCreated: (converterId: string, isCurrentOpening: boolean) => void
-  editing?: { converter: ConverterInstance; spec?: SourceInstanceSpec | undefined }
-  onTemporary?: (spec: SourceInstanceSpec, identifier: ConverterIdentifier) => void
-  allowUploads?: boolean
-  /** The saved converter to change, instead of creating one or changing one run's settings. */
-  savedName?: string
-  /** Called once the saved converter is changed. */
-  onSaved?: () => void
+  job: ConverterDialogJob
 }
 
 /** A name the backend said is taken. */
@@ -427,20 +434,17 @@ function ParameterInput({
   )
 }
 
-export default function CreateConverterDialog({
-  open,
-  onClose,
-  onCreated,
-  editing,
-  onTemporary,
-  allowUploads = true,
-  savedName,
-  onSaved,
-}: CreateConverterDialogProps) {
+export default function CreateConverterDialog({ open, onClose, job }: CreateConverterDialogProps) {
   const styles = useCreateConverterDialogStyles()
-  const savedEdit = useSavedEntryEdit<ComponentRecipe>('converters', savedName ?? null)
-  const changingSaved = savedName !== undefined
-  const creating = !editing && !changingSaved
+  const savedEdit = useSavedEntryEdit<ComponentRecipe>('converters', job.kind === 'saved' ? job.name : null)
+  const changingSaved = job.kind === 'saved'
+  const creating = job.kind === 'create'
+  // Saved converters can't keep uploaded files.
+  const allowUploads = creating || (job.kind === 'run' && job.allowUploads !== false)
+  const runConverter = job.kind === 'run' ? job.converter : undefined
+  const runSpec = job.kind === 'run' ? job.spec : undefined
+  // A caller can give the job as a new object on each render, which doesn't start another opening.
+  const editing = useMemo(() => runConverter && { converter: runConverter, spec: runSpec }, [runConverter, runSpec])
   const [converterTypes, setConverterTypes] = useState<ConverterTypeEntry[]>([])
   const [searchText, setSearchText] = useState<string | null>(null)
   const [targets, setTargets] = useState<TargetInstance[]>([])
@@ -686,7 +690,7 @@ export default function CreateConverterDialog({
     return null
   }
 
-  const saveChanges = async (): Promise<void> => {
+  const saveChanges = async (onSaved: () => void): Promise<void> => {
     const recipe = checkedRecipe()
     if (!recipe) return
     setSubmitting(true)
@@ -694,7 +698,7 @@ export default function CreateConverterDialog({
     const refusal = await savedEdit.save(recipe)
     setSubmitting(false)
     if (refusal) setError({ message: refusal.message, fromSubmit: true })
-    else onSaved?.()
+    else onSaved()
   }
 
   const lookAgain = async (): Promise<void> => {
@@ -848,8 +852,8 @@ export default function CreateConverterDialog({
   const submit = async () => {
     // Enter in a field submits the form even while the button is disabled.
     if (readingFile) return
-    if (changingSaved) {
-      if (!submitDisabled) await saveChanges()
+    if (job.kind === 'saved') {
+      if (!submitDisabled) await saveChanges(job.onSaved)
       return
     }
     if (!selectedType || (!editing && editableParameters.some(isMissing))) {
@@ -882,20 +886,19 @@ export default function CreateConverterDialog({
     setSubmitting(true)
     setError(null)
     try {
-      if (editing) {
-        if (!onTemporary) throw new Error('Temporary converter settings need an apply handler.')
+      if (job.kind === 'run') {
         const spec: SourceInstanceSpec = {
-          source_name: editing.spec?.source_name ?? editing.converter.converter_id,
-          source_hash: editing.spec?.source_hash ?? editing.converter.identifier.hash,
+          source_name: job.spec?.source_name ?? job.converter.converter_id,
+          source_hash: job.spec?.source_hash ?? job.converter.identifier.hash,
           params: {
             // Settings applied before copies kept their source's connection would now be refused.
-            ...Object.fromEntries(Object.entries(editing.spec?.params ?? {})
+            ...Object.fromEntries(Object.entries(job.spec?.params ?? {})
               .filter(([name]: [string, unknown]) => !changedParameters.has(name) && !lockedParameterNames.has(name))),
             ...params,
           },
         }
         const response = await convertersApi.buildConverter(selectedType, spec)
-        if (openEpochRef.current === epoch) onTemporary(spec, response.identifier)
+        if (openEpochRef.current === epoch) job.onTemporary(spec, response.identifier)
         return
       }
       const response = await convertersApi.createConverter({ name: nameValue, type: selectedType, params, persist })
@@ -905,7 +908,7 @@ export default function CreateConverterDialog({
       if (openEpochRef.current === epoch) {
         reset()
       }
-      onCreated(response.converter_id, openEpochRef.current === epoch)
+      job.onCreated(response.converter_id, openEpochRef.current === epoch)
     } catch (err) {
       // A failure from an opening the user has already left stays out of the
       // one in front of them, and out of its focus.
@@ -932,7 +935,7 @@ export default function CreateConverterDialog({
       <DialogSurface className={styles.surface}>
         <DialogBody className={styles.body}>
           <DialogTitle>
-            {changingSaved ? `Edit converter '${savedName}'` : editing ? 'Converter Settings' : 'Add Converter'}
+            {job.kind === 'saved' ? `Edit converter '${job.name}'` : editing ? 'Converter Settings' : 'Add Converter'}
           </DialogTitle>
           <DialogContent className={styles.content}>
             <form
@@ -1103,7 +1106,7 @@ export default function CreateConverterDialog({
                           onBrowse={() => browse(parameter.name)}
                           onFiles={(files: File[], onReadSuccess?: () => void) =>
                             readFiles(parameter.name, files, onReadSuccess)}
-                          allowUploads={allowUploads && !changingSaved}
+                          allowUploads={allowUploads}
                           changingSaved={changingSaved}
                           disabled={submitting}
                           selectedFile={selectedFiles[parameter.name]}

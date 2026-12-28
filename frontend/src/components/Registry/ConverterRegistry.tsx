@@ -361,28 +361,33 @@ export default function ConverterRegistry() {
       <CreateConverterDialog
         open={createToken !== null}
         onClose={closeDialog}
-        onCreated={() => {
-          // This closure holds the token the create request was submitted
-          // under. A response that outlived its own dialog still refreshes the
-          // list, but only the opening it belongs to may clear the dialog state
-          // and move focus, so it cannot pull focus out of a dialog the user
-          // opened in the meantime or close one they reopened.
-          if (createToken && openDialogRef.current === createToken) {
-            closeDialog()
-            restoreFocus(newConverterRef.current)
-          }
-          void loadConverters()
+        job={{
+          kind: 'create',
+          onCreated: () => {
+            // This closure holds the token the create request was submitted
+            // under. A response that outlived its own dialog still refreshes the
+            // list, but only the opening it belongs to may clear the dialog state
+            // and move focus, so it cannot pull focus out of a dialog the user
+            // opened in the meantime or close one they reopened.
+            if (createToken && openDialogRef.current === createToken) {
+              closeDialog()
+              restoreFocus(newConverterRef.current)
+            }
+            void loadConverters()
+          },
         }}
       />
       {editedName !== null && (
         <CreateConverterDialog
           open
-          savedName={editedName}
           onClose={closeDialog}
-          onCreated={() => { throw new Error('An edit must not register a converter.') }}
-          onSaved={() => {
-            closeDialog()
-            void loadConverters()
+          job={{
+            kind: 'saved',
+            name: editedName,
+            onSaved: () => {
+              closeDialog()
+              void loadConverters()
+            },
           }}
         />
       )}

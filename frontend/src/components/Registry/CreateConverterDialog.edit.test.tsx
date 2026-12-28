@@ -70,8 +70,7 @@ function renderEdit(): void {
   render(
     <FluentProvider theme={webLightTheme}>
       <UserPreferencesProvider accountKey="local">
-        <CreateConverterDialog open savedName="saved_text" onSaved={onSaved} onClose={onClose}
-          onCreated={() => { throw new Error('An edit must not register a converter.') }} />
+        <CreateConverterDialog open onClose={onClose} job={{ kind: 'saved', name: 'saved_text', onSaved }} />
       </UserPreferencesProvider>
     </FluentProvider>,
   )
