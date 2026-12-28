@@ -15,9 +15,14 @@ from build_scripts.choose_test_shard import SHARD_COUNT, choose_shard, main, sha
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ALL_SHARDS = set(range(SHARD_COUNT))
-JOBS = yaml.load(
-    (REPO_ROOT / ".github" / "workflows" / "build_and_test.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader
-)["jobs"]
+
+
+def _jobs(workflow: str) -> dict:
+    text = (REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    return yaml.load(text, Loader=yaml.BaseLoader)["jobs"]
+
+
+JOBS = _jobs("build_and_test.yml")
 MATRIX = JOBS["main-job"]["strategy"]["matrix"]
 OPERATING_SYSTEMS, PYTHONS, EXTRAS = MATRIX["os"], MATRIX["python"], MATRIX["package_extras"]
 
@@ -65,6 +70,11 @@ def test_pr_and_merge_queue_together_cover_every_python_on_every_os_and_with_eac
     for extra, python in product(EXTRAS, PYTHONS):
         shards = _shards(os_names=OPERATING_SYSTEMS, pythons=[python], extras=[extra], merge_queue=(False, True))
         assert shards == ALL_SHARDS
+
+
+def test_full_run_has_every_combination_and_macos() -> None:
+    matrix = _jobs("unit_tests_full.yml")["unit-tests"]["strategy"]["matrix"]
+    assert matrix == {"os": [*OPERATING_SYSTEMS, "macos-latest"], "python": PYTHONS, "package_extras": EXTRAS}
 
 
 @pytest.mark.parametrize("merge_queue", [False, True])

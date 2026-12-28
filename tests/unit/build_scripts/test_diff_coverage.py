@@ -200,8 +200,13 @@ def test_workflow_preserves_checkout_scope_and_overall_coverage() -> None:
     measure = next(step for step in workflow["jobs"]["main-job"]["steps"] if step.get("name") == "Run unit tests")
     assert measure["env"]["COVERAGE_CORE"] == "sysmon"
     makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-    recipe = makefile.split("\nunit-test-cov-xml:\n", 1)[1].split("\n\n", 1)[0]
-    assert "--cov-fail-under=78" in recipe
+    # CI combines the coverage of several jobs. unit-test-cov-xml is the local equivalent.
+    for target, threshold in [
+        ("unit-test-cov-combine", "--fail-under=78"),
+        ("unit-test-cov-xml", "--cov-fail-under=78"),
+    ]:
+        recipe = makefile.split(f"\n{target}:\n", 1)[1].split("\n\n", 1)[0]
+        assert threshold in recipe
 
 
 @pytest.mark.parametrize("target", ["diff-cover", "unit-test-diff-cover"])

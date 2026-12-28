@@ -50,7 +50,12 @@ def main() -> None:
     parser.add_argument("--os", choices=["ubuntu-latest", "windows-latest"], required=True)
     parser.add_argument("--python", required=True, help="For example 3.12.")
     parser.add_argument("--extras", choices=["dev", "dev_all"], required=True)
-    parser.add_argument("--event", required=True, help="The GitHub event that started the run, such as merge_group.")
+    parser.add_argument(
+        "--event",
+        choices=["pull_request", "merge_group", "workflow_dispatch"],
+        required=True,
+        help="The GitHub event that started the run.",
+    )
     parser.add_argument("--output", type=Path, required=True, help="Where to write the file list, for pytest @file.")
     args = parser.parse_args()
     shard = choose_shard(
