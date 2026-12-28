@@ -276,16 +276,17 @@ function isAzureMlEndpoint(endpoint: string): boolean {
   }
 }
 
+/** What the dialog is opened for: a new target, or a change to a saved one. */
+type TargetDialogJob =
+  | { kind: 'create'; onCreated: () => void }
+  | { kind: 'saved'; name: string; onSaved: () => void }
+
 interface CreateTargetDialogProps {
   open: boolean
   onClose: () => void
-  onCreated: () => void
+  job: TargetDialogJob
   /** Existing targets, passed from the parent to avoid a redundant API call. */
   existingTargets?: TargetInstance[]
-  /** The saved target to change, instead of creating one. */
-  savedName?: string
-  /** Called once the saved target is changed. */
-  onSaved?: () => void
 }
 
 /** State for one selected inner target in the RoundRobinTarget form. */
@@ -345,12 +346,10 @@ function isCompatible(a: TargetInstance, b: TargetInstance): boolean {
   )
 }
 
-export default function CreateTargetDialog({
-  open, onClose, onCreated, existingTargets, savedName, onSaved,
-}: CreateTargetDialogProps) {
+export default function CreateTargetDialog({ open, onClose, job, existingTargets }: CreateTargetDialogProps) {
   const styles = useCreateTargetDialogStyles()
-  const savedEdit = useSavedEntryEdit<ComponentRecipe>('targets', savedName ?? null)
-  const changingSaved = savedName !== undefined
+  const savedEdit = useSavedEntryEdit<ComponentRecipe>('targets', job.kind === 'saved' ? job.name : null)
+  const changingSaved = job.kind === 'saved'
   const [targetType, setTargetType] = useState('')
   const [endpoint, setEndpoint] = useState('')
   // The Entra ID endpoint error waits until the endpoint field is left, so it doesn't flash while a host is typed.
@@ -942,13 +941,13 @@ export default function CreateTargetDialog({
     return formSettings
   }
 
-  const saveChanges = async (): Promise<void> => {
+  const saveChanges = async (onSaved: () => void): Promise<void> => {
     if (savedEdit.outdated || !checkSettings() || !editedRecipe || !hasChanges) return
     setSubmitting(true)
     setError(null)
     const refusal = await savedEdit.save(editedRecipe, !confirmingIdentity)
     setSubmitting(false)
-    if (!refusal) onSaved?.()
+    if (!refusal) onSaved()
     else if (refusal.identityChange) setIdentityChange({ recipe: editedKey })
     else setError(refusal.message)
   }
@@ -966,8 +965,8 @@ export default function CreateTargetDialog({
   }
 
   const handleSubmit = async () => {
-    if (changingSaved) {
-      await saveChanges()
+    if (job.kind === 'saved') {
+      await saveChanges(job.onSaved)
       return
     }
     if (nameBlocked) {
@@ -998,7 +997,7 @@ export default function CreateTargetDialog({
       })
 
       resetForm()
-      onCreated()
+      job.onCreated()
     } catch (err) {
       handleCreateError(err, persist)
     } finally {
@@ -1010,7 +1009,7 @@ export default function CreateTargetDialog({
     <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) handleClose() }}>
       <DialogSurface className={styles.dialogSurface}>
         <DialogBody>
-          <DialogTitle>{changingSaved ? `Edit target '${savedName}'` : 'Create New Target'}</DialogTitle>
+          <DialogTitle>{job.kind === 'saved' ? `Edit target '${job.name}'` : 'Create New Target'}</DialogTitle>
           <DialogContent className={styles.dialogContent}>
             <form
               className={styles.form}

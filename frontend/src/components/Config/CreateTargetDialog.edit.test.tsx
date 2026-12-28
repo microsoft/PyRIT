@@ -79,8 +79,7 @@ const onSaved = jest.fn()
 function renderEdit(): void {
   render(
     <FluentProvider theme={webLightTheme}>
-      <CreateTargetDialog open savedName="chat" onSaved={onSaved} onClose={jest.fn()}
-        onCreated={() => { throw new Error('An edit must not register a target.') }}
+      <CreateTargetDialog open onClose={jest.fn()} job={{ kind: 'saved', name: 'chat', onSaved }}
         existingTargets={[
           makeTarget({ target_registry_name: 'first', model_name: 'llama' }),
           makeTarget({ target_registry_name: 'second', model_name: 'llama' }),

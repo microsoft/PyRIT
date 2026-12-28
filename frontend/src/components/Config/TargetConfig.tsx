@@ -224,19 +224,21 @@ export default function TargetConfig({
       <CreateTargetDialog
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
-        onCreated={handleTargetCreated}
+        job={{ kind: 'create', onCreated: handleTargetCreated }}
         existingTargets={targets}
       />
       {edited && (
         <CreateTargetDialog
           open
-          savedName={edited.name}
           onClose={closeEdit}
-          onCreated={() => { throw new Error('An edit must not register a target.') }}
-          onSaved={() => {
-            closeEdit()
-            watchFocus()
-            fetchTargets()
+          job={{
+            kind: 'saved',
+            name: edited.name,
+            onSaved: () => {
+              closeEdit()
+              watchFocus()
+              fetchTargets()
+            },
           }}
           existingTargets={targets}
         />
