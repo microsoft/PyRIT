@@ -47,7 +47,9 @@ import {
   buildParametersFromForm,
   getInitialFormValues,
   getParameterControlKind,
+  hasLineBreak,
   isStructuredParameterFormValue,
+  KEPT_SETTING_HINT,
   nonNullableTypeName,
   type ParameterControlKind,
   type ParameterFormValue,
@@ -363,7 +365,7 @@ function ParameterInput({
   if (!isEditableParameter(parameter)) {
     return (
       <HelpField label={label} help={help} hint={changingSaved
-        ? "This setting can't be changed here, so it stays as saved."
+        ? KEPT_SETTING_HINT
         : 'This parameter cannot be configured here. Omit it to use the converter default.'}>
         <Input disabled value="" />
       </HelpField>
@@ -462,6 +464,12 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
   const [registryName, setRegistryName] = useState('')
   const [nameEdited, setNameEdited] = useState(false)
   const [parameterValues, setParameterValues] = useState<Record<string, ParameterFormValue>>({})
+  // What the form was filled with, which decides each setting's field, so a field isn't replaced while the user types.
+  const [filledValues, setFilledValues] = useState<Record<string, ParameterFormValue>>({})
+  const fillForm = (values: Record<string, ParameterFormValue>): void => {
+    setFilledValues(values)
+    setParameterValues(values)
+  }
   const [changedParameters, setChangedParameters] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -545,7 +553,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
                 )?.converter_id ?? ''
               }
             }
-            setParameterValues(getInitialFormValues(entry?.parameters ?? [], params, { prefillDefaults: false }))
+            fillForm(getInitialFormValues(entry?.parameters ?? [], params, { prefillDefaults: false }))
             setChangedParameters(defaultedParameters)
           }
         }
@@ -567,7 +575,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
   const fillFromSaved = ({ class_name: className, params }: ComponentRecipe): void => {
     const parameters = converterTypes.find((item) => item.converter_type === className)?.parameters ?? []
     setSelectedType(className)
-    setParameterValues(getInitialFormValues(parameters, params))
+    fillForm(getInitialFormValues(parameters, params, { keepLists: true }))
   }
 
   // Hand the keyboard to the failure once React has committed it. A frame
@@ -674,6 +682,13 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
     && !parameter.default
     && !acceptsEmptySearchReplaceValue(selectedType, parameter.name)
     && !formValueIsSet(parameterValues[parameter.name])
+  /** Whether a setting needs the shared field, which shows line breaks, and a list that its text wouldn't give back. */
+  const usesParameterField = (parameter: Parameter): boolean => {
+    if (parameter.variants || parameter.multiline) return true
+    const filled = filledValues[parameter.name]
+    return isEditableParameter(parameter)
+      && (Array.isArray(filled) || (getParameterControlKind(parameter) === 'text' && hasLineBreak(filled)))
+  }
   // In a run's settings, an empty choice keeps the registered converter's value, so it's only offered if that isn't set.
   const registered = editing ? registeredSettings(editing.converter) : {}
   const canBeUnset = ({ name, default: fallback }: Parameter): boolean => !fallback && (registered[name] ?? '') === ''
@@ -770,7 +785,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
     setSelectedType(converterType)
     const typeEntry = converterTypes.find((item) => item.converter_type === converterType)
     const parameters = typeEntry?.parameters ?? []
-    setParameterValues({
+    fillForm({
       ...getInitialFormValues(parameters.filter((parameter) => parameter.variants)),
       ...Object.fromEntries(
         parameters
@@ -1088,11 +1103,12 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
                   <div className={styles.parameterGrid}>
                     {(changingSaved ? editableParameters.map(withoutTextDefault) : editableParameters).map((parameter) => (
                       <div key={`${selectedType}:${parameter.name}`} className={styles.parameterRow}>
-                        {parameter.variants || parameter.multiline ? (
+                        {usesParameterField(parameter) ? (
                           <ParameterField
                             parameter={parameter}
                             value={parameterValues[parameter.name] ?? ''}
                             disabled={submitting}
+                            allowEmptyList
                             showRequiredError={showValidation && parameter.required}
                             testIdPrefix="structured"
                             onChange={(name, value) => {

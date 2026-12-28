@@ -50,9 +50,22 @@ export function isStructuredParameterFormValue(value: unknown): value is Structu
     && !Array.isArray(candidate.values)
 }
 
+/** Whether a value is text that a one-line field can't show, since it drops line breaks. */
+export function hasLineBreak(value: unknown): value is string {
+  return typeof value === 'string' && /[\r\n]/.test(value)
+}
+
+/** Says that a saved setting's field only shows it, since it couldn't give the rest back when a part is changed. */
+export const KEPT_SETTING_HINT = "This setting can't be changed here, so it stays as saved."
+
 export interface InitialFormValueOptions {
   /** Populate absent values from the parameter declaration. Defaults to true. */
   prefillDefaults?: boolean
+  /**
+   * Keep a list that its field's text wouldn't give back, such as one with a comma in an entry, as a list, which
+   * `ParameterField` only shows. Defaults to false.
+   */
+  keepLists?: boolean
 }
 
 /** Removes only outer nullability, leaving nullable list elements intact. */
@@ -126,13 +139,21 @@ function initialBooleanValue(source: unknown): string {
   return TRUE_TEXT.has(formatUnknownValue(source).trim().toLowerCase()) ? 'true' : 'false'
 }
 
+/** Whether a list's field, which splits its one line of text at commas, gives the list back. */
+function givesBackList(param: Parameter, list: unknown[]): boolean {
+  const values = getInitialFormValues([param], { [param.name]: list })
+  const built = buildParametersFromForm([param], values)
+  return !hasLineBreak(values[param.name])
+    && built.ok && JSON.stringify(built.parameters?.[param.name]) === JSON.stringify(list)
+}
+
 export function getInitialFormValues(
   params: Parameter[],
   initialParameters?: Record<string, unknown> | null,
   options: InitialFormValueOptions = {},
 ): Record<string, ParameterFormValue> {
   const values: Record<string, ParameterFormValue> = {}
-  const prefillDefaults = options.prefillDefaults ?? true
+  const { prefillDefaults = true, keepLists = false } = options
   for (const param of params) {
     const hasInitialValue =
       initialParameters !== null
@@ -143,6 +164,10 @@ export function getInitialFormValues(
       : prefillDefaults
         ? param.default
         : undefined
+    if (keepLists && Array.isArray(source) && !givesBackList(param, source)) {
+      values[param.name] = source.map((entry: unknown) => formatUnknownValue(entry))
+      continue
+    }
     switch (getParameterControlKind(param)) {
       case 'structured': {
         const structured = source && typeof source === 'object' && !Array.isArray(source)
@@ -156,7 +181,7 @@ export function getInitialFormValues(
           : null
         values[param.name] = {
           type,
-          values: type ? getInitialFormValues(param.variants?.[type] ?? [], parameters) : {},
+          values: type ? getInitialFormValues(param.variants?.[type] ?? [], parameters, { keepLists }) : {},
         }
         break
       }
@@ -334,7 +359,7 @@ export function buildParametersFromForm(
 
     const raw = typeof value === 'string' ? value.trim() : ''
 
-    if (kind === 'multiline') {
+    if (kind === 'multiline' || (kind === 'text' && hasLineBreak(value))) {
       // Preserve the original string verbatim (including leading/trailing
       // newlines) once we know it isn't blank — for an HTTP request template,
       // a trailing blank line is the significant CRLF-CRLF boundary that ends

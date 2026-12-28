@@ -102,7 +102,10 @@ describe('CreateConverterDialog changing a saved converter', () => {
     const offset = await textbox(/^offset/)
     expect(offset).toHaveValue('5')
     expect(await textbox(/^suffix/)).toHaveValue(' ?')
-    expect(await textbox(/^words/)).toHaveValue('a, b, c')
+    // The field's text would split the first entry in two.
+    const words = await textbox(/^words/)
+    expect(words).toHaveValue('["a, b","c"]')
+    expect(words).toHaveAttribute('readonly')
     expect(screen.getByRole('combobox', { name: /converter_target/ })).toHaveValue('chat')
     expect(screen.getByRole('combobox', { name: 'Converter type' })).toBeDisabled()
     expect(screen.queryByRole('textbox', { name: /registry name/i })).not.toBeInTheDocument()
@@ -188,6 +191,24 @@ describe('CreateConverterDialog changing a saved converter', () => {
     expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
+  it('shows saved text with a line break on several lines, and keeps it when the text changes', async () => {
+    const user = userEvent.setup()
+    mockConverterType('PromptTemplateConverter', [
+      parameter('template', 'str', { required: true }), parameter('strip_characters', 'str', { default: '' }),
+    ])
+    const saved = recipe({ template: 'Line one\nLine two: {{ prompt }}' }, { class_name: 'PromptTemplateConverter' })
+    mockRecipe([saved, 'v1'])
+    renderEdit()
+
+    const template = await textbox(/^template/)
+    expect(template).toHaveValue('Line one\nLine two: {{ prompt }}')
+    await user.type(template, '!')
+    await user.click(saveButton())
+
+    await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
+    expect(sentRecipe()).toEqual({ ...saved, params: { template: 'Line one\nLine two: {{ prompt }}!' } })
+  })
+
   it("shows a choice the saved converter doesn't have as not set, and can take one away", async () => {
     const user = userEvent.setup()
     mockConverterType('ImageResizingConverter', [parameter('output_format', 'str | None', { choices: ['JPEG', 'PNG'] })])
@@ -250,6 +271,7 @@ describe('CreateConverterDialog changing a saved converter', () => {
     renderEdit()
 
     await user.selectOptions(await screen.findByLabelText(/^case_sensitive/), 'false')
+    expect(screen.getByLabelText(/^keywords/)).toHaveAttribute('readonly')
     const limit = screen.getByLabelText(/^limit/)
     await user.type(limit, '0')
     await user.click(saveButton())
@@ -269,7 +291,8 @@ describe('CreateConverterDialog changing a saved converter', () => {
     expect(await textbox(/^file_label/)).toBeEnabled()
     expect(await textbox(/^font/)).toBeDisabled()
     expect(screen.getByText("Saved converters can't keep uploaded files, so this can't be changed here.")).toBeVisible()
-    expect(screen.getByText("This setting can't be changed here, so it stays as saved.")).toBeVisible()
+    expect(screen.getByRole('textbox', { name: /^opaque/ }))
+      .toHaveAccessibleDescription("This setting can't be changed here, so it stays as saved.")
     expect(screen.queryByLabelText(/^speech_key/)).not.toBeInTheDocument()
   })
 

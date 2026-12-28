@@ -283,9 +283,11 @@ The edit icon on a saved converter's row changes its settings, but not its name
 or type. Chats and runs that use the converter from then on get the new settings;
 work already running, and other entries that use it, keep the old ones until PyRIT
 is reinitialized or the backend restarts. A cleared number, list, or choice goes
-back to its default; cleared text stays empty. If the converter changed since the
-dialog read it, **Look again** puts your changes on top of its latest settings and
-names any setting that both changed, so check them and save again.
+back to its default; cleared text stays empty. A list the dialog can't show as
+comma-separated text, such as one with a comma in an entry, stays as saved. If the
+converter changed since the dialog read it, **Look again** puts your changes on top
+of its latest settings and names any setting that both changed, so check them and
+save again.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
