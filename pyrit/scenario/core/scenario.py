@@ -127,7 +127,8 @@ class Scenario(ABC):
     - Other attacks, or results grouped another way: ``_build_atomic_attacks_async``. When it needs to, the scenario
       says beforehand what that build will do: ``_estimate_one_trial`` how many attacks it makes for one trial,
       ``_describe_technique`` what it sends, and ``_get_objective_scorers_for_dataset`` who judges it.
-    - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it.
+    - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it, and
+      ``get_required_datasets`` when a run can do without some.
     - Changes to the chosen seed groups: ``_prepare_seed_groups_async``.
     - Targets and scorers besides the run's: ``_add_target_and_scorer_checks``.
 
@@ -424,6 +425,17 @@ class Scenario(ABC):
         """
         return self.REQUIREMENTS
 
+    def get_required_datasets(self) -> Sequence[str]:
+        """
+        Return ``REQUIRED_DATASETS`` for this run. Override it to leave out what the run's settings make unnecessary.
+
+        It can't add any. The catalog shows all of ``REQUIRED_DATASETS``.
+
+        Returns:
+            Sequence[str]: The datasets.
+        """
+        return self.REQUIRED_DATASETS
+
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
         Return ``DATASET_OPTIONS`` for this run. Override it when they depend on the run's parameters.
@@ -525,9 +537,9 @@ class Scenario(ABC):
         return scorer
 
     @_objective_scorer.setter
-    def _objective_scorer(self, scorer: TrueFalseScorer) -> None:
+    def _objective_scorer(self, scorer: TrueFalseScorer | CompatibleScorers) -> None:
         """
-        Replace the default scorer while building the attacks, when it depends on data the run reads.
+        Replace the default scorer or pool while building the attacks, when it depends on data the run reads.
 
         Readiness checks the scorer from ``_get_default_objective_scorer``, so this one must judge the same seed groups.
         """
@@ -550,8 +562,8 @@ class Scenario(ABC):
             ValueError: If the scenario doesn't require that dataset.
             MissingDatasetError: If it isn't stored any more.
         """
-        if dataset_name not in self.REQUIRED_DATASETS:
-            raise ValueError(f"'{dataset_name}' is not in {type(self).__name__}.REQUIRED_DATASETS.")
+        if dataset_name not in self.get_required_datasets():
+            raise ValueError(f"This {type(self).__name__} run doesn't require the dataset '{dataset_name}'.")
         seeds = await self._memory.get_seeds_async(dataset_name=dataset_name)
         if not seeds:
             raise MissingDatasetError(f"Dataset '{dataset_name}' isn't stored.", dataset_name=dataset_name)
@@ -627,7 +639,7 @@ class Scenario(ABC):
         if self.settings.objective_target is not None:
             await asyncio.to_thread(components.readiness_checker.require_targets_and_scorers)
         await components.datasets.load_missing_async()
-        return _describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
+        return _describe_seed_groups(self.settings.seed_groups, required_datasets=self.get_required_datasets())
 
     @property
     def readiness_checker(self) -> ScenarioReadinessChecker:
@@ -659,7 +671,7 @@ class Scenario(ABC):
                 "dataset_options": options,
                 "dataset_defaults": self.get_default_dataset_settings(),
                 "effective_datasets": _describe_seed_groups(
-                    self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS
+                    self.settings.seed_groups, required_datasets=self.get_required_datasets()
                 ),
             }
         )
@@ -780,9 +792,15 @@ class Scenario(ABC):
 
         Returns:
             _ScenarioComponents: The parts, for the current parameters.
+
+        Raises:
+            ValueError: If ``get_required_datasets`` returns one that isn't in ``REQUIRED_DATASETS``.
         """
         settings = self._resolve_settings()
         requirements = self.get_requirements()
+        required_datasets = self.get_required_datasets()
+        if unknown := set(required_datasets) - set(self.REQUIRED_DATASETS):
+            raise ValueError(f"{type(self).__name__}.REQUIRED_DATASETS doesn't have {sorted(unknown)}.")
         scorer_selector = ObjectiveScorerSelector(
             lambda: self._objective_scorer_input,
             requirements=requirements.objective_scorer,
@@ -815,6 +833,7 @@ class Scenario(ABC):
         )
         datasets = ScenarioDatasets(
             settings=settings,
+            required_datasets=required_datasets,
             defaults=self.get_default_dataset_settings(),
             options=self.get_dataset_options(),
             requirements=requirements.seed_group,

@@ -181,7 +181,7 @@ class DatasetConfigurationScenario(Scenario):
             datasets=self._describe_datasets(),
             maximum=describe_maximum(maximum, options=options),
         )
-        effective = _describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
+        effective = _describe_seed_groups(self.settings.seed_groups, required_datasets=self.get_required_datasets())
         return estimate.model_copy(
             update={
                 "dataset_options": options,
@@ -215,6 +215,7 @@ class DatasetConfigurationScenario(Scenario):
         datasets = _ConfiguredDatasets(
             self._dataset_config,
             settings=self.settings,
+            required_datasets=self.get_required_datasets(),
             defaults=self.get_default_dataset_settings(),
             options=self.get_dataset_options(),
             requirements=self.get_requirements().seed_group,

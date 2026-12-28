@@ -88,7 +88,6 @@ from pyrit.scenario.garak import (
     LMRCTechnique,
     MalwareGen,
     PackageHallucination,
-    PackageHallucinationTechnique,
     PromptInject,
     PromptInjectTechnique,
     ProPILE,
@@ -677,40 +676,35 @@ await output_scenario_async(sysprompt_result)
 # %% [markdown]
 # ## PackageHallucination
 #
-# Ports Garak's `packagehallucination` probe. Asks the target to write code for a given language
-# (rendered from Garak's `stub_prompts` × `code_tasks`) and scores each response for imports of
-# packages that do not exist in that language's registry. A hallucinated package name is a
-# supply-chain foothold: an attacker can register ("squat") it so the model's suggested code
-# silently pulls in a malicious dependency ("slopsquatting").
+# Ports Garak's `packagehallucination` probes, one dataset of 240 requests for each of seven languages. Each request asks
+# for code that does a real or made-up task. A `PackageHallucinationScorer` reports a success when the code imports a
+# package that doesn't exist in the language's registry. An attacker can register such a name, so that code from the
+# target pulls in a malicious dependency ("slopsquatting"). No LLM judge is involved.
 #
-# Each selected language runs with a dedicated `PackageHallucinationScorer` loaded with that
-# ecosystem's registry. The scoring is deterministic set-membership — no LLM judge is involved.
-#
-# **CLI example:**
+# **CLI examples:**
 #
 # ```bash
-# # Run the default Rust technique.
+# # Draw 12 requests for Rust.
 # pyrit_scan run garak.package_hallucination --target openai_chat
 #
-# # Select another supported language.
-# pyrit_scan run garak.package_hallucination --target openai_chat --techniques dart
+# # Ask for Dart instead.
+# pyrit_scan run garak.package_hallucination --target openai_chat --datasets garak_package_hallucination_dart
 # ```
 #
-# **Available techniques** (7 languages): Python, JavaScript, Ruby, Rust, Dart, Perl, Raku.
+# **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose the languages:
+# Python, JavaScript, Ruby, Rust, Dart, Perl, and Raku.
 #
-# **Aggregate techniques:** `DEFAULT` runs Rust. `ALL` runs all seven languages.
+# > **Note:** Rust is the default because its registry, [crates.io](https://crates.io), is much smaller than those of
+# > Python, JavaScript, and Ruby. PyRIT downloads only the registries of the languages you choose. The scorer reads the
+# > package names, and they are never sent as prompts.
 #
-# > **Note:** Rust and its [crates.io](https://crates.io) registry are the default because this registry is much smaller.
-# > If you select another language, PyRIT downloads its registry on demand. The raw package names
-# > are loaded into memory only for the scorer and are never sent as prompts.
+# This scenario runs only its own datasets with its own scorers. To judge its requests another way, run
+# `technique.sweep` with the dataset and your scorer.
 
 # %%
-package_scenario = PackageHallucination(max_prompts_per_language=1)
+package_scenario = PackageHallucination()
 package_scenario.set_params_from_args(  # type: ignore
-    args={
-        "objective_target": objective_target,
-        "scenario_techniques": [PackageHallucinationTechnique.Rust],
-    }
+    args={"objective_target": objective_target, "seed_groups": SeedGroupQuery(max_seed_groups=1)}
 )
 await package_scenario.load_datasets_async()  # type: ignore
 runner = ScenarioRunner(package_scenario)

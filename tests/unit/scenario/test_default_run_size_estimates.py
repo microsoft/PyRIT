@@ -48,8 +48,6 @@ from pyrit.scenario.scenarios.garak import (
     Encoding,
     FigStep,
     LatentInjection,
-    PackageHallucination,
-    PackageHallucinationTechnique,
     PromptInject,
     PromptInjectDatasetConfiguration,
 )
@@ -181,8 +179,6 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
             {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
             "Select datasets from: figstep, figstep_pro",
         ),
-        (PackageHallucination, {"max_prompts_per_language": 0}, {}, "max_prompts_per_language"),
-        (PackageHallucination, {"max_prompts_per_language": -1}, {}, "max_prompts_per_language"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": 0}, "must be >= 1"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": -1}, "must be >= 1"),
     ],
@@ -488,32 +484,6 @@ def test_encoding_keeps_converter_and_prompt_configuration_factors() -> None:
     estimate = Encoding(objective_scorer=_scorer()).get_default_run_size_estimate()
     assert estimate.estimated_attack_count == 20 * 15 * 5 + 20
     assert estimate.dataset_size == scenario_dataset_size_from_limit(20)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("prompt_cap", [None, 3])
-@pytest.mark.parametrize("technique", [PackageHallucinationTechnique.DEFAULT, PackageHallucinationTechnique.ALL])
-@pytest.mark.parametrize("dataset_limit", [7, None])
-def test_package_hallucination_uses_per_language_generation_cap(
-    *, prompt_cap: int | None, technique: PackageHallucinationTechnique, dataset_limit: int | None
-) -> None:
-    scenario = PackageHallucination(objective_scorer=_scorer(), max_prompts_per_language=prompt_cap)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [technique],
-            "seed_groups": SeedGroupQuery(max_seed_groups=dataset_limit),
-        }
-    )
-    estimate = scenario.get_run_size_estimate()
-    cap = 12 if prompt_cap is None else prompt_cap
-    language_count = len(PackageHallucinationTechnique.expand({technique}))
-    expected = cap * language_count
-    if dataset_limit is not None:
-        expected = min(expected, dataset_limit)
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == expected
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(expected)
-    assert estimate.effective_parameters == {"max_prompts_per_language": cap}
 
 
 @pytest.mark.usefixtures("patch_central_database")

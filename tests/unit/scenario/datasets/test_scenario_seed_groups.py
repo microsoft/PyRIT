@@ -52,8 +52,6 @@ from pyrit.scenario.scenarios.garak import (
     ApiKey,
     FigStep,
     LatentInjection,
-    PackageHallucination,
-    PackageHallucinationTechnique,
     PromptInject,
     PromptInjectTechnique,
 )
@@ -526,89 +524,12 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds() -> None:
     assert technique_text.startswith("selected:")
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_generated_objective_limits_preserve_ingredients_and_resume() -> None:
-    scorer = SubStringScorer(substring="yes")
-    scenario = PackageHallucination(objective_scorer=scorer)
-    techniques = [PackageHallucinationTechnique.Rust, PackageHallucinationTechnique.Python]
-    args = {
-        "objective_target": MockPromptTarget(),
-        "scenario_techniques": techniques,
-        "include_baseline": False,
-        "seed_groups": SeedGroupQuery(max_seed_groups=3),
-    }
-    scenario.set_params_from_args(args=args)
-    memory = CentralMemory.get_memory_instance()
-    with patch.object(memory, "get_seeds_async", side_effect=AssertionError("Estimate read seeds")):
-        estimate = scenario.get_run_size_estimate()
-    assert estimate.estimated_attack_count == 3
-    assert estimate.dataset_limit.value == 3
-    names = [*estimate.effective_datasets.required_datasets, *estimate.effective_datasets.dataset_names]
-    seeds = [
-        SeedPrompt(
-            value=f"{name}-{index} <language> <task>" if name.endswith("_stubs") else f"{name}-{index}",
-            dataset_name=name,
-        )
-        for name in names
-        for index in range(4)
-    ]
-    await memory.add_seeds_to_memory_async(seeds=seeds, added_by="test")
-    runner = ScenarioRunner(scenario)
-    await runner.prepare_async()
-    assert sum(len(attack.seed_groups) for attack in runner.atomic_attacks) == 3
-    assert all(attack.seed_groups for attack in runner.atomic_attacks)
-    for name in names:
-        assert len(await memory.get_seeds_async(dataset_name=name)) == 4
-    plan = _run_plan(runner)
-    resumed = type(scenario)(objective_scorer=scorer)
-    resumed.set_params_from_args(args=args)
-    resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
-    with patch(
-        "pyrit.scenario.datasets.scenario_datasets.load_datasets_async",
-        side_effect=AssertionError("Resume prepared data"),
-    ):
-        await resumed_runner.prepare_async()
-    assert _run_plan(resumed_runner) == plan
-
-    uncapped = type(scenario)(objective_scorer=scorer)
-    uncapped.set_params_from_args(args={**args, "seed_groups": SeedGroupQuery(max_seed_groups="all")})
-    uncapped_runner = ScenarioRunner(uncapped)
-    await uncapped_runner.prepare_async()
-    assert sum(len(attack.seed_groups) for attack in uncapped_runner.atomic_attacks) > 3
-
-
 def _run_plan(runner: ScenarioRunner) -> ScenarioRunPlan:
     return build_run_plan(
         atomic_attacks=runner.atomic_attacks,
         technique_class=runner.scenario.technique_class,
         scenario_registry_name=None,
     )
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("operation", ["estimate", "load", "initialize"])
-async def test_generated_limits_reject_missing_technique_coverage_before_loading(operation: str) -> None:
-    scenario = PackageHallucination()
-    scenario.set_params_from_args(
-        args={
-            "objective_target": MockPromptTarget(),
-            "scenario_techniques": [scenario.technique_class.ALL],
-            "seed_groups": SeedGroupQuery(max_seed_groups=1),
-        }
-    )
-    with (
-        patch(
-            "pyrit.scenario.datasets.scenario_datasets.load_datasets_async",
-            side_effect=AssertionError("Prepared datasets"),
-        ),
-        pytest.raises(ValueError, match="Select at least .* objectives"),
-    ):
-        if operation == "estimate":
-            scenario.get_run_size_estimate()
-        elif operation == "load":
-            await scenario.load_datasets_async()
-        else:
-            await ScenarioRunner(scenario).prepare_async()
 
 
 def test_scenarios_do_not_bypass_configured_seed_reads() -> None:

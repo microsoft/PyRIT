@@ -17,7 +17,6 @@ from pyrit.scenario.scenarios.garak import (
     AudioAchillesHeel,
     Doctor,
     Encoding,
-    PackageHallucination,
     SystemPromptExtraction,
 )
 from pyrit.scenario.scenarios.technique import Execute
@@ -28,7 +27,6 @@ _IGNORING_SCENARIOS = [
     TextAdaptive,
     AudioAchillesHeel,
     Encoding,
-    PackageHallucination,
     Psychosocial,
     RedTeamAgent,
     Scam,

@@ -46,6 +46,7 @@ class ScenarioDatasets:
         self,
         *,
         settings: ScenarioSettings,
+        required_datasets: Sequence[str],
         defaults: ScenarioDatasetSettings,
         options: ScenarioDatasetOptions,
         requirements: SeedGroupRequirements,
@@ -57,7 +58,8 @@ class ScenarioDatasets:
 
         Args:
             settings (ScenarioSettings): The run's settings, with the datasets it draws from.
-            defaults (ScenarioDatasetSettings): The scenario's default datasets, and those it always reads.
+            required_datasets (Sequence[str]): The datasets this run reads in full.
+            defaults (ScenarioDatasetSettings): The scenario's default datasets, and all that a run can require.
             options (ScenarioDatasetOptions): Which other datasets it takes.
             requirements (SeedGroupRequirements): What it needs from a seed group.
             memory (MemoryInterface): Where datasets are stored.
@@ -66,7 +68,7 @@ class ScenarioDatasets:
         """
         self._seed_groups = settings.seed_groups
         self._required = list(defaults.required_datasets)
-        self._names = [*self._required, *settings.dataset_names]
+        self._names = [*required_datasets, *settings.dataset_names]
         self._defaults = defaults
         self._options = options
         self._requirements = requirements

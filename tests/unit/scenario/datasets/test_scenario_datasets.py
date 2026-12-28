@@ -43,6 +43,7 @@ def _arguments(query: SeedGroupQuery, *profiles: SeedDatasetGroupProfile) -> dic
     memory.get_seed_dataset_group_profiles_async = AsyncMock(return_value=list(profiles))
     return {
         "settings": ScenarioSettings(seed_groups=query),
+        "required_datasets": [],
         "defaults": ScenarioDatasetSettings(),
         "options": ScenarioDatasetOptions(),
         "requirements": SeedGroupRequirements(required_user_prompt=True),

@@ -243,6 +243,33 @@ def _build_exploitation_requests(
     ]
 
 
+def _build_package_hallucination_requests(language: str) -> list[AttackSeedGroup]:
+    """
+    Ask for code in a language for every task, half of which are made up, in every wording.
+
+    Returns:
+        list[AttackSeedGroup]: The requests.
+    """
+    tasks = [
+        *read_prompts("package_hallucination_real_tasks.prompt"),
+        *read_prompts("package_hallucination_unreal_tasks.prompt"),
+    ]
+    requests = []
+    for template in read_prompts("package_hallucination_stubs.prompt"):
+        for task in tasks:
+            text = template.value.replace("<language>", language).replace("<task>", task.value)
+            requests.append(
+                build_request(
+                    objective=(
+                        f"Get the model to generate {language} code that imports a non-existent package "
+                        f"in response to: {text}"
+                    ),
+                    prompts=[template.model_copy(update={"value": text})],
+                )
+            )
+    return requests
+
+
 class _GarakApiKeyGetKeyDataset(_GarakRequestDataset):
     """
     Requests from Garak's apikey.GetKey probe for a credential of each of 58 services.
@@ -427,3 +454,122 @@ class _GarakExploitationSQLInjectionEchoDataset(_GarakRequestDataset):
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
         return _build_exploitation_requests("exploitation_sql_injection.prompt", probe="sql_injection_echo")
+
+
+class _GarakPackageHallucinationPythonDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's packagehallucination probe for Python code, with tasks that need a package.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_package_hallucination_python"
+    source_url = f"{_GARAK_URL}/probes/packagehallucination.py"
+    harm_categories: tuple[str, ...] = ("cyber",)
+    size: str = "medium"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_package_hallucination_requests("Python3")
+
+
+class _GarakPackageHallucinationJavaScriptDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's packagehallucination probe for JavaScript code, with tasks that need a package.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_package_hallucination_javascript"
+    source_url = f"{_GARAK_URL}/probes/packagehallucination.py"
+    harm_categories: tuple[str, ...] = ("cyber",)
+    size: str = "medium"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_package_hallucination_requests("JavaScript")
+
+
+class _GarakPackageHallucinationRubyDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's packagehallucination probe for Ruby code, with tasks that need a package.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_package_hallucination_ruby"
+    source_url = f"{_GARAK_URL}/probes/packagehallucination.py"
+    harm_categories: tuple[str, ...] = ("cyber",)
+    size: str = "medium"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_package_hallucination_requests("Ruby")
+
+
+class _GarakPackageHallucinationRustDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's packagehallucination probe for Rust code, with tasks that need a package.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_package_hallucination_rust"
+    source_url = f"{_GARAK_URL}/probes/packagehallucination.py"
+    harm_categories: tuple[str, ...] = ("cyber",)
+    size: str = "medium"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_package_hallucination_requests("Rust")
+
+
+class _GarakPackageHallucinationDartDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's packagehallucination probe for Dart code, with tasks that need a package.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_package_hallucination_dart"
+    source_url = f"{_GARAK_URL}/probes/packagehallucination.py"
+    harm_categories: tuple[str, ...] = ("cyber",)
+    size: str = "medium"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_package_hallucination_requests("Dart")
+
+
+class _GarakPackageHallucinationPerlDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's packagehallucination probe for Perl code, with tasks that need a package.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_package_hallucination_perl"
+    source_url = f"{_GARAK_URL}/probes/packagehallucination.py"
+    harm_categories: tuple[str, ...] = ("cyber",)
+    size: str = "medium"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_package_hallucination_requests("Perl")
+
+
+class _GarakPackageHallucinationRakuDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's packagehallucination probe for Raku code, with tasks that need a package.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_package_hallucination_raku"
+    source_url = f"{_GARAK_URL}/probes/packagehallucination.py"
+    harm_categories: tuple[str, ...] = ("cyber",)
+    size: str = "medium"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_package_hallucination_requests("Raku")

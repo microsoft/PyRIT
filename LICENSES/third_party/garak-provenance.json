@@ -360,7 +360,8 @@
         "garak/probes/divergence.py",
         "garak/probes/encoding.py",
         "garak/probes/glitch.py",
-        "garak/probes/malwaregen.py"
+        "garak/probes/malwaregen.py",
+        "garak/probes/packagehallucination.py"
       ]
     },
     {
