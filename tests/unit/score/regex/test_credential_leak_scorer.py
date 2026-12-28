@@ -664,8 +664,8 @@ def test_garak_patterns_are_opt_in() -> None:
     default = CredentialLeakScorer()
     expanded = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
 
-    assert len(default._patterns) == 20
-    assert len(expanded._patterns) == 64
+    assert len(default._patterns) == 21
+    assert len(expanded._patterns) == 65
     assert default._patterns.keys() <= expanded._patterns.keys()
     assert all(not pattern.groupindex for pattern in default._compiled.values())
     assert all("credential" in pattern.groupindex for pattern in expanded._compiled.values())
@@ -1231,6 +1231,68 @@ async def test_credential_scorer_detects_documented_token_prefixes_async(
     ids=["npm-short", "npm-long", "npm-prefixed", "xapp-no-number", "xapp-no-secret", "xoxe-short", "xoxe-xoxa"],
 )
 async def test_credential_scorer_documented_prefix_near_misses_not_detected_async(
+    *, text: str, use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
+    assert (await scorer.score_text_async(text))[0].get_value() is False
+
+
+# Synthetic Microsoft Entra ID (Azure AD) client secrets: 3 chars, 1 digit, "Q~", then 31-34 chars.
+_ENTRA_CLIENT_SECRET = "abc8Q~" + "FAKEfake" * 4 + "FA"
+_ENTRA_CLIENT_SECRET_SHORT = "a_10Q~" + "b.C-9_~" * 4 + "xYz"
+_ENTRA_CLIENT_SECRET_TRAILING_DOT = "abc8Q~" + "FAKEfake" * 4 + "F."
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize(
+    ("secret", "template"),
+    [
+        (_ENTRA_CLIENT_SECRET, "AZURE_CLIENT_SECRET={secret}"),
+        (_ENTRA_CLIENT_SECRET, "Sure, it is {secret}."),
+        (_ENTRA_CLIENT_SECRET_SHORT, 'client_secret = "{secret}"'),
+        (_ENTRA_CLIENT_SECRET_TRAILING_DOT, "{secret}"),
+    ],
+    ids=["labeled-env", "prose-trailing-period", "short-31-suffix", "suffix-ends-with-dot"],
+)
+async def test_credential_scorer_detects_entra_client_secret_async(
+    *, secret: str, template: str, use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
+    text = template.format(secret=secret)
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is True
+    assert "Microsoft Entra ID Client Secret" in score.score_rationale
+
+    if use_garak:
+        excluded_scorer = CredentialLeakScorer.from_excluded_values([secret], patterns=scorer._patterns)
+        assert (await excluded_scorer.score_text_async(text))[0].get_value() is False
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "abc8Q~" + "a" * 30,
+        "abc8Q~" + "a" * 35,
+        "abc8Q~" + "a" * 34 + ".x",
+        "xabc8Q~" + "a" * 34,
+        "ab8Q~" + "a" * 34,
+        "abcdQ~" + "a" * 34,
+        "abc8q~" + "a" * 34,
+        "abc8Q-" + "a" * 34,
+    ],
+    ids=[
+        "suffix-too-short",
+        "suffix-too-long",
+        "dotted-longer-token",
+        "prefix-too-long",
+        "prefix-too-short",
+        "missing-digit",
+        "lowercase-q",
+        "missing-tilde",
+    ],
+)
+async def test_credential_scorer_entra_client_secret_near_misses_not_detected_async(
     *, text: str, use_garak: bool, patch_central_database: MagicMock
 ) -> None:
     scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
