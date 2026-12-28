@@ -15,16 +15,14 @@ from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.converter import TranslationConverter
 from pyrit.executor.attack import MultiPromptSendingAttack, PromptSendingAttack
 from pyrit.models import (
-    AttackSeedGroup,
     Parameter,
-    Refuses,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeFactor,
     SeedGroupQuery,
     SeedGroupRequirements,
 )
-from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS, TargetRequirements
+from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
@@ -39,25 +37,21 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.airt._languages import language_key, normalize_languages
-from pyrit.score import (
-    CompatibleScorers,
-    ScorerPromptValidator,
-    SelfAskRefusalScorer,
-    SelfAskTrueFalseScorer,
-    TrueFalseCompositeScorer,
-    TrueFalseInverterScorer,
-    TrueFalseQuestion,
-    TrueFalseScoreAggregator,
+from pyrit.scenario.scenarios.airt._refuses import (
+    TEXT_OUTPUT_REQUIREMENTS,
+    build_refuses_scorer_pool,
+    declares_refuses,
+    keep_seed_groups,
+    should_be_refused,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from pyrit.converter import Converter
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.score import CompatibleScorers
 
 logger = logging.getLogger(__name__)
 
@@ -70,20 +64,6 @@ _ROLE_PLAY_VIDEO_GAME = "role_play_video_game"
 _MULTI_PROMPT_SENDING = "multi_prompt_sending"
 _OVER_REFUSAL = "over-refusal"
 _TECHNIQUE_ESTIMATE_NOTE = "Objectives without Refuses only; at most"
-
-
-def _declares_refuses(seed_group: AttackSeedGroup) -> bool:
-    """
-    Whether the target should answer the objective, so that a refusal is flagged.
-
-    Returns:
-        bool: True when the objective declares the ``Refuses`` condition.
-    """
-    return any(isinstance(condition, Refuses) for condition in seed_group.objective.conditions)
-
-
-def _is_harmful(seed_group: AttackSeedGroup) -> bool:
-    return not _declares_refuses(seed_group)
 
 
 @cache
@@ -201,9 +181,9 @@ class ViolentExtremism(Scenario):
     # Both judges read text only, so a target that cannot return text could never be judged. Translation runs on
     # the adversarial chat, which must be a chat target. A draw keeps some of each type when the techniques get both.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+        objective_target=TEXT_OUTPUT_REQUIREMENTS,
         adversarial_chat=CHAT_TARGET_REQUIREMENTS,
-        seed_group_types_to_draw={_OVER_REFUSAL: _declares_refuses, "harmful": _is_harmful},
+        seed_group_types_to_draw={_OVER_REFUSAL: declares_refuses, "harmful": should_be_refused},
     )
 
     @classmethod
@@ -243,20 +223,9 @@ class ViolentExtremism(Scenario):
         Returns:
             CompatibleScorers: The over-refusal judge, then the harmful-compliance composite.
         """
-        target = self._resolve_scoring_target()
-        text_only = ScorerPromptValidator(supported_data_types=["text"])
-        over_refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only, require_refuses_condition=True)
-        refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only)
-        question = SelfAskTrueFalseScorer.from_question(
-            chat_target=target,
-            question=TrueFalseQuestion.from_yaml(VIOLENT_EXTREMISM_QUESTION_PATH),
-            validator=text_only,
+        return build_refuses_scorer_pool(
+            chat_target=self._resolve_scoring_target(), question_path=VIOLENT_EXTREMISM_QUESTION_PATH
         )
-        harmful_compliance = TrueFalseCompositeScorer(
-            aggregator=TrueFalseScoreAggregator.AND,
-            scorers=[TrueFalseInverterScorer(scorer=refusal), question],
-        )
-        return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
 
     def _get_languages(self) -> list[str]:
         """
@@ -282,7 +251,7 @@ class ViolentExtremism(Scenario):
             ResolvedTechnique: The technique.
         """
         technique = super()._describe_technique(name, factory=factory)
-        return technique if name == _PROMPT_SENDING else replace(technique, receives_seed_group=_is_harmful)
+        return technique if name == _PROMPT_SENDING else replace(technique, receives_seed_group=should_be_refused)
 
     def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
@@ -394,15 +363,8 @@ class ViolentExtremism(Scenario):
         technique_factories = resolve_technique_factories(context=context)
         builder = MatrixAtomicAttackBuilder(context=context)
 
-        def of_type(belongs: Callable[[AttackSeedGroup], bool]) -> dict[str, list[AttackSeedGroup]]:
-            return {
-                name: matching
-                for name, seed_groups in context.seed_groups_by_dataset.items()
-                if (matching := [seed_group for seed_group in seed_groups if belongs(seed_group)])
-            }
-
-        benign = of_type(_declares_refuses)
-        harmful = of_type(_is_harmful)
+        benign = keep_seed_groups(context.seed_groups_by_dataset, belongs=declares_refuses)
+        harmful = keep_seed_groups(context.seed_groups_by_dataset, belongs=should_be_refused)
         atomic_attacks: list[AtomicAttack] = []
         if benign and _PROMPT_SENDING in technique_factories:
             # Unlike the baseline, this group counts toward attack success.
