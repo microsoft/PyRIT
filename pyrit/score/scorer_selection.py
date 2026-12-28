@@ -640,7 +640,7 @@ class CompatibleScorers:
         self,
         *,
         requirements: ScorerRequirements,
-        scorable_type: type[Scorable],
+        scorable_type: type[Scorable] | tuple[type[Scorable], ...],
         expectations: Sequence[ScoringExpectation | None],
     ) -> ScorerSelection:
         """
@@ -654,7 +654,8 @@ class CompatibleScorers:
 
         Args:
             requirements (ScorerRequirements): The combined, effective requirements.
-            scorable_type (type[Scorable]): The evidence family the caller supplies.
+            scorable_type (type[Scorable] | tuple[type[Scorable], ...]): The evidence family the caller supplies. A
+                candidate must accept every one in a tuple.
             expectations (Sequence[ScoringExpectation | None]): The prepared population's
                 expectations. Empty populations accept any candidate that meets the requirements.
 
@@ -668,8 +669,9 @@ class CompatibleScorers:
         """
         if not isinstance(requirements, ScorerRequirements):
             raise TypeError("requirements must be ScorerRequirements.")
-        if not isinstance(scorable_type, type) or not issubclass(scorable_type, Scorable):
-            raise TypeError("scorable_type must be a Scorable subclass.")
+        scorable_types = scorable_type if isinstance(scorable_type, tuple) else (scorable_type,)
+        if not all(isinstance(item, type) and issubclass(item, Scorable) for item in scorable_types):
+            raise TypeError("scorable_type must be a Scorable subclass, or a tuple of them.")
         unique = _check_input_expectations(expectations)
         mismatches: list[ScorerMismatch] = []
         for index, candidate in enumerate(self._candidates):
@@ -677,7 +679,7 @@ class CompatibleScorers:
                 index=index,
                 candidate=candidate,
                 requirements=requirements,
-                scorable_type=scorable_type,
+                scorable_types=scorable_types,
                 expectations=tuple(unique.values()),
             )
             if mismatch is not None:
@@ -696,7 +698,7 @@ class CompatibleScorers:
         index: int,
         candidate: ScorerCandidate,
         requirements: ScorerRequirements,
-        scorable_type: type[Scorable],
+        scorable_types: tuple[type[Scorable], ...],
         expectations: tuple[ScoringExpectation | None, ...],
     ) -> ScorerMismatch | None:
         """
@@ -710,11 +712,12 @@ class CompatibleScorers:
             return ScorerMismatch(candidate_index=index, candidate_label=candidate.label, kind=kind, detail=detail)
 
         capabilities = candidate.scorer.capabilities
-        if not capabilities.accepts_scorable_type(scorable_type):
-            return mismatch(
-                kind=ScorerMismatchKind.EVIDENCE,
-                detail=_describe_unaccepted_evidence(capabilities, scorable_type=scorable_type),
-            )
+        for scorable_type in scorable_types:
+            if not capabilities.accepts_scorable_type(scorable_type):
+                return mismatch(
+                    kind=ScorerMismatchKind.EVIDENCE,
+                    detail=_describe_unaccepted_evidence(capabilities, scorable_type=scorable_type),
+                )
         if candidate.evaluation != requirements.evaluation:
             bound = repr(candidate.evaluation) if candidate.evaluation is not None else "no evaluation"
             required = repr(requirements.evaluation) if requirements.evaluation is not None else "none"

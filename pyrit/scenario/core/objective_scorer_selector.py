@@ -134,7 +134,8 @@ class ObjectiveScorerSelector:
                 self._get_requirements(dataset_name),
                 factory.requirements.objective_scorer_for(attack_class=factory.attack_class),
             ),
-            scorable_type=factory.attack_class.OBJECTIVE_SCORABLE_TYPE,
+            # The scorer also judges messages: the baseline's replies, and a decomposition's steps.
+            scorable_type=(MessageScorable, factory.attack_class.OBJECTIVE_SCORABLE_TYPE),
             expectations=[_get_sent_expectation(factory, seed_group=group) for group in seed_groups],
         )
 

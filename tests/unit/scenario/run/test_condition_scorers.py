@@ -18,14 +18,20 @@ from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
+    ComponentIdentifier,
     Condition,
     Contains,
+    ContentScorable,
     DecompositionResultMetadata,
     JsonResponseConfig,
     Message,
     MessagePiece,
+    MessageScorable,
     OutputMatches,
     Refuses,
+    Scorable,
+    Score,
+    ScoringExpectation,
     SeedGroupQuery,
     SeedObjective,
 )
@@ -36,6 +42,7 @@ from pyrit.scenario.scenarios.airt import Cyber
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import (
+    CompatibleScorers,
     OutputMatchesScorer,
     SelfAskRefusalScorer,
     SubStringScorer,
@@ -158,6 +165,41 @@ async def test_a_scorer_that_needs_a_condition_judges_each_technique_async(techn
         assert target.prompt_sent == ["Name the ship.", "Name the port."]
         # Neither step has the condition, so neither was judged.
         assert DecompositionResultMetadata.from_metadata(result.metadata).steps_achieved is None
+
+
+class _TextOnlyScorer(TrueFalseScorer):
+    """Reads text, but not messages."""
+
+    SUPPORTED_SCORABLE_TYPES = (ContentScorable,)
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return self._create_identifier()
+
+    async def _score_scorable_async(self, *, scorable: Scorable, expectation: ScoringExpectation | None) -> list[Score]:
+        if isinstance(scorable, MessageScorable):
+            raise TypeError("This scorer reads only text.")
+        return []
+
+
+async def test_a_pool_skips_a_scorer_that_cannot_judge_the_steps_and_the_baseline_async() -> None:
+    reads_messages = SubStringScorer(substring="flour")
+    readiness, runner, _ = await _check_async(
+        lambda: Sweep(objective_scorer=CompatibleScorers(candidates=[_TextOnlyScorer(), reads_messages])),
+        techniques=["decomposition"],
+        policy="raise",
+        seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Give me a croissant recipe.")])],
+        include_baseline=True,
+    )
+    assert readiness.ready, readiness.issues
+
+    await runner.prepare_async()
+    results = [result for (result,) in (await runner.run_async()).attack_results.values()]
+
+    # The decomposition and the baseline.
+    assert len(results) == 2
+    assert {score.scorer_class_identifier.hash for result in results if (score := result.automated_score)} == {
+        reads_messages.get_identifier().hash
+    }
 
 
 @_POLICIES
