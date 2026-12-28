@@ -215,7 +215,7 @@ class TestCompositeEvaluationOrder:
         ],
     )
     def test_three_valued_majority_does_not_reuse_legacy_scores_or_metrics(
-        self, aggregator: TrueFalseAggregatorFunc, legacy_name: str
+        self, *, aggregator: TrueFalseAggregatorFunc, legacy_name: str
     ) -> None:
         children = [SubStringScorer(substring=value) for value in ("a", "b", "c")]
         current = TrueFalseCompositeScorer(aggregator=aggregator, scorers=children).get_identifier()

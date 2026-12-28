@@ -13,7 +13,6 @@ from pyrit.score.score_utils import (
 )
 
 TrueFalseAggregatorFunc = Callable[[Iterable[Score]], ScoreAggregatorResult]
-_MAJORITY_RULE_VERSION = 2
 
 
 class BinaryBoolOp(Protocol):
@@ -245,6 +244,8 @@ class TrueFalseScoreAggregator:
     All aggregators return a list containing one ScoreAggregatorResult that combines
     all input scores together, preserving all categories.
     """
+
+    _MAJORITY_RULE_VERSION = 2
 
     AND: TrueFalseAggregatorFunc = _create_binary_aggregator(
         "AND",
