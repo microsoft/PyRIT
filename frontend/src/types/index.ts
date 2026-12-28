@@ -2122,6 +2122,8 @@ export interface ScenarioDatasetSettings {
 export interface ScenarioCompatibleDatasetListResponse extends DatasetListResponse {
   /** Stored datasets left out because their contents don't meet the scenario's requirements. */
   incompatible_dataset_names?: string[]
+  /** The listed datasets to search for the seed groups of an exact list. */
+  searchable_dataset_names?: string[]
 }
 
 export interface ScenarioDatasetLoadResponse {

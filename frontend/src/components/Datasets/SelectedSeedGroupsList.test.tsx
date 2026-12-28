@@ -45,7 +45,7 @@ describe('SelectedSeedGroupsList', () => {
   it('shows problems on their rows and offers the latest version only for a changed seed group', async () => {
     const user = userEvent.setup()
     const onRemove = jest.fn()
-    const onUseLatest = jest.fn()
+    const onUseLatest = jest.fn().mockResolvedValue(true)
     const rows = renderList({
       onRemove,
       onUseLatest,

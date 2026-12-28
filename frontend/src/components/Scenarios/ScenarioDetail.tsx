@@ -1332,7 +1332,7 @@ function ScenarioLaunchForm({
                 scenarioName={scenario.scenario_name} seedGroups={exactList} problems={exactListProblems}
                 maxSeedGroups={scenario.exact_selection.max_seed_groups}
                 scan={exactListScan}
-                datasets={datasetMetadata.items.filter((item) => !datasetDefaults.required_datasets.includes(item.name))}
+                datasets={datasetMetadata.items} searchableDatasetNames={datasetMetadata.searchableDatasetNames}
                 datasetsLoading={datasetMetadata.loading || datasetMetadata.loadingNames.length > 0}
                 datasetsError={datasetMetadata.error}
                 onReloadDatasets={datasetMetadata.reload} disabled={submitting} onChange={changeExactSeedGroups}

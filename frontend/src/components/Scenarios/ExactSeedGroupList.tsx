@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Button, MessageBar, MessageBarActions, MessageBarBody, Text } from '@fluentui/react-components'
 import { AddRegular } from '@fluentui/react-icons'
@@ -11,10 +11,12 @@ import SeedGroupPickerDialog from '@/components/Datasets/SeedGroupPickerDialog'
 import SelectedSeedGroupsList from '@/components/Datasets/SelectedSeedGroupsList'
 import { useAppToast } from '@/hooks/useAppToast'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
+import { useReturnFocus } from '@/hooks/useReturnFocus'
 import { useTypedSeedGroupEditor } from '@/hooks/useTypedSeedGroupEditor'
 import { datasetsApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { toApiError, type ApiError } from '@/services/errors'
 import type { DatasetInfo, ScenarioRunSizeEstimateRequest } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 
@@ -28,6 +30,8 @@ interface ExactSeedGroupListProps {
   scan: Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'> | null
   /** The scenario's compatible datasets. */
   datasets: readonly DatasetInfo[]
+  /** The ones the picker searches. */
+  searchableDatasetNames: readonly string[]
   datasetsLoading: boolean
   datasetsError: string | null
   onReloadDatasets: () => void
@@ -43,13 +47,18 @@ async function readLatest({ entry }: ExactSeedGroup, signal?: AbortSignal): Prom
 
 /** The exact list of seed groups a scan runs: picked from datasets, or typed here. */
 export default function ExactSeedGroupList({
-  scenarioName, seedGroups, problems, maxSeedGroups, scan, datasets, datasetsLoading, datasetsError, onReloadDatasets,
-  disabled, onChange,
+  scenarioName, seedGroups, problems, maxSeedGroups, scan, datasets, searchableDatasetNames, datasetsLoading, datasetsError,
+  onReloadDatasets, disabled, onChange,
 }: ExactSeedGroupListProps) {
   const styles = useScenarioDatasetTableStyles()
   const toast = useAppToast()
   const [picking, setPicking] = useState(false)
   const [opening, setOpening] = useState(false)
+  useReturnFocus(picking)
+  const pickButton = useRef<HTMLButtonElement>(null)
+  const newButton = useRef<HTMLButtonElement>(null)
+  /** Keeps focus in the list's section when the focused control leaves the page. */
+  const focusAddButton = (): void => { (pickButton.current?.disabled ? newButton : pickButton).current?.focus() }
   // Datasets are loaded in the catalog, which Browse datasets opens in another tab, so the picker asks for
   // the scenario's datasets again each time it opens. It searches the datasets it is given when it opens, so
   // it waits for that answer. The list below asks on its own while it has none to search, because then this
@@ -66,14 +75,17 @@ export default function ExactSeedGroupList({
   const add = (seedGroup: ExactSeedGroup): void => {
     onChange((current) => (current.some(({ key }) => key === seedGroup.key) ? current : [...current, seedGroup]))
   }
-  const remove = (removed: string): void => { onChange((current) => current.filter(({ key }) => key !== removed)) }
+  const remove = (removed: string): void => {
+    if (seedGroups.length === 1 && !picking) focusAddButton()
+    onChange((current) => current.filter(({ key }) => key !== removed))
+  }
   const editor = useTypedSeedGroupEditor((seedGroup) => { add(exactSeedGroup(seedGroup)) })
-  const searchable = datasets.filter((dataset) => dataset.loaded && dataset.seed_types.includes('objective'))
+  const searchable = datasets.filter((dataset) => searchableDatasetNames.includes(dataset.name))
   const emptyDatasets = datasets.length === 0
     ? 'No compatible datasets available.'
     : !datasets.some((dataset) => dataset.loaded)
       ? "None of this scenario's datasets is loaded."
-      : searchable.length === 0 ? "None of this scenario's datasets holds stored objectives." : null
+      : searchable.length === 0 ? "None of this scenario's loaded datasets has an objective to add." : null
   // Datasets are loaded in the catalog, which Browse datasets opens in another tab, so a list with nothing to
   // search looks again while it is the visible tab. Without it, a scenario whose datasets load at launch has
   // nothing to pick from until the page is loaded again, which loses the form.
@@ -81,25 +93,40 @@ export default function ExactSeedGroupList({
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 
   // A rerun's list names its stored seed groups by ID, so their text is read once; the browser limits how many
-  // of those reads run at a time. A row keeps its ID if its read fails. The text read is the stored seed group's
-  // latest, which is what a row whose version changed offers.
-  const [unread] = useState(() => seedGroups.filter(({ entry, text }) => text === null && !('objective' in entry)))
+  // of those reads run at a time. The text read is the stored seed group's latest, which is what a row whose
+  // version changed offers.
+  const [readErrors, setReadErrors] = useState<ReadonlyMap<string, ApiError>>(new Map())
+  const [unread, setUnread] = useState(() => seedGroups.filter(({ entry, text }) => text === null && !('objective' in entry)))
   useEffect(() => {
     const controller = new AbortController()
     for (const row of unread) {
       readLatest(row, controller.signal).then((latest) => {
         if (controller.signal.aborted || !latest) return
         onChange((current) => current.map((item) => (item.key === row.key ? { ...item, text: latest.text } : item)))
-      }, () => undefined)
+      }, (error: unknown) => {
+        if (!controller.signal.aborted) setReadErrors((current) => new Map(current).set(row.key, toApiError(error)))
+      })
     }
     return () => { controller.abort() }
   }, [unread, onChange])
 
-  const applyLatest = (row: ExactSeedGroup): void => {
-    readLatest(row).then(
-      (latest) => { if (latest) onChange((current) => current.map((item) => (item.key === row.key ? latest : item))) },
-      (error: unknown) => { toast(toApiError(error).detail, 'error') },
-    )
+  const missingKeys = new Set([...readErrors].filter(([, error]) => error.status === 404).map(([key]) => key))
+  const failedRows = seedGroups.filter(({ key, text }) => text === null && readErrors.has(key) && !missingKeys.has(key))
+  const readAgain = (): void => {
+    setUnread(failedRows)
+    setReadErrors((current) => new Map([...current].filter(([key]) => missingKeys.has(key))))
+    focusAddButton()
+  }
+
+  const applyLatest = async (row: ExactSeedGroup): Promise<boolean> => {
+    try {
+      const latest = await readLatest(row)
+      if (latest) onChange((current) => current.map((item) => (item.key === row.key ? latest : item)))
+      return true
+    } catch (error: unknown) {
+      toast(toApiError(error).detail, 'error')
+      return false
+    }
   }
 
   return (
@@ -114,14 +141,24 @@ export default function ExactSeedGroupList({
       {!datasetsLoading && datasetsError === null && emptyDatasets !== null && <Text>{emptyDatasets}</Text>}
       <div className={styles.controls}>
         {/* While its read runs the button keeps focus, so Done comes back to it. */}
-        <Button className={styles.button} disabled={disabled || fullMessage !== null || searchable.length === 0}
+        <Button ref={fluentRef(pickButton)} className={styles.button} disabled={disabled || fullMessage !== null || searchable.length === 0}
           disabledFocusable={opening} onClick={pick}>Add from datasets</Button>
-        <Button className={styles.button} icon={<AddRegular />} disabled={disabled || fullMessage !== null}
+        <Button ref={fluentRef(newButton)} className={styles.button} icon={<AddRegular />} disabled={disabled || fullMessage !== null}
           onClick={editor.open}>New seed group</Button>
       </div>
       {fullMessage !== null && !picking && <Text role="status">{fullMessage}</Text>}
-      {seedGroups.length > 0 && <SelectedSeedGroupsList seedGroups={seedGroups} problems={problems} disabled={disabled}
-        onRemove={({ key }) => { remove(key) }} onUseLatest={applyLatest} />}
+      {failedRows.length > 0 && <MessageBar intent="error">
+        <MessageBarBody role="alert">
+          {`Couldn't load the text of ${failedRows.length === 1 ? '1 seed group' : `${failedRows.length} seed groups`}: `
+            + readErrors.get(failedRows[0]?.key ?? '')?.detail}
+        </MessageBarBody>
+        <MessageBarActions>
+          <Button size="small" className={styles.button} disabled={disabled}
+            aria-label="Retry loading the text of seed groups" onClick={readAgain}>Retry</Button>
+        </MessageBarActions>
+      </MessageBar>}
+      {seedGroups.length > 0 && <SelectedSeedGroupsList seedGroups={seedGroups} problems={problems}
+        missingKeys={missingKeys} disabled={disabled} onRemove={({ key }) => { remove(key) }} onUseLatest={applyLatest} />}
       {picking && <SeedGroupPickerDialog
         scenarioName={scenarioName}
         scan={scan}

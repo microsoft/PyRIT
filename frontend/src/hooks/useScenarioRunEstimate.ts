@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstimateAdapter'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
+import { apiErrorMessage, seedGroupSelectionProblems, selectionProblemsMessage, toApiError } from '@/services/errors'
 import type {
   ScenarioRunEstimateResult,
   ScenarioRunEstimateState,
@@ -105,12 +105,13 @@ export function useScenarioRunEstimate({
         .catch((err: unknown) => {
           if (isStale()) return
           const error = toApiError(err)
+          const selectionProblems = seedGroupSelectionProblems(error)
           setRequestState({
             status: 'error',
             requestKey,
-            error: apiErrorMessage(error),
+            error: selectionProblemsMessage(selectionProblems ?? []) ?? apiErrorMessage(error),
             httpStatus: error.status,
-            selectionRejected: seedGroupSelectionProblems(error) !== null,
+            selectionRejected: selectionProblems !== null,
           })
           // An exact list the server refused is never swapped for the scenario's defaults.
           if (request.seed_groups && !Array.isArray(request.seed_groups)

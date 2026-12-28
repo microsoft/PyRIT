@@ -59,6 +59,7 @@ function Harness({ initial, ...props }: Partial<Props> & { initial: readonly Exa
       scenarioName="foundry.red_team_agent" seedGroups={seedGroups} problems={new Map()} maxSeedGroups={100}
       scan={{ target_name: 'target-a', techniques: ['crescendo'] }}
       datasets={[dataset('ds_a'), dataset('prompts_only', { seed_types: ['prompt'] }), dataset('missing', { loaded: false })]}
+      searchableDatasetNames={['ds_a']}
       datasetsLoading={false} datasetsError={null} onReloadDatasets={jest.fn()} disabled={false}
       onChange={setSeedGroups} {...props}
     />
@@ -76,7 +77,7 @@ describe('ExactSeedGroupList', () => {
     mockUpload.mockReset()
   })
 
-  it('searches only stored datasets with objectives, with the scan settings, when the dialog opens', async () => {
+  it('searches only the datasets the server says to, with the scan settings, when the dialog opens', async () => {
     const user = userEvent.setup()
     renderList()
     expect(mockSearch).not.toHaveBeenCalled()
@@ -158,7 +159,7 @@ describe('ExactSeedGroupList', () => {
         <ExactSeedGroupList
           scenarioName="foundry.red_team_agent" seedGroups={[]} problems={new Map()} maxSeedGroups={100}
           scan={{ target_name: 'target-a', techniques: ['crescendo'] }}
-          datasets={datasets} datasetsLoading={loading} datasetsError={null} disabled={false} onChange={jest.fn()}
+          datasets={datasets} searchableDatasetNames={datasets.map(({ name }) => name)} datasetsLoading={loading} datasetsError={null} disabled={false} onChange={jest.fn()}
           onReloadDatasets={() => {
             setLoading(true)
             setTimeout(() => { setDatasets([dataset('ds_a'), dataset('ds_b')]); setLoading(false) }, 0)
@@ -313,9 +314,9 @@ describe('ExactSeedGroupList', () => {
   it.each([
     [[], 'No compatible datasets available.'],
     [[dataset('unloaded', { loaded: false })], "None of this scenario's datasets is loaded."],
-    [[dataset('prompts', { seed_types: ['prompt'] })], "None of this scenario's datasets holds stored objectives."],
+    [[dataset('prompts', { seed_types: ['prompt'] })], "None of this scenario's loaded datasets has an objective to add."],
   ])('says why nothing can be picked from %#', async (datasets, message) => {
-    renderList([], { datasets })
+    renderList([], { datasets, searchableDatasetNames: [] })
 
     expect(screen.getByText(message)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add from datasets' })).toBeDisabled()
@@ -339,17 +340,55 @@ describe('ExactSeedGroupList', () => {
     expect(reload).toHaveBeenCalledTimes(reloads)
   })
 
-  it("reads the text of a rerun's stored seed groups and keeps the version the run used", async () => {
+  it("reads the text of a rerun's stored seed groups, and says which can't be read and which are gone", async () => {
+    const user = userEvent.setup()
+    let offline = true
     mockDetail.mockImplementation(async (id) => {
-      if (id === '2') throw new Error('Not found.')
+      if (id === '2' && offline) throw new Error('Not reachable.')
+      if (id === '3') throw { isAxiosError: true, response: { status: 404, data: { detail: "Seed group '3' not found" } } }
       return { ...summary(id, { fingerprint: 'new' }), members: [] }
     })
-    const saved = ['1', '2'].map((id) => ({ dataset_name: 'ds_a', group_id: id, fingerprint: id.repeat(64) }))
+    const saved = ['1', '2', '3'].map((id) => ({ dataset_name: 'ds_a', group_id: id, fingerprint: id.repeat(64) }))
     renderList(saved.map(exactSeedGroup))
 
     expect(await screen.findByText('Objective 1')).toBeInTheDocument()
-    expect(screen.getByText('2')).toBeInTheDocument()
+    expect(await screen.findByText('Seed group no longer in ds_a')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the text of 1 seed group: Not reachable.")
+
+    offline = false
+    await user.click(screen.getByRole('button', { name: 'Retry loading the text of seed groups' }))
+    expect(await screen.findByText('Objective 2')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add from datasets' })).toHaveFocus()
+    // Each row keeps the version the run used.
     expect(list.map(({ entry }) => entry)).toEqual(saved)
+  })
+
+  it.each([['Done', '{Enter}'], ['Escape', '{Escape}']])(
+    'returns focus to Add from datasets when %s closes the picker', async (_name, key) => {
+      const user = userEvent.setup()
+      renderList()
+      await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+      await screen.findByText('Objective 1')
+      act(() => { screen.getByRole('button', { name: 'Done' }).focus() })
+      await user.keyboard(key)
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.getByRole('button', { name: 'Add from datasets' })).toHaveFocus()
+    },
+  )
+
+  it('moves focus to the row that takes the place of a removed one, then to Add from datasets', async () => {
+    const user = userEvent.setup()
+    renderList(['1', '2', '3'].map((id) => storedSeedGroup(summary(id))))
+
+    await user.click(screen.getByRole('button', { name: 'Remove Objective 2' }))
+    expect(screen.getByRole('button', { name: 'Remove Objective 3' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Remove Objective 1' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(list).toEqual([])
+    expect(screen.getByRole('button', { name: 'Add from datasets' })).toHaveFocus()
   })
 
   it('takes the latest version of a changed seed group in its place', async () => {
@@ -361,6 +400,7 @@ describe('ExactSeedGroupList', () => {
 
     await user.click(screen.getByRole('button', { name: 'Use the latest version of Objective 1' }))
     expect(await screen.findByText('Objective 1, edited')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove Objective 1, edited' })).toHaveFocus()
     expect(list.map(({ entry }) => entry)).toEqual([
       { dataset_name: 'ds_a', group_id: '1', fingerprint: 'new' },
       { dataset_name: 'ds_a', group_id: '2', fingerprint: '2'.repeat(64) },
