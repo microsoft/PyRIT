@@ -162,6 +162,9 @@ class AdversarialBenchmark(Scenario):
     #: attack would be model-independent and contribute no signal to the comparison.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
+    #: Comparing the models needs every one of them to attack every objective.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success"})
+
     #: Separator between the technique name and the constructor argument in a
     #: ``technique_args`` entry, e.g. ``tap.tree_width=3``.
     TECHNIQUE_ARG_SEPARATOR: ClassVar[str] = "."

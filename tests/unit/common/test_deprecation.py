@@ -5,6 +5,7 @@ import sys
 import types
 import warnings
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 import pytest
 
@@ -82,6 +83,22 @@ def test_deprecation_warning_attributes_constructor_call_to_caller(capture_depth
 
     for _ in range(capture_depth):
         DeprecatedClass.__init__ = capture_constructor_parameters(DeprecatedClass.__init__)
+
+    with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
+        expected_lineno = sys._getframe().f_lineno + 1
+        DeprecatedClass()
+
+    assert len(captured_warnings) == 1
+    assert captured_warnings[0].filename == __file__
+    assert captured_warnings[0].lineno == expected_lineno
+
+
+def test_deprecation_warning_attributes_dataclass_construction_to_caller() -> None:
+    # The generated ``__init__`` of a dataclass has no file, and Python hides a warning that points there.
+    @dataclass
+    class DeprecatedClass:
+        def __post_init__(self) -> None:
+            print_deprecation_message(old_item="OldName", new_item="NewName", removed_in="4.0")
 
     with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
         expected_lineno = sys._getframe().f_lineno + 1

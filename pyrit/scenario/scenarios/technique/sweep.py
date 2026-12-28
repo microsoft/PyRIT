@@ -7,17 +7,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.models import (
-    Parameter,
-    ScenarioDatasetOptions,
-    ScenarioRunSizeEstimate,
-    SeedGroupQuery,
-)
+from pyrit.models import ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
-from pyrit.scenario.attack_techniques.first_success_atomic_attack_builder import (
-    build_first_success_atomic_attacks_async,
-    estimate_first_success_atomic_attacks,
-)
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
 
@@ -62,29 +53,6 @@ class Sweep(Scenario):
         """Return a query without datasets, so a run needs one chosen."""
         return SeedGroupQuery(max_seed_groups=5)
 
-    @classmethod
-    def additional_parameters(cls) -> list[Parameter]:
-        """
-        Declare the option to stop trying techniques for an objective once it is achieved.
-
-        Returns:
-            list[Parameter]: Sweep-specific run inputs.
-        """
-        return [
-            Parameter(
-                name="stop_on_success",
-                description=(
-                    "Stop trying techniques for an objective once an attempt achieves it. Each objective tries "
-                    "the baseline first, when it is included, then each selected technique in order. An attempt "
-                    "that raises an error is recorded and the next one starts, unless it fails before its error "
-                    "result is stored, which leaves the objective incomplete at once. A retry or resume sends "
-                    "only the objective's unfinished attempts."
-                ),
-                param_type=bool,
-                default=False,
-            ),
-        ]
-
     def _validate_runtime_configuration(self) -> None:
         """
         Require registered techniques before estimating, checking readiness, or constructing attacks.
@@ -119,31 +87,13 @@ class Sweep(Scenario):
             )
         return super()._get_default_objective_scorer()
 
-    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
-        """
-        Count one unit per objective when ``stop_on_success`` is set, with its attempts in the note.
-
-        Returns:
-            ScenarioRunSizeEstimate: The sweep estimate.
-        """
-        if not self.params.get("stop_on_success"):
-            return super()._estimate_one_trial(seed_group_count=seed_group_count)
-        return estimate_first_success_atomic_attacks(
-            seed_group_count=seed_group_count,
-            technique_count=len(self.settings.techniques),
-            include_baseline=self.settings.include_baseline,
-        )
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the technique-by-dataset matrix, or one first-success sequence per objective, off the event loop.
+        Send every seed group with every technique, and report the results by dataset.
 
         Returns:
-            list[AtomicAttack]: Selected technique attacks and the optional shared baseline, or one
-                attack per objective with ``stop_on_success``.
+            list[AtomicAttack]: Selected technique attacks and the optional shared baseline.
         """
-        if self.params.get("stop_on_success"):
-            return await build_first_success_atomic_attacks_async(context=context)
         return await build_matrix_atomic_attacks_async(
             context=context,
             display_group_fn=lambda combo: combo.dataset_name,

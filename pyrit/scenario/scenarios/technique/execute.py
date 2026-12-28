@@ -325,7 +325,6 @@ class Execute(Scenario):
                 attack_technique=execution_technique,
                 seed_groups=groups,
                 adversarial_chat=adversarial_chat,
-                objective_scorer=context.objective_scorer,
                 memory_labels=context.memory_labels,
             )
         ]
@@ -356,7 +355,6 @@ class Execute(Scenario):
             technique.to_sequential_child(
                 seed_group=group,
                 adversarial_chat=adversarial_chat,
-                objective_scorer=context.objective_scorer,
                 memory_labels={"_objective_attempt": str(attempt + 1)},
             )
             for attempt in range(retries + 1)

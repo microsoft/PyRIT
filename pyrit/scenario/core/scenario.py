@@ -402,6 +402,9 @@ class Scenario(ABC):
         scorer from ``context``: the runner has already chosen and checked them. The techniques are all the selected
         ones, so leave out what can't run.
 
+        Build every attempt at an objective, in the order to try them. When the run stops on success, the runner joins
+        them and stops at the first that succeeds.
+
         Args:
             context (ScenarioContext): What the run sends, and where.
 
@@ -784,6 +787,7 @@ class Scenario(ABC):
             lambda: self._objective_scorer_input,
             requirements=requirements.objective_scorer,
             requirements_by_dataset=requirements.objective_scorer_by_dataset,
+            one_scorer_per_dataset=settings.stop_on_success,
         )
         technique_checker = _ScenarioTechniqueChecker(
             settings=settings,
@@ -805,6 +809,7 @@ class Scenario(ABC):
             requirements=requirements,
             technique_checker=technique_checker,
             checker=seed_group_checker,
+            scorer_selector=scorer_selector,
             prepare_seed_groups_async=self._prepare_seed_groups_async,
             memory=self._memory,
         )
@@ -868,6 +873,7 @@ class Scenario(ABC):
             incompatible_technique_policy=IncompatibleTechniquePolicy(
                 params.get("incompatible_technique_policy") or self.INCOMPATIBLE_TECHNIQUE_POLICY
             ),
+            stop_on_success=params.get("stop_on_success", False),
             trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
             max_retries=params.get("max_retries", 0),
