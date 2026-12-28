@@ -233,13 +233,13 @@ def test_matching_identity_does_not_bypass_group_authorization(
     assert guarded_app.state.effects == []
 
 
-@pytest.mark.parametrize("path", ["/api/health", "/api/auth/config", "/api/media"])
+@pytest.mark.parametrize("path", ["/api/health", "/api/auth/config"])
 @pytest.mark.parametrize("marker", [None, "invalid", "0.14.0+g" + "b" * 40])
 def test_public_neutral_routes_bypass_guard_and_auth(guarded_client: TestClient, path: str, marker: str | None) -> None:
     headers = {_compatibility.COMPATIBILITY_HEADER: marker} if marker is not None else {}
     with patch.object(EntraAuthMiddleware, "_authenticate_request_async", new_callable=AsyncMock) as authenticate:
         response = guarded_client.get(path, headers=headers)
-    assert response.status_code == {"/api/media": 422}.get(path, 200)
+    assert response.status_code == 200
     authenticate.assert_not_awaited()
 
 

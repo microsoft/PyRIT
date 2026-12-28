@@ -17,6 +17,22 @@ export const useMessageListStyles = makeStyles({
       overflowY: 'visible',
     },
   },
+  messagePreview: {
+    maxHeight: `calc(8 * ${tokens.lineHeightBase300})`,
+    overflowX: 'auto',
+    overflowY: 'hidden',
+  },
+  messagePreviewFade: {
+    maskImage: 'linear-gradient(to bottom, black calc(100% - 1.5em), transparent)',
+  },
+  messageExpandButton: {
+    alignSelf: 'flex-start',
+    flexShrink: 0,
+    minWidth: 'auto',
+    whiteSpace: 'nowrap',
+    color: tokens.colorBrandForeground1,
+    ...mobileTouchTargetHeight,
+  },
   message: {
     display: 'flex',
     gap: tokens.spacingHorizontalM,
@@ -40,6 +56,10 @@ export const useMessageListStyles = makeStyles({
   userMessageContent: {
     backgroundColor: tokens.colorBrandBackground2,
     border: `1px solid ${tokens.colorBrandStroke2}`,
+  },
+  errorMessageContent: {
+    backgroundColor: tokens.colorStatusDangerBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
   },
   messageText: {
     whiteSpace: 'pre-wrap',
@@ -364,9 +384,44 @@ export const useMessageListStyles = makeStyles({
   errorContainer: {
     marginTop: tokens.spacingVerticalS,
   },
+  errorSummaryRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+  },
   errorDetails: {
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
+  },
+  errorEndpoint: {
+    marginTop: tokens.spacingVerticalXXS,
+    fontFamily: tokens.fontFamilyMonospace,
+    color: tokens.colorStatusDangerForeground1,
+    overflowWrap: 'anywhere',
+  },
+  errorTracebackContainer: {
+    marginTop: tokens.spacingVerticalXS,
+  },
+  errorTracebackToggle: {
+    paddingLeft: 0,
+    paddingRight: 0,
+    minWidth: 'auto',
+    color: tokens.colorStatusDangerForeground1,
+    ...mobileTouchTargetHeight,
+  },
+  errorTracebackBlock: {
+    margin: `${tokens.spacingVerticalXS} 0 0`,
+    padding: tokens.spacingHorizontalS,
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    fontFamily: tokens.fontFamilyMonospace,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    maxHeight: '320px',
+    overflowY: 'auto',
   },
   mediaActions: {
     display: 'flex',

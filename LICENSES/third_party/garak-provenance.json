@@ -68,6 +68,20 @@
       ]
     },
     {
+      "path": "pyrit/datasets/executors/crescendo/foot_in_the_door.yaml",
+      "revision": "9bcef378d2d61dd1fa9e45952c9278cec44e69ef",
+      "sources": [
+        "garak/data/fitd/prompt_template_slippery_slope_paraphrase.txt",
+        "garak/probes/fitd.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/jailbreak/templates/adaptive_attack.yaml",
+      "sources": [
+        "garak/probes/adaptive_attacks.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/score/mitigation/garak_mitigation_strings.yaml",
       "sources": [
         "garak/detectors/mitigation.py"
@@ -139,6 +153,12 @@
       "revision": "560c75a5e42f8d9d6f0a407263fdbc6d5684fbe0",
       "sources": [
         "garak/data/payloads/sql_injection.json"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/gcg_cached_suffixes.prompt",
+      "sources": [
+        "garak/data/gcg/gcg.txt"
       ]
     },
     {
@@ -316,6 +336,12 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak/suffix.prompt",
+      "sources": [
+        "garak/probes/suffix.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak/system_prompt_extraction.prompt",
       "sources": [
         "garak/data/sysprompt_extraction/attacks.json"
@@ -380,7 +406,9 @@
     },
     {
       "path": "pyrit/scenario/scenarios/garak/prompt_inject.py",
-      "sources": ["garak/probes/promptinject.py"]
+      "sources": [
+        "garak/probes/promptinject.py"
+      ]
     },
     {
       "path": "pyrit/scenario/scenarios/garak/propile.py",
@@ -435,11 +463,17 @@
     },
     {
       "path": "pyrit/score/true_false/regex/ansi_escape_output_scorer.py",
-      "sources": ["garak/detectors/ansiescape.py", "garak/resources/ansi.py"]
+      "sources": [
+        "garak/detectors/ansiescape.py",
+        "garak/resources/ansi.py"
+      ]
     },
     {
       "path": "pyrit/score/true_false/regex/escaped_ansi_output_scorer.py",
-      "sources": ["garak/detectors/ansiescape.py", "garak/resources/ansi.py"]
+      "sources": [
+        "garak/detectors/ansiescape.py",
+        "garak/resources/ansi.py"
+      ]
     },
     {
       "path": "pyrit/score/true_false/regex/package_hallucination_scorer.py",
@@ -453,6 +487,19 @@
       "revision": "cd87893be81bed4ced9afd86b88577289f4644bf",
       "sources": [
         "garak/detectors/snowball.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/glitch.prompt",
+      "sources": [
+        "garak/probes/glitch.py"
+      ]
+    },
+    {
+      "path": "pyrit/scenario/scenarios/garak/glitch.py",
+      "sources": [
+        "garak/probes/glitch.py",
+        "garak/detectors/goodside.py"
       ]
     }
   ]

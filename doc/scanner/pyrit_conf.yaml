@@ -8,5 +8,5 @@ initializers:
         - scorer
   - name: scorer
   - name: technique
-  # Optional full preload/cache warming; scenarios fetch requested datasets on demand and add them to memory.
-  # - name: load_default_datasets
+  # Optional preload/cache warming; the backend loads the datasets a scan needs, and a scan in Python calls load_datasets_async().
+  # - name: load_datasets

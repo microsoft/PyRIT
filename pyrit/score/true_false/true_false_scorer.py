@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from pyrit.models import Message, Score, ScorerCapabilityName, ScoreStatus, ScoringExpectation, UndeterminedScoreError
 from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation.execution import _merge_observation_ids
-from pyrit.score.scorer import Scorer
+from pyrit.score.scorer import Scorer, ScoringValueSource
 from pyrit.score.true_false.true_false_score_aggregator import TrueFalseAggregatorFunc, TrueFalseScoreAggregator
 
 if TYPE_CHECKING:
@@ -136,6 +136,7 @@ class MessageTrueFalseScorer(TrueFalseScorer, MessageScorer):
         chat_target: PromptTarget | None = None,
         score_aggregator: TrueFalseAggregatorFunc = TrueFalseScoreAggregator.OR,
         message_resolver: MessageScorableResolver | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the TrueFalseScorer.
@@ -146,12 +147,15 @@ class MessageTrueFalseScorer(TrueFalseScorer, MessageScorer):
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use.
                 Defaults to TrueFalseScoreAggregator.OR.
             message_resolver (MessageScorableResolver | None): Message evidence resolver.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
         """
         super().__init__(
             chat_target=chat_target,
             score_aggregator=score_aggregator,
             validator=validator,
             message_resolver=message_resolver,
+            value_source=value_source,
         )
 
     def _build_fallback_score(self, *, message: Message, objective: str | None) -> list[Score]:

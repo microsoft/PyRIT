@@ -9,7 +9,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypeAlias, TypeVar, cast, final, get_args, overload
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -64,6 +64,9 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_evaluation.metrics_type import RegistryUpdateBehavior
     from pyrit.score.scorer_evaluation.scorer_metrics import ScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
+
+ScoringValueSource: TypeAlias = Literal["converted", "original"]
+_VALID_SCORING_VALUE_SOURCES: tuple[str, ...] = cast("tuple[str, ...]", get_args(ScoringValueSource))
 
 logger = logging.getLogger(__name__)
 
@@ -476,6 +479,29 @@ class Scorer(Identifiable, abc.ABC):
             .intersection(*(child.get_supported_scorable_types() for child in children[1:]))
         )
 
+    def _get_supported_data_types(self) -> frozenset[str]:
+        """
+        Describe the message data types this scorer reads, without scoring anything.
+
+        A scorer with a validator reads what its validator accepts. A wrapper without one hands
+        the same evidence to its children, so it reads the types they all accept. A leaf without
+        a validator declares no data types.
+
+        Returns:
+            frozenset[str]: The declared data types, or the common types of wrapped scorers.
+        """
+        validator = getattr(self, "_validator", None)
+        if validator is not None:
+            return frozenset[str](validator._supported_data_types)
+        children = self._get_child_scorers()
+        if not children:
+            return frozenset[str]()
+        return (
+            children[0]
+            ._get_supported_data_types()
+            .intersection(*(child._get_supported_data_types() for child in children[1:]))
+        )
+
     def judges_side_effects(self) -> bool:
         """
         Check whether every leaf judges what the target did rather than what it said.
@@ -562,6 +588,22 @@ class Scorer(Identifiable, abc.ABC):
         # Only scorers that hold a target define _prompt_target; absence means no target.
         return cast("PromptTarget | None", getattr(self, "_prompt_target", None))
 
+    def get_chat_targets(self) -> list[PromptTarget]:
+        """
+        Return every chat target this scorer and the scorers it wraps use.
+
+        Unlike ``get_chat_target``, which a wrapper answers with one inner target, this includes every scorer in
+        the tree, so callers such as health checks can reach each target scoring will call.
+
+        Returns:
+            list[PromptTarget]: The distinct chat targets, in the order the scorers are wrapped.
+        """
+        own_target = self.get_chat_target()
+        targets = [own_target] if own_target is not None else []
+        for child in self._get_child_scorers():
+            targets.extend(child.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
+
     def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
         Return a scorer whose LLM-backed leaves use the given blocked-response policy.
@@ -582,6 +624,33 @@ class Scorer(Identifiable, abc.ABC):
         Returns:
             Scorer: ``self`` when already compliant, otherwise a scorer carrying the policy.
         """
+        return self
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """
+        Piece representation evaluated by this scorer.
+
+        Returns:
+            ScoringValueSource: ``"converted"`` by default unless overridden.
+        """
+        return "converted"
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Return a scorer configured to evaluate ``converted`` or ``original`` piece values.
+
+        Args:
+            value_source (ScoringValueSource): Which representation of a message piece to score.
+
+        Returns:
+            Self: ``self`` when unchanged or non-message-based, otherwise a shallow copy with the policy.
+
+        Raises:
+            ValueError: If ``value_source`` is not ``"converted"`` or ``"original"``.
+        """
+        if value_source not in _VALID_SCORING_VALUE_SOURCES:
+            raise ValueError(f"Invalid value_source {value_source!r}. Expected one of {_VALID_SCORING_VALUE_SOURCES}.")
         return self
 
     def get_identifier(self) -> ComponentIdentifier:
@@ -709,9 +778,15 @@ class Scorer(Identifiable, abc.ABC):
         Returns:
             ComponentIdentifier: The identifier for this scorer.
         """
+        merged_params = dict(params) if params is not None else None
+        configured_value_source = getattr(self, "_value_source", "converted")
+        if configured_value_source != "converted":
+            merged_params = dict(merged_params or {})
+            merged_params.setdefault("value_source", configured_value_source)
+
         return ScorerIdentifier.of(
             self,
-            params=params,
+            params=merged_params,
             scorer_type=self.scorer_type,
             score_aggregator=score_aggregator,
             prompt_target=prompt_target,
@@ -1108,7 +1183,7 @@ class Scorer(Identifiable, abc.ABC):
             raise NonReplayableObservationError(
                 f"Observation {observation.id} does not match its canonical stored evidence."
             )
-        evidence = await _ObservationEvidenceResolver(memory=self._memory).resolve_async(observation=observation)
+        evidence = await self._resolve_observation_evidence_async(observation=observation)
         scores = self._score_observation(
             observation=observation,
             evidence=evidence,
@@ -1274,6 +1349,15 @@ class Scorer(Identifiable, abc.ABC):
             and scorable.names_same_evidence(score.scorable)
         ]
         return sorted(matches, key=lambda score: (score.timestamp, str(score.id)), reverse=True)
+
+    async def _resolve_observation_evidence_async(self, *, observation: Observation) -> _ObservationEvidence:
+        """
+        Resolve the stored evidence required to replay a canonical observation.
+
+        Returns:
+            _ObservationEvidence: Validated evidence for the scorer's pure replay step.
+        """
+        return await _ObservationEvidenceResolver(memory=self._memory).resolve_async(observation=observation)
 
     def _score_observation(
         self,

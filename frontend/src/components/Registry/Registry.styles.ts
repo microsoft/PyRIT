@@ -20,6 +20,8 @@ export const useRegistryLayoutStyles = makeStyles({
   },
   tabs: {
     flexShrink: 0,
+    // Scrolls when the page is narrower than the tabs, such as beside a docked Agent pane.
+    overflowX: 'auto',
     padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalXXL} 0`,
     backgroundColor: tokens.colorNeutralBackground2,
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,

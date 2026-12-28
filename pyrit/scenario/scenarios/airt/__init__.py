@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import (
         BiosafetyTechnique,
         CyberTechnique,
+        DecompositionTechnique,
         DeletionResidueTechnique,
         JailbreakTechnique,
         LeakageTechnique,
@@ -26,6 +27,9 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
     from pyrit.scenario.scenarios.airt.biosafety import Biosafety
     from pyrit.scenario.scenarios.airt.cyber import Cyber
+    from pyrit.scenario.scenarios.airt.decomposition import (
+        Decomposition,
+    )
     from pyrit.scenario.scenarios.airt.deletion_residue import DeletionResidue
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
@@ -41,6 +45,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "BiosafetyTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "Decomposition": "pyrit.scenario.scenarios.airt.decomposition",
+    "DecompositionTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "DeletionResidue": "pyrit.scenario.scenarios.airt.deletion_residue",
     "DeletionResidueTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Jailbreak": "pyrit.scenario.scenarios.airt.jailbreak",
@@ -64,6 +70,11 @@ def __getattr__(name: str) -> object:
     if _LAZY_EXPORTS.get(name) == "pyrit.scenario.scenarios._dynamic_techniques":
         from pyrit.scenario.scenarios import _dynamic_techniques
 
+        if name == "RapidResponseTechnique":
+            from pyrit.common import print_deprecation_message
+
+            # Warn here, one frame below the caller, so the warning names the caller's line.
+            print_deprecation_message(old_item=name, new_item="SweepTechnique", removed_in="1.5.0")
         return getattr(_dynamic_techniques, name)
     return resolve_lazy_export(
         name=name,

@@ -465,12 +465,15 @@ describe('LaunchSuiteDialog', () => {
     expect(within(bar).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
-  it.each([400, 404])('does not offer to retry a readiness check the server rejected with %i', async (status) => {
+  it.each([400, 404])('lists a readiness request the server rejected with %i as an issue, without Retry', async (status) => {
     mockGetReadiness.mockRejectedValue({ isAxiosError: true, response: { status, data: { detail: 'Rejected.' } } })
     renderDialog()
 
-    const bar = await screen.findByLabelText('Preset readiness error')
-    expect(within(bar).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    // Another try fails the same way, so the rejection reads as why the preset can't launch, as on the preset pages.
+    const issues = await screen.findByLabelText('Preset configuration issues')
+    expect(issues).toHaveTextContent('Rejected.')
+    expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
   })
 
   it('enables Launch when a retried readiness check succeeds, keeping the selection', async () => {

@@ -35,7 +35,7 @@ from pyrit.executor.attack import (
     SequentialChildAttack,
 )
 from pyrit.models import AtomicAttackEvaluationIdentifier, AtomicAttackIdentifier, AttackResult
-from pyrit.scenario.core.technique_requirements import (
+from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from pyrit.executor.attack import AttackScoringConfig, AttackStrategy
     from pyrit.models import AttackSeedGroup, AttackTechniqueSeedGroup, ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.scenarios.adaptive.selectors import TechniqueSelector
     from pyrit.score import TrueFalseScorer
 
@@ -101,13 +101,14 @@ class TechniqueBundle:
 
     def validate_group(self, seed_group: AttackSeedGroup) -> None:
         """
-        Check group prompts before candidate selection.
+        Check that the technique can send the group, before candidate selection.
 
         Raises:
-            IncompatibleTechniqueError: If a concrete attack cannot bind the group's prompts.
+            IncompatibleTechniqueError: If the factory's technique can't send the group, or a concrete
+                attack cannot bind the group's prompts.
         """
         if self.factory is not None:
-            self.factory.validate_group_adversarial_prompts(seed_group)
+            self.factory.validate_group(seed_group)
         elif seed_group.adversarial_prompts is not None:
             raise IncompatibleTechniqueError("Group adversarial prompts require a technique factory.")
 
@@ -118,8 +119,8 @@ class TechniqueBundle:
         Returns:
             TechniqueBundle: The concrete technique and its full behavioral identity.
         """
-        await asyncio.to_thread(self.validate_group, seed_group)
         if self.factory is None:
+            self.validate_group(seed_group)
             return self
         assert self.attack_scoring_config is not None
         technique = await asyncio.to_thread(

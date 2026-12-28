@@ -4,9 +4,13 @@
 import json
 import re
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
+
+if TYPE_CHECKING:
+    from pyrit.prompt_target import PromptTarget
 
 _ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
@@ -61,6 +65,15 @@ class JsonFieldConverter(Converter):
         self._sub_converter = sub_converter
         self._json_pointer = json_pointer
         self._reference_tokens = self._parse_json_pointer(json_pointer)
+
+    def get_converter_target(self) -> "PromptTarget | None":
+        """
+        Get the target the wrapped converter sends requests to, so health checks reach it.
+
+        Returns:
+            PromptTarget | None: The wrapped converter's target, or None when it doesn't use one.
+        """
+        return self._sub_converter.get_converter_target()
 
     def _is_conversion_dispatch(self, prompt: str) -> bool:
         # The wrapped converter owns the randomness, so both entry points must reach it in the same scope.

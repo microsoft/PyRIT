@@ -963,3 +963,29 @@ class TestFromSeedGroup:
             ("user", "turn two"),
             ("assistant", "default"),
         ]
+
+    async def test_executor_field_overrides_replace_seed_objective_and_user_messages_async(
+        self, *, sqlite_instance: SQLiteMemory
+    ) -> None:
+        attack = MultiPromptSendingAttack(objective_target=MockPromptTarget())
+
+        result = await AttackExecutor().execute_attack_from_seed_groups_async(
+            attack=attack,
+            seed_groups=[_user_turn_seed_group()],
+            field_overrides=[
+                {
+                    "objective": "override objective",
+                    "user_messages": [Message.from_prompt(prompt="override turn", role="user")],
+                }
+            ],
+        )
+
+        [attack_result] = result.completed_results
+        assert attack_result.objective == "override objective"
+        conversation = await sqlite_instance.get_conversation_messages_async(
+            conversation_id=attack_result.conversation_id
+        )
+        assert [(m.api_role, m.get_value()) for m in conversation] == [
+            ("user", "override turn"),
+            ("assistant", "default"),
+        ]

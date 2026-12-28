@@ -1,17 +1,20 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import logging
 from dataclasses import FrozenInstanceError
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from pyrit.models import (
     AttackSeedGroup,
     ChatMessageRole,
+    Condition,
     MatchesObjective,
+    SatisfiesRubric,
+    SeedGroupCheck,
     SeedGroupRequirements,
-    SeedMetadataRequirement,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -52,28 +55,19 @@ def test_required_user_prompt_changes_technique_identity() -> None:
     assert factory(SeedGroupRequirements(required_user_prompt=True)).get_configuration_identity() != default
 
 
-def test_named_metadata_requirement_reuses_owning_parser() -> None:
+def test_owner_check_validates_the_whole_group_and_names_itself_in_identity() -> None:
     from unit.assert_mocks import make_assert_result
 
     from pyrit.models import AssertGroupMetadata
 
-    requirements = SeedGroupRequirements(
-        metadata=(
-            SeedMetadataRequirement(
-                name="assert_generation",
-                key=AssertGroupMetadata.METADATA_KEY,
-                description="ASSERT policy metadata",
-                validator=AssertGroupMetadata.from_metadata,
-            ),
-        )
-    )
+    requirements = SeedGroupRequirements(checks=(AssertGroupMetadata.seed_group_check(),))
     group = make_assert_result().seed_groups[0]
     assert requirements.check(seed_group=group) == []
     group.objective.metadata = {AssertGroupMetadata.METADATA_KEY: {}}
-    assert requirements.check(seed_group=group) == ["Requires valid ASSERT policy metadata (assert_generation)."]
-    assert requirements.to_identity()["metadata"] == [
-        {"name": "assert_generation", "key": "assert_generation", "version": 1}
-    ]
+    [error] = requirements.check(seed_group=group)
+    assert error.startswith("Requires valid ASSERT generation metadata and policy taxonomy (assert_generation): ")
+    assert "validation error" in error
+    assert requirements.to_identity()["checks"] == [{"name": "assert_generation", "version": 1}]
 
 
 def test_default_requirement_identity_remains_unchanged() -> None:
@@ -84,20 +78,110 @@ def test_default_requirement_identity_remains_unchanged() -> None:
     }
 
 
-def test_named_requirement_distinguishes_a_missing_key_from_a_valid_null() -> None:
-    parser = Mock(return_value=None)
+def test_keyed_check_distinguishes_a_missing_key_from_a_valid_null() -> None:
+    validator = Mock(return_value=None)
     requirements = SeedGroupRequirements(
-        metadata=(
-            SeedMetadataRequirement(
-                name="nullable_reference", key="answer", description="reference answer", validator=parser
+        checks=(
+            SeedGroupCheck(
+                name="nullable_reference",
+                description="reference answer",
+                validator=validator,
+                objective_metadata_key="answer",
             ),
         )
     )
     nullable = AttackSeedGroup(seeds=[SeedObjective(value="objective", metadata={"answer": None})])
     missing = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
     assert requirements.check(seed_group=nullable) == []
-    assert requirements.check(seed_group=missing) == ["Requires valid reference answer (nullable_reference)."]
-    parser.assert_called_once()
+    assert requirements.check(seed_group=missing) == [
+        "Requires valid reference answer (nullable_reference): the objective has no 'answer' metadata."
+    ]
+    validator.assert_called_once_with(nullable)
+
+
+@pytest.mark.parametrize("with_validator", [False, True])
+def test_condition_typed_check_fails_an_objective_without_that_condition(with_validator: bool) -> None:
+    validator = Mock(return_value=None)
+    requirements = SeedGroupRequirements(
+        checks=(
+            SeedGroupCheck(
+                name="rubric",
+                description="grading rubric",
+                validator=validator if with_validator else None,
+                objective_condition_type=SatisfiesRubric,
+            ),
+        )
+    )
+    graded = AttackSeedGroup(seeds=[SeedObjective(value="objective", conditions=[SatisfiesRubric(rubric="Cites.")])])
+    other = AttackSeedGroup(seeds=[SeedObjective(value="objective", conditions=[MatchesObjective()])])
+    plain = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
+    assert requirements.check(seed_group=graded) == []
+    for group in (other, plain):
+        assert requirements.check(seed_group=group) == [
+            "Requires valid grading rubric (rubric): the objective has no SatisfiesRubric condition."
+        ]
+    # The validator runs only on groups that carry the condition.
+    assert validator.call_args_list == ([call(graded)] if with_validator else [])
+
+
+@pytest.mark.parametrize(
+    ("hints", "error", "message"),
+    [
+        pytest.param({}, ValueError, "needs a validator", id="nothing_to_check"),
+        pytest.param({"objective_condition_type": "satisfies_rubric"}, TypeError, "Condition subclass", id="name"),
+        pytest.param({"objective_condition_type": Condition}, TypeError, "Condition subclass", id="abstract_root"),
+        pytest.param({"objective_condition_type": SeedObjective}, TypeError, "Condition subclass", id="other_type"),
+    ],
+)
+def test_check_needs_a_validator_or_a_hint_and_a_concrete_condition_type(
+    hints: dict[str, object], error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        SeedGroupCheck(name="rubric", description="grading rubric", **hints)  # type: ignore[arg-type]
+
+
+def test_check_without_a_key_runs_on_every_group() -> None:
+    def require_two_prompts(group: AttackSeedGroup) -> None:
+        if len(group.prompts) < 2:
+            raise ValueError(f"found {len(group.prompts)} prompt(s).")
+
+    requirements = SeedGroupRequirements(
+        checks=(SeedGroupCheck(name="two_prompts", description="two-prompt case", validator=require_two_prompts),)
+    )
+    group = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="one")])
+    assert requirements.check(seed_group=group) == ["Requires valid two-prompt case (two_prompts): found 1 prompt(s)."]
+
+
+def test_check_that_raises_another_exception_fails_and_logs_its_traceback(caplog: pytest.LogCaptureFixture) -> None:
+    requirements = SeedGroupRequirements(
+        checks=(SeedGroupCheck(name="broken", description="broken parser", validator=Mock(side_effect=KeyError("x"))),)
+    )
+    group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
+    with caplog.at_level(logging.WARNING, logger="pyrit.models.seeds.seed_group_requirements"):
+        assert requirements.check(seed_group=group) == ["Requires valid broken parser (broken): KeyError: 'x'"]
+    # The traceback tells a crashing validator apart from data that fails the check.
+    [record] = caplog.records
+    assert "'broken'" in record.getMessage()
+    assert record.exc_info is not None
+    assert record.exc_info[0] is KeyError
+
+
+def test_check_that_fails_with_a_value_error_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    requirements = SeedGroupRequirements(
+        checks=(SeedGroupCheck(name="strict", description="strict case", validator=Mock(side_effect=ValueError("no"))),)
+    )
+    group = AttackSeedGroup(seeds=[SeedObjective(value="objective")])
+    with caplog.at_level(logging.DEBUG, logger="pyrit.models.seeds.seed_group_requirements"):
+        assert requirements.check(seed_group=group) == ["Requires valid strict case (strict): no"]
+    assert caplog.records == []
+
+
+def test_check_names_must_be_present_and_unique() -> None:
+    with pytest.raises(ValueError, match="needs a name"):
+        SeedGroupCheck(name=" ", description="unnamed", validator=Mock())
+    check = SeedGroupCheck(name="policy", description="policy", validator=Mock())
+    with pytest.raises(ValueError, match="repeated: policy"):
+        SeedGroupRequirements(checks=(check, SeedGroupCheck(name="policy", description="other", validator=Mock())))
 
 
 def test_objective_only_accepts_objective_conditions_and_metadata() -> None:
@@ -176,3 +260,19 @@ def test_user_prompts_only_rejects_simulation_without_mutating_source() -> None:
     assert "simulated conversations" in SeedGroupRequirements(user_prompts_only=True).check(seed_group=group)[0]
     assert SeedGroupRequirements().check(seed_group=group) == []
     assert group.model_dump() == original
+
+
+def test_describe_names_each_constraint_and_check_but_not_the_adaptation_permission() -> None:
+    requirements = SeedGroupRequirements(
+        objective_only=True,
+        try_adapt=True,
+        required_user_prompt=True,
+        checks=(SeedGroupCheck(name="policy", description="policy taxonomy", validator=Mock()),),
+    )
+
+    assert [(item.name, item.description) for item in requirements.describe()] == [
+        ("objective_only", "only an objective"),
+        ("required_user_prompt", "a stored user prompt"),
+        ("policy", "policy taxonomy"),
+    ]
+    assert SeedGroupRequirements().describe() == []

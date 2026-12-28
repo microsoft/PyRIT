@@ -12,7 +12,7 @@
 # # PyRIT Initializers
 #
 # You can configure PyRIT using:
-# 1. **Built-in initializers** - TargetInitializer, ScorerInitializer, TechniqueInitializer, LoadDefaultDatasets
+# 1. **Built-in initializers** - TargetInitializer, ScorerInitializer, TechniqueInitializer, LoadDatasets
 # 2. **External scripts** - Custom PyRITInitializer classes for project-specific needs
 #
 # ## Execution Order
@@ -104,7 +104,7 @@ assert configured_initializer.params["temperature"] == 0.7
 # - **TargetInitializer**: Registers targets from environment variables. With only OPENAI_CHAT_ENDPOINT, OPENAI_CHAT_MODEL, and OPENAI_CHAT_KEY set, it registers a sensible default objective/converter target.
 # - **ScorerInitializer**: Registers default scorers (run it after TargetInitializer, since scorers use those targets).
 # - **TechniqueInitializer**: Registers the attack techniques used by scenarios.
-# - **LoadDefaultDatasets**: Loads the datasets required by registered scenarios into memory.
+# - **LoadDatasets**: Loads the datasets required by registered scenarios into memory.
 #
 # These are easy to include.
 

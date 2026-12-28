@@ -59,6 +59,7 @@ export function useTargetCapabilityDetection({
         }))
         try {
           const updated = await targetsApi.detectCapabilities(target)
+          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- detach flips lifetime.valid during the await; TS narrowing cannot see it
           if (!lifetime.valid) break
           callback.current?.(updated, target)
           setState((previous) => ({
@@ -66,6 +67,7 @@ export function useTargetCapabilityDetection({
             detectedTargets: { ...previous.detectedTargets, [name]: updated },
           }))
         } catch (error: unknown) {
+          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- detach flips lifetime.valid during the await; TS narrowing cannot see it
           if (!lifetime.valid) break
           setState((previous) => ({
             ...previous, results: { ...previous.results, [name]: { state: 'Failed', error: toApiError(error).detail } },

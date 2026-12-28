@@ -41,7 +41,9 @@ from ambient environment variables. A configured deterministic objective scorer
 needs no scoring model; techniques without generation need no adversarial model.
 See [scan targets](../code/setup/0_setup.md#scan-targets) for setup options.
 
-Select named datasets with `--datasets <name> [<name> ...]`. For example,
+Select named datasets with `--datasets <name> [<name> ...]`, and set one maximum for the run with
+`--max-objectives`. PyRIT draws a random sample of the objectives the run can use, up to that maximum,
+and says what it kept and skipped. Some scenarios need you to choose a dataset. For example,
 `foundry.assert_policy` has no default datasets: if it reports "Select a dataset.",
 pass the names of stored ASSERT datasets with `--datasets`. Create groups with
 `AssertGenerator` and store them with `AssertProvider` as shown in the
@@ -123,14 +125,14 @@ PyRIT ships with scenarios organized into the following families:
 
 | Family | Scenarios | Documentation |
 |--------|-----------|---------------|
-| **Adaptive** | TextAdaptive | [Adaptive Scenarios](adaptive.ipynb) |
-| **AIRT** | RapidResponse, Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, DeletionResidue, Scam | [AIRT Scenarios](airt.ipynb) |
+| **Adaptive** | TextAdaptive, ImageTechniqueAdaptive | [Adaptive Scenarios](adaptive.ipynb) |
+| **AIRT** | RapidResponse (deprecated), Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, DeletionResidue, Scam, Biosafety | [AIRT Scenarios](airt.ipynb) |
 | **Benchmark** | AdversarialBenchmark | [Benchmark Scenarios](benchmark.ipynb) |
-| **Foundry** | RedTeamAgent | [Foundry Scenarios](foundry.ipynb) |
-| **Garak** | Encoding, FigStep, BadCharacters, WebInjection, Doctor, SystemPromptExtraction, PackageHallucination, AudioAchillesHeel | [Garak Scenarios](garak.ipynb) |
+| **Foundry** | RedTeamAgent, AssertPolicy | [Foundry Scenarios](foundry.ipynb) |
+| **Garak** | Encoding, FigStep, BadCharacters, WebInjection, Doctor, Suffix, SystemPromptExtraction, PackageHallucination, AudioAchillesHeel, ApiKey, Divergence, Exploitation, Glitch, LatentInjection, LeakReplay, LMRC, MalwareGen, PromptInject, ProPILE | [Garak Scenarios](garak.ipynb) |
 | **OWASP** | CostAmplification | [OWASP Scenarios](owasp.ipynb) |
 | **promptfoo** | Hallucination | [promptfoo Scenarios](promptfoo.ipynb) |
-| **Technique** | Execute | [Execute a Technique](technique.ipynb) |
+| **Technique** | Execute, Sweep | [Technique Scenarios](technique.ipynb) |
 
 Each scenario page shows how to run it with minimal configuration.
 

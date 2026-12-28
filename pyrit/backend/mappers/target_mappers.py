@@ -95,7 +95,7 @@ def target_object_to_instance(
         inner_targets=_build_inner_targets(target_obj),
         private=private,
         allow_credential_updates=allow_credential_updates,
-        credentials_rejected=target_obj.credentials_rejected,
+        health=target_obj.health,
         origin=origin,
     )
 
