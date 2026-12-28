@@ -160,6 +160,24 @@ async def test_a_run_with_one_attempt_per_objective_is_unchanged_async() -> None
     assert names[0] == names[1]
 
 
+async def test_a_seed_group_listed_twice_is_attacked_twice_and_resumes_async() -> None:
+    seed_group = AttackSeedGroup(seeds=[SeedObjective(value="A")])
+    args = {
+        "seed_groups": [seed_group, seed_group],
+        "stop_on_success": True,
+        "objective_target": MockPromptTarget(),
+    }
+    runner = ScenarioRunner(_configure(_DefaultBuildScenario, **args))
+    await runner.prepare_async()
+    assert [_attempts(attack) for attack in runner.atomic_attacks] == [["baseline", "one", "two"]] * 2
+
+    resumed = ScenarioRunner(_configure(_DefaultBuildScenario, **args), scenario_result_id=runner.scenario_result_id)
+    await resumed.prepare_async()
+    assert [attack.atomic_attack_name for attack in resumed.atomic_attacks] == [
+        attack.atomic_attack_name for attack in runner.atomic_attacks
+    ]
+
+
 async def test_a_scenario_that_sends_its_own_prompts_still_sends_them_async() -> None:
     target = MockPromptTarget()
     runner = ScenarioRunner(_configure(_OwnPrompts, stop_on_success=True, objective_target=target))

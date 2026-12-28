@@ -9,7 +9,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 
 from pyrit.models import MessageScorable, ScorerCapabilityName
-from pyrit.scenario.attack_techniques.technique_requirements import prepare_seed_group
+from pyrit.scenario.attack_techniques.technique_requirements import _prepare_seed_group
 from pyrit.score import (
     CompatibleScorers,
     NoCompatibleScorerError,
@@ -189,7 +189,11 @@ class ObjectiveScorerSelector:
 
 def _get_sent_expectation(factory: AttackTechniqueFactory, *, seed_group: AttackSeedGroup) -> ScoringExpectation | None:
     # What the objective expects can change when the technique merges its own seeds in.
-    prepared = prepare_seed_group(
-        seed_group=seed_group, requirements=factory.requirements.seed_group, seed_technique=factory.seed_technique
+    prepared = _prepare_seed_group(
+        seed_group=seed_group,
+        requirements=factory.requirements.seed_group,
+        seed_technique=factory.seed_technique,
+        validate_group=None,
+        for_execution=False,
     )
     return prepared.seed_group.scoring_expectation

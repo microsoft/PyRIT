@@ -200,6 +200,10 @@ class _AttackSeedGroupSelector:
 
 def _group_by_dataset(seed_groups: Sequence[AttackSeedGroup]) -> dict[str, list[AttackSeedGroup]]:
     by_dataset: dict[str, list[AttackSeedGroup]] = {}
-    for seed_group in seed_groups:
+    seen: set[int] = set()
+    for listed in seed_groups:
+        # Listed twice, a seed group is attacked twice, so each needs an object of its own to be told apart.
+        seed_group = listed.model_copy() if id(listed) in seen else listed
+        seen.add(id(listed))
         by_dataset.setdefault(seed_group.objective.dataset_name or INLINE_DATASET_NAME, []).append(seed_group)
     return by_dataset
