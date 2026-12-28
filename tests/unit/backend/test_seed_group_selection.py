@@ -64,16 +64,21 @@ from pyrit.scenario import (
     ScenarioTechnique,
 )
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
-from pyrit.scenario.scenarios.airt import AggregationLeakage
+from pyrit.scenario.scenarios.airt import AggregationLeakage, DeletionResidue, Psychosocial
+from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
+    Divergence,
     Exploitation,
+    Glitch,
     LatentInjection,
+    LeakReplay,
     PackageHallucination,
     PromptInject,
     ProPILE,
     WebInjection,
 )
+from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer, TrueFalseScorer
 from unit.mocks import MockPromptTarget
@@ -430,12 +435,19 @@ async def test_fingerprint_hashes_the_dataset_name_group_id_and_members(sqlite_i
 @pytest.mark.parametrize(
     "scenario_class",
     [
+        AssertPolicy,
+        DeletionResidue,
+        Divergence,
         Execute,
         Exploitation,
+        Glitch,
+        Hallucination,
         LatentInjection,
+        LeakReplay,
         PackageHallucination,
         PromptInject,
         ProPILE,
+        Psychosocial,
         WebInjection,
     ],
 )

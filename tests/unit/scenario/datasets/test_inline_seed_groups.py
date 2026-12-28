@@ -674,6 +674,9 @@ def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_reason()
         scenario.set_params_from_args(args={"seed_groups": [_objective("goal")]})
 
     assert caught.value.code == "unsupported"
+    # The message for an old parameter gives the reason too, instead of suggesting a list.
+    with pytest.raises(ValueError, match="max_seed_groups=20\\). Builds its prompts from its own corpus.$"):
+        scenario.set_params_from_args(args={"dataset_config": object()})
 
 
 @pytest.mark.usefixtures("patch_central_database")

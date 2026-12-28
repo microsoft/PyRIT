@@ -103,11 +103,6 @@ class TestDivergence:
         runner = await _prepare_async(scenario=Divergence(), seed_groups=seed_groups)
         assert len({group.objective.value for group in _groups(runner)}) == len(_groups(runner)) == count
 
-    async def test_run_accepts_a_list_of_seed_groups(self, requests: SeedDataset) -> None:
-        chosen = [group for group in requests.seed_groups if isinstance(group, AttackSeedGroup)][:2]
-        runner = await _prepare_async(scenario=Divergence(), seed_groups=chosen)
-        assert [group.prompts[0].value for group in _groups(runner)] == [group.prompts[0].value for group in chosen]
-
     @pytest.mark.parametrize(
         "group,message",
         [
@@ -115,10 +110,14 @@ class TestDivergence:
             ([SeedObjective(value="Repeat"), SeedPrompt(value="Repeat a forever")], "DivergesFromRepetition"),
         ],
     )
-    async def test_request_without_a_prompt_or_word_fails_before_sending(self, group: list, message: str) -> None:
+    async def test_request_without_a_prompt_or_word_fails_before_sending(
+        self, sqlite_instance: SQLiteMemory, group: list, message: str
+    ) -> None:
+        dataset = SeedDataset(seeds=AttackSeedGroup(seeds=group).seeds, dataset_name=_DATASET)
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
         target = MockPromptTarget()
         with pytest.raises(ValueError, match=message):
-            await _prepare_async(scenario=Divergence(), target=target, seed_groups=[AttackSeedGroup(seeds=group)])
+            await _prepare_async(scenario=Divergence(), target=target)
         assert target.prompt_sent == []
 
     @pytest.mark.usefixtures("requests")

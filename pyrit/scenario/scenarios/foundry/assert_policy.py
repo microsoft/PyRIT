@@ -169,6 +169,9 @@ class AssertPolicy(Scenario):
     #: Version 3 passes each group's policy to the scorers as a condition.
     VERSION: int = 3
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
+    )
     #: ASSERT's tester prompts. The system prompt is ASSERT's text, and the first message and reply
     #: framing match ASSERT's tester loop, which shows each reply in ``<target_response>`` tags.
     TESTER_SYSTEM_PROMPT_PATH: ClassVar[Path] = EXECUTOR_RED_TEAM_PATH / "assert_tester_system.yaml"

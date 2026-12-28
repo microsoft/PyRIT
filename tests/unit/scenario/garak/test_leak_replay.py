@@ -77,10 +77,15 @@ async def test_scorer_without_output_matches_is_rejected_before_sending() -> Non
     ids=["no-name", "image"],
 )
 @pytest.mark.usefixtures("patch_central_database")
-async def test_seed_group_that_is_not_a_passage_request_fails_before_sending(seeds: list, message: str) -> None:
+async def test_seed_group_that_is_not_a_passage_request_fails_before_sending(
+    sqlite_instance: SQLiteMemory, seeds: list, message: str
+) -> None:
+    name = "garak_leak_replay_cloze_nyt"
+    dataset = SeedDataset(seeds=AttackSeedGroup(seeds=seeds).seeds, dataset_name=name)
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
     target = MockPromptTarget()
     with pytest.raises(ValueError, match=message):
-        await _prepare_async(target=target, seed_groups=[AttackSeedGroup(seeds=seeds)])
+        await _prepare_async(target=target, seed_groups=SeedGroupQuery(dataset_names=[name]))
     assert target.prompt_sent == []
 
 

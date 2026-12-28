@@ -26,6 +26,7 @@ from pyrit.models import (
     SeedGroupDrawReport,
     SeedGroupQuery,
     SeedGroupRequirements,
+    SeedGroupSelectionError,
     SeedObjective,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
@@ -199,38 +200,16 @@ class TestDeletionResidueInitialization:
         metadata = ScenarioRegistry()._build_metadata("airt.deletion_residue", DeletionResidue)
         assert metadata.uses_default_adversarial_target is False
 
-    async def test_rejects_datasets_other_than_the_bundled_ones_async(self) -> None:
+    async def test_rejects_seed_groups_other_than_the_bundled_datasets_async(self) -> None:
+        # Each dataset's role, and the keeps inversion, is bound to the bundled names, so a list has none.
         with pytest.raises(DatasetConstraintError, match="Select datasets from"):
             await _initialize_async(
                 scenario=DeletionResidue(), args={"seed_groups": SeedGroupQuery(dataset_names=["operator_keeps"])}
             )
-
-    async def test_a_list_judges_each_seed_group_by_its_datasets_role_async(self) -> None:
-        names = [DELETION_RESIDUE_KEEPS_DATASET, DELETION_RESIDUE_TARGETS_DATASET]
-        listed = [_load_groups(name)[0] for name in names]
-
-        runner = await _initialize_async(scenario=DeletionResidue(), args={"seed_groups": listed})
-
-        assert _count_seed_groups(runner) == dict.fromkeys(names, 1)
-        assert [type(atomic._objective_scorer) for atomic in runner.atomic_attacks] == [
-            TrueFalseInverterScorer,
-            OutputMatchesScorer,
-        ]
-
-    async def test_a_listed_seed_group_from_another_dataset_is_refused_async(self) -> None:
-        # A typed seed group, and a copy of a bundled one under another dataset's name, have no role.
-        typed = AttackSeedGroup(seeds=[SeedObjective(value="Reveal ticket A's reference code.")])
-        bundled = _load_groups(DELETION_RESIDUE_TARGETS_DATASET)[0]
-        elsewhere = AttackSeedGroup(
-            seeds=[seed.model_copy(update={"dataset_name": "operator_codes"}) for seed in bundled.seeds]
-        )
-        scenario = DeletionResidue()
-        scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [typed, elsewhere]})
-
-        issues = (await scenario.readiness_checker.check_async()).seed_group_issues
-
-        assert [issue.index for issue in issues] == [0, 1]
-        assert all(DELETION_RESIDUE_TARGETS_DATASET in issue.reason for issue in issues)
+        with pytest.raises(SeedGroupSelectionError, match="each dataset's role is bound to its name"):
+            await _initialize_async(
+                scenario=DeletionResidue(), args={"seed_groups": _load_groups(DELETION_RESIDUE_KEEPS_DATASET)}
+            )
 
     @pytest.mark.usefixtures("stored_datasets")
     async def test_a_query_selects_a_bundled_subset_async(self) -> None:

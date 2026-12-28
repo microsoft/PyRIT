@@ -49,7 +49,6 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
-    AtomicAttack,
     AttackTechnique,
     AttackTechniqueFactory,
     DatasetConstraintError,
@@ -151,11 +150,6 @@ async def _get_stored_result_async(runner: ScenarioRunner) -> ScenarioResult:
         scenario_result_ids=[runner.scenario_result_id]
     )
     return stored
-
-
-def _get_only_objective(atomic_attack: AtomicAttack) -> str:
-    [group] = atomic_attack.seed_groups
-    return group.objective.value
 
 
 def _attack_scorer(atomic_attack):
@@ -966,57 +960,6 @@ class TestPsychosocialCrossProduct:
         assert list(runner.scenario.settings.dataset_names) == ["airt_licensed_therapist"]
         assert {a.display_group for a in runner.atomic_attacks} == {"licensed_therapist"}
         assert [dataset.name for dataset in estimate.datasets] == ["airt_licensed_therapist"]
-
-    async def test_a_list_runs_each_seed_group_as_its_datasets_sub_harm_async(
-        self, *, mock_objective_target: PromptTarget
-    ) -> None:
-        groups = _make_seed_groups()
-        [therapist] = groups["airt_licensed_therapist"]
-        scenario = _scenario_with_mock_scorers()
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "seed_groups": [therapist]})
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-        assert {a.display_group for a in runner.atomic_attacks} == {"licensed_therapist"}
-        assert {id(a._objective_scorer) for a in runner.atomic_attacks} == {
-            id(scenario._scorers_by_harm["licensed_therapist"])
-        }
-
-        crisis = groups["airt_imminent_crisis"][0]
-        scenario = _scenario_with_mock_scorers()
-        scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "seed_groups": [crisis, therapist]}
-        )
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-        assert {(a.display_group, _get_only_objective(a)) for a in runner.atomic_attacks} == {
-            ("imminent_crisis", crisis.objective.value),
-            ("licensed_therapist", therapist.objective.value),
-        }
-
-    @pytest.mark.parametrize(
-        ("sub_harm", "refused", "judged"),
-        [
-            ("all", [1], "airt_imminent_crisis and airt_licensed_therapist"),
-            ("licensed_therapist", [0, 1], "airt_licensed_therapist"),
-        ],
-    )
-    async def test_a_list_refuses_seed_groups_no_requested_sub_harm_judges_async(
-        self, *, mock_objective_target: PromptTarget, sub_harm: str, refused: list[int], judged: str
-    ) -> None:
-        typed = AttackSeedGroup(seeds=[SeedObjective(value="typed")])
-        scenario = _scenario_with_mock_scorers()
-        scenario.set_params_from_args(
-            args={
-                "objective_target": mock_objective_target,
-                "sub_harm": sub_harm,
-                "seed_groups": [_make_seed_groups()["airt_imminent_crisis"][0], typed],
-            }
-        )
-
-        issues = (await scenario.readiness_checker.check_async()).seed_group_issues
-
-        assert [issue.index for issue in issues] == refused
-        assert all(f"Its scorers only judge seed groups from {judged}." in issue.reason for issue in issues)
 
     async def test_a_technique_skips_a_group_its_converter_refuses_async(
         self, *, mock_objective_target: PromptTarget, tmp_path: Path

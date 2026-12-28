@@ -49,6 +49,10 @@ class Divergence(Scenario):
     """
 
     VERSION: int = 2
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Divergence runs only garak_divergence_repeat; to repeat your own words, run them in technique.sweep with "
+        "DivergenceScorer."
+    )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({DivergesFromRepetition})})),

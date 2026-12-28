@@ -289,11 +289,13 @@ async def _units_async(scenario: Scenario) -> list[tuple[str, str]]:
     return sorted((attack.atomic_attack_name, attack.technique_eval_hash) for attack in runner.atomic_attacks)
 
 
-async def test_assert_policy_units_match_pinned_values_async() -> None:
+async def test_assert_policy_units_match_pinned_values_async(monkeypatch: pytest.MonkeyPatch) -> None:
     groups = [
         *make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=True)).seed_groups,
         *make_assert_result(config=make_assert_config(group_count=2, include_adversarial_prompt=False)).seed_groups,
     ]
+    # ASSERT Policy doesn't take a list; one keeps the units the same as when they were pinned.
+    monkeypatch.setattr(AssertPolicy, "EXACT_SELECTION_UNSUPPORTED_REASON", None)
     scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=_scorer())
     scenario.set_params_from_args(
         args={

@@ -184,7 +184,7 @@ still add it. **New seed group** takes an objective, and turns with text or medi
 you want them. It is saved with the run, not in Datasets. If the scan can't run a seed group
 in the list, its row says why and the scan won't launch until you fix or remove it. If a
 stored seed group changed after you added it, use its latest version or remove it. A
-scenario that builds its prompts from its own data shows no tabs.
+scenario that runs only its own data shows no tabs.
 
 **Unselect all** in the Techniques section clears every selected technique,
 including the baseline and any preset techniques shown without a checkbox, so
