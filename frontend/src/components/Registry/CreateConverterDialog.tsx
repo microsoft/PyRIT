@@ -47,9 +47,10 @@ import {
   buildParametersFromForm,
   getInitialFormValues,
   getParameterControlKind,
+  hasLineBreak,
   isStructuredParameterFormValue,
+  KEPT_SETTING_HINT,
   nonNullableTypeName,
-  sameFormValue,
   type ParameterControlKind,
   type ParameterFormValue,
   UnsendableValue,
@@ -100,24 +101,24 @@ interface DialogError {
   fileReadParameter?: string
 }
 
+/** What the dialog is opened for: a new converter, a registered one's settings for one run, or a change to a saved one. */
+type ConverterDialogJob =
+  | { kind: 'create'; onCreated: (converterId: string, isCurrentOpening: boolean) => void }
+  | {
+    kind: 'run'
+    converter: ConverterInstance
+    /** The settings the run already has. */
+    spec?: SourceInstanceSpec | undefined
+    /** Defaults to true. */
+    allowUploads?: boolean
+    onTemporary: (spec: SourceInstanceSpec, identifier: ConverterIdentifier) => void
+  }
+  | { kind: 'saved'; name: string; onSaved: () => void }
+
 interface CreateConverterDialogProps {
   open: boolean
   onClose: () => void
-  onCreated: (converterId: string, isCurrentOpening: boolean) => void
-  editing?: { converter: ConverterInstance; spec?: SourceInstanceSpec | undefined }
-  onTemporary?: (spec: SourceInstanceSpec, identifier: ConverterIdentifier) => void
-  allowUploads?: boolean
-  /** The saved converter to change, instead of creating one or changing one run's settings. */
-  savedName?: string
-  /** Called once the saved converter is changed. */
-  onSaved?: () => void
-}
-
-/** What a saved copy's edit starts from: the form's values, and its source's settings with the form values for them. */
-interface CopyValues {
-  readonly filled: Record<string, ParameterFormValue>
-  readonly source: Record<string, ParameterFormValue>
-  readonly sourceSettings: Record<string, unknown>
+  job: ConverterDialogJob
 }
 
 /** A name the backend said is taken. */
@@ -130,6 +131,8 @@ interface ParameterInputProps {
   parameter: Parameter
   referenceOptions: Array<{ name: string; type: string; isDefault?: boolean; isTemporary?: boolean }>
   value: string
+  /** Whether a choice can be left unset. */
+  canBeUnset: boolean
   showError: boolean
   onChange: (value: string) => void
   onBrowse: () => void
@@ -202,18 +205,9 @@ function sendsTypedValue(parameter: Parameter): boolean {
   return TYPED_CONTROL_KINDS.has(getParameterControlKind(parameter))
 }
 
-/** The registered name of a target or converter an identifier embeds; undefined when the value isn't one. */
-function embeddedReferenceName(
-  parameter: Parameter, reference: unknown, targets: TargetInstance[], converters: ConverterInstance[],
-): string | undefined {
-  if (!reference || typeof reference !== 'object' || !('hash' in reference)) return undefined
-  if (parameter.reference_type === 'target') {
-    return targets.find((target) => target.identifier.hash === reference.hash)?.target_registry_name ?? ''
-  }
-  if (parameter.reference_type === 'converter') {
-    return converters.find((converter) => converter.identifier.hash === reference.hash)?.converter_id ?? ''
-  }
-  return undefined
+/** Text is saved as the field shows it, so an empty one doesn't show the default, which it wouldn't use. */
+function withoutTextDefault(parameter: Parameter): Parameter {
+  return sendsTypedValue(parameter) ? parameter : { ...parameter, default: null }
 }
 
 /** A registered converter's own settings, as its identifier and its editable parameters give them. */
@@ -280,6 +274,7 @@ function ParameterInput({
   parameter,
   referenceOptions,
   value,
+  canBeUnset,
   showError,
   onChange,
   onBrowse,
@@ -358,7 +353,7 @@ function ParameterInput({
     return (
       <HelpField label={label} help={help} validationMessage={showError ? 'Required' : undefined}>
         <Select disabled={disabled} value={value || parameterDefaultValue(parameter)} onChange={(_, data) => onChange(data.value)}>
-          {parameter.required && !parameter.default && <option value="">Select a value</option>}
+          {canBeUnset && <option value="">{parameter.required ? 'Select a value' : 'Not set'}</option>}
           {parameter.choices.map((choice) => (
             <option key={choice} value={choice}>{choice}</option>
           ))}
@@ -370,7 +365,7 @@ function ParameterInput({
   if (!isEditableParameter(parameter)) {
     return (
       <HelpField label={label} help={help} hint={changingSaved
-        ? "This setting can't be changed here, so it stays as saved."
+        ? KEPT_SETTING_HINT
         : 'This parameter cannot be configured here. Omit it to use the converter default.'}>
         <Input disabled value="" />
       </HelpField>
@@ -449,21 +444,17 @@ function ParameterInput({
   )
 }
 
-export default function CreateConverterDialog({
-  open,
-  onClose,
-  onCreated,
-  editing,
-  onTemporary,
-  allowUploads = true,
-  savedName,
-  onSaved,
-}: CreateConverterDialogProps) {
+export default function CreateConverterDialog({ open, onClose, job }: CreateConverterDialogProps) {
   const styles = useCreateConverterDialogStyles()
-  const savedEdit = useSavedEntryEdit<ComponentRecipe>('converters', savedName ?? null)
-  const changingSaved = savedName !== undefined
-  const creating = !editing && !changingSaved
-  const [copyValues, setCopyValues] = useState<CopyValues | null>(null)
+  const savedEdit = useSavedEntryEdit<ComponentRecipe>('converters', job.kind === 'saved' ? job.name : null)
+  const changingSaved = job.kind === 'saved'
+  const creating = job.kind === 'create'
+  // Saved converters can't keep uploaded files.
+  const allowUploads = creating || (job.kind === 'run' && job.allowUploads !== false)
+  const runConverter = job.kind === 'run' ? job.converter : undefined
+  const runSpec = job.kind === 'run' ? job.spec : undefined
+  // A caller can give the job as a new object on each render, which doesn't start another opening.
+  const editing = useMemo(() => runConverter && { converter: runConverter, spec: runSpec }, [runConverter, runSpec])
   const [converterTypes, setConverterTypes] = useState<ConverterTypeEntry[]>([])
   const [searchText, setSearchText] = useState<string | null>(null)
   const [targets, setTargets] = useState<TargetInstance[]>([])
@@ -473,6 +464,12 @@ export default function CreateConverterDialog({
   const [registryName, setRegistryName] = useState('')
   const [nameEdited, setNameEdited] = useState(false)
   const [parameterValues, setParameterValues] = useState<Record<string, ParameterFormValue>>({})
+  // What the form was filled with, which decides each setting's field, so a field isn't replaced while the user types.
+  const [filledValues, setFilledValues] = useState<Record<string, ParameterFormValue>>({})
+  const fillForm = (values: Record<string, ParameterFormValue>): void => {
+    setFilledValues(values)
+    setParameterValues(values)
+  }
   const [changedParameters, setChangedParameters] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -545,10 +542,18 @@ export default function CreateConverterDialog({
                 params[parameter.name] = defaultTarget.target_registry_name
                 defaultedParameters.add(parameter.name)
               }
-              const registeredName = embeddedReferenceName(parameter, reference, targetResponse, converterResponse.items)
-              if (registeredName !== undefined) params[parameter.name] = registeredName
+              if (!reference || typeof reference !== 'object' || !('hash' in reference)) continue
+              if (parameter.reference_type === 'target') {
+                params[parameter.name] = targetResponse.find(
+                  (target) => target.identifier.hash === reference.hash,
+                )?.target_registry_name ?? ''
+              } else if (parameter.reference_type === 'converter') {
+                params[parameter.name] = converterResponse.items.find(
+                  (converter) => converter.identifier.hash === reference.hash,
+                )?.converter_id ?? ''
+              }
             }
-            setParameterValues(getInitialFormValues(entry?.parameters ?? [], params, { prefillDefaults: false }))
+            fillForm(getInitialFormValues(entry?.parameters ?? [], params, { prefillDefaults: false }))
             setChangedParameters(defaultedParameters)
           }
         }
@@ -567,30 +572,10 @@ export default function CreateConverterDialog({
     return () => { cancelled = true; openEpochRef.current += 1 }
   }, [open, editing, creating])
 
-  const fillFromSaved = ({ class_name: className, params, source }: ComponentRecipe): void => {
-    const copied = converters.find((item) => item.converter_id === source)
-    if (source !== undefined && !copied) {
-      setConverterTypes([])
-      setError({ message: `It's a copy of '${source}', which isn't registered now, so it can't be changed.`, fromSubmit: false })
-      return
-    }
+  const fillFromSaved = ({ class_name: className, params }: ComponentRecipe): void => {
     const parameters = converterTypes.find((item) => item.converter_type === className)?.parameters ?? []
-    const formValues = (settings: Record<string, unknown>) =>
-      getInitialFormValues(parameters, settings, { prefillDefaults: false })
-    // A copy keeps its source's value for each setting it doesn't change, so that's what the form shows.
-    const copiedSettings = copied ? registeredSettings(copied) : {}
-    for (const parameter of parameters) {
-      const registeredName = embeddedReferenceName(parameter, copiedSettings[parameter.name], targets, converters)
-      if (registeredName !== undefined) copiedSettings[parameter.name] = registeredName
-    }
-    const filled = formValues({ ...copiedSettings, ...params })
     setSelectedType(className)
-    setParameterValues(filled)
-    setCopyValues(source === undefined ? null : {
-      filled,
-      source: formValues(copiedSettings),
-      sourceSettings: Object.fromEntries(parameters.map(({ name }) => [name, copiedSettings[name]])),
-    })
+    fillForm(getInitialFormValues(parameters, params, { keepLists: true }))
   }
 
   // Hand the keyboard to the failure once React has committed it. A frame
@@ -606,20 +591,18 @@ export default function CreateConverterDialog({
     () => converterTypes.find((item) => item.converter_type === selectedType),
     [converterTypes, selectedType],
   )
-  const copiedName = savedEdit.reading?.draft.source
-  // A copy can't move to a different endpoint or credential, and a saved converter can't hold a key.
-  const isCopy = Boolean(editing) || copiedName !== undefined
+  // Temporary settings can't move a copy to a different endpoint or credential, and a saved converter can't hold a key.
   const lockedParameterNames = useMemo(
     () => new Set((selectedConverterType?.parameters ?? [])
-      .filter((parameter) => (isCopy && parameter.copy_locked) || (changingSaved && parameter.sensitive))
+      .filter((parameter) => (editing && parameter.copy_locked) || (changingSaved && parameter.sensitive))
       .map((parameter) => parameter.name)),
-    [selectedConverterType, isCopy, changingSaved],
+    [selectedConverterType, editing, changingSaved],
   )
   const editableParameters = useMemo(
     () => (selectedConverterType?.parameters ?? []).filter((parameter) => !lockedParameterNames.has(parameter.name)),
     [selectedConverterType, lockedParameterNames],
   )
-  const keepsSourceConnection = isCopy && lockedParameterNames.size > 0
+  const keepsSourceConnection = lockedParameterNames.size > 0
   const groupedConverterTypes = useMemo(() => {
     const query = (searchText ?? '').trim().toLowerCase()
 
@@ -672,7 +655,8 @@ export default function CreateConverterDialog({
   const nameConflictDetail = nameConflict?.name === nameValue ? nameConflict.detail : null
   const nameMessage = nameConflictDetail
     ?? (nameTaken ? `A converter named '${nameValue}' already exists.` : null)
-    ?? (nameEdited ? validateRegistryName(nameValue) : null)
+    // After Save, an empty name is flagged with the other required fields rather than only once a type is chosen.
+    ?? (nameEdited || showValidation ? validateRegistryName(nameValue) : null)
   const nameBlocked = nameConflictDetail !== null || nameTaken || validateRegistryName(nameValue) !== null
   // The catalog says when no converter of the type can be saved; otherwise the backend checks these values.
   const typeTemporaryReason = creating ? selectedConverterType?.not_saveable_reason ?? null : null
@@ -698,26 +682,30 @@ export default function CreateConverterDialog({
     && !parameter.default
     && !acceptsEmptySearchReplaceValue(selectedType, parameter.name)
     && !formValueIsSet(parameterValues[parameter.name])
-  /** What create would send for each setting, without one that goes back to its default or follows its source again. */
+  /** Whether a setting needs the shared field, which shows line breaks, and a list that its text wouldn't give back. */
+  const usesParameterField = (parameter: Parameter): boolean => {
+    if (parameter.variants || parameter.multiline) return true
+    const filled = filledValues[parameter.name]
+    return isEditableParameter(parameter)
+      && (Array.isArray(filled) || (getParameterControlKind(parameter) === 'text' && hasLineBreak(filled)))
+  }
+  // In a run's settings, an empty choice keeps the registered converter's value, so it's only offered if that isn't set.
+  const registered = editing ? registeredSettings(editing.converter) : {}
+  const canBeUnset = ({ name, default: fallback }: Parameter): boolean => !fallback && (registered[name] ?? '') === ''
+  /** What create would send for each setting, without one that's no longer set. */
   const buildSavedParams = (): Record<string, unknown> => Object.fromEntries(editableParameters.map((parameter) => {
     const { name } = parameter
     const value = parameterValues[name]
     if (isMissing(parameter)) return [name, new UnsendableValue(value, `${name} is required.`)]
-    // A copy's own value can be its source's too, so only a change to it follows the source.
-    if (copyValues && !sameFormValue(value, copyValues.filled[name]) && sameFormValue(value, copyValues.source[name])) {
-      return [name, undefined]
-    }
     if (sendsTypedValue(parameter)) return [name, buildEachParameter([parameter], parameterValues)[name]]
-    // Text left out of a copy would follow its source, so there it's sent empty.
-    const emptied = value === '' && !isCopy && !acceptsEmptySearchReplaceValue(selectedType, name)
-    return [name, emptied ? undefined : value]
+    const cleared = value === '' && parameter.default == null && !acceptsEmptySearchReplaceValue(selectedType, name)
+    return [name, cleared ? undefined : value]
   }))
   const savedForm = useSavedEntryForm<ComponentRecipe>({
     reading: savedEdit.reading,
     ready: !loading && converterTypes.length > 0,
     fill: fillFromSaved,
     settings: { params: changingSaved ? buildSavedParams() : {} },
-    inherited: copyValues?.sourceSettings,
   })
 
   /** The recipe to save, or null when something the user changed can't be sent, which the form then says. */
@@ -728,7 +716,7 @@ export default function CreateConverterDialog({
     return null
   }
 
-  const saveChanges = async (): Promise<void> => {
+  const saveChanges = async (onSaved: () => void): Promise<void> => {
     const recipe = checkedRecipe()
     if (!recipe) return
     setSubmitting(true)
@@ -736,7 +724,7 @@ export default function CreateConverterDialog({
     const refusal = await savedEdit.save(recipe)
     setSubmitting(false)
     if (refusal) setError({ message: refusal.message, fromSubmit: true })
-    else onSaved?.()
+    else onSaved()
   }
 
   const lookAgain = async (): Promise<void> => {
@@ -747,7 +735,7 @@ export default function CreateConverterDialog({
     setSubmitting(true)
     let failure: string | null
     try {
-      // The newer file can use something registered since, and a copy shows its source's settings, which can change too.
+      // The newer file can use something registered since.
       const [latestTargets, latestConverters] = await Promise.all([listRegisteredTargets(), convertersApi.listConverters()])
       setTargets(latestTargets)
       setConverters(latestConverters.items)
@@ -797,7 +785,7 @@ export default function CreateConverterDialog({
     setSelectedType(converterType)
     const typeEntry = converterTypes.find((item) => item.converter_type === converterType)
     const parameters = typeEntry?.parameters ?? []
-    setParameterValues({
+    fillForm({
       ...getInitialFormValues(parameters.filter((parameter) => parameter.variants)),
       ...Object.fromEntries(
         parameters
@@ -890,8 +878,8 @@ export default function CreateConverterDialog({
   const submit = async () => {
     // Enter in a field submits the form even while the button is disabled.
     if (readingFile) return
-    if (changingSaved) {
-      if (!submitDisabled) await saveChanges()
+    if (job.kind === 'saved') {
+      if (!submitDisabled) await saveChanges(job.onSaved)
       return
     }
     if (!selectedType || (!editing && editableParameters.some(isMissing))) {
@@ -924,20 +912,19 @@ export default function CreateConverterDialog({
     setSubmitting(true)
     setError(null)
     try {
-      if (editing) {
-        if (!onTemporary) throw new Error('Temporary converter settings need an apply handler.')
+      if (job.kind === 'run') {
         const spec: SourceInstanceSpec = {
-          source_name: editing.spec?.source_name ?? editing.converter.converter_id,
-          source_hash: editing.spec?.source_hash ?? editing.converter.identifier.hash,
+          source_name: job.spec?.source_name ?? job.converter.converter_id,
+          source_hash: job.spec?.source_hash ?? job.converter.identifier.hash,
           params: {
             // Settings applied before copies kept their source's connection would now be refused.
-            ...Object.fromEntries(Object.entries(editing.spec?.params ?? {})
+            ...Object.fromEntries(Object.entries(job.spec?.params ?? {})
               .filter(([name]: [string, unknown]) => !changedParameters.has(name) && !lockedParameterNames.has(name))),
             ...params,
           },
         }
         const response = await convertersApi.buildConverter(selectedType, spec)
-        if (openEpochRef.current === epoch) onTemporary(spec, response.identifier)
+        if (openEpochRef.current === epoch) job.onTemporary(spec, response.identifier)
         return
       }
       const response = await convertersApi.createConverter({ name: nameValue, type: selectedType, params, persist })
@@ -947,7 +934,7 @@ export default function CreateConverterDialog({
       if (openEpochRef.current === epoch) {
         reset()
       }
-      onCreated(response.converter_id, openEpochRef.current === epoch)
+      job.onCreated(response.converter_id, openEpochRef.current === epoch)
     } catch (err) {
       // A failure from an opening the user has already left stays out of the
       // one in front of them, and out of its focus.
@@ -974,7 +961,7 @@ export default function CreateConverterDialog({
       <DialogSurface className={styles.surface}>
         <DialogBody className={styles.body}>
           <DialogTitle>
-            {changingSaved ? `Edit converter '${savedName}'` : editing ? 'Converter Settings' : 'Add Converter'}
+            {job.kind === 'saved' ? `Edit converter '${job.name}'` : editing ? 'Converter Settings' : 'Add Converter'}
           </DialogTitle>
           <DialogContent className={styles.content}>
             <form
@@ -999,7 +986,7 @@ export default function CreateConverterDialog({
               )}
               {!loading && converterTypes.length > 0 && (!changingSaved || selectedType) && (
                 <>
-                  <HelpField
+                  {!changingSaved && <HelpField
                     label="Converter type"
                     help="The transformation to apply. Types are grouped by the content they accept and produce, such as text to text or text to image."
                     required
@@ -1076,7 +1063,7 @@ export default function CreateConverterDialog({
                         </OptionGroup>
                       ))}
                     </Combobox>
-                  </HelpField>
+                  </HelpField>}
                   {selectedConverterType && (
                     <div className={styles.selectedTypeSummary}>
                       <div className={styles.selectedTypeHeader}>
@@ -1113,20 +1100,15 @@ export default function CreateConverterDialog({
                       {keepsSourceConnection && ' Connection settings stay with the source converter.'}
                     </Text>
                   )}
-                  {copiedName !== undefined && (
-                    <Text>
-                      A saved copy of {copiedName}. The settings it doesn't change follow {copiedName}.
-                      {keepsSourceConnection && ` Connection settings stay with ${copiedName}.`}
-                    </Text>
-                  )}
                   <div className={styles.parameterGrid}>
-                    {editableParameters.map((parameter) => (
+                    {(changingSaved ? editableParameters.map(withoutTextDefault) : editableParameters).map((parameter) => (
                       <div key={`${selectedType}:${parameter.name}`} className={styles.parameterRow}>
-                        {parameter.variants || parameter.multiline ? (
+                        {usesParameterField(parameter) ? (
                           <ParameterField
                             parameter={parameter}
                             value={parameterValues[parameter.name] ?? ''}
                             disabled={submitting}
+                            allowEmptyList
                             showRequiredError={showValidation && parameter.required}
                             testIdPrefix="structured"
                             onChange={(name, value) => {
@@ -1138,6 +1120,7 @@ export default function CreateConverterDialog({
                           parameter={parameter}
                           referenceOptions={referenceOptions(parameter)}
                           value={stringFormValue(parameterValues[parameter.name])}
+                          canBeUnset={canBeUnset(parameter)}
                           showError={showValidation && isMissing(parameter)}
                           onChange={(value) => {
                             forgetFileRead(parameter.name)
@@ -1151,7 +1134,7 @@ export default function CreateConverterDialog({
                           onBrowse={() => browse(parameter.name)}
                           onFiles={(files: File[], onReadSuccess?: () => void) =>
                             readFiles(parameter.name, files, onReadSuccess)}
-                          allowUploads={allowUploads && !changingSaved}
+                          allowUploads={allowUploads}
                           changingSaved={changingSaved}
                           disabled={submitting}
                           selectedFile={selectedFiles[parameter.name]}

@@ -59,8 +59,8 @@ class UpdateSavedEntryRequest(BaseModel):
         ...,
         description=(
             "The recipe that replaces the saved one: the recipe GET returned, changed. A field left out is cleared, "
-            "except owner, which keeps who saved the entry. The class or attack type, the converter a copy copies, "
-            "and who saved the entry can't change."
+            "except owner, which keeps who saved the entry. The class or attack type and who saved the entry can't "
+            "change."
         ),
     )
 

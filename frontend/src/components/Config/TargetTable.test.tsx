@@ -185,10 +185,14 @@ describe('TargetTable', () => {
     detectCapabilities.mockReturnValue(new Promise(() => {}))
     const saved = makeTarget({ target_registry_name: 'saved_chat', origin: 'saved' })
     render(<TestWrapper><TargetTable {...defaultProps} targets={[saved]} onEditTarget={jest.fn()} /></TestWrapper>)
-    expect(screen.getByRole('button', { name: 'Edit target saved_chat' })).toBeEnabled()
+    const edit = screen.getByRole('button', { name: 'Edit target saved_chat' })
+    expect(edit).not.toHaveAttribute('aria-disabled', 'true')
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
     await user.click(screen.getByRole('button', { name: 'Begin capability detection' }))
-    expect(screen.getByRole('button', { name: 'Edit target saved_chat' })).toBeDisabled()
+    // The same button, so the keyboard stays on it when that starts or ends.
+    expect(edit).toBeInTheDocument()
+    expect(edit).toHaveAttribute('aria-disabled', 'true')
+    expect(edit).toHaveAccessibleDescription("It can't be edited while capabilities are being detected.")
   })
 
   it('should detect only selected shown targets after hiding and filtering rows', async () => {
@@ -550,11 +554,14 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    // Only a saved target has a file to change.
+    // Only a saved target has a file to change; another one says why it can't be.
     const edits = screen.getAllByRole('button', { name: /^Edit target/ })
-    expect(edits.map((button) => button.getAttribute('aria-label'))).toEqual(['Edit target saved_chat'])
-    await user.click(edits[0])
-    expect(onEditTarget).toHaveBeenCalledWith('saved_chat', edits[0])
+    expect(edits.map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Edit target saved_chat', 'Edit target startup_chat', 'Edit target temp_pool'])
+    expect(edits[1]).toHaveAccessibleDescription("An initializer registered it, so it can't be edited here.")
+    expect(edits[2]).toHaveAccessibleDescription("It's temporary, so it has no saved settings to edit.")
+    for (const button of edits) await user.click(button)
+    expect(onEditTarget.mock.calls).toEqual([['saved_chat', edits[0]]])
     // Every registered target can be deleted; an inner target is part of its pool, and an unknown one isn't a registry entry.
     expect(screen.getAllByRole('button', { name: /^Delete target/ }).map((button) => button.getAttribute('aria-label')))
       .toEqual(['Delete target saved_chat', 'Delete target startup_chat', 'Delete target temp_pool'])

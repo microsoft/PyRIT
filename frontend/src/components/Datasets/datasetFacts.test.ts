@@ -1,7 +1,7 @@
 import type { DatasetInfo } from '@/types'
 
 import {
-  addedDate, authorsLabel, counted, groupsLabel, httpsUrl, shortUrl, storedModalities,
+  authorsLabel, counted, groupsLabel, httpsUrl, shortUrl, storedModalities,
 } from './datasetFacts'
 
 const BASE: DatasetInfo = {
@@ -78,13 +78,5 @@ describe('dataset facts', () => {
     expect(groupsLabel(['Center for AI Safety', 'UIUC', 'CMU'])).toBe('Center for AI Safety and 2 more')
     expect(groupsLabel(['NVIDIA/garak'])).toBe('NVIDIA/garak')
     expect(groupsLabel([])).toBe('')
-  })
-
-  it('formats when a dataset was added and ignores a missing or malformed time', () => {
-    expect(addedDate('2026-11-30T17:42:10Z')).toBe(
-      new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }),
-    )
-    expect(addedDate(null)).toBeNull()
-    expect(addedDate('not a time')).toBeNull()
   })
 })

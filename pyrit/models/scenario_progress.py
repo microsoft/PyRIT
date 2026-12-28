@@ -21,6 +21,7 @@ from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.results.attack_result import AttackOutcome, AttackResultRole
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
+from pyrit.models.scenario_dataset import SeedGroupDrawReport
 from pyrit.models.score.score import ScoreStatus
 
 SCENARIO_RUN_PLAN_METADATA_KEY = "run_plan"
@@ -191,6 +192,7 @@ class ScenarioProgressHeader(BaseModel):
     queue_position: int | None = Field(None, ge=1)
     active_scenario_result_id: str | None = None
     overload_summaries: list["ScenarioOverloadSummary"] = Field(default_factory=list)
+    seed_group_draw: SeedGroupDrawReport | None = None
 
 
 class ScenarioProgressScore(BaseModel):

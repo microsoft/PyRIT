@@ -43,14 +43,6 @@ class DatasetInfo(BaseModel):
     )
     loaded: bool = Field(..., description="Whether this dataset currently has seeds in memory")
     provider_available: bool = Field(..., description="Whether a registered provider can load this dataset")
-    regeneration_available: bool = Field(
-        False,
-        description=(
-            "Whether a scan that regenerates its datasets generates this stored dataset again with the settings "
-            "of the generation that made it. False when a registered provider downloads it instead; a provider "
-            "a scenario configures also takes precedence, which only the scan knows"
-        ),
-    )
     provider: DatasetProviderInfo | None = Field(
         None, description="Default provider metadata, independent of stored seeds"
     )
@@ -94,11 +86,22 @@ class DatasetListResponse(BaseModel):
     items: list[DatasetInfo] = Field(..., description="List of available datasets")
 
 
+class CompatibleDatasetListResponse(DatasetListResponse):
+    """The datasets to offer for a scenario."""
+
+    incompatible_dataset_names: list[str] = Field(
+        default_factory=list, description="Stored datasets left out because the scenario can't run them"
+    )
+
+
 class DatasetLoadRequest(BaseModel):
     """A dataset to load from its registered provider."""
 
     dataset_name: str = Field(
         ..., max_length=MAX_DATASET_NAME_LENGTH, description="The dataset_name of a named dataset from GET /datasets"
+    )
+    reload: bool = Field(
+        False, description="Fetch the dataset again and replace the stored copy in full, including manual edits"
     )
 
 
@@ -135,7 +138,7 @@ class DatasetUploadManifest(BaseModel):
     """Untrusted JSON; canonical seed construction follows trust and reference checks."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: str = Field(min_length=1, max_length=256)
+    name: str = Field(min_length=1, max_length=MAX_DATASET_NAME_LENGTH)
     mode: Literal["create", "update"] = "create"
     expected_version: str | None = Field(None, min_length=64, max_length=64)
     seeds: list[dict[str, Any]]
@@ -157,8 +160,15 @@ class DatasetUploadManifest(BaseModel):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
-        if value != value.strip() or any(ord(char) < 32 for char in value) or len(value.encode("utf-16-le")) > 512:
-            raise ValueError("Use a nonempty dataset name of at most 256 UTF-16 code units without outer whitespace.")
+        if (
+            value != value.strip()
+            or any(ord(char) < 32 for char in value)
+            or len(value.encode("utf-16-le")) // 2 > MAX_DATASET_NAME_LENGTH
+        ):
+            raise ValueError(
+                f"Use a nonempty dataset name of at most {MAX_DATASET_NAME_LENGTH} UTF-16 code units "
+                "without outer whitespace."
+            )
         return value
 
 
@@ -287,14 +297,8 @@ class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
         default_factory=list,
         description=(
             "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
-            "by the row's position in items, as the estimate of an exact list of these rows gives them. "
+            "by the row's position in items, as readiness of an exact list of these rows gives them. "
             "Rows with issues stay listed"
-        ),
-    )
-    unresolved_techniques: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Selected techniques the issues leave out, since they can't be resolved before the run is initialized"
         ),
     )
 

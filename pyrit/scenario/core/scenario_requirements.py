@@ -8,50 +8,43 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pyrit.models import SeedGroupRequirements
+from pyrit.models import RequirementSummary, ScenarioRequirementsSummary, SeedGroupRequirements
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection, Mapping
+
+    from pyrit.models import AttackSeedGroup
 
 
 @dataclass(frozen=True)
 class ScenarioRequirements:
     """
-    The requirements a scenario places on each role of a run.
+    What a scenario needs from each part of a run. What is left out requires nothing.
 
-    Each field applies only when its role is part of the run, and an empty value requires nothing.
-    Unmet requirements block the run, except ``baseline_seed_group``: groups that fail it are left
-    out of the baseline. Techniques declare their own needs in ``TechniqueRequirements``.
+    Readiness reports what isn't met, and launch refuses it. Seed groups are different: a draw skips the ones it can't
+    use, and a list can leave out some of the ``seed_group_types_to_draw``. What a technique needs is in its
+    ``TechniqueRequirements`` instead.
 
     Attributes:
-        objective_target (TargetRequirements): What the objective target must support. Readiness
-            reports a mismatch, and the run-size estimate and launch reject it.
-        seed_group (SeedGroupRequirements): What every selected seed group must contain. Stored
-            datasets that can't comply are left out of the compatible-dataset list, and the estimate
-            rejects a stored selection that fails. Launch checks the population before sampling and
-            again after, and resume checks the stored population. Readiness reads no datasets, so it
-            doesn't check this.
-        baseline_seed_group (SeedGroupRequirements): What a seed group needs to join the baseline,
-            applied when the baseline's groups are built. The matrix builder leaves failing groups
-            out of its baseline, and the builder gets it as ``context.baseline_seed_group_requirements``.
-            A scenario that builds its own baseline applies it itself, as ASSERT does. When a run
-            includes a baseline, the population assessment also keeps a group that only the baseline
-            can use, instead of excluding it before sampling.
-        objective_scorer (ScorerRequirements): What the objective scorer must provide. Readiness, and
-            so launch, checks its required capabilities and conditions against the scorer or every
-            pool candidate. A required evaluation is checked by readiness, the estimate and launch for
-            scenarios that accept a scorer pool. Readiness and the builders also check it per selected
-            technique and dataset, combined with their own requirements, under the incompatible
-            technique policy. The builder gets it as ``context.objective_scorer_requirements``.
-        adversarial_chat (TargetRequirements): What the default adversarial chat must support beyond
-            what the selected techniques' factories declare, such as an LLM converter's needs.
-            Readiness, and so launch, checks it and each factory's own chat needs when the scenario
-            uses the default chat.
-        required_techniques (tuple[str, ...]): The names of the techniques every selection must
-            include, because the scenario can't run without them. Readiness reports a missing one,
-            and the run-size estimate and launch reject it. Readiness reads no datasets for it.
+        objective_target (TargetRequirements): What the objective target must support.
+        seed_group (SeedGroupRequirements): What every seed group must have. A draw skips the others, and a list with
+            one of them is refused. The dataset picker hides datasets that can't have any, as far as stored facts tell.
+        baseline_seed_group (SeedGroupRequirements): What a seed group needs besides to join the baseline. The others
+            only run with techniques. A scenario that builds its own baseline applies it from ``context.requirements``.
+        objective_scorer (ScorerRequirements): What the objective scorer, or every scorer in a pool, must provide.
+        adversarial_chat (TargetRequirements): What the adversarial chat must support beyond what the selected
+            techniques need, such as for a converter that uses it.
+        required_techniques (tuple[str, ...]): The names of the techniques that every selection must include.
+        draw_from_every_dataset (bool): Whether the results only mean something with a seed group from every selected
+            dataset. A draw then keeps at least one of each.
+        seed_group_types_to_draw (Mapping[str, Callable[[AttackSeedGroup], bool]]): The types of seed group the results
+            need at least one of, by name, with what says whether a seed group is one. A draw keeps one of each type
+            that the datasets hold. For example, Biosafety needs objectives the target should refuse and ones it
+            should answer.
+        objective_scorer_by_dataset (Mapping[str, ScorerRequirements]): What some datasets need from the objective
+            scorer besides ``objective_scorer``, by name. Only for a scenario that takes a scorer pool.
     """
 
     objective_target: TargetRequirements = field(default_factory=TargetRequirements)
@@ -60,6 +53,9 @@ class ScenarioRequirements:
     objective_scorer: ScorerRequirements = field(default_factory=ScorerRequirements)
     adversarial_chat: TargetRequirements = field(default_factory=TargetRequirements)
     required_techniques: tuple[str, ...] = ()
+    draw_from_every_dataset: bool = False
+    seed_group_types_to_draw: Mapping[str, Callable[[AttackSeedGroup], bool]] = field(default_factory=dict)
+    objective_scorer_by_dataset: Mapping[str, ScorerRequirements] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """
@@ -91,9 +87,30 @@ class ScenarioRequirements:
             )
         if self.baseline_seed_group.try_adapt:
             raise ValueError(
-                "The baseline sends each group as stored and never adapts it; "
-                "remove try_adapt from baseline_seed_group."
+                "baseline_seed_group only chooses which groups join the baseline and never adapts them; "
+                "remove try_adapt from it."
             )
+
+    def describe(self) -> ScenarioRequirementsSummary:
+        """
+        Describe every role's requirements, for the catalog to show before a run.
+
+        Each requirement type describes itself. Technique requirements are not included.
+
+        Returns:
+            ScenarioRequirementsSummary: One list of named requirements per role.
+        """
+        return ScenarioRequirementsSummary(
+            objective_target=self.objective_target.describe(),
+            seed_group=self.seed_group.describe(),
+            baseline_seed_group=self.baseline_seed_group.describe(),
+            objective_scorer=self.objective_scorer.describe(),
+            adversarial_chat=self.adversarial_chat.describe(),
+            required_techniques=[
+                RequirementSummary(name=name, description=f"the '{name}' technique")
+                for name in self.required_techniques
+            ],
+        )
 
     def check_techniques(self, *, selected: Collection[str]) -> list[str]:
         """

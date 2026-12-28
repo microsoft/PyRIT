@@ -44,11 +44,10 @@ from unit.mocks import run_memory_session_async
 
 
 @pytest.fixture
-async def file_memory(*, tmp_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
+async def file_memory(migrated_db_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
     memory = SQLiteMemory.__new__(SQLiteMemory)
-    memory.__init__(db_path=tmp_path / "branching.db", _defer_initialization=True)
+    memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     try:
-        await memory.initialize_async()
         yield memory
     finally:
         await memory.dispose_engine_async()

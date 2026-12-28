@@ -80,8 +80,8 @@ UPDATE_SAVED_ENTRY_RESPONSES: dict[int | str, dict[str, Any]] = {
     },
     422: {
         "model": ProblemDetail,
-        "description": "The recipe isn't valid or isn't one of the kind, or changes the class or attack type, the "
-        "converter a copy copies, or who saved the entry",
+        "description": "The recipe isn't valid or isn't one of the kind, or changes the class or attack type or who "
+        "saved the entry",
     },
     503: {"model": ProblemDetail, "description": "Saved entries can't be read or written right now"},
 }

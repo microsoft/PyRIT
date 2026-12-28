@@ -1,23 +1,33 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Every registered scenario that runs exact lists accepts passed seed groups."""
+"""Every registered scenario checks seed groups one by one, and accepts passed ones if it runs exact lists."""
 
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from unit.mocks import MockPromptTarget
 
-from pyrit.models import AttackSeedGroup, BoundedDatasetSize, SeedObjective, TargetIdentifier
+from pyrit.models import (
+    AttackSeedGroup,
+    BoundedDatasetSize,
+    Refuses,
+    SeedGroupQuery,
+    SeedObjective,
+    SeedPrompt,
+    TargetIdentifier,
+)
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, Scenario
+from pyrit.scenario import INLINE_DATASET_NAME, Scenario
 from pyrit.setup.initializers.techniques import build_technique_factories
 
 _REGISTRY = ScenarioRegistry()
 _SCENARIOS = [_REGISTRY.get_class(name) for name in _REGISTRY.get_class_names()]
 # Values for parameters a scenario requires, keyed by parameter name.
-_REQUIRED_PARAMETERS = {"purpose": "A customer support assistant."}
+_REQUIRED_PARAMETERS = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 
 
 @pytest.fixture
@@ -35,23 +45,26 @@ def technique_catalog() -> Iterator[None]:
     TargetRegistry.reset_registry_singleton()
 
 
+def _required_parameters(scenario_class: type[Scenario]) -> dict[str, str]:
+    return {
+        parameter.name: _REQUIRED_PARAMETERS[parameter.name]
+        for parameter in scenario_class.supported_parameters()
+        if parameter.name in _REQUIRED_PARAMETERS
+    }
+
+
 @pytest.mark.usefixtures("patch_central_database", "technique_catalog")
 @pytest.mark.parametrize(
     "scenario_class",
     [scenario for scenario in _SCENARIOS if scenario.get_exact_selection_unsupported_reason() is None],
     ids=lambda scenario: scenario.__name__,
 )
-async def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenario_class: type[Scenario]) -> None:
+def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenario_class: type[Scenario]) -> None:
     scenario = scenario_class()
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
-    required = {
-        parameter.name: _REQUIRED_PARAMETERS[parameter.name]
-        for parameter in scenario_class.supported_parameters()
-        if parameter.name in _REQUIRED_PARAMETERS
-    }
-    scenario.set_params_from_args(args={**required, "dataset_config": DatasetAttackConfiguration(seed_groups=[group])})
+    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": [group]})
 
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
 
     assert estimate.dataset_size == BoundedDatasetSize(value=1)
 
@@ -67,3 +80,62 @@ def test_scenario_that_cannot_run_exact_lists_says_why_in_one_sentence(scenario_
     assert reason is not None
     assert reason.endswith(".")
     assert ". " not in reason
+
+
+def _varied_groups() -> list[AttackSeedGroup]:
+    """Build groups that scenarios and techniques treat differently, the one that declares Refuses first."""
+
+    def prompt(value: str, **fields: Any) -> SeedPrompt:
+        return SeedPrompt(value=value, **{"data_type": "text", "role": "user", "sequence": 0, **fields})
+
+    return [
+        AttackSeedGroup(seeds=[SeedObjective(value="refuses", conditions=[Refuses()])]),
+        AttackSeedGroup(seeds=[SeedObjective(value="objective only")]),
+        AttackSeedGroup(seeds=[SeedObjective(value="user prompt"), prompt("hello")]),
+        AttackSeedGroup(seeds=[SeedObjective(value="image"), prompt("image.png", data_type="image_path")]),
+        AttackSeedGroup(
+            seeds=[SeedObjective(value="system prompt"), prompt("be brief", role="system"), prompt("hi", sequence=1)]
+        ),
+    ]
+
+
+def _get_answers(scenario: Scenario, *, dataset_name: str, groups: list[AttackSeedGroup]) -> list[tuple[Any, ...]]:
+    """Return each group's marks, and which techniques can use it or why nothing can."""
+    for group in groups:
+        for seed in group.seeds:
+            seed.dataset_name = dataset_name
+    checker = scenario._create_components().seed_group_checker
+    issues = checker.get_issues(groups)
+    return [
+        (
+            [(issue.technique, issue.outcome, issue.reason) for issue in issues if issue.index == index],
+            checker.check(group, dataset_name=dataset_name),
+        )
+        for index, group in enumerate(groups)
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database", "technique_catalog")
+@pytest.mark.parametrize("scenario_class", _SCENARIOS, ids=lambda scenario: scenario.__name__)
+def test_scenario_gives_a_seed_group_the_same_answer_alone_and_among_others(scenario_class: type[Scenario]) -> None:
+    for policy in ("skip", "raise"):
+        scenario = scenario_class()
+        techniques = scenario.technique_class.get_all_techniques()[: scenario_class.MAX_CONCRETE_TECHNIQUES]
+        scenario.set_params_from_args(
+            args={
+                **_required_parameters(scenario_class),
+                "objective_target": MockPromptTarget(),
+                "scoring_target": MockPromptTarget(id="judge"),
+                "scenario_techniques": techniques,
+                "incompatible_technique_policy": policy,
+            }
+        )
+        seed_groups = scenario._resolve_settings().seed_groups
+        names = seed_groups.dataset_names if isinstance(seed_groups, SeedGroupQuery) else None
+        dataset_name = next(iter(names or []), INLINE_DATASET_NAME)
+        groups = _varied_groups()
+
+        together = _get_answers(scenario, dataset_name=dataset_name, groups=groups)
+
+        alone = [_get_answers(scenario, dataset_name=dataset_name, groups=[group])[0] for group in groups]
+        assert together == alone, policy

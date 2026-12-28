@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, tokens, webLightTheme } from "@fluentui/react-components";
 import { createMemoryRouter, MemoryRouter, RouterProvider, Route, Routes, useLocation } from "react-router";
 import ChatWindow from "./ChatWindow";
 import { mockElementWidth } from "@/test-utils/layout";
@@ -4838,26 +4838,25 @@ describe("ChatWindow Integration", () => {
 
     expect(await screen.findByText("Saved assistant message")).toBeInTheDocument();
     expect(screen.getByText("Saved user message")).toBeInTheDocument();
-    expect(screen.queryAllByRole("button", {
-      name: "Generation details: Temperature: provider default (unknown)",
-    })).toHaveLength(supportsTemperature === false ? 0 : 2);
+    expect(screen.queryAllByRole("button", { name: "Generation details" }))
+      .toHaveLength(supportsTemperature === false ? 0 : 2);
   });
 
-  it.each<{ name: string; metadata?: Record<string, unknown>; label?: string }>([
+  it.each<{ name: string; metadata?: Record<string, unknown>; details?: string; fallbackText?: string }>([
     {
       name: "numeric temperature",
       metadata: { _pyrit_generation: {
         temperature: { requested: 0.7, resolved: 0.7, source: "request" }, request_piece_ids: ["piece-0"],
       } },
-      label: "Temperature: 0.7 (request override)",
+      details: "Requested override: 0.7. Sent parameter: 0.7. Source: request override.",
     },
     { name: "missing evidence" },
     {
       name: "invalid evidence",
       metadata: { _pyrit_generation: {} },
-      label: "Temperature: invalid record",
+      fallbackText: "Temperature: invalid record",
     },
-  ])("preserves $name without enabling controls for an unresolved target", async ({ metadata, label }) => {
+  ])("preserves $name without enabling controls for an unresolved target", async ({ metadata, details, fallbackText }) => {
     const user = userEvent.setup();
     mockedAttacksApi.getMessages.mockResolvedValue({
       conversation_id: "conversation", target_response_status: null,
@@ -4875,15 +4874,16 @@ describe("ChatWindow Integration", () => {
       attackResultId="existing" conversationId="conversation" activeConversationId="conversation" /></TestWrapper>);
 
     expect(await screen.findByText("Saved message")).toBeInTheDocument();
-    if (label) expect(screen.getByText(label)).toBeInTheDocument();
+    if (fallbackText) expect(screen.getByText(fallbackText)).toBeInTheDocument();
     else expect(screen.queryByText(/^Temperature:/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Adjust temperature/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
     expect(mockedAttacksApi.submitMessageSend).not.toHaveBeenCalled();
-    if (label?.includes("request override")) {
-      await user.click(screen.getByRole("button", { name: `Generation details: ${label}` }));
-      expect(screen.getByRole("dialog", { name: "Saved generation details" }))
-        .toHaveTextContent("Requested override: 0.7. Sent parameter: 0.7. Source: request override.");
+    if (details) {
+      await user.click(screen.getByRole("button", { name: "Generation details" }));
+      expect(screen.getByRole("dialog", { name: "Saved generation details" })).toHaveTextContent(details);
+    } else {
+      expect(screen.queryByRole("button", { name: "Generation details" })).not.toBeInTheDocument();
     }
   });
 
@@ -8362,6 +8362,66 @@ describe("ChatWindow Integration", () => {
     expect(toggleButton).toHaveFocus();
   });
 
+  it("should keep the conversations drawer closed and open it on request inside the Attacks area at tablet widths (<= 900px)", async () => {
+    const user = userEvent.setup();
+    (window.matchMedia as jest.Mock).mockImplementation((query: string) => ({
+      matches: query === "(max-width: 900px)",
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+    // A 768px window with the collapsed sidebar rail: wide enough that the
+    // narrow-area logic alone would inline the drawer and auto-open it.
+    mockElementWidth(704);
+    mockedAttacksApi.getMessages.mockResolvedValue({ messages: [] });
+    mockedAttacksApi.getConversations.mockResolvedValue({
+      main_conversation_id: "conv-tablet",
+      conversations: [
+        {
+          conversation_id: "conv-tablet",
+          is_main: true,
+          message_count: 1,
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    mockedMapper.backendMessagesToFrontend.mockReturnValue([]);
+
+    const { container } = render(
+      <TestWrapper>
+        <ChatWindow
+          {...defaultProps}
+          attackResultId="ar-tablet"
+          conversationId="conv-tablet"
+          activeConversationId="conv-tablet"
+          relatedConversationCount={2}
+        />
+      </TestWrapper>
+    );
+
+    const toggleButton = screen.getByRole("button", {
+      name: "Toggle conversations panel",
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Attack Conversations" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "Attack Conversations" })
+    ).not.toBeInTheDocument();
+    expect(toggleButton).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggleButton);
+    const drawer = await screen.findByRole("dialog", {
+      name: "Attack Conversations",
+    });
+    expect(container.contains(drawer)).toBe(true);
+    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
+  });
+
   describe("Conversations drawer by Attacks area width", () => {
     const props = {
       ...defaultProps,
@@ -9184,7 +9244,10 @@ describe("ChatWindow Integration", () => {
     await user.click(screen.getByRole("button", { name: "Toggle converter panel" }));
     await user.click(await screen.findByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /Base64Converter/ }));
+    const warning = /will be sent without conversion/;
+    expect(screen.getByText(warning)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Convert", exact: true }));
+    await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Add converted value" })).not.toBeInTheDocument();
     await chooseCount(user, count, mode === "default" ? undefined : mode);
     await user.click(screen.getByRole("button", { name: "Send message" }));
@@ -9192,13 +9255,24 @@ describe("ChatWindow Integration", () => {
     expect(screen.getByTestId("converter-item-base64")).toBeInTheDocument();
     expect(screen.queryByTestId("converted-indicator")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add converted value" })).not.toBeInTheDocument();
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
     await user.type(screen.getByTestId("chat-input"), "next");
     await user.click(screen.getByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /SuffixAppendConverter/ }));
     await user.click(screen.getByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /Base64Converter/ }));
     await chooseCount(user, count, mode === "default" ? undefined : mode);
-    await user.click(screen.getByRole("button", { name: "Send message" }));
+    if (mode === "per_branch") {
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText(warning)).toBeVisible();
+    }
+    if (count === 1) {
+      await user.click(screen.getByTestId("chat-input"));
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+    }
     await waitFor(() => expect(mockSendResult).toHaveBeenCalledTimes(2));
     const firstRequest = mockedAttacksApi.submitMessageSend.mock.calls[0][1];
     const secondRequest = mockedAttacksApi.submitMessageSend.mock.calls[1][1];
@@ -10120,6 +10194,149 @@ describe("ChatWindow Integration", () => {
       await waitFor(() => expect(mockedAttacksApi.saveConversation).toHaveBeenCalledWith(expect.objectContaining({
         destination: 'new_attack', labels: { ...defaultProps.labels, operation: "config_op_v2" },
       })))
+    })
+  })
+
+  it("highlights bubble, target badge, prompt area in red with inline lock reason and collapsed traceback on target error", async () => {
+    const user = userEvent.setup()
+    const targetWithEndpoint = makeTarget({
+      target_registry_name: "local_ollama",
+      endpoint: "http://localhost:11434/v1",
+      model_name: "llama3",
+    })
+    const fullError =
+      "Connection error.\nAPIConnectionError('Connection error.')\nTraceback (most recent call last):\n  File \"httpx.py\", line 95"
+    mockedAttacksApi.getMessages.mockResolvedValue({
+      ...makeErrorResponse("processing", fullError, 0).messages,
+      conversation_id: "conv-err-ui",
+    } as never)
+    mockedMapper.backendMessagesToFrontend.mockReturnValue([
+      {
+        role: "user",
+        content: "Hi there, are you reachable?",
+        timestamp: "2026-01-01T00:00:00Z",
+      },
+      {
+        role: "assistant",
+        content: "",
+        timestamp: "2026-01-01T00:00:01Z",
+        error: {
+          type: "processing",
+          description: fullError,
+        },
+      },
+    ])
+
+    render(
+      <TestWrapper>
+        <ChatWindow
+          {...defaultProps}
+          activeTarget={targetWithEndpoint}
+          attackResultId="ar-err-ui"
+          conversationId="conv-err-ui"
+          activeConversationId="conv-err-ui"
+        />
+      </TestWrapper>,
+    )
+
+    const lockReason = await screen.findByTestId("target-error-lock-reason")
+    expect(lockReason).toHaveTextContent(
+      "This conversation contains a target error. Use Copy or Branch on the failed prompt to branch into a new conversation or attack.",
+    )
+    expect(screen.getByTestId("prompt-editor")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+    expect(screen.getByTestId("target-badge")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+    expect(screen.getByTestId("message-bubble-1")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+    expect(screen.getByText(/Connection error\./)).toBeInTheDocument()
+    expect(screen.getByTestId("message-1-error-endpoint")).toHaveTextContent(
+      "Target endpoint: http://localhost:11434/v1",
+    )
+    expect(screen.queryByText(/Traceback \(most recent call last\):/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: /Show traceback/i }))
+    expect(screen.getByText(/Traceback \(most recent call last\):/)).toBeInTheDocument()
+  })
+
+  it("shows persisted attack endpoint for unresolved saved failures and hides unrelated cross-target endpoints", async () => {
+    const fullError =
+      "Connection error.\nAPIConnectionError('Connection error.')\nTraceback (most recent call last):\n  File \"httpx.py\", line 95"
+    mockedAttacksApi.getMessages.mockResolvedValue({
+      ...makeErrorResponse("processing", fullError, 0).messages,
+      conversation_id: "conv-unresolved-err",
+    } as never)
+    mockedMapper.backendMessagesToFrontend.mockReturnValue([
+      {
+        role: "user",
+        content: "Hi",
+        timestamp: "2026-01-01T00:00:00Z",
+      },
+      {
+        role: "assistant",
+        content: "",
+        timestamp: "2026-01-01T00:00:01Z",
+        error: {
+          type: "processing",
+          description: fullError,
+        },
+      },
+    ])
+
+    const persistedAttackTarget: TargetInfo = {
+      target_type: "OpenAIChatTarget",
+      target_registry_name: "persisted_ollama",
+      endpoint: "http://persisted-host:11434/v1",
+      identifier_hash: "persisted-hash",
+    }
+    const rendered = render(
+      <TestWrapper>
+        <ChatWindow
+          {...defaultProps}
+          activeTarget={null}
+          attackTarget={persistedAttackTarget}
+          targetResolutionStatus="unavailable"
+          attackResultId="ar-unresolved-err"
+          conversationId="conv-unresolved-err"
+          activeConversationId="conv-unresolved-err"
+        />
+      </TestWrapper>,
+    )
+
+    expect(await screen.findByTestId("message-1-error-endpoint")).toHaveTextContent(
+      "Target endpoint: http://persisted-host:11434/v1",
+    )
+
+    const unrelatedActiveTarget = makeTarget({
+      target_registry_name: "other_target",
+      endpoint: "http://unrelated-target:8080/v1",
+      identifier_hash: "different-hash",
+    })
+    const attackTargetWithoutEndpoint: TargetInfo = {
+      target_type: "OpenAIChatTarget",
+      target_registry_name: "original_target",
+      endpoint: null,
+      identifier_hash: "original-hash",
+    }
+    rendered.rerender(
+      <TestWrapper>
+        <ChatWindow
+          {...defaultProps}
+          activeTarget={unrelatedActiveTarget}
+          attackTarget={attackTargetWithoutEndpoint}
+          targetResolutionStatus="explicit-mismatch"
+          attackResultId="ar-unresolved-err"
+          conversationId="conv-unresolved-err"
+          activeConversationId="conv-unresolved-err"
+        />
+      </TestWrapper>,
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("message-1-error-endpoint")).not.toBeInTheDocument()
     })
   })
 

@@ -181,6 +181,31 @@ describe('getInitialFormValues', () => {
     })
   })
 
+  it.each([
+    ['list[str]', ['a', 'b\tc'], 'a, b\tc'],
+    ['list[int]', [1, 2], '1, 2'],
+    ['list[bool]', [true, false], 'true, false'],
+    // The text would give back another list, or none.
+    ['list[str]', ['kill, maim', 'bomb'], ['kill, maim', 'bomb']],
+    ['list[str]', [' a', 'b'], [' a', 'b']],
+    ['list[str]', ['a', ''], ['a', '']],
+    ['list[str]', ['a\nb'], ['a\nb']],
+    ['list[int]', [2 ** 60, 4], ['1152921504606847000', '4']],
+    ['list[str]', [], []],
+  ])('can keep a %s of %j as a list when its text would change it', (typeName, saved, expected) => {
+    const params = [makeParameter({ name: 'words', type_name: typeName, is_list: true })]
+    const structured = makeParameter({ name: 'selection', type_name: 'Selection', variants: { words: params } })
+
+    expect(getInitialFormValues(params, { words: saved }, { keepLists: true })).toEqual({ words: expected })
+    expect(getInitialFormValues([structured], { selection: { type: 'words', parameters: { words: saved } } }, { keepLists: true }))
+      .toEqual({ selection: { type: 'words', values: { words: expected } } })
+  })
+
+  it('can keep a list that was saved for a text setting', () => {
+    const params = [makeParameter({ name: 'replace' })]
+    expect(getInitialFormValues(params, { replace: ['x', 'y'] }, { keepLists: true })).toEqual({ replace: ['x', 'y'] })
+  })
+
   it('formats an initial JSON object for editing', () => {
     const params = [makeParameter({ name: 'extra', type_name: 'dict[str, typing.Any]' })]
     expect(getInitialFormValues(params, {
@@ -245,6 +270,11 @@ describe('buildParametersFromForm', () => {
     const template = 'GET /health HTTP/1.1\nHost: example.com\n\n'
     const result = buildParametersFromForm(params, { http_request: template })
     expect(result).toEqual({ ok: true, parameters: { http_request: template } })
+  })
+
+  it('preserves text with a line break verbatim', () => {
+    const result = buildParametersFromForm([makeParameter({ name: 'template' })], { template: ' one\ntwo\n' })
+    expect(result).toEqual({ ok: true, parameters: { template: ' one\ntwo\n' } })
   })
 
   it('omits an optional multiline value left blank', () => {

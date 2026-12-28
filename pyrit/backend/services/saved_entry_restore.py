@@ -25,7 +25,6 @@ from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.target_service import get_target_service
 from pyrit.backend.services.technique_service import get_technique_service
 from pyrit.models.catalog import RegistryRecipeKind, RestoreFailureReason, TechniqueRecipe
-from pyrit.registry import ConverterRegistry
 from pyrit.registry.registry_recipe_restore import RecipeRejectedError
 
 if TYPE_CHECKING:
@@ -222,8 +221,6 @@ def create_request(stored: StoredRecipe, *, persist: bool = False) -> EntryReque
                 fields["server_credential"] = recipe.server_credential
             return CreateTargetRequest.model_validate(fields)
         if stored.ref.kind is RegistryRecipeKind.CONVERTERS:
-            if recipe.source is not None:
-                fields |= {"params": {}, "source": saved_copy_source(name=recipe.source, params=recipe.params)}
             return CreateConverterRequest.model_validate(fields)
         return CreateScorerRequest.model_validate(fields)
     except ValidationError as error:
@@ -233,27 +230,3 @@ def create_request(stored: StoredRecipe, *, persist: bool = False) -> EntryReque
         raise RecipeRejectedError(
             reason=RestoreFailureReason.INVALID_RECIPE, message=f"Not a valid create request: {problems}"
         ) from error
-
-
-def saved_copy_source(*, name: str, params: dict[str, Any]) -> dict[str, Any]:
-    """
-    Name the converter a saved copy is rebuilt from by the identity it has now, as a copy request does.
-
-    Restoring and changing a saved copy both use this, so a changed copy is rebuilt as the next restore rebuilds it.
-
-    Args:
-        name (str): The converter the copy copies.
-        params (dict[str, Any]): The copy's saved changes.
-
-    Returns:
-        dict[str, Any]: The request's ``source``, with the copy's saved changes as its overrides.
-
-    Raises:
-        RecipeRejectedError: If the copied converter isn't registered.
-    """
-    source = ConverterRegistry.get_registry_singleton().instances.get(name)
-    if source is None:
-        raise RecipeRejectedError(
-            reason=RestoreFailureReason.MISSING_DEPENDENCY, message=f"Copies converter '{name}', which doesn't exist."
-        )
-    return {"source_name": name, "source_hash": source.get_identifier().hash, "params": params}

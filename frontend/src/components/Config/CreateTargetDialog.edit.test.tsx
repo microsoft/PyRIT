@@ -247,7 +247,7 @@ describe('CreateTargetDialog changing a saved target', () => {
     expect(screen.getByRole('radio', { name: /^No key/ })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveAttribute('aria-disabled', 'true')
     answer()
-    expect(await screen.findByText(/Also changed since you opened it: Model \/ Deployment Name\./)).toBeVisible()
+    expect(await screen.findByText(/Someone else also changed Model \/ Deployment Name; saving replaces their value\./)).toBeVisible()
     expect(await model()).toHaveValue('llama3')
     // The newer settings are checked on their own, so the confirmation for the same change is asked for again.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()

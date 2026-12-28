@@ -105,6 +105,11 @@ Use **New attack** to start a blank draft. The **History** tab
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
 
+Select the info icon below a message to see **Generation details**: the saved
+temperature evidence and, when the provider reported it, the token counts (for
+example `Tokens: 160 (input: 128, output: 32)`). Messages with no saved details
+show no icon.
+
 Long message text shows an eight-line preview with a **Show more** or **Show less**
 control. This only changes the display, not the saved conversation, copying, or exports.
 
@@ -164,9 +169,11 @@ datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
 limits and filters, stay. A scenario that can't take the linked datasets won't
-launch with them and offers a link to open it without them. A scenario that lists
-only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
-it can't use and says so in the Datasets section.
+launch with them and offers a link to open it without them. A scenario with dataset
+requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
+offer, such as a dataset that isn't stored or that stored facts rule out, and says so
+in the Datasets section. The check before launch and the launch itself read the contents of the
+rest.
 
 **Unselect all** in the Techniques section clears every selected technique,
 including the baseline and any preset techniques shown without a checkbox, so
@@ -175,9 +182,13 @@ you can choose techniques from scratch.
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. **Launch scan** lists anything
-that blocks the launch above the button, each with a link to its field when it
-has one.
+Review the run estimate, then launch the scan. As you edit the scan, the server
+checks whether it can launch. **Launch scan** lists anything that blocks the
+launch above the button, each with a link to its field when it has one, and the
+run preview's **Launch scan** waits for that check. When the scan loads a
+selected dataset first, the Datasets section says the selection is checked when
+the scan starts. If you fix something outside the form, such as by registering a
+target, press **Launch scan** again to check again.
 The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
@@ -269,20 +280,22 @@ administrator can delete its file from the list on the **Configuration** page,
 then select **Reinitialize PyRIT** or restart the backend.
 
 The edit icon on a saved target's or converter's row changes its settings, but not
-its name or type. Chats and runs that use it from then on get the new settings;
-work already running, and other entries that use it, keep the old ones until PyRIT
-is reinitialized or the backend restarts. Clearing a setting puts it back to its
-default. If it changed since the dialog read it, **Look again** puts your changes
-on top of its latest settings and names any setting that both changed, so check
-them and save again.
+its name or type. On other rows it's grayed out and says why, and a temporary
+converter also has a **Temporary** badge by its name. Chats and runs that use the
+entry from then on get the new settings; work already running, and other entries
+that use it, keep the old ones until PyRIT is reinitialized or the backend restarts.
+A cleared number, list, or choice goes back to its default. Cleared text stays empty
+in a converter, and goes back to its default in a target, as it does when you create
+one. A list the dialog can't show as comma-separated text, such as one with a comma
+in an entry, stays as saved. If the entry changed since the dialog read it, **Look
+again** puts your changes on top of its latest settings. It names each setting that
+someone else changed too, since saving replaces their value.
 
 A changed target is checked like a new one before it's saved. Settings such as its
 endpoint, model, and temperature are part of a target's identity, so the dialog asks
 before it changes that: existing chats that use the target then need a new attack,
 past scans that used it can't be run again with their saved settings, and anyone who
-made it their default adversarial target has to select it again. A converter copy made
-with **Add to registry** still follows the converter it copies for each setting it
-doesn't change, and text cleared in it stays empty.
+made it their default adversarial target has to select it again.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -296,6 +309,10 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   keeps it saved.
 - A preset that has no scenarios, or a scenario with a problem, is listed first
   here and hidden from the Scanner until you fix it.
+- This page, the Scanner's **Presets** tab, and the scenario editor show
+  problems with a saved scenario's own configuration, such as a technique its
+  scenario requires that it leaves out. A saved scenario names no target, so
+  problems with the contents of its datasets show when you launch the preset.
 - **Not in any preset**, at the end of the page, lists saved scenarios that no
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
@@ -358,9 +375,8 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
-converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+edit, adds a Temporary copy under a new name. To keep a converter, create it with
+**New Converter**. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
@@ -382,7 +398,7 @@ charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
 capabilities.
-See [target capability discovery](../code/targets/0_prompt_targets.md#discovering-live-target-capabilities)
+See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 
 ![Registry page with registered targets and component tabs](images/registry.png)
@@ -415,6 +431,10 @@ A dataset that isn't loaded yet shows what its provider declares, including its 
 and paper but not its authors, which come from stored seeds, and a **Load dataset**
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
+
+**Reload** on a loaded dataset's page gets a new copy from its provider. It replaces every
+stored row, edits included, so it asks first. If it fails, or someone changes the dataset
+meanwhile, the stored rows stay.
 
 Each row's **…** menu copies the full text of a text row, opens **Details** below the
 table, or stages the row in Chat without copying text or reattaching files. **Use in a
@@ -471,9 +491,7 @@ returns to the catalog.
 A change names the dataset version it started from. When a teammate changed other rows, or
 other fields of the same row, meanwhile, it saves with their changes kept; when you both
 changed a field, or you removed something they changed, your edits stay in the drawer with
-their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
-dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
-stored rows, edits included.
+their version above it, and **Use theirs** or **Keep mine** settles each one.
 
 ### Generate datasets
 
@@ -553,6 +571,15 @@ deployment's [finding fields](../code/setup/finding_fields.md), which by default
 are severity, harm type, and description. A model score does not create a
 finding automatically.
 
+The **Operations** page lists operations by **Date**, newest first. Filter
+the list by target or operator, or search names, targets, and operators.
+**Targets** are the underlying models of the objective targets. **Activity**
+counts the operation's attacks, including those inside scenario runs, and its
+scenario runs. **Date** is the day of the latest of these, or the day the
+operation was created if it has none.
+
+![Operations page listing operations by date, with their targets, operators, findings, and activity](images/operations.png)
+
 Select an operation in the labels bar to associate new chats and scans with it.
 The operation page brings its findings, linked evidence, and execution history
 together.
@@ -592,8 +619,6 @@ includes its sub-findings, numbered under it in the order they were added (1,
 1.1, 1.2, …), with its paths, their saved descriptions, and any steps that were not
 demonstrated. Evidence appears as links to the attacks in PyRIT, without transcripts or media. Nothing
 is redacted, so store and share exported files with care.
-
-![Operations page with a test operation](images/operations.png)
 
 ## Configuration
 

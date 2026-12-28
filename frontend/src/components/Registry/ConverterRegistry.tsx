@@ -28,7 +28,7 @@ import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { ConverterInstance } from '@/types'
-import { originHeading } from '@/utils/registryOrigin'
+import { ORIGIN_LABELS, originHeading } from '@/utils/registryOrigin'
 
 import CreateConverterDialog from './CreateConverterDialog'
 import DeleteEntryButton from './DeleteEntryButton'
@@ -320,7 +320,10 @@ export default function ConverterRegistry() {
                 <RegistryIdentityRow key={converter.converter_id} name={converter.converter_id}
                   identity={converter.identifier} columns={5} expanded={expanded.has(converter.converter_id)}
                   onToggle={() => toggleDetails(converter.converter_id)}
-                  identityHeading={originHeading(converter.origin, 'converter')}>
+                  identityHeading={originHeading(converter.origin, 'converter')}
+                  nameContent={converter.origin === 'temporary' && (
+                    <Badge appearance="outline" color="informative" size="small">{ORIGIN_LABELS.temporary}</Badge>
+                  )}>
                   <TableCell>
                     <div className={pageStyles.type}>
                     <Text>{converter.identifier.class_name}</Text>
@@ -361,28 +364,33 @@ export default function ConverterRegistry() {
       <CreateConverterDialog
         open={createToken !== null}
         onClose={closeDialog}
-        onCreated={() => {
-          // This closure holds the token the create request was submitted
-          // under. A response that outlived its own dialog still refreshes the
-          // list, but only the opening it belongs to may clear the dialog state
-          // and move focus, so it cannot pull focus out of a dialog the user
-          // opened in the meantime or close one they reopened.
-          if (createToken && openDialogRef.current === createToken) {
-            closeDialog()
-            restoreFocus(newConverterRef.current)
-          }
-          void loadConverters()
+        job={{
+          kind: 'create',
+          onCreated: () => {
+            // This closure holds the token the create request was submitted
+            // under. A response that outlived its own dialog still refreshes the
+            // list, but only the opening it belongs to may clear the dialog state
+            // and move focus, so it cannot pull focus out of a dialog the user
+            // opened in the meantime or close one they reopened.
+            if (createToken && openDialogRef.current === createToken) {
+              closeDialog()
+              restoreFocus(newConverterRef.current)
+            }
+            void loadConverters()
+          },
         }}
       />
       {editedName !== null && (
         <CreateConverterDialog
           open
-          savedName={editedName}
           onClose={closeDialog}
-          onCreated={() => { throw new Error('An edit must not register a converter.') }}
-          onSaved={() => {
-            closeDialog()
-            void loadConverters()
+          job={{
+            kind: 'saved',
+            name: editedName,
+            onSaved: () => {
+              closeDialog()
+              void loadConverters()
+            },
           }}
         />
       )}

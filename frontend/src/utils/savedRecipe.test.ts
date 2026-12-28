@@ -67,6 +67,8 @@ describe('rebaseRecipe', () => {
 
     expect(rebaseRecipe(mode('words', 1), mode('lines', 2), mode('words', 3)))
       .toEqual({ recipe: mode('lines', 2), alsoChanged: ['mode'] })
+    expect(rebaseRecipe(mode('words', 1), mode('words', 2), mode('lines', 3)))
+      .toEqual({ recipe: mode('words', 2), alsoChanged: ['mode'] })
     expect(rebaseRecipe(mode('words', 1), mode('words', 2), mode('words', 3, false)))
       .toEqual({ recipe: mode('words', 2, false), alsoChanged: ['limit'] })
   })
