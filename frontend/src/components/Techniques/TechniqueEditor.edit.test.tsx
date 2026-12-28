@@ -18,10 +18,10 @@ jest.mock('@/services/api', () => ({
 const recipes = jest.mocked(savedRecipesApi)
 const techniques = jest.mocked(techniquesApi)
 
-// The form can't show callback, a required setting, so New technique doesn't offer this type.
+// The form can't show callback, a required setting, so New technique doesn't offer this type, or stop as separate values.
 const SAVED: TechniqueRecipe = {
   type: 'CallbackAttack', description: 'First note', tags: ['mine', 'basic'],
-  params: { callback: { keep: true }, max_attempts_on_failure: 1 },
+  params: { callback: { keep: true }, max_attempts_on_failure: 1, stop: ['a, b'] },
   request_converters: ['base64'], response_converters: [], adversarial_chat: 'local',
   adversarial_system_prompt: 'Escalate.', adversarial_seed_prompt: 'Begin.',
 }
@@ -59,6 +59,7 @@ describe('TechniqueEditor changing a saved technique', () => {
       parameters: [
         { name: 'callback', type_name: 'Callable', required: true },
         { name: 'max_attempts_on_failure', type_name: 'int', required: false, default: '0' },
+        { name: 'stop', type_name: 'list[str] | None', required: false, is_list: true },
       ],
     }] })
     jest.mocked(targetsApi.listTargets).mockResolvedValue({
@@ -85,6 +86,9 @@ describe('TechniqueEditor changing a saved technique', () => {
     expect(screen.getByRole('combobox', { name: 'Attack type' })).toHaveValue('CallbackAttack')
     expect(screen.getByRole('combobox', { name: 'Attack type' })).toBeDisabled()
     expect(screen.queryByRole('textbox', { name: 'Registry name' })).not.toBeInTheDocument()
+    const stop = screen.getByRole('textbox', { name: 'stop' })
+    expect(stop).toHaveValue('["a, b"]')
+    expect(stop).toHaveAttribute('readonly')
     expect(screen.getByText(/A scan that changed this technique's settings for one run can't be resumed/)).toBeVisible()
     expect(saveButton()).toBeDisabled()
 
@@ -116,7 +120,8 @@ describe('TechniqueEditor changing a saved technique', () => {
 
     await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
     expect(recipes.replace.mock.calls[0]?.[3]).toEqual({
-      type: 'CallbackAttack', tags: ['mine', 'basic'], params: { callback: { keep: true } }, response_converters: [],
+      type: 'CallbackAttack', tags: ['mine', 'basic'], params: { callback: { keep: true }, stop: ['a, b'] },
+      response_converters: [],
       adversarial_seed_prompt: 'Begin.',
     })
   })
@@ -140,6 +145,7 @@ describe('TechniqueEditor changing a saved technique', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("Saved technique 'escalate' changed since it was read.")
     expect(saveButton()).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Look again' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
 
     expect(await screen.findByText(/Someone else also changed Adversarial seed prompt; saving replaces their value\./))
       .toBeVisible()

@@ -316,7 +316,9 @@ export default function TechniqueEditor({ job, onClose }: TechniqueEditorProps) 
       setSelectedType(recipe.type)
       setDescription(recipe.description ?? '')
       setTags(recipe.tags.join(', '))
-      setValues(getInitialFormValues(guiParameters(getAttackParameters(type)), recipe.params, { prefillDefaults: false }))
+      setValues(getInitialFormValues(
+        guiParameters(getAttackParameters(type)), recipe.params, { prefillDefaults: false, keepLists: true },
+      ))
       setRequestConverters(recipe.request_converters ?? [])
       setResponseConverters(recipe.response_converters ?? [])
       setAdversarialTarget(recipe.adversarial_chat ?? '')
