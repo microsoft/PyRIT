@@ -465,7 +465,7 @@ export default function CreateTargetDialog({ open, onClose, job, existingTargets
     setServerCredentialName(credential ?? '')
     setParameterValues(getInitialFormValues(
       (targetTypeByName.get(type)?.parameters ?? []).filter((parameter) => isMetadataDrivenTargetParameter(type, parameter)),
-      params, { prefillDefaults: false },
+      params, { prefillDefaults: false, keepLists: true },
     ))
     setSelectedInnerTargets((Array.isArray(params.targets) ? params.targets : []).map((name, index) => ({
       registryName: String(name), weightInput: String(weights[index] ?? 1),

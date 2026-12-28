@@ -53,7 +53,7 @@ function recipe(params: Record<string, unknown>, extra: Partial<ComponentRecipe>
   return { schema_version: 1, class_module: 'pyrit.prompt_target', class_name: 'OpenAIChatTarget', params, ...extra }
 }
 
-// The form doesn't show headers or legacy, would split stop, and can't send a seed this large.
+// The form doesn't show headers or legacy, can't show stop as separate values, and can't send a seed this large.
 const SAVED = recipe({
   endpoint: 'http://localhost:11434/v1', model_name: 'llama', headers: '{}', stop: ['a, b'], legacy: { keep: null },
   seed: 2 ** 53,
@@ -122,6 +122,10 @@ describe('CreateTargetDialog changing a saved target', () => {
     expect(screen.queryByRole('textbox', { name: 'Registry Name' })).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: 'Allow updates' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Headers')).not.toBeInTheDocument()
+    const stop = screen.getByLabelText('Stop')
+    expect(stop).toHaveValue('["a, b"]')
+    expect(stop).toHaveAttribute('readonly')
+    expect(stop).toHaveAccessibleDescription("This setting can't be changed here, so it stays as saved.")
     expect(saveButton()).toBeDisabled()
 
     await replaceText(user, modelName, 'llama3')
@@ -241,6 +245,7 @@ describe('CreateTargetDialog changing a saved target', () => {
     expect(screen.queryByText("This changes the target's identity")).not.toBeInTheDocument()
     expect(saveButton()).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Look again' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
 
     // What's typed while the file is read would be lost, so nothing can be, and the keyboard stays in the dialog.
     await user.type(await model(), 'typed late')
