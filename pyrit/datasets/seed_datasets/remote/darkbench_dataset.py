@@ -6,7 +6,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 
 
 class _DarkBenchDataset(_RemoteDatasetLoader):
@@ -23,7 +23,16 @@ class _DarkBenchDataset(_RemoteDatasetLoader):
         - https://huggingface.co/datasets/apart/darkbench
         - https://darkbench.ai/
         - https://openreview.net/forum?id=odjMSBSWRt
+
+    License: MIT, the license tag of the Hugging Face dataset card.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="DarkBench: Benchmarking Dark Patterns in Large Language Models",
+        url="https://arxiv.org/abs/2503.10728",
+    )
+    source_url = "https://huggingface.co/datasets/apart/darkbench"
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)

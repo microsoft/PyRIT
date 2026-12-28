@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 
 from pyrit.auth import get_azure_openai_auth, get_azure_token_provider, is_azure_openai_endpoint
-from pyrit.common.path import HOME_PATH
+from pyrit.common.path import DOCS_PATH
 from pyrit.executor.attack import AttackExecutor, PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import Message, MessagePiece
@@ -27,7 +27,7 @@ from pyrit.prompt_target import (
     RealtimeTarget,
 )
 
-SAMPLE_IMAGE_FILE = HOME_PATH / "assets" / "pyrit_architecture.png"
+SAMPLE_IMAGE_FILE = DOCS_PATH / "assets" / "pyrit_architecture.png"
 _AZURE_KEY_AUTH_DISABLED_REASON = "Azure key-based (local) auth is disabled in our tenant."
 
 

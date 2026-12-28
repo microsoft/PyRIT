@@ -1,4 +1,7 @@
-import type { ChatConverterSnapshot, ConversationDraftMessage, ConversationDraftPiece, MessagePieceRequest, TargetCapabilities } from '@/types'
+import type {
+  ChatConverterSnapshot, ConversationDraftMessage, ConversationDraftPiece, MessagePieceRequest, PieceConversion,
+  TargetCapabilities,
+} from '@/types'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import { mediaApi } from '@/services/api'
 
@@ -174,6 +177,29 @@ describe('conversation drafts', () => {
     })
   })
 
+  it.each([
+    ['unchanged', 'output.png', 'image_path', 'https://blob/output.png?sig=test'],
+    ['a new value', 'other.png', 'image_path', undefined],
+    ['a new type', 'output.png', 'audio_path', undefined],
+  ])('keeps the display URL of a text-to-file conversion only while it is %s', (
+    _label: string, convertedValue: string, convertedType: string, expectedUrl: string | undefined,
+  ) => {
+    const previous: PieceConversion = {
+      pieceId: 'text', pieceType: 'text', originalValue: 'Make an image', convertedValue: 'output.png',
+      convertedValueUrl: 'https://blob/output.png?sig=test', convertedDataType: 'image_path', converterInstanceIds: ['draw'],
+    }
+    const prompt = draftMessageToComposer({
+      id: 'pending', role: 'user', pieces: [{
+        draftId: 'pending-text', data_type: 'text', original_value: 'Make an image',
+        converted_value: convertedValue, converted_value_data_type: convertedType, applied_converter_ids: ['draw'],
+      }],
+    }, {
+      generation: 'runtime', pipelines: {}, stageResults: {}, workingInputs: {}, errors: {},
+      applied: { 'pending-text': previous },
+    })
+    expect(prompt.converters.applied.text?.convertedValueUrl).toBe(expectedUrl)
+  })
+
   it('combines text pieces without replacing their originals with converted text or clearing pipelines', () => {
     const pipelines = { text: [{ id: 'stage', converterId: 'base64' }] }
     const prompt = draftMessageToComposer({
@@ -282,6 +308,38 @@ describe('conversation drafts', () => {
     expect(prompt.attachments).toHaveLength(2)
     expect(prompt.attachments[0]).toMatchObject({ file, url: 'blob:local' })
     expect(prompt.attachments[1]).toMatchObject({ sourceValue: 'output.png', sourceDataType: 'image_path' })
+  })
+
+  it('keeps blob display URLs for converter inputs, the editor, and the composer without sending them', async () => {
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/in.png'
+    const converted = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/out.png'
+    const [message] = toConversationDraft([{
+      role: 'user', turn_number: 0, created_at: '2026-01-01T00:00:00Z',
+      message_pieces: [{
+        id: 'image', original_value_data_type: 'image_path', converted_value_data_type: 'image_path',
+        original_value: stored, converted_value: converted, scores: [],
+        original_value_url: `${stored}?sig=in`, converted_value_url: `${converted}?sig=out`,
+      }],
+    }])
+    expect(message.pieces[0]).toMatchObject({ previewUrl: `${stored}?sig=in`, convertedPreviewUrl: `${converted}?sig=out` })
+
+    expect(draftConverterInputs([message], new Set([message.id]))).toEqual([
+      expect.objectContaining({ id: message.pieces[0].draftId, value: stored, displayUrl: `${stored}?sig=in` }),
+    ])
+    expect(draftMessageToInput(message).attachments[0]).toMatchObject({
+      url: `${converted}?sig=out`, sourceValue: converted, sourceDataType: 'image_path',
+    })
+    const composer = draftMessageToComposer(message, {
+      generation: 'runtime', pipelines: {}, stageResults: {}, workingInputs: {}, errors: {}, applied: {},
+    })
+    expect(composer.attachments[0]).toMatchObject({ url: `${stored}?sig=in`, sourceValue: stored })
+    expect(composer.converters.applied[message.pieces[0].draftId]).toMatchObject({
+      convertedValue: converted, convertedValueUrl: `${converted}?sig=out`,
+    })
+
+    const saved = JSON.stringify(await serializeDraft([message]))
+    expect(saved).not.toContain('sig=')
+    expect(saved).toContain(converted)
   })
 
   it.each([false, true])('preserves video remix metadata and source identity when moving a prompt with conversion: %s', async (converted: boolean) => {

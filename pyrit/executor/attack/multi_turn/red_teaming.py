@@ -186,10 +186,8 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         requirements = self.get_adversarial_prompt_requirements()
         self._resolved_adversarial = _AdversarialConversationManager.resolve_config(
             config=attack_adversarial_config,
-            default_system_prompt_path=requirements.default_system_prompt_path,
-            system_prompt_required_parameters=list(requirements.system_prompt_parameters),
+            requirements=requirements,
             system_prompt_error_message="Adversarial seed prompt must have an objective",
-            resolve_user_messages=requirements.accepts_user_messages,
         )
         self._adversarial_chat_system_prompt_template = self._resolved_adversarial.system_prompt
         self._adversarial_chat_first_message = self._resolved_adversarial.first_message

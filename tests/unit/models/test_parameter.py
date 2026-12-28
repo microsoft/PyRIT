@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable, Collection, Sequence
 from enum import Enum, StrEnum
 from pathlib import Path
-from typing import Any, Literal, Union, get_args
+from typing import Any, Literal, Union, assert_type, get_args
 
 import pytest
 from pydantic import ValidationError
@@ -1035,3 +1035,26 @@ def test_component_type_formats_as_its_value(component_type: ComponentType) -> N
     assert hash(component_type) == hash(value)
     assert ComponentType(value) is component_type
     assert json.dumps(component_type) == json.dumps(value)
+
+
+class _DerivedParameter(Parameter):
+    pass
+
+
+class TestForExternalCatalogReturnsCallingClass:
+    @pytest.mark.parametrize("parameter_cls", [Parameter, _DerivedParameter])
+    def test_for_external_catalog_returns_calling_class(self, parameter_cls: type[Parameter]) -> None:
+        prompt = SeedPrompt(value="Instructions", data_type="text")
+        parameter = parameter_cls(
+            name="system_prompt", description="Instructions", param_type=SeedPrompt, default=prompt
+        )
+
+        external = parameter.for_external_catalog()
+
+        assert type(external) is parameter_cls
+        assert external is not parameter
+
+    def test_for_external_catalog_preserves_subclass_type(self) -> None:
+        parameter = _DerivedParameter(name="count", description="Count", param_type=int, default=1)
+
+        assert_type(parameter.for_external_catalog(), _DerivedParameter)

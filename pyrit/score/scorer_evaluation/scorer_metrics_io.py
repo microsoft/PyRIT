@@ -347,7 +347,21 @@ def _append_jsonl_entry(file_path: Path, *, lock: threading.Lock, entry: dict[st
             with open(file_path, "a", encoding="utf-8") as f:
                 # allow_nan=False: the registry is checked-in data that other tools read, and the
                 # bare NaN token json.dumps would emit for it is not JSON.
-                f.write(json.dumps(entry, allow_nan=False) + "\n")
+                record = json.dumps(entry, allow_nan=False) + "\n"
+                if f.tell():
+                    try:
+                        with file_path.open("rb") as reader:
+                            reader.seek(-1, os.SEEK_END)
+                            needs_separator = reader.read(1) != b"\n"
+                    except OSError:
+                        # The probe needs read access the append itself never did; a registry
+                        # may be writable but not readable. When the last byte cannot be
+                        # checked, an extra blank line is safe for the reader; joining two
+                        # records loses both.
+                        needs_separator = True
+                    if needs_separator:
+                        record = "\n" + record
+                f.write(record)
         except Exception as e:
             logger.error(f"Failed to write to registry {file_path}: {e}")
             raise

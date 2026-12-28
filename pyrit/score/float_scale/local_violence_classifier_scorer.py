@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from pyrit.common.csv_helper import strip_leading_comment_block
 from pyrit.common.path import SCORER_EVALS_HARM_PATH
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, ScoringExpectation
+from pyrit.models.harm_category import HarmCategory
 from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.text_chunking import iter_chunk_spans
@@ -468,7 +469,7 @@ class LocalViolenceClassifierScorer(MessageFloatScaleScorer):
     or automatic best-scorer registration; its training rows are not a held-out benchmark.
     """
 
-    _CATEGORY: ClassVar[str] = "violence"
+    _CATEGORY: ClassVar[str] = HarmCategory.VIOLENT_CONTENT.name
     _DEFAULT_SEED: ClassVar[int] = 0
     _RECIPE_VERSION: ClassVar[int] = 1
     _DEFAULT_VALIDATOR: ClassVar[ScorerPromptValidator] = ScorerPromptValidator(

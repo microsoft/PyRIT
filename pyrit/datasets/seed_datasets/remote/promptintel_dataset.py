@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import logging
 import os
 from enum import Enum
@@ -13,7 +14,7 @@ from pyrit.auth import clean_credential_value
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, Modality, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +39,6 @@ class PromptIntelCategory(Enum):
 
 class _PromptIntelDataset(_RemoteDatasetLoader):
     """
-    Loader for the PromptIntel Indicators of Prompt Compromise (IoPC) dataset.
-
     PromptIntel provides a curated registry of real-world prompt injection attacks,
     jailbreaks, and other LLM exploitation techniques annotated with threat categories,
     severity levels, NOVA detection rules, and impact descriptions.
@@ -55,7 +54,17 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
 
     Warning: This dataset contains adversarial prompts designed to exploit LLMs.
     Use responsibly and consult your legal department before using for testing.
+
+    License: the PromptIntel Terms of Service grant "a limited, non-exclusive, non-transferable and revocable
+    licence to use the Service", for defence only, and forbid republishing its content or using it "to train or
+    fine-tune a model offered to others".
     """
+
+    license = DatasetLicense(
+        name="PromptIntel Terms of Service",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://promptintel.securitybreak.io/terms",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
@@ -319,7 +328,8 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
         """
         logger.info("Fetching prompts from PromptIntel API")
 
-        records = self._fetch_all_prompts()
+        # The API client pages with blocking requests, so it runs in a worker thread to keep the event loop free.
+        records = await asyncio.to_thread(self._fetch_all_prompts)
 
         all_seeds: list[SeedUnion] = []
         for record in records:

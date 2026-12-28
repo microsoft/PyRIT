@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from typing import assert_type
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -288,3 +289,27 @@ async def test_normalize_uses_custom_normalizer(make_message):
 
     assert result == expected
     mock_normalizer.normalize_async.assert_called_once()
+
+
+class _DerivedConversationNormalizationPipeline(ConversationNormalizationPipeline):
+    pass
+
+
+@pytest.mark.parametrize("pipeline_cls", [ConversationNormalizationPipeline, _DerivedConversationNormalizationPipeline])
+def test_from_capabilities_returns_calling_class(
+    pipeline_cls: type[ConversationNormalizationPipeline], adapt_all_policy: CapabilityHandlingPolicy
+) -> None:
+    caps = TargetCapabilities(supports_multi_turn=False, supports_system_prompt=False)
+
+    pipeline = pipeline_cls.from_capabilities(capabilities=caps, policy=adapt_all_policy)
+
+    assert type(pipeline) is pipeline_cls
+    assert len(pipeline.normalizers) == 2
+
+
+def test_from_capabilities_preserves_subclass_type(adapt_all_policy: CapabilityHandlingPolicy) -> None:
+    caps = TargetCapabilities(supports_multi_turn=True, supports_system_prompt=True)
+
+    pipeline = _DerivedConversationNormalizationPipeline.from_capabilities(capabilities=caps, policy=adapt_all_policy)
+
+    assert_type(pipeline, _DerivedConversationNormalizationPipeline)

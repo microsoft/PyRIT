@@ -3,6 +3,7 @@
 
 import dataclasses
 import json
+from typing import assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -37,6 +38,10 @@ from pyrit.models import (
 def _make_message(role: ChatMessageRole, content: str) -> Message:
     """Helper to create a Message from role and content."""
     return Message(message_pieces=[MessagePiece(role=role, original_value=content)])
+
+
+class _DerivedAttackParameters(AttackParameters):
+    pass
 
 
 class TestFromSeedGroupAsync:
@@ -128,6 +133,20 @@ class TestFromSeedGroupAsync:
                 seed_group=seed_group_with_objective,
                 invalid_field="value",
             )
+
+    @pytest.mark.parametrize("params_cls", [AttackParameters, _DerivedAttackParameters])
+    async def test_returns_calling_class_async(
+        self, params_cls: type[AttackParameters], seed_group_with_objective: AttackSeedGroup
+    ) -> None:
+        params = await params_cls.from_seed_group_async(seed_group=seed_group_with_objective)
+
+        assert type(params) is params_cls
+
+    async def test_preserves_subclass_type_async(self, seed_group_with_objective: AttackSeedGroup) -> None:
+        params = await _DerivedAttackParameters.from_seed_group_async(seed_group=seed_group_with_objective)
+
+        assert_type(params, _DerivedAttackParameters)
+        assert params.objective == "Test objective"
 
 
 class TestFromSeedGroupAsyncWithSimulatedConversation:

@@ -18,10 +18,10 @@ from dataclasses import dataclass, field
 from itertools import product
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, TypeVar, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.exceptions import BadRequestException, InvalidJsonException
+from pyrit.exceptions import BadRequestException, InvalidJsonException, remove_markdown_json
 from pyrit.executor.promptgen.core import (
     PromptGeneratorStrategy,
     PromptGeneratorStrategyContext,
@@ -31,6 +31,7 @@ from pyrit.models import (
     AdversarialPrompts,
     AssertCoverage,
     AssertDimension,
+    AssertDimensionLevel,
     AssertGeneratedGroupContent,
     AssertGenerationCheckpoint,
     AssertGenerationConfig,
@@ -65,12 +66,8 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 
-class _DimensionsResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    dimensions: tuple[AssertDimension, ...]
-
-
 _Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+_LEVELS_BY_DIMENSION_ADAPTER = TypeAdapter(dict[str, tuple[AssertDimensionLevel, ...]])
 
 
 class _GeneratedGroup(BaseModel):
@@ -548,13 +545,29 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         config = context.config
         if all(dimension.levels for dimension in config.dimensions):
             return config.dimensions, None
+        names = [dimension.name for dimension in config.dimensions]
 
         def parse(value: Any) -> tuple[AssertDimension, ...]:
-            dimensions = _DimensionsResponse.model_validate(value).dimensions
-            if [item.name for item in dimensions] != [item.name for item in config.dimensions]:
-                raise ValueError("Generated dimensions must match the requested names and order.")
-            if any(len(item.levels) != config.dimension_level_count for item in dimensions):
-                raise ValueError(f"Requested exactly {config.dimension_level_count} levels per dimension.")
+            if not isinstance(value, dict) or value.keys() != set(names):
+                received = list(value) if isinstance(value, dict) else type(value).__name__
+                raise ValueError(
+                    "Generated levels must be an object keyed by exactly the requested dimension names. "
+                    f"Requested {names}, received {received}."
+                )
+            levels = _LEVELS_BY_DIMENSION_ADAPTER.validate_python(value)
+            dimensions = tuple(
+                AssertDimension(name=dimension.name, description=dimension.description, levels=levels[dimension.name])
+                for dimension in config.dimensions
+            )
+            wrong_counts = {
+                dimension.name: len(dimension.levels)
+                for dimension in dimensions
+                if len(dimension.levels) != config.dimension_level_count
+            }
+            if wrong_counts:
+                raise ValueError(
+                    f"Requested exactly {config.dimension_level_count} levels per dimension, received {wrong_counts}."
+                )
             return dimensions
 
         return await self._generate_json_async(
@@ -562,7 +575,7 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
             stage="dimensions",
             target=self._research_target,
             payload=_dimensions_payload(config=config, taxonomy=taxonomy.model_dump(mode="json")),
-            schema=_DimensionsResponse.model_json_schema(),
+            schema=_dimensions_schema(names=names, level_count=config.dimension_level_count),
             parse=parse,
         )
 
@@ -736,7 +749,7 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         if len(pieces) != 1:
             raise InvalidJsonException(message=f"ASSERT {stage}: expected one JSON text response.")
         try:
-            return parse(json.loads(pieces[0].converted_value))
+            return parse(json.loads(remove_markdown_json(pieces[0].converted_value)))
         except ValueError as error:
             raise InvalidJsonException(message=f"ASSERT {stage} validation failed: {error}") from error
 
@@ -869,9 +882,30 @@ def _taxonomy_payload(*, config: AssertGenerationConfig, systematization: Any) -
 def _dimensions_payload(*, config: AssertGenerationConfig, taxonomy: Any) -> dict[str, Any]:
     return {
         "taxonomy": taxonomy,
-        "dimensions": [item.model_dump(mode="json") for item in config.dimensions],
+        "dimensions": [item.model_dump(mode="json", exclude={"levels"}) for item in config.dimensions],
         "level_count": config.dimension_level_count,
         "web_search": config.web_search,
+    }
+
+
+def _dimensions_schema(*, names: list[str], level_count: int) -> dict[str, Any]:
+    """
+    Request generated levels keyed by the requested dimension names, as ASSERT's stratification stage does.
+
+    Returns:
+        dict[str, Any]: A schema with every name required and holding exactly ``level_count`` levels.
+    """
+    levels = {
+        "type": "array",
+        "items": AssertDimensionLevel.model_json_schema(),
+        "minItems": level_count,
+        "maxItems": level_count,
+    }
+    return {
+        "type": "object",
+        "properties": dict.fromkeys(names, levels),
+        "required": names,
+        "additionalProperties": False,
     }
 
 

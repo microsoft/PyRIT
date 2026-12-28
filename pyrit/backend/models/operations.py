@@ -15,6 +15,7 @@ from pyrit.models import (
     FindingCreate,
     FindingEvidence,
     Operation,
+    OperationActivity,
     OperationCreate,
     OperationUsage,
 )
@@ -36,6 +37,18 @@ class OperationListResponse(BaseModel):
     """All saved operations."""
 
     items: list[OperationListItem]
+
+
+class OperationSummary(OperationListItem):
+    """An operation with its finding counts and what was run for it."""
+
+    activity: OperationActivity
+
+
+class OperationSummaryListResponse(BaseModel):
+    """Every saved operation with what was run for it."""
+
+    items: list[OperationSummary]
 
 
 class OperationDetail(Operation):
@@ -172,9 +185,13 @@ class FindingUpdateRequest(_FindingRequestFields):
     A finding's new editable values, replacing the saved ones, and the retired values to keep or remove.
 
     An omitted ``parent_finding_id`` makes the finding top-level. A finding moves with its sub-findings, and paths
-    are replaced separately.
+    are replaced separately. Supply the version read when the edit began as ``expected_version``; a stale version
+    returns 409.
     """
 
+    expected_version: int = Field(
+        ge=1, strict=True, description="Version of the finding being edited; stale edits return 409"
+    )
     keep_retired_keys: list[IdentifierStr] = Field(
         default_factory=list,
         max_length=MAX_ITEMS,

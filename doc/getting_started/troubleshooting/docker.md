@@ -33,7 +33,7 @@ Common issues when running PyRIT with Docker.
 **Solution**: Set appropriate permissions:
 
 ```bash
-chmod -R 777 notebooks/ data/ ../assets/
+chmod -R 777 notebooks/ data/
 ```
 
 ## Missing Environment Files

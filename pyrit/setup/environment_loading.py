@@ -80,16 +80,16 @@ def load_environment_files(
         True if at least one environment file was loaded, otherwise False.
 
     Raises:
-        ValueError: If any provided env_files do not exist.
+        ValueError: If a default source is not a regular file or a provided env_files path does not exist.
     """
     if env_files is None:
         selected_files = []
         base_file = path.CONFIGURATION_DIRECTORY_PATH / ".env"
         local_file = path.CONFIGURATION_DIRECTORY_PATH / ".env.local"
-        if include_default_base and base_file.exists():
+        if include_default_base and _default_pyrit_file_exists(base_file):
             _warn_about_dotenv_file(env_file=base_file, ignored_for_akv=False, silent=silent)
             selected_files.append(base_file)
-        if local_file.exists():
+        if _default_pyrit_file_exists(local_file):
             selected_files.append(local_file)
         if not silent:
             message = (
@@ -159,6 +159,30 @@ def _load_dotenv_source(
         if loaded_value is None:
             continue
         candidates.setdefault(variable_name, []).append((loaded_value, expected_vault_url))
+
+
+def _default_pyrit_file_exists(file: pathlib.Path) -> bool:
+    """
+    Check a default file source and reject non-regular paths with a recovery message.
+
+    Args:
+        file (pathlib.Path): Default configuration or environment source.
+
+    Returns:
+        bool: Whether the default file exists.
+
+    Raises:
+        ValueError: If the path exists but is not a regular file.
+    """
+    if not file.exists():
+        return False
+    if not file.is_file():
+        raise ValueError(
+            f"Default PyRIT path '{file}' is not a regular file. "
+            "Docker may have created a directory for a missing bind source. "
+            "Preserve any directory contents, then replace it with a file before starting PyRIT."
+        )
+    return True
 
 
 def _print_msg(*, message: str, quiet: bool, log: bool) -> None:
@@ -626,7 +650,7 @@ async def resolve_environment_async(
                     ([] if env_akv_ref else [path.CONFIGURATION_DIRECTORY_PATH / ".env"])
                     + [path.CONFIGURATION_DIRECTORY_PATH / ".env.local"]
                 )
-                if candidate.exists()
+                if _default_pyrit_file_exists(candidate)
             ]
         )
         for file in selected:

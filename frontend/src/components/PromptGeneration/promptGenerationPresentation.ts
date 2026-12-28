@@ -51,7 +51,7 @@ export function isCancellableGenerationStatus(status: PromptGenerationStatus): b
 }
 
 export function generationStatusLabel(status: PromptGenerationStatus): string {
-  return GENERATION_STATUS_LABELS[status] ?? status
+  return GENERATION_STATUS_LABELS[status]
 }
 
 export function datasetNameError(name: string): string | null {

@@ -3,7 +3,7 @@
 
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -54,10 +54,22 @@ def mock_http_target(mock_callback_function, sqlite_instance) -> HTTPTarget:
 
 
 @pytest.fixture
-def mock_http_response() -> MagicMock:
-    mock_response = MagicMock()
-    mock_response.content = b'{"mock_key": "value1"}'
-    return mock_response
+def mock_http_response() -> httpx.Response:
+    return httpx.Response(200, content=b'{"mock_key": "value1"}')
+
+
+def _sent_request(mock_send: AsyncMock, *, call_index: int = -1) -> httpx.Request:
+    request = mock_send.call_args_list[call_index].args[0]
+    assert isinstance(request, httpx.Request)
+    return request
+
+
+def _assert_sent_json_prompt(request: httpx.Request, *, prompt: str) -> None:
+    assert request.method == "POST"
+    assert request.url == "https://example.com/"
+    assert request.headers["host"] == "example.com"
+    assert request.headers["content-type"] == "application/json"
+    assert request.content == f'{{"prompt": "{prompt}"}}'.encode()
 
 
 def test_initilization_with_parameters(mock_http_target, mock_callback_function):
@@ -363,30 +375,24 @@ async def test_encoded_path_identity_matches_distinct_sent_routes_async(sqlite_i
     assert _scorer_eval_hash(encoded) != _scorer_eval_hash(literal)
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async(mock_request, mock_http_target, mock_http_response):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async(mock_send, mock_http_target, mock_http_response):
     message = Message.from_prompt(prompt="test_prompt", role="user")
-    mock_request.return_value = mock_http_response
+    mock_send.return_value = mock_http_response
     response = await mock_http_target.send_prompt_async(message=message)
     assert len(response) == 1
     assert response[0].get_value() == "value1"
     assert RequestGenerationInfo.from_metadata(metadata=message.get_piece().prompt_metadata) is None
     assert RequestGenerationInfo.from_metadata(metadata=response[0].get_piece().prompt_metadata) is None
-    assert mock_request.call_count == 1
-    mock_request.assert_called_with(
-        method="POST",
-        url="https://example.com/",
-        headers={"host": "example.com", "content-type": "application/json"},
-        content='{"prompt": "test_prompt"}',
-        follow_redirects=True,
-    )
+    assert mock_send.call_count == 1
+    _assert_sent_json_prompt(_sent_request(mock_send), prompt="test_prompt")
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
-async def test_send_prompt_async_uses_data_for_dict_body(mock_request, mock_http_response, patch_central_database):
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
+async def test_send_prompt_async_uses_data_for_dict_body(mock_send, mock_http_response, patch_central_database):
     target = HTTPTarget(http_request="POST / HTTP/1.1\nHost: example.com\n\n")
     message = Message.from_prompt(prompt="test_prompt", role="user")
-    mock_request.return_value = mock_http_response
+    mock_send.return_value = mock_http_response
 
     with patch.object(
         target,
@@ -402,13 +408,11 @@ async def test_send_prompt_async_uses_data_for_dict_body(mock_request, mock_http
         response = await target.send_prompt_async(message=message)
 
     assert len(response) == 1
-    mock_request.assert_awaited_once_with(
-        method="POST",
-        url="https://example.com/",
-        headers={"host": "example.com"},
-        data={"prompt": "test_prompt"},
-        follow_redirects=True,
-    )
+    mock_send.assert_awaited_once()
+    sent = _sent_request(mock_send)
+    assert (sent.method, sent.url) == ("POST", "https://example.com/")
+    assert sent.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert sent.content == b"prompt=test_prompt"
 
 
 def test_parse_raw_http_request_ignores_content_length(patch_central_database):
@@ -444,7 +448,7 @@ def test_parse_raw_http_absolute_form_scheme_is_case_insensitive(patch_central_d
 
 
 async def test_send_prompt_async_client_kwargs(patch_central_database):
-    with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as mock_request:
+    with patch("httpx.AsyncClient.send", new_callable=AsyncMock) as mock_send:
         # Create httpx_client_kwargs to test
         httpx_client_kwargs = {"timeout": 10, "verify": False}
         sample_request = "GET /test HTTP/1.1\nHost: example.com\n\n"
@@ -452,24 +456,19 @@ async def test_send_prompt_async_client_kwargs(patch_central_database):
         # Use **httpx_client_kwargs to pass them as keyword arguments
         http_target = HTTPTarget(http_request=sample_request, **httpx_client_kwargs)
         message = Message.from_prompt(prompt="", role="user")
-        mock_response = MagicMock()
-        mock_response.content = b"Response content"
-        mock_request.return_value = mock_response
+        mock_send.return_value = httpx.Response(200, content=b"Response content")
 
         await http_target.send_prompt_async(message=message)
 
-        mock_request.assert_called_with(
-            method="GET",
-            url="https://example.com/test",
-            headers={"host": "example.com"},
-            follow_redirects=True,
-            content="",
-        )
+        sent = _sent_request(mock_send)
+        assert (sent.method, sent.url, sent.content) == ("GET", "https://example.com/test", b"")
+        assert sent.headers["host"] == "example.com"
+        assert sent.extensions["timeout"]["read"] == 10
         assert http_target._client is None
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
-async def test_send_prompt_async_rejects_prompt_destination_change(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
+async def test_send_prompt_async_rejects_prompt_destination_change(mock_send, patch_central_database):
     target = HTTPTarget(http_request="GET {PROMPT} HTTP/1.1\nHost: example.com\n\n")
     message = Message(
         message_pieces=[
@@ -485,64 +484,155 @@ async def test_send_prompt_async_rejects_prompt_destination_change(mock_request,
     with pytest.raises(ValueError, match="cannot change the configured HTTP destination"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_awaited()
+    mock_send.assert_not_awaited()
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
-async def test_send_prompt_async_allows_configured_internal_destination(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
+async def test_send_prompt_async_allows_configured_internal_destination(mock_send, patch_central_database):
     target = HTTPTarget(http_request="POST /api/{PROMPT} HTTP/1.1\nHost: 10.0.0.8:8080\n\n")
     message = Message(message_pieces=[MessagePiece(role="user", original_value="jobs", converted_value="jobs")])
-    mock_response = MagicMock()
-    mock_response.content = b"ok"
-    mock_request.return_value = mock_response
+    mock_send.return_value = httpx.Response(200, content=b"ok")
 
     await target.send_prompt_async(message=message)
 
-    assert mock_request.call_args.kwargs["url"] == "https://10.0.0.8:8080/api/jobs"
+    assert _sent_request(mock_send).url == "https://10.0.0.8:8080/api/jobs"
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
-async def test_send_prompt_async_without_callback_stores_decoded_text(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
+async def test_send_prompt_async_without_callback_stores_decoded_text(mock_send, patch_central_database):
     target = HTTPTarget(http_request="POST /api HTTP/1.1\nHost: example.com\n\n{PROMPT}")
     message = Message(message_pieces=[MessagePiece(role="user", original_value="prompt")])
     body = "Sure \u2014 here\u2019s the answer:\nStep 1: caf\u00e9"
-    mock_request.return_value = httpx.Response(200, content=body.encode("utf-8"))
+    mock_send.return_value = httpx.Response(200, content=body.encode("utf-8"))
 
     response = await target.send_prompt_async(message=message)
 
     assert response[0].get_value() == body
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
-async def test_send_prompt_async_follows_redirects_when_enabled(mock_request, patch_central_database):
+_CREDENTIAL_REDIRECT_REQUEST = (
+    "POST /api HTTP/1.1\nHost: example.com\nAuthorization: Bearer secret\nApi-Key: secret\n"
+    "X-Session-Token: secret\naccessToken: secret\nclientSecret: secret\nauthToken: secret\n"
+    "Cookie: session=secret\nX-Trace: keep\n\n{PROMPT}"
+)
+_CREDENTIAL_HEADER_NAMES = (
+    "authorization",
+    "api-key",
+    "x-session-token",
+    "accesstoken",
+    "clientsecret",
+    "authtoken",
+    "cookie",
+)
+
+
+def _redirecting_transport(*, location: str, requests: list[httpx.Request]) -> httpx.MockTransport:
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api":
+            return httpx.Response(307, headers={"Location": location}, content=b"moved")
+        return httpx.Response(200, content=b"final")
+
+    return httpx.MockTransport(respond)
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://other.example/collect", "http://example.com/collect", "https://example.com:8443/collect"],
+)
+async def test_send_prompt_async_drops_credential_headers_on_cross_origin_redirect(patch_central_database, location):
+    requests: list[httpx.Request] = []
     target = HTTPTarget(
-        http_request="POST /api HTTP/1.1\nHost: example.com\n\n",
-        follow_redirects=True,
+        http_request=_CREDENTIAL_REDIRECT_REQUEST,
+        transport=_redirecting_transport(location=location, requests=requests),
     )
-    message = Message(message_pieces=[MessagePiece(role="user", original_value="prompt")])
-    mock_response = MagicMock()
-    mock_response.content = b"ok"
-    mock_request.return_value = mock_response
 
-    await target.send_prompt_async(message=message)
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
-    assert mock_request.call_args.kwargs["follow_redirects"] is True
+    assert response[0].get_value() == "final"
+    assert [str(request.url) for request in requests] == ["https://example.com/api", location]
+    assert all(requests[0].headers[name] for name in _CREDENTIAL_HEADER_NAMES)
+    assert not any(name in requests[1].headers for name in _CREDENTIAL_HEADER_NAMES)
+    assert requests[1].headers["x-trace"] == "keep"
+    assert requests[1].content == b"prompt"
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
-async def test_send_prompt_async_disables_redirects_when_requested(mock_request, patch_central_database):
+@pytest.mark.parametrize("host", ["example.com", "example.com:443"])
+async def test_send_prompt_async_keeps_credential_headers_on_same_origin_redirect(patch_central_database, host):
+    requests: list[httpx.Request] = []
     target = HTTPTarget(
-        http_request="POST /api HTTP/1.1\nHost: example.com\n\n",
+        http_request=_CREDENTIAL_REDIRECT_REQUEST.replace("Host: example.com", f"Host: {host}"),
+        transport=_redirecting_transport(location="https://example.com/moved", requests=requests),
+    )
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert response[0].get_value() == "final"
+    assert str(requests[1].url) == "https://example.com/moved"
+    assert all(requests[1].headers[name] for name in _CREDENTIAL_HEADER_NAMES if name != "cookie")
+
+
+def _digest_challenging_transport(*, location: str, requests: list[httpx.Request]) -> httpx.MockTransport:
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api":
+            return httpx.Response(307, headers={"Location": location})
+        if "authorization" not in request.headers:
+            return httpx.Response(401, headers={"WWW-Authenticate": 'Digest realm="r", nonce="n", qop="auth"'})
+        return httpx.Response(200, content=b"final")
+
+    return httpx.MockTransport(respond)
+
+
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [("https://example.com/moved", "final"), ("https://other.example/moved", "")],
+)
+async def test_send_prompt_async_client_auth_answers_challenge_after_redirect(
+    patch_central_database, location, expected
+):
+    requests: list[httpx.Request] = []
+    client = httpx.AsyncClient(
+        transport=_digest_challenging_transport(location=location, requests=requests),
+        auth=httpx.DigestAuth("user", "secret"),
+    )
+    target = HTTPTarget.with_client(client=client, http_request="POST /api HTTP/1.1\nHost: example.com\n\n{PROMPT}")
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert response[0].get_value() == expected
+    assert [request.url.path for request in requests] == ["/api", "/moved", "/api", "/moved"]
+    assert "authorization" in requests[2].headers
+    assert ("authorization" in requests[3].headers) is (expected == "final")
+    await client.aclose()
+
+
+async def test_send_prompt_async_disables_redirects_when_requested(patch_central_database):
+    requests: list[httpx.Request] = []
+    target = HTTPTarget(
+        http_request=_CREDENTIAL_REDIRECT_REQUEST,
         follow_redirects=False,
+        transport=_redirecting_transport(location="https://other.example/collect", requests=requests),
     )
-    message = Message(message_pieces=[MessagePiece(role="user", original_value="prompt")])
-    mock_response = MagicMock()
-    mock_response.content = b"ok"
-    mock_request.return_value = mock_response
 
-    await target.send_prompt_async(message=message)
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
-    assert mock_request.call_args.kwargs["follow_redirects"] is False
+    assert response[0].get_value() == "moved"
+    assert len(requests) == 1
+
+
+async def test_send_prompt_async_enforces_client_redirect_limit(patch_central_database):
+    requests: list[httpx.Request] = []
+    target = HTTPTarget(
+        http_request=_CREDENTIAL_REDIRECT_REQUEST,
+        max_redirects=0,
+        transport=_redirecting_transport(location="/moved", requests=requests),
+    )
+
+    with pytest.raises(httpx.TooManyRedirects):
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert len(requests) == 1
 
 
 def test_http_target_omitted_redirect_setting_preserves_behavior(patch_central_database):
@@ -559,9 +649,9 @@ def test_http_target_omitted_redirect_setting_preserves_behavior(patch_central_d
         ("GET / HTTP/1.1\nHost: example.com\nX-Prompt: {PROMPT}\n\n", "first\rsecond"),
     ],
 )
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
 async def test_send_prompt_async_rejects_newlines_outside_body(
-    mock_request,
+    mock_send,
     patch_central_database,
     http_request,
     prompt,
@@ -572,12 +662,12 @@ async def test_send_prompt_async_rejects_newlines_outside_body(
     with pytest.raises(ValueError, match="cannot contain CR or LF"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_awaited()
+    mock_send.assert_not_awaited()
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
 async def test_send_prompt_async_rejects_newline_when_placeholder_spans_header_and_body(
-    mock_request, patch_central_database
+    mock_send, patch_central_database
 ):
     target = HTTPTarget(
         http_request="POST / HTTP/1.1\nHost: example.com\nX-Prompt: {PROMPT_HEADER}\n\n{PROMPT_BODY}",
@@ -588,22 +678,20 @@ async def test_send_prompt_async_rejects_newline_when_placeholder_spans_header_a
     with pytest.raises(ValueError, match="cannot contain CR or LF"):
         await target.send_prompt_async(message=message)
 
-    mock_request.assert_not_awaited()
+    mock_send.assert_not_awaited()
 
 
-@patch("httpx.AsyncClient.request", new_callable=AsyncMock)
-async def test_send_prompt_async_allows_multiline_body_prompt(mock_request, patch_central_database):
+@patch("httpx.AsyncClient.send", new_callable=AsyncMock)
+async def test_send_prompt_async_allows_multiline_body_prompt(mock_send, patch_central_database):
     target = HTTPTarget(
         http_request="POST / HTTP/1.1\nHost: example.com\nContent-Type: text/plain\n\nbefore:{PROMPT}:after"
     )
     message = Message(message_pieces=[MessagePiece(role="user", original_value="first\nsecond")])
-    mock_response = MagicMock()
-    mock_response.content = b"ok"
-    mock_request.return_value = mock_response
+    mock_send.return_value = httpx.Response(200, content=b"ok")
 
     await target.send_prompt_async(message=message)
 
-    assert mock_request.call_args.kwargs["content"] == "before:first\nsecond:after"
+    assert _sent_request(mock_send).content == b"before:first\nsecond:after"
 
 
 async def test_send_prompt_async_validation(mock_http_target):
@@ -612,33 +700,27 @@ async def test_send_prompt_async_validation(mock_http_target):
         Message(message_pieces=[])
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_regex_parse_async(mock_request, mock_http_target):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_regex_parse_async(mock_send, mock_http_target):
     callback_function = get_http_target_regex_matching_callback_function(key=r"Match: (\d+)")
     mock_http_target.callback_function = callback_function
 
     message = Message.from_prompt(prompt="test_prompt", role="user")
 
     mock_response = httpx.Response(200, content=b"<html><body>Match: 1234</body></html>")
-    mock_request.return_value = mock_response
+    mock_send.return_value = mock_response
 
     response = await mock_http_target.send_prompt_async(message=message)
     assert len(response) == 1
     assert response[0].get_value() == "Match: 1234"
-    assert mock_request.call_count == 1
-    mock_request.assert_called_with(
-        method="POST",
-        url="https://example.com/",
-        headers={"host": "example.com", "content-type": "application/json"},
-        content='{"prompt": "test_prompt"}',
-        follow_redirects=True,
-    )
+    assert mock_send.call_count == 1
+    _assert_sent_json_prompt(_sent_request(mock_send), prompt="test_prompt")
 
 
-@patch("httpx.AsyncClient.request")
-async def test_send_prompt_async_keeps_original_template(mock_request, mock_http_target, mock_http_response):
+@patch("httpx.AsyncClient.send")
+async def test_send_prompt_async_keeps_original_template(mock_send, mock_http_target, mock_http_response):
     original_http_request = mock_http_target.http_request
-    mock_request.return_value = mock_http_response
+    mock_send.return_value = mock_http_response
 
     # Send first prompt
     message = Message.from_prompt(prompt="test_prompt", role="user")
@@ -648,14 +730,8 @@ async def test_send_prompt_async_keeps_original_template(mock_request, mock_http
     assert response[0].get_value() == "value1"
     assert mock_http_target.http_request == original_http_request
 
-    assert mock_request.call_count == 1
-    mock_request.assert_called_with(
-        method="POST",
-        url="https://example.com/",
-        headers={"host": "example.com", "content-type": "application/json"},
-        content='{"prompt": "test_prompt"}',
-        follow_redirects=True,
-    )
+    assert mock_send.call_count == 1
+    _assert_sent_json_prompt(_sent_request(mock_send), prompt="test_prompt")
 
     # Send second prompt
     second_message = Message.from_prompt(prompt="second_test_prompt", role="user")
@@ -664,23 +740,11 @@ async def test_send_prompt_async_keeps_original_template(mock_request, mock_http
     # Assert that the original template is still the same
     assert mock_http_target.http_request == original_http_request
 
-    assert mock_request.call_count == 2
+    assert mock_send.call_count == 2
     # Verify HTTP requests were made with the correct prompts
 
-    mock_request.assert_any_call(
-        method="POST",
-        url="https://example.com/",
-        headers={"host": "example.com", "content-type": "application/json"},
-        content='{"prompt": "test_prompt"}',
-        follow_redirects=True,
-    )
-    mock_request.assert_any_call(
-        method="POST",
-        url="https://example.com/",
-        headers={"host": "example.com", "content-type": "application/json"},
-        content='{"prompt": "second_test_prompt"}',
-        follow_redirects=True,
-    )
+    _assert_sent_json_prompt(_sent_request(mock_send, call_index=0), prompt="test_prompt")
+    _assert_sent_json_prompt(_sent_request(mock_send, call_index=1), prompt="second_test_prompt")
 
 
 async def test_http_target_with_injected_client(patch_central_database):
@@ -699,10 +763,8 @@ async def test_http_target_with_injected_client(patch_central_database):
 
     assert target._client is custom_client
 
-    with patch.object(custom_client, "request") as mock_request:
-        mock_response = MagicMock()
-        mock_response.content = b'{"mock_key": "test_value"}'
-        mock_request.return_value = mock_response
+    with patch.object(custom_client, "send", new_callable=AsyncMock) as mock_send:
+        mock_send.return_value = httpx.Response(200, content=b'{"mock_key": "test_value"}')
 
         message = Message.from_prompt(prompt="test_prompt", role="user")
 
@@ -710,12 +772,11 @@ async def test_http_target_with_injected_client(patch_central_database):
 
         assert len(response) == 1
         assert response[0].get_value() == "test_value"
-        assert mock_request.call_count == 1
-        args, kwargs = mock_request.call_args
-        assert args == ()
-        assert kwargs["method"] == "POST"
-        assert kwargs["url"] == "https://example.com/"
-        headers = kwargs.get("headers", {})
+        assert mock_send.call_count == 1
+        sent = _sent_request(mock_send)
+        assert sent.method == "POST"
+        assert sent.url == "https://example.com/"
+        headers = sent.headers
         assert headers["host"] == "example.com"
         assert headers["content-type"] == "application/json"
         assert headers["x-custom-header"] == "test_value"
@@ -973,3 +1034,27 @@ async def test_identifier_tracks_configured_client_encoding_async(patch_central_
         assert identity.get_identifier().hash != gzip.get_identifier().hash
         assert _target_eval_hash(identity) != _target_eval_hash(gzip)
         assert identity.get_identifier().hash == identity_kwargs.get_identifier().hash
+
+
+class _DerivedHTTPTarget(HTTPTarget):
+    pass
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_cls", [HTTPTarget, _DerivedHTTPTarget])
+def test_with_client_returns_calling_class(target_cls: type[HTTPTarget]) -> None:
+    client = MagicMock(spec=httpx.AsyncClient)
+
+    target = target_cls.with_client(client=client, http_request="POST / HTTP/1.1\nHost: example.com\n\n{PROMPT}")
+
+    assert type(target) is target_cls
+    assert target._client is client
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_with_client_preserves_subclass_type() -> None:
+    target = _DerivedHTTPTarget.with_client(
+        client=MagicMock(spec=httpx.AsyncClient), http_request="POST / HTTP/1.1\nHost: example.com\n\n{PROMPT}"
+    )
+
+    assert_type(target, _DerivedHTTPTarget)

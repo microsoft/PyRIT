@@ -3,7 +3,7 @@
 
 import logging
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Self
 
 from pyrit.message_normalizer import (
     GenericSystemSquashNormalizer,
@@ -82,7 +82,7 @@ class ConversationNormalizationPipeline:
         capabilities: TargetCapabilities,
         policy: CapabilityHandlingPolicy,
         normalizer_overrides: Mapping[CapabilityName, MessageListNormalizer[Any]] | None = None,
-    ) -> "ConversationNormalizationPipeline":
+    ) -> Self:
         """
         Resolve capabilities and policy into a concrete pipeline of normalizers.
 

@@ -201,7 +201,7 @@ class AssertJudgePreset(_AssertJudgeModel):
         return self
 
     @classmethod
-    def from_yaml_file(cls, path: str | Path) -> AssertJudgePreset:
+    def from_yaml_file(cls, path: str | Path) -> Self:
         """
         Load a preset from an ASSERT-style ``judge_preset`` YAML file.
 

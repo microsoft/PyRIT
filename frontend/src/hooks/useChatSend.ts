@@ -148,9 +148,7 @@ export function useChatSendState({
     const locks = locksRef.current
     const savedUserIds = userPieceIds(response)
     locks.loadedUserPieceIds.set(conversationId, savedUserIds)
-    if (response.messages) {
-      locks.loadedBackendMessages.set(conversationId, response.messages)
-    }
+    locks.loadedBackendMessages.set(conversationId, response.messages)
     dispatch({
       type: 'recovery-loaded', conversationId, recovery: getPersistedProcessingRecovery(conversationId, response),
     })
@@ -447,7 +445,7 @@ export function useChatSend({
         ? 'non_retryable_failure'
         : 'sent'
     const backendMessages = backendMessagesToFrontend(response.messages.messages)
-    const recoveredDraft: RecoverableSendDraft | undefined = processingFailure && recovery ? {
+    const recoveredDraft: RecoverableSendDraft | undefined = processingFailure ? {
       ...recovery,
       originalValue: operation.originalValue,
       textMetadata: operation.textMetadata,
@@ -460,9 +458,7 @@ export function useChatSend({
     if (isLatestRead) {
       const locks = locksRef.current
       locks.loadedUserPieceIds.set(effectiveConvId, userPieceIds(response.messages))
-      if (response.messages?.messages) {
-        locks.loadedBackendMessages.set(effectiveConvId, response.messages.messages)
-      }
+      locks.loadedBackendMessages.set(effectiveConvId, response.messages.messages)
       dispatch({ type: 'recovery-replaced', conversationId: effectiveConvId, recovery: recoveredDraft })
     }
     if (isLatestRead && isViewingSend(operation)) {
@@ -757,13 +753,16 @@ export function useChatSend({
     const displayContent = isTextTextConversion && convertedValue != null ? convertedValue : originalValue
     const optimisticAttachments: MessageAttachment[] = [...attachments]
     if (isTextFileConversion && textConversion) {
-      const url = buildMediaUrl(textConversion.convertedValue)
+      const url = textConversion.convertedValueUrl ?? buildMediaUrl(textConversion.convertedValue)
       const kind = dataTypeToAttachmentKind(textConversion.convertedDataType)
       optimisticAttachments.push({
         type: kind,
         name: basenameFromValue(textConversion.convertedValue, `output.${kind}`),
         url,
         mimeType: 'application/octet-stream',
+        // Copying this bubble sends the stored reference, not the display URL.
+        sourceValue: textConversion.convertedValue,
+        sourceDataType: textConversion.convertedDataType,
       })
     }
 

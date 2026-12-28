@@ -87,7 +87,7 @@ def test_image_crop_converter_non_finite_fraction(name: str, value: float) -> No
 
 def test_image_crop_converter_valid_full_image_box() -> None:
     converter = ImageCropConverter(left=0.0, top=0.0, right=1.0, bottom=1.0)
-    cropped_io, _ = converter._transform_image(_coordinate_image(), "PNG")
+    cropped_io, _ = converter._transform_image(image=_coordinate_image(), original_format="PNG")
     assert Image.open(cropped_io).size == (100, 100)
 
 
@@ -112,7 +112,7 @@ def test_image_crop_converter_identifier_distinguishes_fractions() -> None:
 
 def test_image_crop_converter_output_size_and_region() -> None:
     """The default box keeps the central 80% in each dimension of a 100x100 image."""
-    cropped_io, output_format = ImageCropConverter()._transform_image(_coordinate_image(), "PNG")
+    cropped_io, output_format = ImageCropConverter()._transform_image(image=_coordinate_image(), original_format="PNG")
     cropped = Image.open(cropped_io)
 
     assert output_format == "PNG"
@@ -124,7 +124,7 @@ def test_image_crop_converter_output_size_and_region() -> None:
 
 def test_image_crop_converter_custom_box_region() -> None:
     converter = ImageCropConverter(left=0.5, top=0.0, right=1.0, bottom=0.5)
-    cropped_io, _ = converter._transform_image(_coordinate_image(), "PNG")
+    cropped_io, _ = converter._transform_image(image=_coordinate_image(), original_format="PNG")
     cropped = Image.open(cropped_io)
 
     assert cropped.size == (50, 50)
@@ -135,7 +135,9 @@ def test_image_crop_converter_custom_box_region() -> None:
 def test_image_crop_converter_very_small_image() -> None:
     """A 2x2 image cropped to its central fraction still yields a 1x1 output."""
     image = Image.new("RGB", (2, 2), color=(10, 20, 30))
-    cropped_io, _ = ImageCropConverter(left=0.5, top=0.5, right=1.0, bottom=1.0)._transform_image(image, "PNG")
+    cropped_io, _ = ImageCropConverter(left=0.5, top=0.5, right=1.0, bottom=1.0)._transform_image(
+        image=image, original_format="PNG"
+    )
     cropped = Image.open(cropped_io)
 
     assert cropped.size == (1, 1)
@@ -146,7 +148,9 @@ def test_image_crop_converter_empty_box_for_tiny_image() -> None:
     """A fraction that rounds to zero pixels on a tiny image raises instead of returning an empty crop."""
     image = Image.new("RGB", (2, 2), color=(10, 20, 30))
     with pytest.raises(ValueError, match="at least 1x1"):
-        ImageCropConverter(left=0.0, top=0.0, right=0.4, bottom=1.0)._transform_image(image, "PNG")
+        ImageCropConverter(left=0.0, top=0.0, right=0.4, bottom=1.0)._transform_image(
+            image=image, original_format="PNG"
+        )
 
 
 @pytest.mark.parametrize(
@@ -204,7 +208,7 @@ def test_image_crop_converter_transparency_handling(
 
     assert image.has_transparency_data
 
-    res_converted_io, res_output_format = converter._transform_image(image, input_format)
+    res_converted_io, res_output_format = converter._transform_image(image=image, original_format=input_format)
     assert res_converted_io
     assert res_output_format == expected_output_format
 
@@ -214,7 +218,9 @@ def test_image_crop_converter_transparency_handling(
 
 @pytest.mark.parametrize("mode", ["L", "LA", "1", "I;16", "P", "CMYK"])
 def test_image_crop_converter_handles_non_rgb_png_modes(mode: str) -> None:
-    cropped_io, output_format = ImageCropConverter()._transform_image(Image.new(mode, (40, 30)), "PNG")
+    cropped_io, output_format = ImageCropConverter()._transform_image(
+        image=Image.new(mode, (40, 30)), original_format="PNG"
+    )
     cropped = Image.open(cropped_io)
 
     assert output_format == "PNG"
@@ -224,7 +230,7 @@ def test_image_crop_converter_handles_non_rgb_png_modes(mode: str) -> None:
 def test_image_crop_converter_preserves_png_alpha() -> None:
     image = Image.new("RGBA", (20, 20), color=(200, 40, 20, 128))
 
-    cropped_io, output_format = ImageCropConverter()._transform_image(image, "PNG")
+    cropped_io, output_format = ImageCropConverter()._transform_image(image=image, original_format="PNG")
 
     assert output_format == "PNG"
     with Image.open(cropped_io) as cropped:

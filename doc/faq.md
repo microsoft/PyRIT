@@ -24,7 +24,7 @@ Most people use more than one. See [Mix Human-Led and Automated Red Teaming](./r
 
 ### Which Python versions are supported?
 
-Python 3.11, 3.12, 3.13, 3.14, and 3.15. See [User Local Installation](./getting_started/install_local.md).
+Python 3.11 (3.11.5 or newer), 3.12, 3.13, 3.14, and 3.15. See [User Local Installation](./getting_started/install_local.md).
 
 ### Do I need to set up a database?
 

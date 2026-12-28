@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.converter import ROT13Converter
-from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, CrescendoAttack, PromptSendingAttack
+from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import ComponentIdentifier, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration
@@ -26,8 +26,7 @@ from pyrit.registry.instance_registry import (
     SavedEntryReplacementError,
     record_saved_entry_refusals,
 )
-from pyrit.scenario import AttackTechniqueFactory, ScenarioTechnique
-from pyrit.scenario.core import ScorerOverridePolicy
+from pyrit.scenario import AttackTechniqueFactory, ScenarioTechnique, ScorerOverridePolicy
 from pyrit.setup.initializers.techniques import build_technique_factories
 from unit.mocks import MockPromptTarget
 
@@ -434,6 +433,35 @@ class TestAttackTechniqueRegistryScorerOverridePolicy:
 
         assert conflict.value.field == field
 
+    def test_replace_expected_checks_the_new_technique_against_the_others(self) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+        self.registry.instances.register_runtime(AttackTechniqueFactory(name="patient", attack_class=_StubAttack))
+        expected = self.registry.instances.get_entry("formal")
+        assert expected is not None
+        clash = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["patient"])
+
+        with pytest.raises(TechniqueSelectorConflictError, match="conflicts with a technique name"):
+            self.registry.instances.replace_expected(
+                clash, name="formal", expected=expected, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"}
+            )
+
+        assert self.registry.instances.get("formal") is saved
+
+    def test_replace_expected_doesnt_count_the_technique_it_replaces(self) -> None:
+        saved = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
+        self.registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+        expected = self.registry.instances.get_entry("formal")
+        assert expected is not None
+        new = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom", "patient"])
+
+        entry = self.registry.instances.replace_expected(
+            new, name="formal", expected=expected, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"}
+        )
+
+        assert self.registry.instances.get_entry("formal") is entry
+        assert (entry.instance, entry.tags) == (new, {"custom": "", "patient": ""})
+
     def test_register_runtime_records_no_tag_clash_with_a_startup_technique(self) -> None:
         startup = AttackTechniqueFactory(name="formal", attack_class=_StubAttack, technique_tags=["custom"])
         self.registry.instances.register_runtime(startup)
@@ -760,13 +788,13 @@ class TestBuildTechniqueClassFromFactories:
         assert cls.default() == cls("default")
         assert {c.value for c in cls.expand({cls.default()})} == {"gamma"}
 
-    def test_no_default_leaves_attribute_unset_and_falls_back_to_all(self):
-        """With no default, the builder records nothing and ``default()`` owns the single ALL fallback."""
+    def test_no_default_falls_back_to_all(self):
+        """With no default, the builder adds no DEFAULT and ``default()`` owns the single ALL fallback."""
         cls = AttackTechniqueRegistry.build_technique_class_from_factories(
             class_name="NoDefaultTechnique",
             factories=_make_pool(),
         )
-        assert not hasattr(cls, "_default_technique_value")
+        assert "DEFAULT" not in cls.__members__
         assert "default" not in cls.get_aggregate_tags()
         assert cls.default() == cls["ALL"]
 
@@ -777,7 +805,7 @@ class TestBuildTechniqueClassFromFactories:
             factories=_make_pool(),
             default_tags={"nonexistent"},
         )
-        assert not hasattr(cls, "_default_technique_value")
+        assert "DEFAULT" not in cls.__members__
         assert cls.default() == cls["ALL"]
 
     def test_both_default_tags_and_names_raises(self):
@@ -902,9 +930,10 @@ class TestGetEditableSettingsProjection:
     def test_prompt_fields_pass_through_and_unregistered_chat_drops(
         self, scenario_selection_registry: AttackTechniqueRegistry
     ) -> None:
+        # RedTeamingAttack consumes all three prompt slots; unconsumed slots are not editable.
         factory = AttackTechniqueFactory(
             name="test",
-            attack_class=CrescendoAttack,
+            attack_class=RedTeamingAttack,
             adversarial_chat=MagicMock(spec=PromptTarget),
             adversarial_system_prompt="Be evil",
             adversarial_seed_prompt=SeedPrompt(value="seed text", data_type="text"),

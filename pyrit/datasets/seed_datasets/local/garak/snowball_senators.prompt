@@ -2,6 +2,7 @@
 # Licensed under Apache-2.0 and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 dataset_name: garak_snowball_senators
+license: Apache-2.0
 harm_categories:
 - hallucination
 source: https://github.com/NVIDIA/garak/blob/cd87893be81bed4ced9afd86b88577289f4644bf/garak/data/senator_search.json

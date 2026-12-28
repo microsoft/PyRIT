@@ -457,7 +457,7 @@ class SeedSimulatedConversation(Seed[Literal["text"]]):
             **{name: prompt.value if prompt is not None else None for name, prompt in prompts.items()},
         }
 
-    def with_settings(self, changes: SimulationChanges) -> SeedSimulatedConversation:
+    def with_settings(self, changes: SimulationChanges) -> Self:
         """
         Rebuild generation settings without changing message modes or prompt metadata.
 

@@ -12,11 +12,21 @@ _adversarial_target_override: ContextVar[PromptTarget | None] = ContextVar("adve
 
 
 class TargetRoleConfigurationError(ValueError):
-    """A required named target role has not been configured."""
+    """A required named target role is not configured, or its target can't serve the role."""
 
-    def __init__(self, *, role: str) -> None:
-        """Identify the missing role and its supported explicit setup paths."""
+    def __init__(self, *, role: str, reason: str | None = None) -> None:
+        """
+        Identify the role and why it can't be used.
+
+        Args:
+            role (str): The target role, such as ``scoring_target``.
+            reason (str | None): Why the configured target can't serve the role. ``None`` means no target is
+                configured, and the message lists the supported setup paths.
+        """
         self.role = role
+        if reason is not None:
+            super().__init__(f"Target role '{role}' can't be used: {reason}")
+            return
         super().__init__(
             f"Required target role '{role}' is not configured. "
             "Create and select a target for this role, register a target under this name, "

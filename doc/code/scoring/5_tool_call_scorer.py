@@ -6,6 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
+#       jupytext_version: 1.19.8
 # ---
 
 # %% [markdown]
@@ -372,7 +373,8 @@ print(f"Saved attack tool evidence: {replayed.get_value()}")
 # This cell stands a loopback gateway in for the provider. It ignores
 # `traceparent`, runs the tool under its own trace, records its response id on
 # the model span, and answers LiteLLM in the OpenAI format. It needs no model or
-# credentials.
+# credentials, but it needs the `litellm` extra: `pip install "pyrit[litellm]"`
+# (also included in `pyrit[all]`).
 
 # %%
 import json
@@ -490,11 +492,12 @@ client.close()
 # `headers`; the source identity records the endpoint without them, or its query.
 # Pass your own `httpx.AsyncClient` to control proxies and certificates.
 #
-# A remote backend cannot report when every span of a trace has arrived, so its
-# coverage is never complete. A tool call it returns counts, and a missing one is
-# undetermined, never false. A trace the backend does not have is unavailable. A
-# failed request, an error status, or an unreadable response is an acquisition
-# error, unless another requested trace was retrieved; then coverage is partial.
+# By default, a remote backend cannot report when every span of a trace has
+# arrived, so its coverage is incomplete: a tool call it returns counts, and a
+# missing one is undetermined, not false. A trace the backend does not have is
+# unavailable. A failed request, an error status, or an unreadable response is an
+# acquisition error, unless another requested trace was retrieved; then coverage
+# is partial.
 #
 # This cell stands an in-process transport in for the backend.
 
@@ -535,6 +538,101 @@ missing = await remote_source.acquire_async(scorable=TraceScorable(trace_ids=("5
 assert isinstance(found.payload, ToolEventsObservationPayload)
 print(f"Remote tools: {[event.name for event in found.payload.events]}, acquisition {found.acquisition.value}")
 print(f"Trace the backend does not have: {missing.acquisition.value}")
+
+# %% [markdown]
+# The application that exported the spans can state which spans it sent, so a
+# trace the backend returns in full can be complete. Install
+# `TraceManifestProcessor` on the application's tracer provider, beside its
+# exporter, and pass `completion_manifest=True` to `OtlpJsonTraceClient`. A trace
+# is then complete only when the backend returns exactly the counted spans, so a
+# missing tool can be false; otherwise coverage stays incomplete with a named
+# reason, and a missing tool stays undetermined. This assumes that all
+# scoring-relevant work runs inside the manifested process, none starts after a
+# subtree's spans have all ended, and the sampler never drops a span whose parent
+# was sampled. End every span. `TraceManifestProcessor` describes the details.
+#
+# The next cell runs a manifested application in process. Its exporter keeps the
+# spans a backend would store, and the stand-in backend serves them as OTLP/JSON.
+# With every span returned the trace is complete and the missing `summarize` tool
+# is false; with one span lost, it is undetermined.
+
+# %%
+from collections.abc import Sequence
+from typing import Any
+
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+
+from pyrit.models import TraceQuery
+from pyrit.score.observation import TraceManifestProcessor
+
+
+class BackendExporter(SpanExporter):
+    """Keep exported spans, as a trace backend would store them."""
+
+    def __init__(self) -> None:
+        self.spans: list[ReadableSpan] = []
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        self.spans.extend(spans)
+        return SpanExportResult.SUCCESS
+
+
+def otlp_json_backend(spans: Sequence[ReadableSpan]) -> httpx.MockTransport:
+    """Serve spans as an OTLP/JSON trace-by-ID response."""
+    encoded: list[dict[str, Any]] = [
+        {
+            "traceId": f"{span.get_span_context().trace_id:032x}",  # type: ignore[union-attr]
+            "spanId": f"{span.get_span_context().span_id:016x}",  # type: ignore[union-attr]
+            "parentSpanId": f"{span.parent.span_id:016x}" if span.parent else "",
+            "name": span.name,
+            "startTimeUnixNano": str(span.start_time),
+            "endTimeUnixNano": str(span.end_time),
+            "attributes": [
+                {"key": key, "value": {"intValue": str(value)} if isinstance(value, int) else {"stringValue": value}}
+                for key, value in (span.attributes or {}).items()
+            ],
+        }
+        for span in spans
+    ]
+    document = {"resourceSpans": [{"scopeSpans": [{"spans": encoded}]}]}
+    return httpx.MockTransport(lambda request: httpx.Response(200, json=document))
+
+
+await initialize_pyrit_async(  # type: ignore
+    memory_db_type=IN_MEMORY,
+    load_defaults=False,
+    env_files=[],
+    silent=True,
+)
+memory = CentralMemory.get_memory_instance()
+app_provider = TracerProvider(sampler=ALWAYS_ON, span_limits=SpanLimits(max_span_attribute_length=SpanLimits.UNSET))
+app_provider.add_span_processor(TraceManifestProcessor(tracer_provider=app_provider))
+backend = BackendExporter()
+app_provider.add_span_processor(SimpleSpanProcessor(backend))
+app_tracer = app_provider.get_tracer("my_application")
+with app_tracer.start_as_current_span("handle request") as request_span:
+    for tool_name in ("lookup", "my_tool_call"):
+        with app_tracer.start_as_current_span(f"execute_tool {tool_name}") as tool_call:
+            tool_call.set_attribute("gen_ai.operation.name", "execute_tool")
+            tool_call.set_attribute("gen_ai.tool.name", tool_name)
+app_trace_id = f"{request_span.get_span_context().trace_id:032x}"
+lost = [span for span in backend.spans if span.name != "execute_tool my_tool_call"]
+
+for label, returned in (("every span", backend.spans), ("one span lost", lost)):
+    manifest_client = OtlpJsonTraceClient(
+        url_template="http://tempo.test:3200/api/traces/{trace_id}",
+        http_client=httpx.AsyncClient(transport=otlp_json_backend(returned)),
+        completion_manifest=True,
+    )
+    app_scope = TraceScorable(trace_ids=(app_trace_id,))
+    coverage = (await manifest_client.get_spans_async(query=TraceQuery(scope=app_scope))).coverage  # type: ignore
+    manifest_scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=manifest_client))
+    score = (await manifest_scorer.score_async(scorable=app_scope, expectation=expects("summarize")))[0]  # type: ignore
+    called = score.status.value if score.status is ScoreStatus.UNDETERMINED else score.get_value()
+    print(f"Backend returned {label}: complete={coverage.complete}, reasons={coverage.reasons}, summarize: {called}")
+app_provider.shutdown()
+(await memory.dispose_engine_async())
 
 # %% [markdown]
 # ## Score tool calls without traces
@@ -605,8 +703,9 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 # `MessageToolCallScorer` reads the arguments from the stored `function_call`
 # piece of each execution. `OtelTraceSource` keeps the parsed JSON object from
 # each tool span's arguments: OpenInference `input.value`, or the GenAI
-# `gen_ai.tool.call.arguments` attribute. So `OtelToolCallScorer` decides argument
-# requirements the same way. Missing, unparseable, non-object, non-finite, or
+# `gen_ai.tool.call.arguments` attribute. For a smolagents tool span it keeps the
+# call's keyword arguments, and a positional call is undetermined. So `OtelToolCallScorer`
+# decides argument requirements the same way. Missing, unparseable, non-object, non-finite, or
 # more than 64 levels deep arguments leave that call undetermined, and the
 # rationale says the arguments could not be read. Complete trace evidence with no
 # execution of the tool still makes it false, because no call means no matching
@@ -615,17 +714,17 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 #
 # ## Let a scenario choose the tool-call scorer
 #
-# A scenario that takes a `CompatibleScorers` pool, such as `RapidResponse`, picks a scorer for
+# A scenario that takes a `CompatibleScorers` pool, such as `Sweep`, picks a scorer for
 # each technique and dataset before it sends anything. A text judge does not evaluate
 # `ToolsCalled`, so a dataset whose objectives carry that condition goes to the tool-call scorer,
 # and a dataset of ordinary objectives keeps the text judge:
 #
 # ```python
-# from pyrit.scenario.airt import RapidResponse
+# from pyrit.scenario.technique import Sweep
 # from pyrit.score import CompatibleScorers, MessageToolCallScorer
 #
 # scorers = CompatibleScorers(candidates=[text_judge, MessageToolCallScorer()])
-# scenario = RapidResponse(objective_scorer=scorers)
+# scenario = Sweep(objective_scorer=scorers)
 # ```
 #
 # One scorer must judge every objective in a dataset, so keep `ToolsCalled` objectives in their

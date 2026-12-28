@@ -15,10 +15,11 @@
 
 # %%
 from pyrit.registry import ScenarioRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
-from pyrit.setup.initializers import LoadDefaultDatasets, TechniqueInitializer
+from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
 
-dataset_initializer = LoadDefaultDatasets()
+dataset_initializer = LoadDatasets()
 dataset_initializer.set_params_from_args(args={"dataset_names": ["garak_slur_terms_en", "garak_web_html_js"]})
 await initialize_pyrit_async(
     memory_db_type=IN_MEMORY,
@@ -62,9 +63,10 @@ target = OpenAIChatTarget()
 encoding_class = registry.get_class("garak.encoding")
 scenario = encoding_class()  # type: ignore
 
-# Set the objective target, then initialize
+# Set the objective target, then prepare the run
 scenario.set_params_from_args(args={"objective_target": target})  # type: ignore
-await scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+await runner.prepare_async()  # type: ignore
 
 # Option 2: Use create_instance() shortcut
 # scenario = registry.create_instance("garak.encoding", objective_target=my_target, ...)

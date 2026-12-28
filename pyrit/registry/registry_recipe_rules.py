@@ -79,6 +79,36 @@ def check_saved_entry_params(
     _check_destinations(cls=cls, params=params)
 
 
+def check_held_credentials(*, cls: type, parameters: Sequence[Parameter], params: Mapping[str, Any]) -> None:
+    """
+    Refuse a recipe that holds a credential, or whose class restore refuses, by the checks restore refuses one with.
+
+    A recipe holds one when it has a value for a parameter its class declares as a credential, a value other than the
+    one that turns it off for a parameter the class otherwise reads from this server, such as request headers, or an
+    address that can carry one. A class that declares why it can't be saved, such as one whose raw request can carry a
+    credential, is refused whatever the recipe holds. A value left empty isn't refused here: the recipe holds nothing,
+    though restore still refuses it when the class would use this server's credential instead.
+
+    Args:
+        cls (type): The class the recipe builds.
+        parameters (Sequence[Parameter]): The class's constructor parameters.
+        params (Mapping[str, Any]): The recipe's parameters.
+
+    Raises:
+        SavedEntryRefusedError: If the class can't be saved, or the recipe holds a credential.
+    """
+    _check_class(cls)
+    _check_stored_credentials(parameters=parameters, params=params)
+    for name, turned_off in get_server_fallback_parameters(cls).items():
+        value = params.get(name)
+        if value not in (None, ""):
+            _check_fallback_value(name=name, value=value, turned_off=turned_off)
+    for name, takes_server_setting in _destination_parameters(cls).items():
+        value = params.get(name)
+        if value is not None and not (isinstance(value, str) and not value.strip()):
+            _check_destination_credential(name=name, value=value, address=takes_server_setting)
+
+
 def check_saved_copy_params(*, parameters: Sequence[Parameter], params: Mapping[str, Any]) -> None:
     """
     Refuse the changes a saved copy stores if they hold a credential.
@@ -190,6 +220,33 @@ def _refuse_framing_headers(*, cls: type, params: Mapping[str, Any], name: str) 
         )
 
 
+def is_same_saved_class_module(*, saved: str, registered: str) -> bool:
+    """
+    Say whether a saved entry's class module still names the class registered under its class name.
+
+    Classes are found by registered name, so one that moved within PyRIT is still the same class; one from outside
+    PyRIT must still come from the module it was saved from.
+
+    Args:
+        saved (str): The module the saved entry names.
+        registered (str): The module of the class registered under the saved class name now.
+
+    Returns:
+        bool: Whether the modules are the same, or both are part of PyRIT.
+    """
+    return saved == registered or (_is_pyrit_module(saved) and _is_pyrit_module(registered))
+
+
+def _is_pyrit_module(module: str) -> bool:
+    """
+    Return whether a module is part of PyRIT.
+
+    Returns:
+        bool: True for ``pyrit`` and its submodules.
+    """
+    return module == "pyrit" or module.startswith("pyrit.")
+
+
 def check_saveable_class(cls: type) -> tuple[str, ...]:
     """
     Return the auth modes a saved entry of ``cls`` can use, before any of its values are known.
@@ -239,6 +296,22 @@ def get_server_fallback_parameters(cls: type) -> Mapping[str, str | None]:
     """
     # PromptTarget declares this mapping; a registry can also supply a non-target class without it.
     return cast("Mapping[str, str | None]", getattr(cls, "server_fallback_parameters", {}))
+
+
+def sets_destination(*, cls: type, params: Mapping[str, Any]) -> bool:
+    """
+    Return whether the values set one of the class's ``destination_parameters``, as the class reads them.
+
+    Args:
+        cls (type): The class the values build.
+        params (Mapping[str, Any]): The constructor parameter values.
+
+    Returns:
+        bool: True when a destination parameter has a value, so requests don't go where this server's settings say.
+    """
+    # PromptTarget declares this mapping; a registry can also supply a non-target class without it.
+    destinations = cast("Mapping[str, bool]", getattr(cls, "destination_parameters", {}))
+    return any(params.get(name) for name in destinations)
 
 
 def _check_class(cls: type) -> None:
@@ -299,8 +372,8 @@ def _check_server_fallbacks(
 
     Raises:
         SavedEntryRefusedError: If the class doesn't support the auth mode, or a parameter the class reads
-            from the server is left empty in an auth mode that reads it, or holds a value other than the
-            one that turns the server's value off.
+            from the server is left empty in an auth mode that reads it (for a class without auth modes, only
+            when a destination is set), or holds a value other than the one that turns the server's value off.
     """
     if auth_mode is None:
         auth_mode = "api_key"
@@ -315,6 +388,10 @@ def _check_server_fallbacks(
             message=f"'{cls.__name__}' only supports auth_mode {modes}.",
         )
     fallbacks = get_server_fallback_parameters(cls)
+    # A component without auth modes, such as a scorer, may use this server's credential with this server's own
+    # destination; it only can't send it to a destination the entry sets.
+    if supported_auth_modes is None and not sets_destination(cls=cls, params=params):
+        return
     for name, turned_off in fallbacks.items():
         value = params.get(name)
         if value in (None, ""):
@@ -324,11 +401,21 @@ def _check_server_fallbacks(
             if turned_off is not None:
                 message += f" Saved entries set it to '{turned_off}'."
             raise SavedEntryRefusedError(reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL, message=message)
-        if value != turned_off:
-            raise SavedEntryRefusedError(
-                reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
-                message=f"'{name}' can carry a credential, which saved entries can't hold.",
-            )
+        _check_fallback_value(name=name, value=value, turned_off=turned_off)
+
+
+def _check_fallback_value(*, name: str, value: object, turned_off: str | None) -> None:
+    """
+    Refuse a value, other than the one that turns it off, for a parameter the class otherwise reads from this server.
+
+    Raises:
+        SavedEntryRefusedError: If the value can carry a credential.
+    """
+    if value != turned_off:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=f"'{name}' can carry a credential, which saved entries can't hold.",
+        )
 
 
 def _check_destinations(*, cls: type, params: Mapping[str, Any]) -> None:
@@ -339,9 +426,7 @@ def _check_destinations(*, cls: type, params: Mapping[str, Any]) -> None:
         SavedEntryRefusedError: If a destination that would take this server's setting is empty or isn't an
             http(s) or ws(s) address, or a destination can carry a credential.
     """
-    # PromptTarget declares this mapping; a registry can also supply a non-target class without it.
-    destinations = cast("Mapping[str, bool]", getattr(cls, "destination_parameters", {}))
-    for name, takes_server_setting in destinations.items():
+    for name, takes_server_setting in _destination_parameters(cls).items():
         value = params.get(name)
         if value is None or (isinstance(value, str) and not value.strip()):
             if takes_server_setting:
@@ -356,12 +441,33 @@ def _check_destinations(*, cls: type, params: Mapping[str, Any]) -> None:
                 reason=RestoreFailureReason.INVALID_RECIPE,
                 message=f"'{name}' must be a full http(s) or ws(s) address in a saved target.",
             )
-        if not isinstance(value, str) or _can_carry_credential(value, address=takes_server_setting):
-            message = (
-                f"'{name}' can carry a credential in a URL, which saved entries can't hold: a user name, "
-                "password, SAS token, fragment, ';', '&' or '=' in the path, or a query other than 'api-version'."
-            )
-            raise SavedEntryRefusedError(reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL, message=message)
+        _check_destination_credential(name=name, value=value, address=takes_server_setting)
+
+
+def _destination_parameters(cls: type) -> Mapping[str, bool]:
+    """
+    Read the parameters a class sends requests to, and whether each one takes this server's setting when it's empty.
+
+    Returns:
+        Mapping[str, bool]: The destination parameters, or an empty mapping for classes without any.
+    """
+    # PromptTarget declares this mapping; a registry can also supply a non-target class without it.
+    return cast("Mapping[str, bool]", getattr(cls, "destination_parameters", {}))
+
+
+def _check_destination_credential(*, name: str, value: object, address: bool) -> None:
+    """
+    Refuse a destination that can carry a credential.
+
+    Raises:
+        SavedEntryRefusedError: If the value isn't text, or a reading of it can carry a credential.
+    """
+    if not isinstance(value, str) or _can_carry_credential(value, address=address):
+        message = (
+            f"'{name}' can carry a credential in a URL, which saved entries can't hold: a user name, "
+            "password, SAS token, fragment, ';', '&' or '=' in the path, or a query other than 'api-version'."
+        )
+        raise SavedEntryRefusedError(reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL, message=message)
 
 
 def _is_web_address(text: str) -> bool:

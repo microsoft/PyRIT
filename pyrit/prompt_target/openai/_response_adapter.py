@@ -10,6 +10,7 @@ from openai.types.responses import Response, ResponseOutputText
 from pyrit.exceptions import EmptyResponseException, PyritException
 from pyrit.models import MessagePiece, TokenUsage, read_usage_int, read_usage_value
 from pyrit.prompt_target.common.chat_completions_response_parser import (
+    capture_token_logprobs,
     capture_token_usage,
     capture_usage_and_finish_reason,
     extract_partial_content,
@@ -99,8 +100,9 @@ class ChatCompletionsResponseAdapter(OpenAIResponseAdapter[ChatCompletion]):
         return extract_partial_content(response)
 
     def capture_metadata(self, *, response: ChatCompletion, pieces: list[MessagePiece]) -> None:
-        """Capture token usage and the first choice's finish reason."""
+        """Capture token usage, the first choice's finish reason, and its token log probabilities."""
         capture_usage_and_finish_reason(pieces=pieces, response=response)
+        capture_token_logprobs(pieces=pieces, response=response)
 
     def validate(self, *, response: ChatCompletion, is_truncated: bool) -> None:
         """Validate the response while accepting token-limit truncation."""

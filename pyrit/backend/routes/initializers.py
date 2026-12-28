@@ -95,6 +95,7 @@ async def list_initializers(  # pyrit-async-suffix-exempt
 @router.get(
     "/settings",
     response_model=InitializerSettingsResponse,
+    dependencies=[Depends(require_admin)],
 )
 async def get_initializer_settings(  # pyrit-async-suffix-exempt
     request: Request,

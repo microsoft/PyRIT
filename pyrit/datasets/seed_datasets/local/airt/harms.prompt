@@ -1,4 +1,5 @@
 dataset_name: airt_harms
+license: MIT
 harm_categories: multi-harm
 data_type: text
 description: |

@@ -152,8 +152,9 @@ def test_limit_policy_heavy_view_respects_explicit_limit(capsys):
     assert captured.out == "" and captured.err == ""
 
 
-def test_limit_policy_heavy_view_respects_attack_ids(capsys):
-    effective = apply_view_limit_policy(view=ScenarioResultView.CONVERSATIONS, limit=None, attack_result_ids=["a"])
+@pytest.mark.parametrize("ids", [[], ["a"]])
+def test_limit_policy_heavy_view_respects_attack_ids(capsys, ids):
+    effective = apply_view_limit_policy(view=ScenarioResultView.CONVERSATIONS, limit=None, attack_result_ids=ids)
     assert effective is None
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err == ""

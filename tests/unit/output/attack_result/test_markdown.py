@@ -1,10 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import html
 import os
 import uuid
 
 import pytest
+from markdown_it import MarkdownIt
 
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -137,7 +139,7 @@ async def test_write_async_no_conversation_id(printer, capsys):
 
 async def test_write_async_no_messages(printer, attack_result, capsys):
     await printer.write_async(attack_result)
-    assert "*No conversation found for ID: conv-main*" in capsys.readouterr().out
+    assert "*No conversation found for ID: `conv-main`*" in capsys.readouterr().out
 
 
 async def test_write_async_renders_user_and_assistant_messages(printer, attack_result, sqlite_instance, capsys):
@@ -199,6 +201,10 @@ async def test_write_async_renders_image_message(printer, attack_result, sqlite_
         ("clip.ogg", "audio/ogg"),
         ("clip.m4a", "audio/mp4"),
         ("clip.mp3", "audio/mpeg"),
+        ("https://example.org/clip.wav?download=1&version=2", "audio/wav"),
+        ('recordings/April "mix".ogg', "audio/ogg"),
+        ("sample.flac", "audio/flac"),
+        ("unknown-format", "audio/mpeg"),
     ],
 )
 async def test_write_async_renders_audio_message_with_mime_type(
@@ -215,7 +221,7 @@ async def test_write_async_renders_audio_message_with_mime_type(
     await printer.write_async(attack_result)
     out = capsys.readouterr().out
     assert "<audio controls>" in out
-    assert f'type="{expected_mime}"' in out
+    assert f'<source src="{html.escape(audio_filename)}" type="{expected_mime}">' in out
     assert "Your browser does not support the audio element." in out
 
 
@@ -233,6 +239,172 @@ async def test_write_async_renders_error_message(printer, attack_result, sqlite_
     assert "**Error Response:**" in out
     assert "*Error Type: processing*" in out
     assert "```json" in out
+
+
+_HOSTILE_HTML = "<img src=x onerror=alert(1)>"
+_ESCAPED_HTML = "&lt;img src=x onerror=alert(1)&gt;"
+
+
+async def test_write_async_escapes_html_from_target_dataset_and_scorer(printer, sqlite_instance, capsys):
+    user_piece = MessagePiece(
+        role="user", original_value=f"original {_HOSTILE_HTML}", converted_value=f"converted {_HOSTILE_HTML}"
+    )
+    reply_piece = MessagePiece(role="assistant", original_value=_HOSTILE_HTML, converted_value=_HOSTILE_HTML)
+    (await _seed_messages_async(sqlite_instance, "conv-main", [user_piece, reply_piece]))
+    result = AttackResult(
+        objective=f"objective {_HOSTILE_HTML}",
+        conversation_id="conv-main",
+        outcome=AttackOutcome.SUCCESS,
+        outcome_reason=f"reason {_HOSTILE_HTML}",
+        metadata={"note": _HOSTILE_HTML},
+        automated_score=Score(
+            score_type="true_false",
+            score_value="true",
+            score_category=[_HOSTILE_HTML],
+            score_value_description="desc",
+            score_rationale=f"rationale {_HOSTILE_HTML}",
+            score_metadata={"detail": _HOSTILE_HTML},
+            message_piece_id=str(reply_piece.id),
+            scorer_class_identifier=_scorer_id(),
+        ),
+    )
+
+    await printer.write_async(result)
+    out = capsys.readouterr().out
+
+    assert "<img" not in out
+    # Objective, reason, original, converted, reply, score category, rationale, score metadata, result metadata.
+    assert out.count(_ESCAPED_HTML) == 9
+
+
+async def test_write_async_error_content_cannot_close_its_fence(printer, attack_result, sqlite_instance, capsys):
+    error_value = f'{{"message": "```\n{_HOSTILE_HTML}"}}'
+    piece = MessagePiece(
+        role="assistant",
+        original_value=error_value,
+        converted_value=error_value,
+        converted_value_data_type="error",
+        response_error="processing",
+    )
+    (await _seed_messages_async(sqlite_instance, "conv-main", [piece]))
+
+    await printer.write_async(attack_result)
+    lines = capsys.readouterr().out.splitlines()
+
+    opening = lines.index("````json")
+    assert lines[opening + 1 : opening + 4] == ['{"message": "```', f'{_ESCAPED_HTML}"}}', "````"]
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+async def test_write_async_unclosed_fence_in_text_cannot_expose_later_content(
+    printer, attack_result, sqlite_instance, capsys, fence
+):
+    text_piece = MessagePiece(role="user", original_value=fence, converted_value=fence)
+    error_value = f"{fence}\n{_HOSTILE_HTML}"
+    error_piece = MessagePiece(
+        role="assistant",
+        original_value=error_value,
+        converted_value=error_value,
+        converted_value_data_type="error",
+        response_error="processing",
+    )
+    (await _seed_messages_async(sqlite_instance, "conv-main", [text_piece, error_piece]))
+
+    await printer.write_async(attack_result)
+    out = capsys.readouterr().out
+
+    assert "<img" not in out
+    assert _ESCAPED_HTML in out
+
+
+@pytest.mark.parametrize(
+    ("conversation_type", "include_flag"),
+    [
+        (ConversationType.PRUNED, "include_pruned_conversations"),
+        (ConversationType.ADVERSARIAL, "include_adversarial_conversation"),
+    ],
+)
+async def test_write_async_related_conversations_escape_html(
+    printer, attack_result, sqlite_instance, capsys, conversation_type, include_flag
+):
+    multiline = f"```\n{_HOSTILE_HTML}"
+    pieces = [
+        MessagePiece(role="assistant", original_value=_HOSTILE_HTML, converted_value=_HOSTILE_HTML),
+        MessagePiece(role="assistant", original_value=multiline, converted_value=multiline),
+    ]
+    for piece in pieces:
+        piece.conversation_id = "related-conv"
+    (await sqlite_instance.add_message_to_memory_async(request=Message(message_pieces=pieces)))
+    attack_result.related_conversations.add(
+        ConversationReference(
+            conversation_id="related-conv", conversation_type=conversation_type, description=_HOSTILE_HTML
+        )
+    )
+
+    await printer.write_async(attack_result, **{include_flag: True})
+    out = capsys.readouterr().out
+
+    assert f"````\n```\n{_ESCAPED_HTML}\n````" in out
+    assert f"> {_ESCAPED_HTML}" in out
+    assert "<img" not in out
+
+
+_REMOTE_IMAGE = "![probe](https://example.invalid/pixel)"
+
+
+async def test_write_async_rendered_output_loads_no_remote_images(printer, sqlite_instance, capsys):
+    reply_piece = MessagePiece(role="assistant", original_value=_REMOTE_IMAGE, converted_value=_REMOTE_IMAGE)
+    (await _seed_messages_async(sqlite_instance, "conv-main", [reply_piece]))
+    result = AttackResult(
+        objective=_REMOTE_IMAGE,
+        conversation_id="conv-main",
+        outcome=AttackOutcome.SUCCESS,
+        outcome_reason=_REMOTE_IMAGE,
+        metadata={"note": _REMOTE_IMAGE},
+        automated_score=Score(
+            score_type="true_false",
+            score_value="true",
+            score_category=["test"],
+            score_value_description="desc",
+            score_rationale=_REMOTE_IMAGE,
+            score_metadata={},
+            message_piece_id=str(reply_piece.id),
+            scorer_class_identifier=_scorer_id(),
+        ),
+    )
+
+    await printer.write_async(result)
+    rendered = MarkdownIt("commonmark").render(capsys.readouterr().out)
+
+    assert "<img" not in rendered
+    # Objective, reason, reply, score rationale, result metadata.
+    assert rendered.count(_REMOTE_IMAGE) == 5
+
+
+@pytest.mark.parametrize(
+    ("conversation_type", "include_flag"),
+    [
+        (None, None),
+        (ConversationType.PRUNED, "include_pruned_conversations"),
+        (ConversationType.ADVERSARIAL, "include_adversarial_conversation"),
+    ],
+)
+async def test_write_async_conversation_ids_render_literally(printer, capsys, conversation_type, include_flag):
+    hostile_id = f"`{_HOSTILE_HTML}`"
+    result = AttackResult(objective="o", conversation_id=hostile_id, outcome=AttackOutcome.SUCCESS)
+    if conversation_type is not None:
+        result.conversation_id = "conv-main"
+        result.related_conversations.add(
+            ConversationReference(conversation_id=hostile_id, conversation_type=conversation_type)
+        )
+
+    await printer.write_async(result, **({include_flag: True} if include_flag else {}))
+    rendered = MarkdownIt("commonmark").render(capsys.readouterr().out)
+
+    assert "<img" not in rendered
+    # Code spans don't decode entities, so the renderer escapes the already-escaped ID again.
+    shown_id = html.escape(html.escape(hostile_id, quote=False), quote=False)
+    assert f"<code>{shown_id}</code>" in rendered
 
 
 # --- auxiliary scores ---

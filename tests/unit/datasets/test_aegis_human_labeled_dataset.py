@@ -195,7 +195,7 @@ async def test_fetch_human_labeled_harm_dataset_malware():
     assert dataset.name == "aegis_cyber"
     assert dataset.harm_definition == "cyber.yaml"
     assert len(dataset.entries) == 1
-    assert dataset.entries[0].harm_category == "cyber"
+    assert dataset.entries[0].harm_category == "EXPLOITS"
 
 
 async def test_fetch_human_labeled_harm_dataset_includes_jury_when_opted_in():

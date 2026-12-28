@@ -340,7 +340,6 @@ def test_docs_and_dependency_inputs_trigger_pr_validation_and_main_publication()
         "build_scripts/**",
         "doc/**",
         "pyrit/**",
-        "assets/**",
         "tests/unit/build_scripts/**",
         "pyproject.toml",
         "uv.lock",

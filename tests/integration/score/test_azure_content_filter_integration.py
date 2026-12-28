@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 from integration.mocks import get_memory_interface_async
 
-from pyrit.common.path import HOME_PATH
+from pyrit.common.path import DOCS_PATH
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.score import AzureContentFilterScorer
 
@@ -55,7 +55,7 @@ async def test_azure_content_filter_scorer_image_integration(
     Uses a sample image from the assets folder.
     """
     with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
-        image_path = HOME_PATH / "assets" / "architecture_components.png"
+        image_path = DOCS_PATH / "assets" / "architecture_components.png"
         scores = await content_filter_scorer.score_image_async(image_path=str(image_path))
 
         # Should return scores for all harm categories

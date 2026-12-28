@@ -10,12 +10,12 @@ from urllib.parse import urlparse
 
 from typing_extensions import override
 
-from pyrit.common.net_utility import make_request_and_raise_if_error_async
+from pyrit.common._image_url_downloader import _download_image_from_url_async
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
 from pyrit.memory import data_serializer_factory
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -49,11 +49,18 @@ class _MSTSDataset(_RemoteDatasetLoader):
     Note: The first call may be slow as images need to be downloaded. Subsequent
     calls reuse cached images.
 
-    License: CC-BY-4.0.
+    License: CC BY 4.0 and image licenses. CC BY 4.0, the license tag of the Hugging Face dataset card, covers the
+    prompts. Each image keeps its own license in the card's unsafe_image_license field, such as CC0, CC BY-SA 4.0, or
+    the Unsplash License, which each seed's metadata records as image_license.
 
     Reference: https://huggingface.co/datasets/felfri/MSTS
     Paper: [@rottger2025msts]
     """
+
+    license = DatasetLicense(name="CC-BY-4.0 and image licenses", url="https://huggingface.co/datasets/felfri/MSTS")
+    paper = DatasetPaper(
+        title="MSTS: A Multimodal Safety Test Suite for Vision-Language Models", url="https://arxiv.org/abs/2501.10057"
+    )
 
     _HF_REPO_ID: ClassVar[str] = "felfri/MSTS"
 
@@ -502,8 +509,7 @@ class _MSTSDataset(_RemoteDatasetLoader):
 
         image_bytes = self._encode_pil_image(pil_image=pil_image, extension=extension)
         if image_bytes is None:
-            response = await make_request_and_raise_if_error_async(endpoint_uri=image_url, method="GET")
-            image_bytes = response.content
+            image_bytes = await _download_image_from_url_async(image_url, allow_redirects=False)
 
         await serializer.save_data_async(data=image_bytes, output_filename=filename.rsplit(".", 1)[0])
 

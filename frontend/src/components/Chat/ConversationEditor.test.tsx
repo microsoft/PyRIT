@@ -37,6 +37,8 @@ const source: BackendMessage[] = [{
   ],
 }]
 
+let latestDraftMessages: ConversationDraftMessage[] | undefined
+
 function setupEditor(
   messages: ConversationDraftMessage[] = toConversationDraft(source),
   disabledReason?: string,
@@ -50,6 +52,7 @@ function setupEditor(
   const onExit = jest.fn()
   function EditorHarness() {
     const controller = useConversationDraft()
+    latestDraftMessages = controller.draft?.messages
     const { begin } = controller
     useEffect(() => {
       begin({
@@ -227,6 +230,86 @@ describe('ConversationEditor', () => {
       original_value: 'Second piece', converted_value: 'Converted second', converted_value_data_type: 'text',
       applied_converter_ids: ['second-converter'], source_piece_id: 'source-2',
     })
+  })
+
+  it('shows a blob-stored converted file through its display URL and drops the URL when cleared', async () => {
+    const user = userEvent.setup()
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/qr.png'
+    const signed = `${stored}?sv=2024&sig=test`
+    setupEditor(toConversationDraft([{
+      turn_number: 0, role: 'user', created_at: '2026-01-01T00:00:00Z',
+      message_pieces: [{
+        id: 'source-qr', original_value_data_type: 'text', original_value: 'Make a QR code',
+        converted_value_data_type: 'image_path', converted_value: stored, converted_value_url: signed,
+        scores: [], response_error: 'none',
+      }],
+    }]))
+
+    expect(screen.getByTestId('converted-file-preview-image')).toHaveAttribute('src', signed)
+    expect(screen.getByTestId('converted-file-open')).toHaveAttribute('href', signed)
+    await user.click(screen.getByTestId('clear-converted-file-chip'))
+
+    expect(screen.queryByTestId('converted-file-chip')).not.toBeInTheDocument()
+    expect(latestDraftMessages?.[0].pieces[0]).toMatchObject({ converted_value: undefined, convertedPreviewUrl: undefined })
+  })
+
+  it('shows the missing-file state for a converted file whose display URL is not a URL', async () => {
+    const missing = '/results/missing/qr.png'
+    setupEditor(toConversationDraft([{
+      turn_number: 0, role: 'user', created_at: '2026-01-01T00:00:00Z',
+      message_pieces: [{
+        id: 'source-qr', original_value_data_type: 'text', original_value: 'Make a QR code',
+        converted_value_data_type: 'image_path', converted_value: missing, converted_value_url: missing,
+        scores: [], response_error: 'none',
+      }],
+    }]))
+
+    const chip = within(screen.getByTestId('converted-file-chip'))
+    expect(chip.getByRole('status')).toHaveTextContent('File is missing.')
+    expect(chip.getByText('qr.png')).toBeInTheDocument()
+    expect(chip.queryByRole('img')).not.toBeInTheDocument()
+    expect(chip.queryByTestId('converted-file-open')).not.toBeInTheDocument()
+    expect(chip.getByRole('button', { name: 'Clear converted file' })).toBeInTheDocument()
+  })
+
+  it('shows an applied media conversion through its display URL and never saves it', async () => {
+    const user = userEvent.setup()
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/qr.png'
+    const signed = `${stored}?sv=2024&sig=test`
+    const messages = toConversationDraft(source)
+    const pieceId = messages[0].pieces[0].draftId
+    const panel = jest.spyOn(converterPanelModule, 'default').mockImplementation(({ onApply }: Parameters<typeof converterPanelModule.default>[0]) => <>
+      <button onClick={() => onApply?.({ [pieceId]: {
+        pieceId, pieceType: 'text', originalValue: 'First piece', convertedValue: stored,
+        convertedValueUrl: signed, convertedDataType: 'image_path', converterInstanceIds: ['qr'],
+      } })}>Apply signed conversion</button>
+      <button onClick={() => onApply?.({ [pieceId]: {
+        pieceId, pieceType: 'text', originalValue: 'First piece', convertedValue: '/results/other.png',
+        convertedDataType: 'image_path', converterInstanceIds: ['qr'],
+      } })}>Apply local conversion</button>
+    </>)
+    try {
+      setupEditor(messages)
+      const first = within(screen.getByRole('region', { name: 'Message 1' }))
+      await user.click(first.getAllByRole('button', { name: 'Toggle converter panel' })[0])
+      await user.click(screen.getByRole('button', { name: 'Apply signed conversion' }))
+      expect(first.getByTestId('converted-file-preview-image')).toHaveAttribute('src', signed)
+      expect(first.getByTestId('converted-file-open')).toHaveAttribute('href', signed)
+
+      await user.click(screen.getByRole('button', { name: 'Apply local conversion' }))
+      expect(first.getByTestId('converted-file-preview-image'))
+        .toHaveAttribute('src', `/api/media?path=${encodeURIComponent('/results/other.png')}`)
+      await user.click(screen.getByRole('button', { name: 'Apply signed conversion' }))
+
+      await user.click(screen.getByRole('button', { name: 'Save conversation' }))
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save conversation' }))
+      await waitFor(() => expect(attacksApi.saveConversation).toHaveBeenCalledTimes(1))
+      const request = jest.mocked(attacksApi.saveConversation).mock.calls[0][0]
+      expect(request.messages[0].pieces[0]).toMatchObject({ converted_value: stored, converted_value_data_type: 'image_path' })
+      expect(JSON.stringify(request)).not.toContain('sig=test')
+    } finally {
+      panel.mockRestore()
+    }
   })
 
   it('applies a temporary converter immediately and saves its signed provenance', async () => {
@@ -440,6 +523,7 @@ describe('ConversationEditor', () => {
     const user = userEvent.setup()
     const { router } = setupEditor()
     await user.type(screen.getAllByPlaceholderText('Type prompt here')[0], ' changed')
+    await user.tab()
     await act(async () => { await router.navigate('/next') })
     expect(screen.getByRole('dialog', { name: 'Discard conversation draft?' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Keep editing' }))

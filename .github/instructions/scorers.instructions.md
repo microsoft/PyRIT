@@ -62,6 +62,10 @@ Requirements:
   one condition of that type and provides `_get_required_condition` for typed access.
 - A constructor-configured leaf leaves `CONDITION_TYPE = None`. It must not claim to consume a
   per-execution condition. All leaves reject unsupported conditions, including direct calls.
+- When an option decides whether an instance requires a condition, override `_get_condition_type`
+  and declare every condition an instance may require in `CONFIGURABLE_CONDITION_TYPES`, including
+  inherited ones such as the validator's `MatchesObjective`, so the scorer catalog can describe the
+  class without building it.
 - Wrappers implement `_get_child_scorers()` and declare no criterion. The base derives coverage
   through `get_condition_types()`. Wrappers must cover every input condition and pass each child
   only its supported subset, preserving objective context. Shared validation checks every child
@@ -81,6 +85,9 @@ Requirements:
 
 ## Output guarantees
 
+These are the scorer's capabilities. See
+[Scorer Capabilities](../../doc/code/scoring/9_scorer_capabilities.ipynb), including how to add one.
+
 - `CAPABILITIES` names only the result family every instance returns: `TrueFalseScorer` and
   `FloatScaleScorer` declare it, and subclasses inherit it unchanged. Class creation rejects any
   other entry, both families together, or a subclass that drops its base's family.
@@ -88,6 +95,14 @@ Requirements:
   `_preserves_float_scale_value()`, which may depend on configuration. Scoring then rejects a
   complete true/false result without a finite `[0, 1]` `FloatFeedback` value, and score reuse
   requires stored feedback, so attacks that rank by feedback can rely on it.
+
+## Identity
+
+In `_build_identifier`, record every setting that can change a score, such as prompts, patterns, and
+thresholds. When the scorer's fixed rules change, record a version, such as `excerpt_rule_version` in
+`SystemPromptExtractionScorer`. PyRIT looks up published metrics by the scorer's evaluation hash, so if
+something is missing, the scorer shows another scorer's accuracy. See
+[Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
 
 ## Common pitfalls
 

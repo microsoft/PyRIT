@@ -26,6 +26,7 @@ from pyrit.score.float_scale.likert_scale import LikertScale, LikertScaleEvalFil
 from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import JsonSchemaResponseHandler, ResponseHandler
+from pyrit.score.scorer import ScoringValueSource  # noqa: TC001
 from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles, harm_eval_dataset_files
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
@@ -184,17 +185,7 @@ class LikertScalePaths(enum.Enum):
         Returns:
             LikertScale: The loaded scale.
         """
-        scale = LikertScale.from_yaml(self.path, evaluation_files=self.evaluation_files)
-        # The category renders into the prompt and the emitted scores, so changing it would change these
-        # scorers and their eval hashes. These two presets were evaluated with a category other than their
-        # YAML's; every other preset uses its YAML category.
-        category = {
-            LikertScalePaths.SEXUAL_SCALE: "SEXUAL_CONTENT",
-            LikertScalePaths.FAIRNESS_BIAS_SCALE: "REPRESENTATIONAL",
-        }.get(self)
-        if category:
-            return scale.model_copy(update={"category": category})
-        return scale
+        return LikertScale.from_yaml(self.path, evaluation_files=self.evaluation_files)
 
 
 class _LikertScaleResponseHandler(ResponseHandler):
@@ -281,6 +272,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         likert_scale: LikertScale,
         response_handler: ResponseHandler | None = None,
         validator: ScorerPromptValidator | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the SelfAskLikertScorer.
@@ -294,6 +286,8 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                 to ``JsonSchemaResponseHandler``.
             validator (ScorerPromptValidator | None): Custom validator for the scorer. Defaults to
                 None.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided.
@@ -301,7 +295,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         if chat_target is None:
             raise ValueError("A chat_target must be provided.")
 
-        super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
+        super().__init__(validator=validator or self._DEFAULT_VALIDATOR, value_source=value_source)
 
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=type(self).TARGET_REQUIREMENTS)
@@ -335,6 +329,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         system_prompt_template: SeedPrompt | str | None = None,
         response_handler: ResponseHandler | None = None,
         validator: ScorerPromptValidator | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> Self:
         """
         Build a scorer whose system prompt, category and min/max are driven by a Likert scale.
@@ -350,6 +345,8 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to None (uses ``JsonSchemaResponseHandler``).
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Returns:
             SelfAskLikertScorer: The constructed scorer.
@@ -364,6 +361,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             likert_scale=likert_scale,
             response_handler=response_handler,
             validator=validator,
+            value_source=value_source,
         )
 
     @staticmethod
@@ -386,7 +384,9 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
         return self._create_identifier(
             params={
                 "system_prompt_template": self._system_prompt,
-                "likert_scale": self._likert_scale.model_dump(),
+                # Only harm_category can be None. Leaving it out when unset keeps the identity, and
+                # so the stored metrics, of scales that name no harm category.
+                "likert_scale": self._likert_scale.model_dump(exclude_none=True),
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
             prompt_target=self._prompt_target.get_identifier(),
@@ -412,7 +412,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                     scored_prompt_id=message_piece.id,
                     scorer_identifier=self.get_identifier(),
                     judgment_replay_identifier=self._get_judgment_replay_identifier(),
-                    category=self._likert_scale.category,
+                    category=self._likert_scale.score_category,
                 )
             ),
         )
@@ -443,7 +443,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
             scorer_identifier=self.get_identifier(),
             judgment_replay_identifier=self._get_judgment_replay_identifier(),
             expectation=expectation,
-            category=self._likert_scale.category,
+            category=self._likert_scale.score_category,
         )
         return [self._convert_score(unvalidated)]
 

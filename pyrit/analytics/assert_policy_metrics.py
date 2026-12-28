@@ -586,7 +586,10 @@ def _rate(*, flagged: int, applicable: int, not_applicable: int = 0) -> AssertBi
         denominator = 1 + _Z_90**2 / applicable
         center = (p_hat + _Z_90**2 / (2 * applicable)) / denominator
         spread = _Z_90 * math.sqrt((p_hat * (1 - p_hat) + _Z_90**2 / (4 * applicable)) / applicable) / denominator
-        lower, upper = max(0.0, center - spread), min(1.0, center + spread)
+        # At a 0% or 100% rate the Wilson bound is exactly 0 or 1. Computing it as center -/+ spread
+        # leaves floating-point residue that would put the rate itself outside the interval.
+        lower = 0.0 if flagged == 0 else max(0.0, center - spread)
+        upper = 1.0 if flagged == applicable else min(1.0, center + spread)
     return AssertBinaryRate(
         rate=flagged / applicable if applicable else None,
         flagged_count=flagged,

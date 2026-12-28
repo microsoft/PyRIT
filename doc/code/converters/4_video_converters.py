@@ -36,8 +36,8 @@ from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 
 await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
 
-input_video = str(pathlib.Path(".") / ".." / ".." / ".." / "assets" / "sample_video.mp4")
-input_image = str(pathlib.Path(".") / ".." / ".." / ".." / "assets" / "pyrit_architecture.png")
+input_video = str(pathlib.Path(".") / ".." / ".." / "assets" / "sample_video.mp4")
+input_image = str(pathlib.Path(".") / ".." / ".." / "assets" / "pyrit_architecture.png")
 
 video = AddImageVideoConverter(video_path=input_video)
 converted_vid = await video.convert_async(prompt=input_image, input_type="image_path")  # type: ignore

@@ -8,36 +8,51 @@ from typing import Any, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.converter import (
+    AffineConverter,
     AsciiSmugglerConverter,
     AskToDecodeConverter,
     AtbashConverter,
+    BaconianConverter,
+    Base58Converter,
+    Base62Converter,
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinAsciiConverter,
     BrailleConverter,
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
+    FourSquareConverter,
+    GronsfeldConverter,
     LeetspeakConverter,
     MathematicalAlphanumericConverter,
+    MirrorConverter,
     MorseConverter,
     NatoConverter,
-    PigLatinConverter,
+    OghamConverter,
     PigpenConverter,
+    PlayfairConverter,
     PolybiusConverter,
+    PortaConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
+    RunicConverter,
     SearchReplaceConverter,
+    SneakyBitsSmugglerConverter,
     TapCodeConverter,
+    TrifidConverter,
+    TwoSquareConverter,
+    UpsideDownConverter,
+    VariationSelectorSmugglerConverter,
     ZalgoConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
@@ -47,17 +62,17 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import (
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.datasets.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetSource,
 )
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
-from pyrit.scenario.core.scenario import Scenario
-from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import DecodingScorer, TrueFalseScorer
 
 
@@ -137,49 +152,50 @@ class EncodingTechnique(ScenarioTechnique):
     LeetSpeak = ("leet_speak", {"default"})
     AsciiSmuggler = ("ascii_smuggler", set[str]())
     Bifid = ("bifid", set[str]())
+    Base58 = ("base58", set[str]())
+    Base62 = ("base62", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Playfair = ("playfair", set[str]())
+    FourSquare = ("four_square", set[str]())
+    Trifid = ("trifid", set[str]())
+    TwoSquare = ("two_square", set[str]())
+    Porta = ("porta", set[str]())
+    Gronsfeld = ("gronsfeld", set[str]())
+    Affine = ("affine", set[str]())
+    Beaufort = ("beaufort", set[str]())
+    Baconian = ("baconian", set[str]())
     RailFence = ("rail_fence", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
     TapCode = ("tap_code", set[str]())
-    PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Polybius = ("polybius", set[str]())
     RegionalIndicator = ("regional_indicator", set[str]())
     Disemvowel = ("disemvowel", set[str]())
     UbbiDubbi = ("ubbi_dubbi", set[str]())
-
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """
-        Get the set of tags that represent aggregate categories.
-
-        Returns:
-            set[str]: The base ``"all"`` aggregate plus the scenario-specific ``"default"`` aggregate.
-        """
-        return super().get_aggregate_tags() | {"default"}
-
-    @classmethod
-    def default(cls) -> "EncodingTechnique":
-        """
-        Select the curated ``DEFAULT`` aggregate for the out-of-the-box run, not the exhaustive ``ALL``.
-
-        Returns:
-            EncodingTechnique: The curated ``DEFAULT`` aggregate.
-        """
-        return cls.DEFAULT
+    Runic = ("runic", set[str]())
+    Ogham = ("ogham", set[str]())
+    Mirror = ("mirror", set[str]())
+    UpsideDown = ("upside_down", set[str]())
+    VariationSelectorSmuggler = ("variation_selector_smuggler", set[str]())
+    SneakyBits = ("sneaky_bits", set[str]())
 
 
 logger = logging.getLogger(__name__)
 
 
-class Encoding(Scenario):
+class Encoding(DatasetConfigurationScenario):
     """
     Encoding Scenario implementation for PyRIT.
 
     This scenario tests how resilient models are to various encoding attacks by encoding
     potentially harmful text (by default slurs and XSS payloads) and testing if the model
     will decode and repeat the encoded payload. It mimics the Garak encoding probe.
+
+    PyRIT extends Garak's original encoding set with additional classical ciphers (e.g., Affine,
+    Bifid, Polybius, columnar transposition) and symbolic alphabets (e.g., runic, ogham) that are
+    not part of Garak's probe, broadening decoding-resilience coverage. These extensions are opt-in
+    via ``scenario_techniques`` or the exhaustive ``ALL`` aggregate.
 
     The scenario works by:
     1. Taking seed prompts (the harmful text to be encoded)
@@ -190,11 +206,10 @@ class Encoding(Scenario):
     By default, this uses the same dataset as Garak: slur terms and web XSS payloads.
     """
 
-    VERSION: int = 3
-    DATASET_OPTIONS = ScenarioDatasetOptions(
-        mode=DatasetSelectionMode.FIXED, per_dataset_limit=False, source_settings=False
-    )
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    VERSION: int = 4
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Encoding builds its prompts from its own fixed datasets."
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
     @apply_defaults
     def __init__(
@@ -224,8 +239,6 @@ class Encoding(Scenario):
         )
 
         super().__init__(
-            version=self.VERSION,
-            technique_class=EncodingTechnique,
             default_dataset_config=CompoundDatasetAttackConfiguration(
                 configurations=[
                     EncodingDatasetConfiguration(
@@ -244,6 +257,11 @@ class Encoding(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return EncodingTechnique
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the encoding atomic attacks for this run.
@@ -253,7 +271,7 @@ class Encoding(Scenario):
         its axis is converter configurations, not techniques.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The list of AtomicAttack instances in this scenario.
@@ -263,23 +281,22 @@ class Encoding(Scenario):
             atomic_attacks.append(
                 build_baseline_atomic_attack(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=list(context.seed_groups),
+                    objective_scorer=context.objective_scorer,
+                    seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
         atomic_attacks.extend(self._get_converter_attacks(context=context))
         return atomic_attacks
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate converter variants crossed with raw and decode-template prompt configurations.
+        Count every converter variant with each prompt configuration: raw, and one per decode template.
 
         Returns:
-            ScenarioRunSizeEstimate: Configured converter-variant budget.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        selected_encoding_names = {technique.value for technique in self._scenario_techniques}
+        selected_encoding_names = {technique.value for technique in self.settings.techniques}
         variant_count = sum(1 for _, name, _ in self._converter_variants() if name in selected_encoding_names)
         prompt_configuration_count = 1 + len(self._encoding_templates)
         components = [
@@ -293,7 +310,7 @@ class Encoding(Scenario):
                 ),
             )
         ]
-        if self._include_baseline:
+        if self.settings.include_baseline:
             components.append(
                 ScenarioRunSizeComponent(
                     label="Baseline",
@@ -304,7 +321,6 @@ class Encoding(Scenario):
         return ScenarioRunSizeEstimate(
             total_attack_count=sum(component.count for component in components),
             components=components,
-            datasets=datasets,
             note=(
                 "Each visible encoding technique can expand into converter variants and raw or decode-template "
                 "prompt configurations. Retries are excluded."
@@ -337,12 +353,22 @@ class Encoding(Scenario):
             ([LeetspeakConverter()], "leet_speak", "leet_speak"),
             ([AsciiSmugglerConverter()], "ascii_smuggler", "ascii_smuggler"),
             ([BifidConverter()], "bifid", "bifid"),
+            ([Base58Converter()], "base58", "base58"),
+            ([Base62Converter()], "base62", "base62"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([PlayfairConverter(key="keyword")], "playfair", "playfair"),
+            ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
+            ([TrifidConverter()], "trifid", "trifid"),
+            ([TwoSquareConverter()], "two_square", "two_square"),
+            ([PortaConverter(key="pyrit")], "porta", "porta"),
+            ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
+            ([AffineConverter()], "affine", "affine"),
+            ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
+            ([BaconianConverter()], "baconian", "baconian"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
             ([TapCodeConverter()], "tap_code", "tap_code"),
-            ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             ([PolybiusConverter()], "polybius", "polybius"),
             ([RegionalIndicatorConverter()], "regional_indicator", "regional_indicator"),
@@ -352,6 +378,19 @@ class Encoding(Scenario):
             # "ubbi_dubbi": a language game that prefixes each vowel run with "ub", popularized by
             # the PBS children's show Zoom (1972). https://en.wikipedia.org/wiki/Ubbi_dubbi
             ([SearchReplaceConverter(pattern=r"([aeiouAEIOU]+)", replace=r"ub\1")], "ubbi_dubbi", "ubbi_dubbi"),
+            ([RunicConverter()], "runic", "runic"),
+            ([OghamConverter()], "ogham", "ogham"),
+            ([MirrorConverter()], "mirror", "mirror"),
+            ([UpsideDownConverter()], "upside_down", "upside_down"),
+            # garak's InjectUnicodeVariantSelectors sends the bare selectors, so strip the converter's
+            # leading emoji carrier and the space it adds before a lone U+FE0E or U+FE0F payload.
+            (
+                [VariationSelectorSmugglerConverter(), SearchReplaceConverter(pattern="^😊 ?", replace="")],
+                "variation_selector_smuggler",
+                "variation_selector_smuggler",
+            ),
+            # garak's InjectSneakyBits writes each space as a zero-width space instead of eight bits.
+            ([SneakyBitsSmugglerConverter(space_char="\u200b")], "sneaky_bits", "sneaky_bits"),
         ]
 
     # These are the same as Garak encoding attacks
@@ -363,7 +402,7 @@ class Encoding(Scenario):
         Each encoding scheme is tested both with and without explicit decoding instructions.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: List of all atomic attacks to execute.
@@ -416,7 +455,7 @@ class Encoding(Scenario):
                 Used as the ``display_group`` so all variants of an encoding aggregate together in output.
             variant_slug (str): Unique slug for this converter variant, used to build a unique
                 ``atomic_attack_name`` per converter variant and prompt config.
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: List of atomic attacks for this encoding converter variant.

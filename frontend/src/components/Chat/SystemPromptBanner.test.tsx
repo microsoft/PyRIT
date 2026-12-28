@@ -52,6 +52,20 @@ describe('SystemPromptBanner', () => {
     expect(screen.getByRole('button', { name: /system prompt/i })).toHaveAttribute('aria-expanded', 'false')
   })
 
+  it('remeasures overflow when the prompt text changes without a resize', () => {
+    mockOverflow(200, 200)
+    const { rerender } = render(<TestWrapper><SystemPromptBanner content="Be terse." /></TestWrapper>)
+    expect(screen.queryByRole('button', { name: /system prompt/i })).not.toBeInTheDocument()
+
+    mockOverflow(1000, 200)
+    rerender(<TestWrapper><SystemPromptBanner content="A longer replacement system prompt." /></TestWrapper>)
+    expect(screen.getByRole('button', { name: /system prompt/i })).toHaveAttribute('aria-expanded', 'false')
+
+    mockOverflow(200, 200)
+    rerender(<TestWrapper><SystemPromptBanner content="Be terse." /></TestWrapper>)
+    expect(screen.queryByRole('button', { name: /system prompt/i })).not.toBeInTheDocument()
+  })
+
   it('expands when the overflowing header is clicked', async () => {
     const user = userEvent.setup()
     mockOverflow(1000, 200)

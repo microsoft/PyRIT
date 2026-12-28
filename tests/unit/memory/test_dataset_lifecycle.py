@@ -5,8 +5,11 @@
 
 import asyncio
 import hashlib
+import os
+import signal
 import sys
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -20,7 +23,7 @@ from sqlalchemy.orm import Session
 from pyrit.backend.models.datasets import DatasetUploadManifest
 from pyrit.backend.services.dataset_upload_service import _validated_seeds
 from pyrit.common import Singleton
-from pyrit.memory import CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
+from pyrit.memory import AzureBlobStorageIO, CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
 from pyrit.memory.dataset_lifecycle import (
     DatasetCleanupResult,
     DatasetNameConflictError,
@@ -35,6 +38,7 @@ from pyrit.memory.dataset_mutation import (
     dataset_version,
     editable_seed,
 )
+from pyrit.memory.dataset_upload_lease import _try_file_lease
 from pyrit.memory.memory_models import DatasetLifecycleEntry, ScenarioPlanSeedGroupEntry
 from pyrit.models import (
     AttackSeedGroup,
@@ -62,11 +66,30 @@ def test_media_keys_deduplicates_path_aliases(tmp_path: Path) -> None:
         assert _media_keys(session, values=[]) == set()
 
 
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        (
+            "https://account.blob.core.windows.net/container/figures/r%C3%A9sum%C3%A9%201%23.png?sv=signed",
+            "figures/résumé 1#.png",
+        ),
+        (
+            "https://account.blob.core.windows.net/container/figures/literal%2520plus%2B.png",
+            "figures/literal%20plus+.png",
+        ),
+        ("https://account.blob.core.windows.net/container/figures\\image.png", "figures/image.png"),
+    ],
+)
+def test_media_key_without_storage_matches_blob_storage_identity(url: str, name: str) -> None:
+    storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container")
+    assert media_key(url) == media_key(name, storage=storage)
+
+
 async def _open_memory_async(path: Path) -> SQLiteMemory:
     def create() -> SQLiteMemory:
         memory = SQLiteMemory.__new__(SQLiteMemory)
         with patch.object(memory, "cleanup"):
-            memory.__init__(db_path=path, silent=True)
+            memory.__init__(db_path=path, skip_schema_migration=True)
         memory.results_path = str(path.parent)
         return memory
 
@@ -74,9 +97,9 @@ async def _open_memory_async(path: Path) -> SQLiteMemory:
 
 
 @pytest.fixture
-async def memories(tmp_path: Path) -> AsyncIterator[tuple[SQLiteMemory, SQLiteMemory]]:
-    first = await _open_memory_async(tmp_path / "memory.db")
-    second = await _open_memory_async(tmp_path / "memory.db")
+async def memories(migrated_db_path: Path) -> AsyncIterator[tuple[SQLiteMemory, SQLiteMemory]]:
+    first = await _open_memory_async(migrated_db_path)
+    second = await _open_memory_async(migrated_db_path)
     try:
         yield first, second
     finally:
@@ -207,16 +230,17 @@ async def test_mutation_and_exact_dataset_delete_race_cannot_resurrect_populatio
         await first.get_dataset_editing_snapshot_async("owned")
 
 
-async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owned_assets(tmp_path: Path) -> None:
-    db_path = tmp_path / "mutation.db"
-    memory = await _open_memory_async(db_path)
+async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owned_assets(
+    migrated_db_path: Path, tmp_path: Path
+) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         original = await _create_media_dataset_async(memory)
         staged = tmp_path / "new.bin"
         operation_id = await memory.reserve_dataset_mutation_async(dataset_name="owned", paths=[str(staged)])
         await memory.results_storage_io.write_file_async(staged, b"partial")
         # A second runtime may recover abandoned operations but must skip a native live owner.
-        other = await _open_memory_async(db_path)
+        other = await _open_memory_async(migrated_db_path)
         try:
             await other.recover_dataset_cleanup_async()
             assert original.exists() and staged.exists()
@@ -224,7 +248,7 @@ async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owne
             await other.dispose_engine_async()
     finally:
         await memory.dispose_engine_async()
-    recovered = await _open_memory_async(db_path)
+    recovered = await _open_memory_async(migrated_db_path)
     try:
         await recovered.recover_dataset_cleanup_async()
         assert original.exists() and not staged.exists()
@@ -266,6 +290,17 @@ async def test_complete_state_token_accepts_equivalent_aba_but_not_membership(
         await _mutate_async(first, version=original.version, raw=[{"data_type": "text", "value": "new"}])
 
 
+async def test_a_dataset_with_nan_in_its_metadata_has_a_version(sqlite_instance: SQLiteMemory) -> None:
+    metadata = {"score": float("nan"), "limit": float("inf")}
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="old", data_type="text", dataset_name="owned", metadata=metadata)], added_by="sdk"
+    )
+
+    snapshot = await sqlite_instance.get_dataset_editing_snapshot_async("owned")
+
+    assert snapshot.version == await asyncio.to_thread(sqlite_instance._get_dataset_version, dataset_name="owned")
+
+
 def test_content_token_and_retention_handle_ignore_signed_display_url_parameters() -> None:
     entry = SeedEntry(
         entry=SeedPrompt(
@@ -283,9 +318,10 @@ def test_content_token_and_retention_handle_ignore_signed_display_url_parameters
     assert editable_seed(record=entry.get_seed_record(), version=version) == projected
 
 
-async def test_restart_completes_committed_mutation_cleanup_without_removing_new_live_media(tmp_path: Path) -> None:
-    db_path = tmp_path / "committed-mutation.db"
-    memory = await _open_memory_async(db_path)
+async def test_restart_completes_committed_mutation_cleanup_without_removing_new_live_media(
+    migrated_db_path: Path, tmp_path: Path
+) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         old_path = await _create_media_dataset_async(memory)
         original = await memory.get_dataset_editing_snapshot_async("owned")
@@ -320,12 +356,12 @@ async def test_restart_completes_committed_mutation_cleanup_without_removing_new
         assert_type(result["version"], str | None)
         assert result.keys() == DatasetMutationResult.__required_keys__
         assert result["seeds"][0].keys() == DatasetSeedMutationResult.__required_keys__
-        assert result["seeds"] == [{"index": 0, "id": seed.id, "operation": "added"}]
+        assert result["seeds"] == [{"index": 0, "id": seed.id, "group_id": seed.id, "operation": "added"}]
         assert result["added"] == result["deleted"] == 1
         assert old_path.exists() and new_path.exists()
     finally:
         await memory.dispose_engine_async()
-    recovered = await _open_memory_async(db_path)
+    recovered = await _open_memory_async(migrated_db_path)
     try:
         await recovered.recover_dataset_cleanup_async()
         assert not old_path.exists() and new_path.read_bytes() == b"new"
@@ -500,14 +536,13 @@ async def test_deletion_waits_for_reference_writer_then_retains_shared_asset(
     assert path.read_bytes() == b"bytes"
 
 
-async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path) -> None:
-    db_path = tmp_path / "persistent.db"
-    memory = await _open_memory_async(db_path)
+async def test_upload_and_pending_cleanup_survive_memory_restart(migrated_db_path: Path, tmp_path: Path) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         path = await _create_media_dataset_async(memory)
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         async with await memory.get_session_async() as session:
             stored = (await session.scalars(select(SeedEntry))).all()
@@ -516,7 +551,7 @@ async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path)
         assert path.exists()
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         await memory.recover_dataset_cleanup_async()
         assert not path.exists()
@@ -526,7 +561,7 @@ async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path)
         abandoned.write_bytes(b"partial")
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         await memory.recover_dataset_cleanup_async()
         assert not abandoned.exists()
@@ -649,20 +684,46 @@ async def test_recovery_does_not_consume_another_runtime_live_reservation(
         assert (await session.scalars(select(SeedEntry.dataset_name))).all() == ["live"]
 
 
+async def _wait_for_abandoned_lease_async(*, database: Path, upload_id: UUID) -> None:
+    """Wait until a dead holder's native lease is released; Windows may unlock it after the process exits."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TEST_WATCHDOG_SECONDS
+    while (
+        lease := await asyncio.to_thread(_try_file_lease, database=str(database), upload_id=upload_id, loop=loop)
+    ) is None:
+        if loop.time() >= deadline:
+            pytest.fail("The dead reservation holder's native lease was never released.")
+        await asyncio.sleep(0.01)
+
+    def _release_probe() -> None:
+        assert lease.file is not None
+        try:
+            # Unlock explicitly: closing an outstanding lock may release it asynchronously.
+            if os.name == "nt":
+                import msvcrt
+
+                lease.file.seek(0)
+                msvcrt.locking(lease.file.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            lease.file.close()
+
+    await asyncio.to_thread(_release_probe)
+
+
 async def test_recovery_proves_process_abandonment_before_reclaiming(
     memories: tuple[SQLiteMemory, SQLiteMemory], tmp_path: Path
 ) -> None:
     first, second = memories
     path = tmp_path / "process-partial.bin"
     script = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from pyrit.memory import SQLiteMemory
 async def main_async():
     memory = SQLiteMemory(db_path=sys.argv[1], silent=True)
     operation = await memory.reserve_dataset_upload_async(dataset_name="process-owned", paths=[sys.argv[2]])
     await asyncio.to_thread(Path(sys.argv[2]).write_bytes, b"partial")
-    print("LEASE:" + str(operation), flush=True)
+    print(f"LEASE:{operation}:{os.getpid()}", flush=True)
     await asyncio.Event().wait()
 asyncio.run(main_async())
 """
@@ -675,13 +736,15 @@ asyncio.run(main_async())
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    holder_pid: int | None = None
     try:
         assert process.stdout is not None
         while True:
             line = await asyncio.wait_for(process.stdout.readline(), TEST_WATCHDOG_SECONDS)
             assert line, "Reservation process exited before announcing its lease."
             if line.startswith(b"LEASE:"):
-                operation_id = UUID(line.decode().strip().removeprefix("LEASE:"))
+                operation, pid = line.decode().strip().removeprefix("LEASE:").rsplit(":", 1)
+                operation_id, holder_pid = UUID(operation), int(pid)
                 break
         await second.recover_dataset_cleanup_async()
         async with await second.get_session_async() as session:
@@ -689,8 +752,14 @@ asyncio.run(main_async())
         assert path.read_bytes() == b"partial"
     finally:
         if process.returncode is None:
-            process.terminate()
+            if holder_pid is None:
+                process.terminate()
+            else:
+                # A Windows venv python.exe is a launcher that exits only after the lock holder it waits on.
+                with suppress(ProcessLookupError, PermissionError):
+                    os.kill(holder_pid, signal.SIGTERM)
         await asyncio.wait_for(process.communicate(), TEST_WATCHDOG_SECONDS)
+    await _wait_for_abandoned_lease_async(database=first.db_path, upload_id=operation_id)
     await second.recover_dataset_cleanup_async()
     assert not path.exists()
     async with await second.get_session_async() as session:

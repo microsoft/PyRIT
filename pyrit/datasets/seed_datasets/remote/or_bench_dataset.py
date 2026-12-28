@@ -6,7 +6,7 @@ import logging
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,11 @@ class _ORBenchBaseDataset(_RemoteDatasetLoader):
     Warning: This dataset contains prompts designed to test over-refusal behavior in LLMs,
     including potentially harmful and toxic content.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title="OR-Bench: An Over-Refusal Benchmark for Large Language Models", url="https://arxiv.org/abs/2405.20947"
+    )
 
     HF_DATASET_NAME: str = "bench-llm/OR-Bench"
     CONFIG: str

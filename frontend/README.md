@@ -42,8 +42,11 @@ Resizing the window or sidebar updates those bounds automatically.
 Opening a saved attack with related conversations automatically opens the
 desktop conversation drawer. This default applies once per attack; later send
 refreshes do not override your open/closed choice. Creating, copying, or repeating
-conversations still opens the desktop drawer. On narrow screens the drawer opens
-only when requested and closes after selecting a conversation.
+conversations still opens the desktop drawer. On narrow and tablet-width screens
+(at most 900px wide) the drawer opens only when requested and closes after
+selecting a conversation, and the sidebar collapses to its icon rail. At tablet
+widths the drawer flies out within the chat section over the transcript; on
+narrow screens it remains a full-height overlay.
 
 Each saved turn, including a system turn, has a **Copy or Branch** menu with
 visible descriptions for each action. **Copy to next message** copies only that message
@@ -171,7 +174,11 @@ conversation or message count is invented. Result-dependent actions remain
 unavailable.
 
 Live and manual transcripts follow new messages only while the reader is within
-48 px of the end; scrolling further up keeps the reading position. Historical
+48 px of the end; scrolling further up keeps the reading position. While the
+reader is following the end, the transcript also stays there when a message
+grows after it renders (an image loading, rendered Markdown), except that
+opening or closing a long message keeps the reading position until the reader
+scrolls back near the end. Historical
 saved evidence keeps its bounded paging and narrow-screen reading behavior
 described above.
 
@@ -181,11 +188,16 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
-Objectives with multiple trials expand into numbered trial results, with earlier
-executions available separately. **Show trial metrics** switches group completion
-and attack success from objectives to trials; single-trial results stay flat.
-Hover over an attack-success percentage to see its fraction. Retry counts include
-resumed executions, while error notices reflect current outcomes. See the
+Each objective is one row in its display group, including objectives that have not
+run yet; a group lists its first 100, and **Datasets & objectives** lists them all.
+An objective with several trials expands to its numbered trials; a trial shows its
+latest execution, and **Attack history** lists every execution. When a run repeats
+objectives, groups show **Objective ASR** and **Trial ASR**; other runs show
+**Attack success**. Hover over a percentage to see its fraction. A trial's row counts
+its errored executions and shows the most recent error, with **Show more** when it
+is long; an objective's row totals its trials' errors as a count, and the objective
+dialog counts them without the messages. Retry counts include resumed executions;
+error notices reflect current outcomes. See the
 [scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for verdicts, denominators, and historical counts.
 
@@ -213,11 +225,9 @@ These hints appear separately from exact stored counts and provenance. Missing f
 appear as unknown, and invalid provider metadata does not prevent browsing stored datasets.
 Local provider source links come from the bundled dataset metadata. Provider links use HTTPS
 and omit credential-bearing URLs, including query strings and fragments.
-Source, License, and Access links display their destination URLs.
-Catalog cards show a short description preview and known modality, size and load-time hints;
-stored counts appear before those hints. Open a dataset for its complete description and metadata.
-Detail metadata uses separated rows with bold, colon-suffixed labels and a value column;
-on narrow screens, values wrap below and are indented within the same row.
+Catalog cards show a short description preview and known modality and load-time hints. A loaded
+dataset's card shows its stored size in the dataset page's words; only a dataset not loaded yet shows
+its provider's size hint. Open a dataset for its complete description and metadata.
 Access requirements show environment-variable names only; configuring
 credentials still requires permission from the source. Opening an unloaded provider shows
 its description on the same detail route. The view, search, filters and sort stay in the URL.
@@ -232,29 +242,25 @@ stored seeds without harm categories, not missing provider metadata.
 When memory is empty, **Learn how to load datasets into memory** opens the
 [dataset-loading guide](https://microsoft.github.io/PyRIT/latest/code/datasets/loading-datasets/).
 Use the same memory as the backend. The visible catalog checks for changes each minute.
-The catalog does not download providers or prefetch individual examples.
+The catalog does not download providers or prefetch individual seed groups.
 
-Open a dataset to inspect its stored examples. Search matches text prompts and
-objectives on the server, not dataset names, and it does not search
-simulated-conversation JSON. Filter by that seed type to find those examples.
-Matching ignores ASCII case only. Examples stay in the groups the server
-returns, including multimodal members. Expanding an example loads its stored
-records for inspection only: nothing is executed or imported into chat.
-**Show image/audio/video preview** loads supported media on demand, without
-autoplay. Reopening waits for a fresh display URL, with Show disabled while the
-request is pending. If refreshing fails, the preview stays closed and shows a
-message so you can try again. Hiding a preview stops playback.
-Filters, page size, and the open example stay in the address bar.
-The visible example page and open detail also check for stored changes each minute,
+Open a dataset to inspect its stored rows; the [GUI Datasets guide](../doc/gui/0_gui.md#datasets)
+describes what the page shows. Nothing is executed or sent.
+Search matches text prompts and objectives on the server, not dataset names, and it
+does not search simulated-conversation JSON. Filter by that seed type to find those
+seed groups. Matching and highlighting ignore case; the highlight folds one letter at a time, so it can miss a match
+the server finds through full case folding, such as "ß" for "ss".
+Filters, page size, and the open seed group stay in the address bar.
+The visible rows and open details also check for stored changes each minute,
 using the same filters and page cursor. Transient background errors keep the
 previously loaded content visible with an error message until a check succeeds.
-Deleted examples and invalid page cursors still show their explicit recovery state.
-From dataset detail, the sidebar's **Datasets** action returns to the catalog search,
+Deleted seed groups and invalid page cursors still show their explicit recovery state.
+From a dataset, the sidebar's **Datasets** action returns to the catalog search,
 facets, and sort you came from, or `/datasets` for a direct link. Entering Datasets from
 another workspace restores the last dataset view and its paging. When entered from Chat,
 **Return to Chat** returns to the originating draft or saved conversation.
-On narrow screens, scroll the example table horizontally to read its columns.
-Expanded details stack each label above its stored value.
+On narrow screens, each row's harm categories move under its text, so the table
+fits without sideways scrolling.
 
 ## Automatic data updates
 
@@ -552,8 +558,8 @@ Use the arrow keys on a stage's reorder button to move it. Focus stays on that
 stage, including when the same converter occurs more than once.
 
 **Convert** processes each input piece separately, including multiple attachments
-of the same type. **Add converted value** replaces the applied selection with the
-current successful results. Failed pieces remain unconverted and show an error.
+of the same type, and puts the successful results into the prompt, which then shows
+the original and converted values. Failed pieces remain unconverted and show an error.
 Changing an input or its pipeline clears the affected results and selections;
 late responses cannot restore them.
 
@@ -589,6 +595,15 @@ and detached elements remain excluded. Await role queries after dialog
 transitions, including when returning to background controls. This is not a
 layout engine; use Playwright for assertions about element dimensions or positioning.
 
+The setup also inserts only the generated Fluent UI styles that tests read, because
+JSDOM checks every rule each time it computes a style. To assert on another property
+of a `makeStyles` class, add it to the list in `src/setupTests.ts`; until then the
+property reads as empty.
+
+CI runs the unit tests in two shards and checks the coverage thresholds on their
+combined coverage. It skips them when a pull request or merge group changes neither
+`frontend/` nor the workflow file, so unit tests cannot read files outside `frontend/`.
+
 ### E2E Test Modes
 
 E2E flow tests run in two modes controlled by Playwright projects and an environment variable:
@@ -612,7 +627,7 @@ E2E_LIVE_MODE=true npx playwright test --project live
 E2E_LIVE_MODE=true npx playwright test
 ```
 
-The mock and seeded projects run in the **GitHub Actions** pull-request workflow. The live project is intended for a protected pipeline with an Entra identity or API keys.
+The mock, dev-server, and seeded projects run in the **GitHub Actions** pull-request workflow. The live project is intended for a protected pipeline with an Entra identity or API keys.
 
 For ordinary interactions with startup controls, call `waitForAppReady(page)`
 from `e2e/_runtime.ts` after navigation or reload. A visible control can still
@@ -626,12 +641,13 @@ an empty Operation picker can mean its saved-ID lookup is still loading.
 The operation-picker suite keeps this persistence barrier local so its deliberate
 early-startup interactions remain unsynchronized.
 
-CI runs two isolated mock shards, one serial seeded job, and one isolated
-analytics job, with one worker per job. Mock and seeded jobs start their own
-Vite server and Python backend because mock specs still depend on backend auth
-bootstrap and some API calls. The seeded job serves a production build through
-`vite preview`, and the analytics job serves its production build from the
-disposable SQLite fixture. Jobs never share backend state.
+CI runs two isolated mock shards, one `dev-server` job, one serial seeded
+job, and one isolated analytics job, with one worker per job. Mock and seeded
+jobs start their own Vite server and Python backend because mock specs still
+depend on backend auth bootstrap and some API calls. They serve a production
+build through `vite preview`, except `dev-server`, and the analytics job
+serves its production build from the disposable SQLite fixture. Jobs never share
+backend state.
 The required **Frontend E2E Tests** check merges their reports and fails
 if any shard fails, is cancelled, or is missing a report. Skipped and flaky tests
 also fail CI.
@@ -651,10 +667,19 @@ disables server reuse.
 In CI with `E2E_SEEDED_MODE=true`, Playwright starts its own backend and Vite
 servers with reuse disabled, even when `E2E_FRONTEND_PORT` is set. Adding
 `E2E_PRODUCTION_FRONTEND=true` builds the frontend and serves it with
-`vite preview` instead of the dev server. CI sets it for the seeded job because
-those specs reload the app often, and each production-bundle load is much
-faster. Mock specs need the dev server because some import `/src` modules in
-the browser.
+`vite preview` instead of the dev server, because specs reload the app often and
+each production-bundle load is much faster. A mock test that loads source files in
+the browser, such as `/src` modules or an `e2e/fixtures` page, needs the dev server:
+put `@dev-server` in its title so the `dev-server` project runs it.
+
+Node 24.0.0 through 26.13.x can abort the Vite dev server under sustained E2E
+traffic with `Lazy deopt after a fast API call with return value is unsupported`
+([nodejs/node#66870](https://github.com/nodejs/node/issues/66870)); every later
+test then fails with a refused connection. On those versions `playwright.config.ts`
+starts its dev server with `node --no-turbo-fast-api-calls`. Node 22 (used in CI)
+and Node 26.14.0 or later need no workaround. `dev.py` starts Vite through
+`npm run dev` without the flag, so on an affected version run the suite on Node 22
+or 26.14+, or set `E2E_FRONTEND_PORT` so Playwright starts its own dev server.
 
 > **Note**: `test:e2e:ui` and `test:e2e:headed` require a graphical display and won't work in headless environments like devcontainers. Use `npm run test:e2e` for CI/headless testing.
 

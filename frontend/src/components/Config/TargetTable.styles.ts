@@ -88,29 +88,6 @@ export const useTargetTableStyles = makeStyles({
     width: '160px',
     textAlign: 'center',
   },
-  modalityRow: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: tokens.spacingHorizontalXS,
-    flexWrap: 'wrap',
-  },
-  modalityIcon: {
-    fontSize: tokens.fontSizeBase500,
-    color: tokens.colorNeutralForeground2,
-  },
-  compositeIcon: {
-    position: 'relative',
-    display: 'inline-flex',
-    lineHeight: 0,
-  },
-  compositeBadge: {
-    position: 'absolute',
-    top: '-4px',
-    right: '-6px',
-    fontSize: tokens.fontSizeBase300,
-    color: tokens.colorNeutralForeground2,
-  },
   capabilityIconSupported: {
     color: tokens.colorPaletteGreenForeground1,
     fontSize: tokens.fontSizeBase500,
@@ -133,6 +110,10 @@ export const useTargetTableStyles = makeStyles({
   },
   credentialsRejectedIcon: {
     color: tokens.colorStatusDangerForeground1,
+  },
+  unhealthyIcon: {
+    color: tokens.colorStatusDangerForeground1,
+    fontSize: tokens.fontSizeBase400,
   },
   credentialsHelp: {
     maxWidth: '20rem',
@@ -184,12 +165,37 @@ export const useTargetTableStyles = makeStyles({
     textAlign: 'center',
     color: tokens.colorNeutralForeground3,
   },
+  // Narrow, since it sticks over the scrolling columns: just Hide and Delete side by side, wider for touch targets.
   actionCell: {
-    width: '100px',
+    width: '4rem',
+    paddingLeft: tokens.spacingHorizontalXXS,
+    paddingRight: tokens.spacingHorizontalXXS,
     position: 'sticky',
     insetInlineEnd: 0,
     backgroundColor: 'inherit',
     borderLeft: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+    // A shadow on the sticky edge, so a header or cell scrolled underneath reads as cut off by an overlay instead
+    // of running into the Actions column (#5392). Painted by a pseudo-element because Chromium does not paint
+    // box-shadow on the cells of a border-collapse table.
+    '::after': {
+      content: '""',
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      right: '100%',
+      width: '10px',
+      background: `linear-gradient(to left, ${tokens.colorNeutralShadowKey}, transparent)`,
+      pointerEvents: 'none',
+    },
+    [TOUCH_INPUT_QUERY]: {
+      width: '7rem',
+    },
+  },
+  rowActions: {
+    display: 'flex',
+    flexWrap: 'nowrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
   },
   actionCellBeforeDetection: {
     insetInlineEnd: DETECTION_COLUMN_WIDTH,

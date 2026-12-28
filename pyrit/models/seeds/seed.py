@@ -196,7 +196,7 @@ def _deferring(function: _JinjaCallable) -> _JinjaCallable:
     @functools.wraps(function)
     def deferring(*args: Any, **kwargs: Any) -> Any:
         for arg in (*args, *kwargs.values()):
-            if isinstance(arg, _DeferringUndefined):
+            if isinstance(arg, _LoopDeferringUndefined):
                 raise _DeferRenderError(arg._undefined_name)
         return function(*args, **kwargs)
 
@@ -454,10 +454,10 @@ class Seed(BaseModel, Generic[_SeedDataTypeT]):
         Render self.value as a template with provided parameters. For parameters in the template
         that are not provided as kwargs here, this function will leave them as is instead of raising an error.
 
-        A loop over a parameter that is not provided, or an operation on it such as a method call or an index,
-        cannot be rendered yet. Then the template is kept as-is, with a `{% set %}` in front for each provided
-        parameter it uses, so a later render keeps them. A provided value that cannot be written as a Jinja
-        literal is left for the later render to supply.
+        A loop over a parameter that is not provided, an operation on it such as a method call or an index, or a
+        Jinja filter or test applied to it cannot be rendered yet. Then the template is kept as-is, with a
+        `{% set %}` in front for each provided parameter it uses, so a later render keeps them. A provided value
+        that cannot be written as a Jinja literal is left for the later render to supply.
 
         Args:
             kwargs: Key-value pairs to replace in the SeedPrompt value.
@@ -470,6 +470,10 @@ class Seed(BaseModel, Generic[_SeedDataTypeT]):
 
         """
         env = _template_environment(_LoopDeferringUndefined)
+        # A filter or test would run on the placeholder: `upper` turns it into another name, `length` and
+        # `default` read it as empty or missing. Defer instead, as the trusted load-time render does.
+        env.tests = {name: _deferring(test) for name, test in env.tests.items()}
+        env.filters = {name: _deferring(function) for name, function in env.filters.items()}
         is_jinja_template = env.from_string(self.value)
 
         try:

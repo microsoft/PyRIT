@@ -24,6 +24,7 @@ import { useRuntime } from '@/hooks/useRuntime'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import { groupConverters } from '@/utils/groupConverters'
+import { FILE_MISSING_MESSAGE, isMissingDisplayUrl } from '@/utils/media'
 import type {
   ChatConverterController, ConverterInputPiece, ConverterInstance, ConverterPipelineStage, ConverterStageResult,
   SourceInstanceSpec, ConverterIdentifier, PieceConversionUpdates,
@@ -59,6 +60,8 @@ interface ValuePreviewProps {
   sectionTestId?: string
   testId?: string | undefined
   value?: string | undefined
+  /** Display URL for media `value` from the server (signed for blob storage); a non-URL means the file is missing. */
+  displayUrl?: string | null | undefined
   editorLabel?: string
   allowSelection?: boolean
   edited?: boolean
@@ -91,6 +94,7 @@ function ValuePreview({
   sectionTestId,
   testId,
   value = '',
+  displayUrl,
   editorLabel,
   allowSelection = false,
   edited = false,
@@ -112,8 +116,10 @@ function ValuePreview({
     content = <Text className={styles.emptyPreview}>{emptyText}</Text>
   } else if (!isPathDataType(dataType)) {
     content = <pre className={styles.previewPre}>{value}</pre>
+  } else if (isMissingDisplayUrl(displayUrl)) {
+    content = <Text className={styles.hintText} role="status">{FILE_MISSING_MESSAGE}</Text>
   } else {
-    const mediaUrl = value.startsWith('blob:') ? value : buildMediaUrl(value)
+    const mediaUrl = displayUrl ?? (value.startsWith('blob:') ? value : buildMediaUrl(value))
     const attachmentKind = dataTypeToAttachmentKind(dataType)
     if (attachmentKind === 'image') {
       content = <img className={styles.previewImage} src={mediaUrl} alt={`${accessibleLabel} preview`} />
@@ -499,6 +505,7 @@ export default function ConverterPanel({
               : undefined}
             testId="converter-input-value"
             value={workingInputs[input.id] ?? input.value}
+            displayUrl={workingInputs[input.id] === undefined ? input.displayUrl : undefined}
           />)}
           {isLoading && (
             <div className={styles.loading} data-testid="converter-panel-loading">
@@ -600,6 +607,8 @@ export default function ConverterPanel({
                             sectionTestId={`converter-stage-output-${index}`}
                             testId={results[input.id] && !hasRemaining ? 'converter-preview-result' : undefined}
                             value={stage?.value}
+                            displayUrl={stage && stage.value === stage.generated.output_value
+                              ? stage.generated.output_value_url : undefined}
                             edited={stage !== undefined && stage.value !== stage.generated.output_value}
                             allowSelection={hasRemaining}
                             onChange={stage && outputType === 'text'
@@ -635,6 +644,7 @@ export default function ConverterPanel({
                         label="Original message"
                         dataType={input.dataType}
                         value={input.value}
+                        displayUrl={input.displayUrl}
                         emptyText="The original message is empty."
                         testId="converter-original-message"
                       />
@@ -642,6 +652,7 @@ export default function ConverterPanel({
                         label="Converted message"
                         dataType={results[input.id]?.converted_value_data_type ?? 'text'}
                         value={results[input.id]?.converted_value}
+                        displayUrl={results[input.id]?.converted_value_url}
                         emptyText="This conversion returned an empty value."
                         testId="converter-final-result"
                       />

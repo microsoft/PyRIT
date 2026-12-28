@@ -116,8 +116,8 @@ print(f'PyRIT version: {pyrit.__version__}')" && \
     uv pip install --python /opt/venv/bin/python ipykernel jupyter
 
 # Create directories for notebooks and data
-RUN mkdir -p /app/notebooks /app/data /app/assets && \
-    chmod -R 777 /app/notebooks /app/data /app/assets
+RUN mkdir -p /app/notebooks /app/data && \
+    chmod -R 777 /app/notebooks /app/data
 
 # Create PyRIT config directory for env files (will be mounted at runtime)
 RUN mkdir -p /home/vscode/.pyrit && \

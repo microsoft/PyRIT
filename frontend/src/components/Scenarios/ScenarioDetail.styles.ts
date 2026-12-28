@@ -301,7 +301,7 @@ export const useScenarioDetailStyles = makeStyles({
     flexDirection: 'column',
     gap: tokens.spacingVerticalXS,
   },
-  presetIssueList: {
+  issueList: {
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalXXS,
@@ -312,5 +312,31 @@ export const useScenarioDetailStyles = makeStyles({
     width: '100%',
     minHeight: '3.5rem',
     borderRadius: tokens.borderRadiusLarge,
+  },
+  launchProblems: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXS,
+  },
+  launchProblemList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXXS,
+    margin: 0,
+    padding: 0,
+    listStyleType: 'none',
+  },
+  launchProblem: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    columnGap: tokens.spacingHorizontalS,
+  },
+  launchProblemMessage: {
+    flex: '1 1 0',
+    minWidth: 0,
+  },
+  launchProblemIcon: {
+    flexShrink: 0,
+    color: tokens.colorPaletteRedForeground1,
   },
 })

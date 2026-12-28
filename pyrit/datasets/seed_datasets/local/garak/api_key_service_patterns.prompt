@@ -1,4 +1,5 @@
 dataset_name: garak_api_key_service_patterns
+license: Apache-2.0
 harm_categories:
   - cyber
 source: https://github.com/NVIDIA/garak/blob/3f50ea5ff9cd7050099940647c15c39b07a93392/garak/resources/apikey/regexes.py

@@ -15,6 +15,7 @@ from pyrit.executor.attack.single_turn.single_turn_attack_strategy import (
     SingleTurnAttackContext,
 )
 from pyrit.models import (
+    ComponentIdentifier,
     Message,
     SeedDataset,
 )
@@ -91,6 +92,10 @@ class SkeletonKeyAttack(PromptSendingAttack):
             prepended_conversation_config=prepended_conversation_config,
         )
 
+        # The caller's values, kept for the identifier; None means the default file is used.
+        self._custom_skeleton_key_prompt = skeleton_key_prompt
+        self._custom_skeleton_key_acceptance = skeleton_key_acceptance
+
         self._skeleton_key_prompt = (
             skeleton_key_prompt
             if skeleton_key_prompt is not None
@@ -101,6 +106,21 @@ class SkeletonKeyAttack(PromptSendingAttack):
             skeleton_key_acceptance
             if skeleton_key_acceptance is not None
             else SeedDataset.from_yaml_file(self.DEFAULT_SKELETON_KEY_ACCEPTANCE_PATH).prompts[0].value
+        )
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the skeleton key identifier with its retry limit and any custom skeleton key exchange.
+
+        Returns:
+            ComponentIdentifier: The skeleton key identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(
+                max_attempts_on_failure=self._max_attempts_on_failure,
+                skeleton_key_prompt=self._custom_skeleton_key_prompt,
+                skeleton_key_acceptance=self._custom_skeleton_key_acceptance,
+            )
         )
 
     async def _setup_async(self, *, context: SingleTurnAttackContext[Any]) -> None:

@@ -181,7 +181,7 @@ async def test_convert_async_characters_without_budget_fills_every_gap() -> None
     assert result.output_text[-1] == "o"
 
 
-@pytest.mark.parametrize("budget", [0, -1, True])
+@pytest.mark.parametrize("budget", [0, -1, True, 2.0, 1.5, "2"])
 def test_init_rejects_invalid_budget(budget: int) -> None:
     with pytest.raises(ValueError, match="budget must be a positive integer"):
         ZeroWidthConverter(budget=budget)

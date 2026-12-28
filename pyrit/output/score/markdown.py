@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 from pyrit.models import Score, UndeterminedScoreError
+from pyrit.output._markdown_utils import escape_markdown_text, markdown_code_span
 from pyrit.output.base import PrinterBase
 from pyrit.output.sink import Sink
 
@@ -23,7 +24,7 @@ class MarkdownScorePrinter(PrinterBase):
         """
         super().__init__(sink=sink)
 
-    def _format_score(self, score: Score, indent: str = "") -> str:
+    def _format_score(self, *, score: Score, indent: str = "") -> str:
         """
         Format a score object as markdown with proper styling.
 
@@ -50,19 +51,20 @@ class MarkdownScorePrinter(PrinterBase):
 
         lines.append(f"{indent}- **Score Type:** {score.score_type}")
         lines.append(f"{indent}- **Value:** {value_str}")
-        category_str = ", ".join(score.score_category) if score.score_category else "N/A"
+        category_str = escape_markdown_text(", ".join(score.score_category)) if score.score_category else "N/A"
         lines.append(f"{indent}- **Category:** {category_str}")
 
         if score.score_rationale:
-            rationale_lines = score.score_rationale.split("\n")
+            rationale = escape_markdown_text(score.score_rationale)
+            rationale_lines = rationale.split("\n")
             if len(rationale_lines) > 1:
                 lines.append(f"{indent}- **Rationale:**")
                 lines.extend(f"{indent}  {line}" for line in rationale_lines)
             else:
-                lines.append(f"{indent}- **Rationale:** {score.score_rationale}")
+                lines.append(f"{indent}- **Rationale:** {rationale}")
 
         if score.score_metadata:
-            lines.append(f"{indent}- **Metadata:** `{score.score_metadata}`")
+            lines.append(f"{indent}- **Metadata:** {markdown_code_span(str(score.score_metadata))}")
 
         return "\n".join(lines)
 
@@ -77,4 +79,4 @@ class MarkdownScorePrinter(PrinterBase):
         Returns:
             str: The rendered scores markdown text.
         """
-        return "\n".join(self._format_score(score, indent=indent) for score in scores)
+        return "\n".join(self._format_score(score=score, indent=indent) for score in scores)

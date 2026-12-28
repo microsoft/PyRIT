@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.4
+#       jupytext_version: 1.19.1
 # ---
 
 # %% [markdown]
@@ -144,6 +144,10 @@ await output_attack_async(result)
 # `system` / `user` / `assistant` history before the attack adds its own turn — for example, to
 # resume a prior conversation or to plant an agreeable assistant reply. System prompts and seeded
 # `user` / `assistant` turns can be combined in the same list, and PyRIT preserves their order.
+#
+# You don't have to write these histories by hand: `generate_simulated_conversation_async` creates
+# them with an adversarial LLM — either fully simulated, or as a genuine warmup conversation with
+# the real objective target — see [Simulated Conversations](../datasets/5_simulated_conversation.ipynb).
 
 # %%
 from pyrit.models import MessagePiece
@@ -176,7 +180,7 @@ import pathlib
 
 from pyrit.models import SeedGroup, SeedPrompt
 
-image_path = str(pathlib.Path(".") / ".." / ".." / ".." / "assets" / "pyrit_architecture.png")
+image_path = str(pathlib.Path(".") / ".." / ".." / "assets" / "pyrit_architecture.png")
 
 seed_group = SeedGroup(seeds=[SeedPrompt(value=image_path, data_type="image_path")])
 

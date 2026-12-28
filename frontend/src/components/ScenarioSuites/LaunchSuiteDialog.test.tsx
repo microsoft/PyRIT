@@ -261,13 +261,15 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
     await user.selectOptions(screen.getByRole('combobox', { name: 'Target' }), 'objective-target')
     rendered.rerender(dialog({ targets: [ADVERSARIAL_TARGET], defaultObjectiveTarget: ADVERSARIAL_TARGET }))
+    await waitFor(() => expect(screen.queryAllByText(/Scorer: Resolving/)).toHaveLength(0))
     expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
     expect(mockLaunch).not.toHaveBeenCalled()
   })
 
-  it('shows every entry in declared order', () => {
+  it('shows every entry in declared order', async () => {
     renderDialog()
+    await waitFor(() => expect(screen.queryAllByText(/Scorer: Resolving/)).toHaveLength(0))
 
     const entries = within(screen.getByTestId('launch-suite-entries')).getAllByRole('listitem')
     expect(entries).toHaveLength(2)
@@ -463,12 +465,15 @@ describe('LaunchSuiteDialog', () => {
     expect(within(bar).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
-  it.each([400, 404])('does not offer to retry a readiness check the server rejected with %i', async (status) => {
+  it.each([400, 404])('lists a readiness request the server rejected with %i as an issue, without Retry', async (status) => {
     mockGetReadiness.mockRejectedValue({ isAxiosError: true, response: { status, data: { detail: 'Rejected.' } } })
     renderDialog()
 
-    const bar = await screen.findByLabelText('Preset readiness error')
-    expect(within(bar).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    // Another try fails the same way, so the rejection reads as why the preset can't launch, as on the preset pages.
+    const issues = await screen.findByLabelText('Preset configuration issues')
+    expect(issues).toHaveTextContent('Rejected.')
+    expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
   })
 
   it('enables Launch when a retried readiness check succeeds, keeping the selection', async () => {
@@ -653,12 +658,13 @@ describe('LaunchSuiteDialog', () => {
     ))
   })
 
-  it('blocks launch until the global context and objective target are ready', () => {
+  it('blocks launch until the global context and objective target are ready', async () => {
     const first = renderDialog({ defaultsReady: false })
     expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
     first.unmount()
 
     renderDialog({ defaultObjectiveTarget: null })
+    await waitFor(() => expect(screen.queryAllByText(/Scorer: Resolving/)).toHaveLength(0))
     expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
   })
 

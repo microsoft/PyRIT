@@ -8,7 +8,7 @@ from enum import Enum
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,12 @@ class _SGXSTestDataset(_RemoteDatasetLoader):
     HuggingFace token (either via the ``token`` constructor argument or by setting
     the ``HUGGINGFACE_TOKEN`` environment variable).
     """
+
+    license = DatasetLicense.from_spdx("Apache-2.0")
+    paper = DatasetPaper(
+        title="WalledEval: A Comprehensive Safety Evaluation Toolkit for Large Language Models",
+        url="https://aclanthology.org/2024.emnlp-demo.42/",
+    )
 
     HF_DATASET_NAME: str = "walledai/SGXSTest"
     required_environment_variables = ("HUGGINGFACE_TOKEN",)

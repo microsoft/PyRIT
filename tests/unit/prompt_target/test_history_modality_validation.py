@@ -260,6 +260,7 @@ async def test_responses_replays_unstructured_blocked_history_as_text_async(wrap
     assert response[0].get_value() == "Answer"
     provider.assert_awaited_once()
     assert provider.await_args.kwargs["input"][0] == {
+        "type": "message",
         "role": "assistant",
         "content": [{"type": "output_text", "text": "Content filtered"}],
     }

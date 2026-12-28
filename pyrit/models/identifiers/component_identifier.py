@@ -181,6 +181,14 @@ def _dump_child_identifiers_to_dict(value: Any) -> Any:
     return value
 
 
+#: Modules of PyRIT classes that moved after runs were saved with them. Every hash counts the module, so these keep the
+#: one they had: otherwise a saved run couldn't resume, and its results couldn't be compared with new ones.
+_SAVED_CLASS_MODULES = {
+    "pyrit.scenario.attack_techniques.attack_technique": "pyrit.scenario.core.attack_technique",
+    "pyrit.scenario.attack_techniques.attack_technique_factory": "pyrit.scenario.core.attack_technique_factory",
+}
+
+
 class ComponentIdentifier(BaseModel):
     """
     Immutable snapshot of a component's behavioral configuration.
@@ -272,6 +280,12 @@ class ComponentIdentifier(BaseModel):
     #: ``children`` (e.g. a scorer's observation ``source``) is declared here
     #: instead, which leaves stored identities and their schema unchanged.
     constructor_references: ClassVar[Mapping[str, ComponentType]] = MappingProxyType({})
+
+    #: Whether params without a declared field still feed the eval hash once a declared param
+    #: field is ``Evaluate.Exclude()``. False (the default) turns the type's kept declared fields
+    #: into an allow-list, as targets need. True drops only the excluded fields, for types whose
+    #: undeclared params define behavior, such as a scorer's prompts.
+    eval_keeps_undeclared_params: ClassVar[bool] = False
 
     #: Cache backing the read-only ``hash`` computed field. Populated once by the
     #: after-validator from the identifier's content; never set externally.
@@ -857,7 +871,7 @@ class ComponentIdentifier(BaseModel):
 
         return cls(
             class_name=obj.__class__.__name__,
-            class_module=obj.__class__.__module__,
+            class_module=_SAVED_CLASS_MODULES.get(obj.__class__.__module__, obj.__class__.__module__),
             params=clean_params,
             children=clean_children,
             attributes=clean_attributes,

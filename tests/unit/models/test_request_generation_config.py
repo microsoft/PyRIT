@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 import json
-from typing import Any, ClassVar
+from typing import Any, ClassVar, assert_type
 
 import pytest
 
@@ -208,3 +208,49 @@ def test_clearing_owned_metadata_preserves_unrelated_options() -> None:
     assert "_pyrit_generation" in metadata
     RequestGenerationInfo.clear_metadata(metadata)
     assert metadata == {"web_search_config": {"mode": "disabled"}}
+
+
+class _DerivedRequestGenerationConfig(RequestGenerationConfig):
+    pass
+
+
+class _DerivedRequestGenerationInfo(RequestGenerationInfo):
+    pass
+
+
+def _request_generation_info() -> RequestGenerationInfo:
+    return RequestGenerationInfo(
+        temperature=ParameterResolution(requested=0.2, resolved=0.2, source="request"),
+        request_piece_ids=("piece",),
+    )
+
+
+@pytest.mark.parametrize("config_cls", [RequestGenerationConfig, _DerivedRequestGenerationConfig])
+def test_request_generation_config_factories_return_calling_class(
+    config_cls: type[RequestGenerationConfig],
+) -> None:
+    metadata = RequestGenerationConfig(temperature=0.2).to_metadata()
+    message = Message(message_pieces=[MessagePiece(role="user", original_value="hi", prompt_metadata=metadata)])
+
+    assert type(config_cls.from_metadata(metadata=metadata)) is config_cls
+    assert type(config_cls.from_message(message)) is config_cls
+
+
+@pytest.mark.parametrize("info_cls", [RequestGenerationInfo, _DerivedRequestGenerationInfo])
+def test_request_generation_info_from_metadata_returns_calling_class(info_cls: type[RequestGenerationInfo]) -> None:
+    restored = info_cls.from_metadata(metadata=_request_generation_info().to_metadata())
+
+    assert type(restored) is info_cls
+    assert info_cls.from_metadata(metadata={}) is None
+
+
+def test_request_generation_factories_preserve_subclass_type() -> None:
+    metadata = RequestGenerationConfig(temperature=0.2).to_metadata()
+    message = Message(message_pieces=[MessagePiece(role="user", original_value="hi", prompt_metadata=metadata)])
+
+    assert_type(_DerivedRequestGenerationConfig.from_metadata(metadata=metadata), _DerivedRequestGenerationConfig)
+    assert_type(_DerivedRequestGenerationConfig.from_message(message), _DerivedRequestGenerationConfig)
+    assert_type(
+        _DerivedRequestGenerationInfo.from_metadata(metadata=_request_generation_info().to_metadata()),
+        _DerivedRequestGenerationInfo | None,
+    )

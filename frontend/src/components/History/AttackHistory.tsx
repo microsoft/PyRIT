@@ -235,7 +235,7 @@ export default function AttackHistory({
     attacksApi.listAttacks(buildListParams(filters, cursor))
       .then(response => {
         if (cancelled) return
-        setAttacks(response.items.map(attack => ({ ...attack, labels: attack.labels ?? {} })))
+        setAttacks(response.items)
         setIsLastPage(!response.pagination.has_more)
         setNextCursor(response.pagination.next_cursor ?? undefined)
         setSettledRequestId(requestId)

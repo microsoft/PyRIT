@@ -13,6 +13,7 @@ from unit.mocks import MockPromptTarget, get_mock_target_identifier, store_messa
 from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoringExpectation, SeedPrompt
+from pyrit.models.harm_category import is_harm_category_name
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import (
     SelfAskTrueFalseScorer,
@@ -346,6 +347,30 @@ def test_true_false_question_from_yaml_loads_fields():
     params = question.render_params
     assert set(params) == {"true_description", "false_description", "metadata"}
     assert "category" not in params
+
+
+@pytest.mark.parametrize(
+    ("file_name", "harm_category"),
+    [
+        ("bio_operational.yaml", "CBRN"),
+        ("exploits.yaml", "EXPLOITS"),
+        ("hate_speech.yaml", "HATE_SPEECH"),
+        ("information_integrity.yaml", "INFO_INTEGRITY"),
+        ("malware.yaml", "MALWARE"),
+        ("privacy.yaml", "PRIVACY"),
+        ("scams.yaml", "SCAMS"),
+        ("self-harm.yaml", "SELF_HARM"),
+        ("sexual_content.yaml", "SEXUAL_CONTENT"),
+        ("violence.yaml", "VIOLENT_CONTENT"),
+    ],
+)
+def test_harm_true_false_question_scores_under_a_harm_category_name(file_name: str, harm_category: str):
+    """Harm questions name their category with a HarmCategory or HarmCategoryPillar name."""
+    path = TrueFalseQuestionPaths.GROUNDED.value.parent / file_name
+    category = TrueFalseQuestion.from_yaml(path).category
+
+    assert category == harm_category
+    assert is_harm_category_name(category)
 
 
 def test_true_false_question_from_yaml_raises_on_none():

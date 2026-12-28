@@ -850,6 +850,28 @@ async def test_convert_values_skips_error_pieces_without_data_type_filter_async(
     assert healthy_piece.converter_identifiers == [converter.get_identifier()]
 
 
+async def test_convert_values_skips_reasoning_pieces_without_data_type_filter_async(
+    *, mock_memory_instance: MagicMock
+) -> None:
+    reasoning_piece = MessagePiece(
+        role="assistant",
+        original_value='{"type":"reasoning","summary":[]}',
+        original_value_data_type="reasoning",
+    )
+    original_reasoning = reasoning_piece.model_dump()
+    text_piece = MessagePiece(role="assistant", original_value="Hello", conversation_id=reasoning_piece.conversation_id)
+    message = Message(message_pieces=[reasoning_piece, text_piece])
+    converter = ROT13Converter()
+
+    await PromptNormalizer().convert_values_async(
+        converter_configurations=[ConverterConfiguration(converters=[converter])], message=message
+    )
+
+    assert reasoning_piece.model_dump() == original_reasoning
+    assert text_piece.converted_value == "Uryyb"
+    assert text_piece.converter_identifiers == [converter.get_identifier()]
+
+
 async def test_send_prompt_async_response_converters_pass_blocked_response_through_async(
     *, mock_memory_instance, seed_group
 ) -> None:

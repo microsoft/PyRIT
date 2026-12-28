@@ -12,10 +12,9 @@ implementation instead of re-inventing message construction.
 """
 
 from collections.abc import MutableSequence
-from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
+from pyrit.common import get_file_name
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
 from pyrit.memory.storage import convert_local_file_to_data_url_async, convert_local_image_to_data_url_async
 from pyrit.models import (
@@ -187,7 +186,7 @@ async def build_file_content_entry_async(*, message_piece: MessagePiece) -> dict
         raise ValueError(f"File inputs are only supported in user messages. Received role: {message_piece.api_role}.")
     file_path = message_piece.converted_value
     file_data = await convert_local_file_to_data_url_async(file_path)
-    return {"type": "file", "file": {"filename": Path(urlparse(file_path).path).name, "file_data": file_data}}
+    return {"type": "file", "file": {"filename": get_file_name(file_path), "file_data": file_data}}
 
 
 def should_skip_audio_piece(

@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.seed_dataset_provider import DatasetDeclarationError, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
 )
 from pyrit.memory import CentralMemory, set_seed_sha256_async
 from pyrit.models import SeedDataset
+from pyrit.models.seeds import read_yaml_dataset_license, read_yaml_dataset_paper
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
@@ -33,7 +34,8 @@ class _LocalDatasetLoader(SeedDatasetProvider):
     Loader for local YAML dataset files.
 
     This loader discovers and loads datasets from local YAML files.
-    Each YAML file should be in the standard SeedDataset format.
+    Each YAML file should be in the standard SeedDataset format. Its header may also
+    declare the dataset's ``license`` (an SPDX ID), ``paper_url``, and ``paper_title``.
     """
 
     should_register = False
@@ -44,6 +46,10 @@ class _LocalDatasetLoader(SeedDatasetProvider):
 
         Args:
             file_path: Path to the YAML dataset file.
+
+        Raises:
+            DatasetDeclarationError: If the file's header declares a malformed ``license``, ``paper_url``, or
+                ``paper_title``.
         """
         self.file_path = file_path
 
@@ -60,6 +66,16 @@ class _LocalDatasetLoader(SeedDatasetProvider):
         except Exception as e:
             logger.warning(f"Could not pre-load dataset from {file_path}: {e}")
             self._dataset_name = file_path.stem
+            return
+
+        # Read outside the try so a malformed declaration raises instead of falling back to the file name.
+        try:
+            self.license = read_yaml_dataset_license(dataset)
+            self.paper = read_yaml_dataset_paper(dataset)
+        except ValueError as exc:
+            raise DatasetDeclarationError(
+                f"Dataset file '{file_path}' declares an invalid license or paper: {exc}"
+            ) from exc
 
     @property
     def dataset_name(self) -> str:

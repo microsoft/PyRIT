@@ -7,7 +7,6 @@ import {
   type ScenarioConfigFields,
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
-import { withScanLevelLoading } from '@/components/Scenarios/datasetPresentation'
 import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
 import type {
@@ -67,7 +66,7 @@ export function presetToConfigState(
     includeBaseline: scenario.baseline_policy === 'forbidden'
       ? false
       : preset.include_baseline ?? defaults.includeBaseline,
-    datasets: preset.datasets ? withScanLevelLoading(preset.datasets) : defaults.datasets,
+    seed_groups: preset.seed_groups ?? defaults.seed_groups,
     scenarioParamValues: getInitialFormValues(
       scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,
@@ -93,7 +92,7 @@ export function buildPresetScenarioConfig(
       (parameter) => !Object.prototype.hasOwnProperty.call(untouched, parameter.name),
     ),
     scenarioParamValues: state.scenarioParamValues,
-    datasets: state.datasets,
+    seed_groups: state.seed_groups,
     includeBaseline: state.includeBaseline,
   })
   if (!result.ok || Object.keys(untouched).length === 0) {
@@ -108,12 +107,16 @@ export function buildPresetScenarioConfig(
   }
 }
 
-interface PresetIdentity {
-  name: string
-  scenarioName: string
+/** The preset fields edited alongside the scenario configuration. */
+interface PresetFields {
   description: string
   /** The registered objective scorer name, or `null` to use the scenario default. */
   objectiveScorer: string | null
+}
+
+interface PresetIdentity extends PresetFields {
+  name: string
+  scenarioName: string
 }
 
 interface PresetWriteContext {
@@ -179,6 +182,9 @@ function presetScenarioParams(
   return Object.keys(merged).length > 0 ? merged : null
 }
 
+/** Everything a preset stores except its name and scenario. */
+export type PresetSettings = Omit<ScenarioPreset, 'name' | 'scenario_name'>
+
 /** Keeps launch defaults this editor has no control for and drops the section when it is empty. */
 function presetLaunchDefaults(
   objectiveScorer: string | null,
@@ -203,9 +209,25 @@ export function configToPreset(
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): ScenarioPreset {
+  return {
+    name,
+    scenario_name: scenarioName,
+    ...configToPresetSettings({ description, objectiveScorer }, config, context),
+  }
+}
+
+/**
+ * The settings `configToPreset` writes, for a new preset whose name is chosen only when it
+ * is saved. A field left at the scenario's default stays unset.
+ */
+export function configToPresetSettings(
+  { description, objectiveScorer }: PresetFields,
+  config: ScenarioConfigFields,
+  context: PresetWriteContext,
+): PresetSettings {
   const { scenario, previous } = context
   const defaults = scenarioOwnedDefaults(scenario)
-  const preset: ScenarioPreset = { name, scenario_name: scenarioName }
+  const preset: PresetSettings = {}
 
   const trimmedDescription = description.trim()
   if (trimmedDescription.length > 0) {
@@ -234,8 +256,8 @@ export function configToPreset(
   ) {
     preset.include_baseline = includeBaseline
   }
-  if (config.datasets) {
-    preset.datasets = config.datasets
+  if (config.seed_groups) {
+    preset.seed_groups = config.seed_groups
   }
   const scenarioParams = presetScenarioParams(config, context, defaults.scenarioParams)
   if (scenarioParams) {

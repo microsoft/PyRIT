@@ -158,7 +158,9 @@ class TestCopilotAuthenticatorCacheManagement:
             "pyrit.auth.copilot_authenticator.build_encrypted_persistence",
             return_value=mock_encrypted_cache,
         ) as mock_build:
-            result = CopilotAuthenticator._create_persistent_cache("/test/cache.bin", fallback_to_plaintext=False)
+            result = CopilotAuthenticator._create_persistent_cache(
+                cache_file="/test/cache.bin", fallback_to_plaintext=False
+            )
 
             mock_build.assert_called_once_with("/test/cache.bin")
             assert result == mock_encrypted_cache
@@ -178,7 +180,9 @@ class TestCopilotAuthenticatorCacheManagement:
                 return_value=mock_plaintext_cache,
             ) as mock_file_persistence,
         ):
-            result = CopilotAuthenticator._create_persistent_cache("/test/cache.bin", fallback_to_plaintext=True)
+            result = CopilotAuthenticator._create_persistent_cache(
+                cache_file="/test/cache.bin", fallback_to_plaintext=True
+            )
 
             mock_file_persistence.assert_called_once_with("/test/cache.bin")
             assert result == mock_plaintext_cache
@@ -193,7 +197,7 @@ class TestCopilotAuthenticatorCacheManagement:
             ),
             pytest.raises(Exception, match="Encryption not available"),
         ):
-            CopilotAuthenticator._create_persistent_cache("/test/cache.bin", fallback_to_plaintext=False)
+            CopilotAuthenticator._create_persistent_cache(cache_file="/test/cache.bin", fallback_to_plaintext=False)
 
     def test_save_token_to_cache_with_expiry(self, mock_env_vars, mock_persistent_cache):
         """Test saving token to cache with expiration time."""

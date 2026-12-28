@@ -10,13 +10,11 @@ import pytest
 from pydantic import ValidationError
 from unit.assert_mocks import (
     make_assert_config,
-    make_assert_generation_target,
     make_assert_result,
-    make_assert_taxonomy,
 )
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets import AssertProvider, SeedDatasetProvider, TargetObjectiveProvider
+from pyrit.datasets import AssertProvider, DatasetFetchError, SeedDatasetProvider, TargetObjectiveProvider
 from pyrit.datasets.seed_datasets import generated
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
@@ -205,8 +203,9 @@ class TestAssertProvider:
         configuration = DatasetAttackConfiguration(
             sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
         )
-        with pytest.raises(ValidationError, match="Requested 6 seed groups, received 5"):
+        with pytest.raises(DatasetFetchError, match="Requested 6 seed groups, received 5") as raised:
             await configuration.prepare_async()
+        assert isinstance(raised.value.__cause__, ValidationError)
         assert not await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
 
     async def test_provider_rejects_a_different_request_async(self) -> None:
@@ -257,46 +256,14 @@ async def _recorded_seeds_async(memory: MemoryInterface, *, config: AssertGenera
     result = make_assert_result(config=config)
     dataset = await AssertProvider(dataset_name="recorded", result=result).fetch_dataset_async()
     await memory.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
-    return (await memory.get_newest_objective_examples_async(dataset_names=["recorded"]))["recorded"]
+    return (await memory.get_newest_objective_seed_group_members_async(dataset_names=["recorded"]))["recorded"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_recorded_generation_runs_the_request_its_objectives_record_async(
+async def test_recorded_request_is_read_from_the_stored_objectives_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     config = make_assert_config()
     seeds = await _recorded_seeds_async(sqlite_instance, config=config)
-    provider = AssertProvider.from_recorded_generation(
-        dataset_name="recorded", seeds=seeds, get_target={"generation": make_assert_generation_target()}.get
-    )
-    with patch.object(
-        AssertGenerator, "execute_async", new_callable=AsyncMock, return_value=make_assert_result(config=config)
-    ) as execute:
-        dataset = await provider.fetch_dataset_async(cache=False)
     assert AssertProvider.read_recorded_request(seeds) == config
-    assert execute.await_args.kwargs == {"config": config}
-    assert {seed.dataset_name for seed in dataset.seeds} == {"recorded"}
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("reviewed", "roles"), [(False, ["generation", "research"]), (True, ["generation"])])
-async def test_recorded_generation_resolves_only_the_roles_left_to_run_async(
-    sqlite_instance: MemoryInterface, reviewed: bool, roles: list[str]
-) -> None:
-    # A saved review supplies the taxonomy and dimensions, so research has nothing left to run.
-    config = make_assert_config(taxonomy=make_assert_taxonomy() if reviewed else None)
-    seeds = await _recorded_seeds_async(sqlite_instance, config=config)
-    get_target = MagicMock(side_effect={"generation": make_assert_generation_target()}.get)
-    AssertProvider.from_recorded_generation(dataset_name="recorded", seeds=seeds, get_target=get_target)
-    assert [call.args[0] for call in get_target.call_args_list] == roles
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_recorded_generation_needs_recorded_settings_and_a_generation_target_async(
-    sqlite_instance: MemoryInterface,
-) -> None:
-    with pytest.raises(ValueError, match="records no ASSERT generation settings"):
-        AssertProvider.from_recorded_generation(dataset_name="recorded", seeds=[], get_target=MagicMock())
-    seeds = await _recorded_seeds_async(sqlite_instance, config=make_assert_config())
-    with pytest.raises(ValueError, match="no generation target"):
-        AssertProvider.from_recorded_generation(dataset_name="recorded", seeds=seeds, get_target=lambda role: None)
+    assert AssertProvider.read_recorded_request([]) is None

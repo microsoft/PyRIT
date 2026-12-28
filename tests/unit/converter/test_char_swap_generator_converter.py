@@ -158,3 +158,38 @@ async def test_char_swap_converter_proportion_unchanged_with_iterations():
     assert words[1] == "multiple"
     assert words[3] == "here"
     assert words[4] == "today"
+
+
+@pytest.mark.parametrize(
+    "prompt,mock_positions,expected",
+    [
+        # Decomposed "naïve": the diaeresis stays on the i, which swaps with v as one character
+        ("nai\u0308ve", [2], "navi\u0308e"),
+        # Decomposed "café": the accent stays on the e when the last two characters swap
+        ("cafe\u0301", [2], "cae\u0301f"),
+    ],
+)
+async def test_char_swap_converter_keeps_combining_marks_with_base_async(
+    *, prompt: str, mock_positions: list[int], expected: str
+) -> None:
+    converter = CharSwapConverter(
+        max_iterations=len(mock_positions),
+        word_selection_strategy=WordProportionSelectionStrategy(proportion=1.0),
+    )
+
+    with patch.object(converter, "_get_random_generator") as mock_get_rng:
+        mock_get_rng.return_value.randint.side_effect = mock_positions
+        result = await converter.convert_async(prompt=prompt)
+
+    assert result.output_text == expected
+
+
+async def test_char_swap_converter_counts_user_perceived_characters_async() -> None:
+    # "e\u0301te" is three characters on screen, so it is too short to perturb
+    converter = CharSwapConverter(
+        max_iterations=1, word_selection_strategy=WordProportionSelectionStrategy(proportion=1.0)
+    )
+
+    result = await converter.convert_async(prompt="e\u0301te")
+
+    assert result.output_text == "e\u0301te"

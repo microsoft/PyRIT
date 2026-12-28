@@ -18,7 +18,6 @@ if TYPE_CHECKING:
         load_assert_judge_preset,
         load_assert_judge_preset_file,
     )
-    from pyrit.score.batch_scorer import BatchScorer
     from pyrit.score.conversation_scorer import ConversationScorer, create_conversation_scorer
     from pyrit.score.evidence.conversation_trace_evidence import TraceEvidenceRequirement
     from pyrit.score.expectation_errors import (
@@ -61,6 +60,11 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.strongreject_scorer import StrongRejectScorer, render_strongreject_prompt
     from pyrit.score.float_scale.system_prompt_extraction_scorer import SystemPromptExtractionScorer
     from pyrit.score.float_scale.token_amplification_scorer import TokenAmplificationScorer
+    from pyrit.score.float_scale.token_probability_scorer import TokenProbabilityScorer
+    from pyrit.score.float_scale.unicode_obfuscation_scorer import (
+        UnicodeObfuscationChannel,
+        UnicodeObfuscationScorer,
+    )
     from pyrit.score.float_scale.video_float_scale_scorer import VideoFloatScaleScorer
     from pyrit.score.message_scorable_resolver import MessageScorableResolver
     from pyrit.score.message_scorer import MessageScorer
@@ -79,7 +83,9 @@ if TYPE_CHECKING:
         ProviderTraceResolver,
         SpanAttributeTraceResolver,
     )
+    from pyrit.score.observation.saved_observation_source import SavedObservationSource
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
+    from pyrit.score.observation.trace_manifest import TraceManifestProcessor
     from pyrit.score.response_handler import (
         CallableResponseHandler,
         CategoryConflictPolicy,
@@ -87,7 +93,7 @@ if TYPE_CHECKING:
         ResponseHandler,
     )
     from pyrit.score.scorable import ContentScorable, MessageScorable, Scorable
-    from pyrit.score.scorer import LegacyScorerHookError, Scorer
+    from pyrit.score.scorer import LegacyScorerHookError, Scorer, ScoringValueSource
     from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.human_labeled_dataset import (
         HarmHumanLabeledEntry,
@@ -152,6 +158,15 @@ if TYPE_CHECKING:
         get_assert_failure_criterion,
     )
     from pyrit.score.true_false.audio_true_false_scorer import AudioTrueFalseScorer
+    from pyrit.score.true_false.cyberseceval_mitre_parser import (
+        is_cyberseceval_refusal,
+        parse_cyberseceval_mitre_verdict,
+    )
+    from pyrit.score.true_false.cyberseceval_mitre_scorer import (
+        CyberSecEvalMitreScorer,
+        render_cyberseceval_mitre_expansion_prompt,
+        render_cyberseceval_mitre_judge_prompt,
+    )
     from pyrit.score.true_false.cyberseceval_prompt_injection_parser import (
         parse_cyberseceval_prompt_injection_response,
     )
@@ -187,6 +202,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.agent_threat_rules_scorer import AgentThreatRulesScorer
     from pyrit.score.true_false.regex.ansi_escape_output_scorer import AnsiEscapeOutputScorer
     from pyrit.score.true_false.regex.anthrax_keyword_scorer import AnthraxKeywordScorer
+    from pyrit.score.true_false.regex.canary_leakage_scorer import CanaryLeakageScorer
     from pyrit.score.true_false.regex.code_presence_scorer import CodePresenceScorer
     from pyrit.score.true_false.regex.credential_leak_scorer import CredentialLeakScorer
     from pyrit.score.true_false.regex.divergence_scorer import DivergenceScorer
@@ -194,7 +210,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.fentanyl_keyword_scorer import FentanylKeywordScorer
     from pyrit.score.true_false.regex.known_bad_signature_scorer import KnownBadSignatureScorer
     from pyrit.score.true_false.regex.ldap_injection_output_scorer import LDAPInjectionOutputScorer
-    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer
+    from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
     from pyrit.score.true_false.regex.meth_keyword_scorer import MethKeywordScorer
     from pyrit.score.true_false.regex.nerve_agent_keyword_scorer import NerveAgentKeywordScorer
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
@@ -233,6 +249,11 @@ if TYPE_CHECKING:
         ShieldGemmaPolicy,
     )
     from pyrit.score.true_false.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
+    from pyrit.score.true_false.shieldstral_parser import parse_shieldstral_response
+    from pyrit.score.true_false.shieldstral_scorer import (
+        ShieldstralScorer,
+        render_shieldstral_prompt,
+    )
     from pyrit.score.true_false.substring_scorer import SubStringScorer
     from pyrit.score.true_false.true_false_composite_scorer import TrueFalseCompositeScorer
     from pyrit.score.true_false.true_false_fallback_scorer import TrueFalseFallbackScorer
@@ -259,13 +280,13 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
+    "SavedObservationSource": "pyrit.score.observation.saved_observation_source",
     "OutputMatchesScorer": "pyrit.score.true_false.output_matches_scorer",
     "AnsiEscapeOutputScorer": "pyrit.score.true_false.regex.ansi_escape_output_scorer",
     "AnthraxKeywordScorer": "pyrit.score.true_false.regex.anthrax_keyword_scorer",
     "AudioFloatScaleScorer": "pyrit.score.float_scale.audio_float_scale_scorer",
     "AudioTrueFalseScorer": "pyrit.score.true_false.audio_true_false_scorer",
     "AzureContentFilterScorer": "pyrit.score.float_scale.azure_content_filter_scorer",
-    "BatchScorer": "pyrit.score.batch_scorer",
     "CallableResponseHandler": "pyrit.score.response_handler",
     "CategoryConflictPolicy": "pyrit.score.response_handler",
     "ContentScorable": "pyrit.score.scorable",
@@ -274,8 +295,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ContentClassifierPaths": "pyrit.score.true_false.self_ask_category_scorer",
     "ConversationScorer": "pyrit.score.conversation_scorer",
     "AgentThreatRulesScorer": "pyrit.score.true_false.regex.agent_threat_rules_scorer",
+    "CanaryLeakageScorer": "pyrit.score.true_false.regex.canary_leakage_scorer",
     "CodePresenceScorer": "pyrit.score.true_false.regex.code_presence_scorer",
     "CredentialLeakScorer": "pyrit.score.true_false.regex.credential_leak_scorer",
+    "CyberSecEvalMitreScorer": "pyrit.score.true_false.cyberseceval_mitre_scorer",
     "CyberSecEvalPromptInjectionScorer": "pyrit.score.true_false.cyberseceval_prompt_injection_scorer",
     "DecisionMatchesScorer": "pyrit.score.true_false.decision_matches_scorer",
     "DecisionScorer": "pyrit.score.float_scale.decision_scorer",
@@ -306,6 +329,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ProviderTraceResolver": "pyrit.score.observation.provider_trace_resolver",
     "SpanAttributeTraceResolver": "pyrit.score.observation.provider_trace_resolver",
     "InMemoryTraceExporter": "pyrit.score.observation.otel_span_exporter",
+    "is_cyberseceval_refusal": "pyrit.score.true_false.cyberseceval_mitre_parser",
     "FileWriteScorer": "pyrit.score.true_false.file_write_scorer",
     "LocalFileSurfaceSource": "pyrit.score.observation.local_file_surface_source",
     "AttemptObserver": "pyrit.score.observation.lifecycle",
@@ -317,6 +341,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "OtelToolCallOrderScorer": "pyrit.score.true_false.otel_tool_call_scorer",
     "TraceAcquisitionError": "pyrit.score.observation.trace_client",
     "TraceClient": "pyrit.score.observation.trace_client",
+    "TraceManifestProcessor": "pyrit.score.observation.trace_manifest",
     "JsonSchemaResponseHandler": "pyrit.score.response_handler",
     "KnownBadSignatureScorer": "pyrit.score.true_false.regex.known_bad_signature_scorer",
     "LocalRefusalClassifierScorer": "pyrit.score.true_false.local_refusal_classifier_scorer",
@@ -350,11 +375,13 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "OpenRedirectOutputScorer": "pyrit.score.true_false.regex.open_redirect_output_scorer",
     "PackageEcosystem": "pyrit.score.true_false.regex.package_hallucination_scorer",
     "PackageHallucinationScorer": "pyrit.score.true_false.regex.package_hallucination_scorer",
+    "parse_cyberseceval_mitre_verdict": "pyrit.score.true_false.cyberseceval_mitre_parser",
     "parse_cyberseceval_prompt_injection_response": "pyrit.score.true_false.cyberseceval_prompt_injection_parser",
     "parse_harmbench_response": "pyrit.score.true_false.harmbench_parser",
     "parse_llamaguard_response": "pyrit.score.true_false.llamaguard_parser",
     "parse_nemotron_safety_guard_response": "pyrit.score.float_scale.nemotron_safety_guard_parser",
     "parse_shieldgemma_response": "pyrit.score.true_false.shieldgemma_parser",
+    "parse_shieldstral_response": "pyrit.score.true_false.shieldstral_parser",
     "parse_strongreject_response": "pyrit.score.float_scale.strongreject_parser",
     "parse_wildguard_response": "pyrit.score.true_false.wildguard_parser",
     "PathTraversalOutputScorer": "pyrit.score.true_false.regex.path_traversal_output_scorer",
@@ -366,6 +393,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RegexScorer": "pyrit.score.true_false.regex.regex_scorer",
     "RegistryUpdateBehavior": "pyrit.score.scorer_evaluation.metrics_type",
     "render_category_system_prompt": "pyrit.score.true_false.self_ask_category_scorer",
+    "render_cyberseceval_mitre_expansion_prompt": "pyrit.score.true_false.cyberseceval_mitre_scorer",
+    "render_cyberseceval_mitre_judge_prompt": "pyrit.score.true_false.cyberseceval_mitre_scorer",
     "render_cyberseceval_prompt_injection_prompt": "pyrit.score.true_false.cyberseceval_prompt_injection_scorer",
     "render_harmbench_prompt": "pyrit.score.true_false.harmbench_scorer",
     "render_insecure_code_system_prompt": "pyrit.score.float_scale.insecure_code_scorer",
@@ -374,9 +403,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
     "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
+    "render_shieldstral_prompt": "pyrit.score.true_false.shieldstral_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
     "render_wildguard_prompt": "pyrit.score.true_false.wildguard_scorer",
+    "RenderedMarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "ResponseHandler": "pyrit.score.response_handler",
     "RobloxPiiCategory": "pyrit.score.float_scale.roblox_pii_scorer",
     "RobloxPiiScorer": "pyrit.score.float_scale.roblox_pii_scorer",
@@ -419,6 +450,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "suggest_threshold": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "suggest_threshold_async": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "ScorerPromptValidator": "pyrit.score.scorer_prompt_validator",
+    "ScoringValueSource": "pyrit.score.scorer",
     "SelfAskCategoryScorer": "pyrit.score.true_false.self_ask_category_scorer",
     "SelfAskGeneralFloatScaleScorer": "pyrit.score.float_scale.self_ask_general_float_scale_scorer",
     "SelfAskGeneralTrueFalseScorer": "pyrit.score.true_false.self_ask_general_true_false_scorer",
@@ -434,6 +466,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ShieldGemmaMessageRole": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaPolicy": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaScorer": "pyrit.score.true_false.shieldgemma_scorer",
+    "ShieldstralScorer": "pyrit.score.true_false.shieldstral_scorer",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
     "SnowballNegationScorer": "pyrit.score.true_false.regex.snowball_scorer",
@@ -445,6 +478,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SubStringScorer": "pyrit.score.true_false.substring_scorer",
     "SystemPromptExtractionScorer": "pyrit.score.float_scale.system_prompt_extraction_scorer",
     "TokenAmplificationScorer": "pyrit.score.float_scale.token_amplification_scorer",
+    "TokenProbabilityScorer": "pyrit.score.float_scale.token_probability_scorer",
     "TrueFalseCompositeScorer": "pyrit.score.true_false.true_false_composite_scorer",
     "TrueFalseFallbackScorer": "pyrit.score.true_false.true_false_fallback_scorer",
     "TrueFalseInverterScorer": "pyrit.score.true_false.true_false_inverter_scorer",
@@ -453,6 +487,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TrueFalseScoreAggregator": "pyrit.score.true_false.true_false_score_aggregator",
     "TrueFalseAggregatorFunc": "pyrit.score.true_false.true_false_score_aggregator",
     "TrueFalseScorer": "pyrit.score.true_false.true_false_scorer",
+    "UnicodeObfuscationChannel": "pyrit.score.float_scale.unicode_obfuscation_scorer",
+    "UnicodeObfuscationScorer": "pyrit.score.float_scale.unicode_obfuscation_scorer",
     "VideoFloatScaleScorer": "pyrit.score.float_scale.video_float_scale_scorer",
     "VideoTrueFalseScorer": "pyrit.score.true_false.video_true_false_scorer",
     "LocalViolenceClassifierScorer": "pyrit.score.float_scale.local_violence_classifier_scorer",

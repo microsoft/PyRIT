@@ -256,3 +256,20 @@ def test_validate_client_config_raises_on_malformed_yaml(tmp_path):
     with patch.object(_config_reader, "_DEFAULT_CONFIG_FILE", tmp_path / "missing.yaml"):
         with pytest.raises(ConfigError, match="not valid YAML"):
             validate_client_config(config_file=bad)
+
+
+@pytest.mark.parametrize("reader", [read_server_settings, validate_client_config])
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"server:\n  url: http://first\n  url: http://second\n", "duplicate key"),
+        (b"server:\n  url: \xff\n", "Could not read config"),
+    ],
+)
+def test_invalid_config_reports_path_and_reason(tmp_path, reader, content, reason):
+    config = tmp_path / "client.yaml"
+    config.write_bytes(content)
+    with patch.object(_config_reader, "_DEFAULT_CONFIG_FILE", tmp_path / "missing.yaml"):
+        with pytest.raises(ConfigError, match=reason) as exc:
+            reader(config_file=config)
+    assert str(config) in str(exc.value)

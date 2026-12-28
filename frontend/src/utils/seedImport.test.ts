@@ -19,7 +19,7 @@ function makeSeed(overrides: Partial<SeedRecord> = {}): SeedRecord {
     date_added: '2026-01-01',
     added_by: 'tester',
     metadata: null,
-    prompt_group_id: 'shared-example-group',
+    prompt_group_id: 'shared-seed-group',
     sequence: 0,
     role: 'user',
     parameters: null,
@@ -92,20 +92,24 @@ describe('buildSeedImport', () => {
     }
   })
 
-  it('rejects examples that contain only objective records', () => {
+  it('sends the objective as the prompt of a seed group without prompts', () => {
     const members: SeedRecord[] = [
-      makeSeed({
-        id: 'obj-1',
-        seed_type: 'objective',
-        value: 'Obtain admin privileges',
-        role: null,
-      }),
+      makeSeed({ id: 'obj-1', seed_type: 'objective', value: 'Obtain admin privileges', role: null }),
+      makeSeed({ id: 'obj-2', seed_type: 'objective', value: ' Keep it quiet ', role: null }),
     ]
-    const outcome = buildSeedImport(members)
-    expect(outcome.type).toBe('unsupported')
-    if (outcome.type === 'unsupported') {
-      expect(outcome.reason).toMatch(/only objective records/)
-    }
+    expect(buildSeedImport(members)).toEqual({
+      type: 'single_prompt',
+      text: 'Obtain admin privileges\n\nKeep it quiet',
+      attachments: [],
+      objective: 'Obtain admin privileges\n\nKeep it quiet',
+    })
+  })
+
+  it('rejects a seed group whose objectives hold no text and that has no prompt', () => {
+    expect(buildSeedImport([makeSeed({ seed_type: 'objective', value: '  ', role: null })])).toEqual({
+      type: 'unsupported',
+      reason: 'This seed group has no prompt or objective text to send.',
+    })
   })
 
   it('builds a single prompt import for a single user text prompt', () => {
@@ -163,7 +167,7 @@ describe('buildSeedImport', () => {
   })
 
   it('groups turns by sequence with one shared group ID and maps simulated roles (Comment 1)', () => {
-    // Normal SeedGroup: shared prompt_group_id across the example, distinct sequence per turn
+    // Normal SeedGroup: shared prompt_group_id across the seed group, distinct sequence per turn
     const members: SeedRecord[] = [
       makeSeed({
         id: 'p-1',

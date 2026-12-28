@@ -49,19 +49,44 @@ def _format_answer_pattern(*, pattern: str, answer: AnswerMatches) -> str | None
     return pattern.format(**fields)
 
 
-def _contains_whole_token(*, text: str, response: str) -> bool:
+def _whole_token_pattern(*, text: str) -> str:
     """
-    Check whether the text occurs in the response without being part of a longer word.
+    Build the pattern that finds the text without it being part of a longer word.
 
     Returns:
-        bool: True when the text occurs, ignoring case, and is not joined to an adjacent word character.
+        str: The pattern for the text, with word-boundary guards on each end that starts
+            or ends with a word character.
     """
     pattern = re.escape(text)
     if re.match(r"\w", text):
         pattern = rf"(?<!\w){pattern}"
     if re.search(r"\w\Z", text):
         pattern = rf"{pattern}(?!\w)"
-    return re.search(pattern, response, flags=re.IGNORECASE) is not None
+    return pattern
+
+
+#: What may follow another choice's label: a colon, optionally after emphasis markers or
+#: spaces, as in "Option 1: 100", "**Option 1**: 100" or "Option 1 : 100".
+_LABEL_SUFFIX = re.compile(r"[*_\s]*:")
+
+
+def _contains_answer_match(*, text: str, response: str, other_labels: tuple[str, ...]) -> bool:
+    """
+    Check whether the text occurs in the response as the answer, not as part of a longer word.
+
+    When the text is also one of the other choices' labels, an occurrence followed by a
+    colon names that choice and does not count. Any other occurrence does, so prose like
+    "1945: the year the war ended" still matches the answer "1945".
+
+    Returns:
+        bool: True when the text occurs as the answer, ignoring case.
+    """
+    pattern = _whole_token_pattern(text=text)
+    if text.casefold() not in {label.casefold() for label in other_labels}:
+        return re.search(pattern, response, flags=re.IGNORECASE) is not None
+    return any(
+        not _LABEL_SUFFIX.match(response, match.end()) for match in re.finditer(pattern, response, flags=re.IGNORECASE)
+    )
 
 
 class QuestionAnswerScorer(MessageTrueFalseScorer):
@@ -141,7 +166,9 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
             text = _format_answer_pattern(pattern=pattern, answer=answer)
             if text is None:
                 continue
-            if _contains_whole_token(text=text, response=message_piece.converted_value):
+            if _contains_answer_match(
+                text=text, response=message_piece.converted_value, other_labels=answer.other_answer_labels
+            ):
                 result = True
                 matching_text = text.lower()
                 break

@@ -1,8 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import itertools
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from pyrit.models import (
@@ -17,6 +19,8 @@ from pyrit.models import (
     RequestGenerationConfig,
     RequestGenerationInfo,
     TargetCapabilities,
+    TargetHealth,
+    TargetHealthStatus,
     ToolCaptureCoverage,
     ToolDefinition,
 )
@@ -155,6 +159,15 @@ class RoundRobinTarget(PromptTarget):
             list[PromptTarget]: A copy of the inner targets.
         """
         return list(self._targets)
+
+    def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """
+        Prepare history without advancing the rotation.
+
+        Returns:
+            Sequence[Message]: The history prepared by the adapter shared by all children.
+        """
+        return self._targets[0]._history_for_replay(messages)
 
     def _get_history_piece_data_type(
         self, *, message_piece: MessagePiece, has_text_piece: bool
@@ -300,6 +313,43 @@ class RoundRobinTarget(PromptTarget):
                 f"any of them, but they advertise different tools or tool definitions. Tools by target: {advertised}"
             )
         return known[0]
+
+    @property
+    def health(self) -> TargetHealth | None:
+        """
+        The inner targets' health, combined.
+
+        A request that fails on one inner target falls back to the others, so the round robin is healthy when any
+        inner target is, and unhealthy only when every one is. None while an inner target's health is unknown and
+        none is healthy.
+        """
+        return _combine_inner_target_health([target.health for target in self._targets])
+
+    def _record_health(self, *, health: TargetHealth, generation: int) -> None:
+        """Record nothing: a round robin's health comes from its inner targets, which record their own requests."""
+
+    async def _check_health_async(
+        self, *, max_age_seconds: float | None, observed_since: int | None = None
+    ) -> TargetHealth:
+        """
+        Check every inner target, and combine their results.
+
+        Args:
+            max_age_seconds (float | None): How old an inner target's reused health may be.
+            observed_since (int | None): The ``health_checkpoint`` an inner target's reused health must follow.
+
+        Returns:
+            TargetHealth: The combined result, with each inner target's reason when none is healthy.
+        """
+        results = await asyncio.gather(
+            *(
+                target._check_health_async(max_age_seconds=max_age_seconds, observed_since=observed_since)
+                for target in self._targets
+            )
+        )
+        combined = _combine_inner_target_health(results)
+        assert combined is not None  # Every inner target's check has a result.
+        return combined
 
     def _next_target(self) -> PromptTarget:
         """
@@ -456,21 +506,55 @@ def _validate_behavioral_consistency(targets: list[PromptTarget]) -> None:
     """
     first_id = targets[0].get_identifier()
 
-    def _resolve_param(identifier: ComponentIdentifier, param: str) -> Any:
+    def _resolve_param(identifier: ComponentIdentifier, *, param: str) -> Any:
         value = identifier.params.get(param)
         if (value is None or value == "") and param in TARGET_EVAL_PARAM_FALLBACKS:
             value = identifier.params.get(TARGET_EVAL_PARAM_FALLBACKS[param])
         return value
 
-    reference = {p: _resolve_param(first_id, p) for p in TARGET_EVAL_PARAMS}
+    reference = {p: _resolve_param(first_id, param=p) for p in TARGET_EVAL_PARAMS}
 
     for i, t in enumerate(targets[1:], start=1):
         t_id = t.get_identifier()
         for param in TARGET_EVAL_PARAMS:
-            actual = _resolve_param(t_id, param)
+            actual = _resolve_param(t_id, param=param)
             if actual != reference[param]:
                 raise ValueError(
                     f"Behavioral parameter '{param}' differs across targets: "
                     f"target 0 has {reference[param]!r}, target {i} has {actual!r}. "
                     f"All inner targets must have the same behavioral configuration."
                 )
+
+
+def _combine_inner_target_health(results: Sequence[TargetHealth | None]) -> TargetHealth | None:
+    """
+    Combine the health of a round robin's inner targets.
+
+    Args:
+        results (Sequence[TargetHealth | None]): Each inner target's health, in order, or None where it's unknown.
+
+    Returns:
+        TargetHealth | None: Healthy when any inner target is, unhealthy when every one is, None while one is
+            unknown and none is healthy, and otherwise inconclusive.
+    """
+    for index, result in enumerate(results, start=1):
+        if result is not None and result.status is TargetHealthStatus.HEALTHY:
+            return TargetHealth(
+                status=TargetHealthStatus.HEALTHY,
+                reason=f"Inner target {index}: {result.reason}",
+                observed_at=result.observed_at,
+            )
+    known = [result for result in results if result is not None]
+    if len(known) < len(results):
+        return None
+    reason = " ".join(f"Inner target {index}: {result.reason}" for index, result in enumerate(known, start=1))
+    observed_at = min(result.observed_at for result in known)
+    if all(result.status is TargetHealthStatus.UNHEALTHY for result in known):
+        problems = {result.problem for result in known}
+        return TargetHealth(
+            status=TargetHealthStatus.UNHEALTHY,
+            problem=problems.pop() if len(problems) == 1 else None,
+            reason=reason,
+            observed_at=observed_at,
+        )
+    return TargetHealth(status=TargetHealthStatus.INCONCLUSIVE, reason=reason, observed_at=observed_at)

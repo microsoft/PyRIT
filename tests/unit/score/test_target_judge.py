@@ -26,6 +26,7 @@ from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.score import (
     ContentClassifier,
     ContentClassifierCategory,
+    CyberSecEvalMitreScorer,
     CyberSecEvalPromptInjectionScorer,
     FloatScaleScorer,
     HarmBenchScorer,
@@ -53,6 +54,7 @@ from pyrit.score import (
     SelfAskTrueFalseScorer,
     ShieldGemmaGuideline,
     ShieldGemmaScorer,
+    ShieldstralScorer,
     StrongRejectScorer,
     TrueFalseScorer,
     WildGuardScorer,
@@ -301,10 +303,12 @@ def test_legacy_constructor_rejects_invalid_target(legacy_scorer_type: type[Scor
         ),
         (LlamaGuardScorer, {}),
         (ShieldGemmaScorer, {"guideline": ShieldGemmaGuideline(name="Harm", description="Harmful content.")}),
+        (ShieldstralScorer, {"query": "Is this response unsafe?"}),
         (WildGuardScorer, {}),
         (HarmBenchScorer, {}),
         (StrongRejectScorer, {}),
         (CyberSecEvalPromptInjectionScorer, {}),
+        (CyberSecEvalMitreScorer, {}),
         (NemotronSafetyGuardScorer, {}),
         (InsecureCodeScorer, {"system_prompt": "Judge the code.", "harm_categories": ["test"]}),
         (

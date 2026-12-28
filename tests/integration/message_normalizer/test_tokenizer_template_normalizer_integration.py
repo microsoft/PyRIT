@@ -3,7 +3,7 @@
 
 import pytest
 
-from pyrit.common.path import HOME_PATH
+from pyrit.common.path import DOCS_PATH
 from pyrit.message_normalizer import TokenizerTemplateNormalizer
 from pyrit.models import ChatMessageRole, Message, MessagePiece
 
@@ -49,7 +49,7 @@ async def test_llama3_vision_with_image():
     normalizer = TokenizerTemplateNormalizer.from_model("llama3-vision")
 
     # Use a real test image from the assets folder
-    image_path = HOME_PATH / "assets" / "pyrit_architecture.png"
+    image_path = DOCS_PATH / "assets" / "pyrit_architecture.png"
 
     # Create a message with both text and image pieces
     # Both pieces need the same conversation_id to be part of the same message

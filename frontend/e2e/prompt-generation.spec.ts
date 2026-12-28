@@ -183,7 +183,7 @@ test('generates a reviewed ASSERT dataset, opens its scenario preselected, and l
   await expect(page.getByText('This scenario has no named datasets.')).toHaveCount(0)
   const estimating = page.waitForResponse((response: Response) =>
     apiPath(response) === `/api/scenarios/catalog/${FOLLOW_UP_SCENARIO}/estimate`
-    && JSON.stringify(response.request().postDataJSON()?.datasets?.sources ?? []) === JSON.stringify([{ name }]))
+    && JSON.stringify(response.request().postDataJSON()?.seed_groups?.dataset_names ?? []) === JSON.stringify([name]))
   await page.getByRole('combobox', { name: 'Add dataset', exact: true }).click()
   await page.getByRole('option', { name: `${name} (Generated)`, exact: true }).click()
   await expect(selected.getByRole('row').filter({ hasText: `${name} (Generated)` })).toBeVisible()
@@ -204,7 +204,7 @@ test('generates a reviewed ASSERT dataset, opens its scenario preselected, and l
     scenario_name: FOLLOW_UP_SCENARIO,
     target_name: TARGET,
     adversarial_target_name: TARGET,
-    datasets: { sources: [{ name }] },
+    seed_groups: { dataset_names: [name] },
   })
 })
 
@@ -240,7 +240,7 @@ test('generates an objective dataset that appears in the catalog', async ({ page
   await page.getByRole('textbox', { name: 'Search datasets', exact: true }).fill(name)
   const card = page.getByRole('article', { name })
   await expect(card.getByRole('link', { name, exact: true })).toBeVisible({ timeout: CATALOG_TIMEOUT_MS })
-  await expect(card.getByRole('term').filter({ hasText: 'Objectives' }).locator('..')).toContainText('3')
+  await expect(card.getByRole('term').filter({ hasText: 'Size' }).locator('..')).toContainText('3 objectives')
 })
 
 test('fills the policy from a bundled behavior template', async ({ page }: JourneyContext): Promise<void> => {

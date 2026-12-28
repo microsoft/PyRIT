@@ -5,18 +5,25 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
+from pyrit.backend.services.seed_group_selection import build_listed_seed_groups, resolve_seed_group_list_async
+from pyrit.memory import CentralMemory
+from pyrit.models import SeedGroupQuery, SeedGroupSelectionError
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario.core import override_default_adversarial_target, resolve_technique_tokens
-from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
+from pyrit.registry.resolution import reject_non_external_params
+from pyrit.scenario import override_default_adversarial_target, resolve_technique_tokens
 from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
 from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pyrit.converter import Converter
-    from pyrit.models import ScenarioDatasetRequest, ScenarioRunSizeEstimateRequest
+    from pyrit.memory import MemoryInterface
+    from pyrit.models import AttackSeedGroup, ScenarioRunSizeEstimateRequest, ScenarioSeedGroupsInput
     from pyrit.models.catalog import RunScenarioRequest
     from pyrit.models.component_spec import RegisteredComponentReference
     from pyrit.models.technique_edit import TechniqueOverride
@@ -24,15 +31,28 @@ if TYPE_CHECKING:
     from pyrit.scenario import Scenario
 
 
+#: Readiness reads whole dataset selections, so a server runs only this many checks at once.
+_READINESS_CAPACITY = asyncio.Semaphore(4)
+
+
 class ScenarioConfigurationResolver:
     """Resolve registry-backed scenario inputs for launch and estimation."""
 
     @classmethod
     def create_configured_scenario(
-        cls, *, scenario_name: str, request: RunScenarioRequest | ScenarioRunSizeEstimateRequest
+        cls,
+        *,
+        scenario_name: str,
+        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
+        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None,
     ) -> Scenario:
         """
         Build configuration only, sharing the launch parameter and reference rules.
+
+        Args:
+            scenario_name: Registry name of the scenario.
+            request: Launch or estimate inputs.
+            seed_groups: The request's seed groups, resolved by ``resolve_seed_groups_async``.
 
         Returns:
             Scenario: Configured, uninitialized scenario.
@@ -45,8 +65,9 @@ class ScenarioConfigurationResolver:
             scoring_target_name=request.scoring_target_name,
             techniques=request.techniques,
             technique_override=request.technique_override,
-            datasets=request.dataset_request,
+            seed_groups=seed_groups,
             include_baseline=request.include_baseline,
+            scenario_params=request.scenario_params,
         )
         return ScenarioRegistry.get_registry_singleton()._create_and_configure(
             scenario_name,
@@ -58,40 +79,97 @@ class ScenarioConfigurationResolver:
         )
 
     @classmethod
-    def resolve_readiness(
-        cls, *, scenario_name: str, request: RunScenarioRequest | ScenarioRunSizeEstimateRequest
-    ) -> ScenarioReadiness:
+    def resolve_role_bindings(
+        cls,
+        *,
+        scenario_name: str,
+        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
+        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None,
+    ) -> list[ScenarioRoleBinding]:
         """
-        Preview exactly the roles a configured run requires, without executing work.
+        Resolve the roles a configured run binds, for identity checks, without the readiness verdict.
+
+        Reads no datasets. A named reference that doesn't resolve has no binding.
+
+        Args:
+            scenario_name: Registry name of the scenario.
+            request: Launch or estimate inputs.
+            seed_groups: The request's seed groups, resolved by ``resolve_seed_groups_async``.
 
         Returns:
-            ScenarioReadiness: Effective bindings and actionable issues.
+            list[ScenarioRoleBinding]: The effective bindings.
+
+        Raises:
+            ValueError: If the scenario can't be configured.
         """
         issues, updates, target = cls.resolve_named_roles(scenario_name=scenario_name, request=request)
         configured = request.model_copy(update=updates)
         with override_default_adversarial_target(target):
+            scenario = cls.create_configured_scenario(
+                scenario_name=scenario_name, request=configured, seed_groups=seed_groups
+            )
+            bindings = scenario.readiness_checker.check_targets_and_scorers().bindings
+        invalid_roles = {issue.role for issue in issues}
+        return [binding for binding in bindings if binding.role not in invalid_roles]
+
+    @classmethod
+    async def resolve_readiness_async(
+        cls,
+        *,
+        scenario_name: str,
+        request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
+        memory: MemoryInterface | None = None,
+    ) -> ScenarioReadiness:
+        """
+        Check whether a configured run can start, with the seed groups the run would receive.
+
+        Returns:
+            ScenarioReadiness: Effective bindings and actionable issues.
+
+        Raises:
+            SeedGroupSelectionError: If a listed seed group is stale, missing, or repeated, or the
+                scenario doesn't run a list.
+        """
+        async with _READINESS_CAPACITY:
             try:
-                scenario = cls.create_configured_scenario(scenario_name=scenario_name, request=configured)
-                readiness = scenario.get_readiness()
-            except ValueError as exc:
-                selected = configured.objective_scorer
-                if isinstance(exc, ObjectiveScorerRequirementError) and selected is not None:
-                    # The selected scorer, not the scenario configuration, is what the operator must change.
-                    issue = ScenarioConfigurationIssue(
-                        role="objective_scorer",
-                        component=selected.registry_name,
-                        reason=str(exc),
-                        remediation="Select a scorer that serves the required evaluations, or use the scenario "
-                        "default scorer.",
+                scenario_class = cls.resolve_scenario_class(scenario_name=scenario_name)
+            except ValueError:
+                # Configuring the scenario below reports the unknown scenario as a configuration issue.
+                seed_groups = None
+            else:
+                seed_groups = await cls.resolve_seed_groups_async(
+                    scenario_class=scenario_class, seed_groups=request.seed_groups, memory=memory, inspect_only=True
+                )
+            issues, updates, target = await asyncio.to_thread(
+                cls.resolve_named_roles, scenario_name=scenario_name, request=request
+            )
+            configured = request.model_copy(update=updates)
+            with override_default_adversarial_target(target):
+                try:
+                    if request.scenario_params:
+                        reject_non_external_params(
+                            params=request.scenario_params,
+                            declared=cls.resolve_scenario_class(scenario_name=scenario_name).supported_parameters(),
+                            owner=scenario_name,
+                        )
+                    scenario = await asyncio.to_thread(
+                        cls.create_configured_scenario,
+                        scenario_name=scenario_name,
+                        request=configured,
+                        seed_groups=seed_groups,
                     )
-                else:
-                    issue = ScenarioConfigurationIssue(
-                        role="configuration",
-                        component=scenario_name,
-                        reason=str(exc),
-                        remediation="Correct the selected scenario parameters, datasets, or techniques.",
+                    readiness = await scenario.readiness_checker.check_async()
+                except ValueError as exc:
+                    readiness = ScenarioReadiness(
+                        issues=[
+                            ScenarioConfigurationIssue(
+                                role="configuration",
+                                component=scenario_name,
+                                reason=str(exc),
+                                remediation="Correct the selected scenario parameters, datasets, or techniques.",
+                            )
+                        ]
                     )
-                readiness = ScenarioReadiness(issues=[issue])
         invalid_roles = {issue.role for issue in issues}
         readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
         readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
@@ -246,22 +324,23 @@ class ScenarioConfigurationResolver:
         scoring_target_name: str | None = None,
         techniques: list[str] | None = None,
         technique_override: TechniqueOverride | None = None,
-        datasets: ScenarioDatasetRequest | None = None,
+        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None = None,
         include_baseline: bool | None = None,
         max_concurrency: int | None = None,
         max_retries: int | None = None,
         memory_labels: dict[str, str] | None = None,
+        scenario_params: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         Resolve shared launch and estimate fields into scenario parameters.
 
-        Dataset edits pass through unchanged; the scenario applies and validates them.
+        ``seed_groups`` passes through unchanged; the scenario validates it.
 
         Returns:
             dict[str, Any]: Values accepted by ``Scenario.set_params_from_args``.
 
         Raises:
-            ValueError: If techniques or dataset overrides are invalid.
+            ValueError: If techniques are invalid.
         """
         resolved: dict[str, Any] = {}
         if scoring_target_name is not None:
@@ -277,8 +356,8 @@ class ScenarioConfigurationResolver:
         if memory_labels:
             resolved["memory_labels"] = memory_labels
 
-        if datasets is not None:
-            resolved["dataset_overrides"] = datasets
+        if seed_groups is not None:
+            resolved["seed_groups"] = seed_groups
         if not techniques and technique_override is None:
             return resolved
 
@@ -293,7 +372,7 @@ class ScenarioConfigurationResolver:
         if techniques:
             technique_enums, technique_converters = cls.resolve_techniques_and_converters(
                 tokens=techniques,
-                technique_class=introspection_instance._technique_class,
+                technique_class=introspection_instance.technique_class,
                 scenario_name=scenario_name,
             )
             resolved["scenario_techniques"] = technique_enums
@@ -307,13 +386,12 @@ class ScenarioConfigurationResolver:
                 parameter.name for parameter in scenario_class.supported_parameters()
             }:
                 raise ValueError("This scenario does not support run-local technique editing")
-            selected = introspection_instance._technique_class.resolve(
-                resolved.get("scenario_techniques"), default=introspection_instance._technique_class.default()
+            selected = introspection_instance.technique_class.resolve(
+                resolved.get("scenario_techniques"), default=introspection_instance.technique_class.default()
             )
             if len(selected) != 1 or selected[0].value != technique_override.source_name:
                 raise ValueError("A technique edit requires exactly its one selected concrete source technique")
             resolved["local_technique_factory"] = TechniqueEditService.resolve(technique_override)
-
         return resolved
 
     @classmethod
@@ -327,7 +405,7 @@ class ScenarioConfigurationResolver:
         """
         Resolve technique tokens and their additive converter modifiers.
 
-        Resolution itself lives with the technique catalog in ``pyrit.scenario.core``, so
+        Resolution itself lives with the technique catalog in ``pyrit.scenario``, so
         the launch path and the preset check cannot disagree about what a token means.
         This adapter supplies the launch path's contract: stop at the first bad token
         rather than reporting every problem.
@@ -347,3 +425,104 @@ class ScenarioConfigurationResolver:
         if resolution.issues:
             raise ValueError(resolution.issues[0].message)
         return resolution.techniques, resolution.technique_converters
+
+    @classmethod
+    async def resolve_seed_groups_async(
+        cls,
+        *,
+        scenario_class: type[Scenario],
+        seed_groups: ScenarioSeedGroupsInput | None,
+        memory: MemoryInterface | None = None,
+        scenario_result_id: str | None = None,
+        inspect_only: bool = False,
+    ) -> SeedGroupQuery | list[AttackSeedGroup] | None:
+        """
+        Resolve a request's ``seed_groups`` into what the scenario takes: a query as given, or a list's seed groups.
+
+        Launch, estimates, readiness, and rerun validation all resolve a list here, so they agree on what
+        it means.
+
+        Args:
+            scenario_class: The scenario that runs them.
+            seed_groups: The request's query or list.
+            memory: Memory to read. Defaults to the central memory instance.
+            scenario_result_id: The run to resume. Its stored seed groups replace a list, so an edited or
+                deleted row doesn't stop it, and the run is configured with what it sends.
+            inspect_only: Build simulated conversations from stored inspection data, so no
+                prompt template is loaded. Estimates and readiness set it.
+
+        Returns:
+            SeedGroupQuery | list[AttackSeedGroup] | None: The query, the list's seed groups, or None for the
+                scenario's default.
+
+        Raises:
+            SeedGroupSelectionError: If the scenario doesn't run a list, or a listed seed group is stale,
+                missing, repeated, or can't be built.
+        """
+        if seed_groups is None or isinstance(seed_groups, SeedGroupQuery):
+            return seed_groups
+        unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
+        if unsupported_reason is not None:
+            raise SeedGroupSelectionError(code="unsupported", detail=unsupported_reason)
+        if scenario_result_id is not None:
+            memory = memory or CentralMemory.get_memory_instance()
+            stored = await memory.get_planned_seed_groups_async(scenario_result_id=scenario_result_id)
+            return [seed_group for groups in stored.values() for seed_group in groups]
+        entries = await resolve_seed_group_list_async(entries=seed_groups, memory=memory)
+        return await asyncio.to_thread(build_listed_seed_groups, entries, inspect_only=inspect_only)
+
+    @classmethod
+    async def resolve_configuration_async(
+        cls,
+        *,
+        scenario_name: str,
+        scenario_class: type[Scenario],
+        objective_target: Any | None = None,
+        scoring_target_name: str | None = None,
+        techniques: list[str] | None = None,
+        technique_override: TechniqueOverride | None = None,
+        seed_groups: ScenarioSeedGroupsInput | None = None,
+        include_baseline: bool | None = None,
+        max_concurrency: int | None = None,
+        max_retries: int | None = None,
+        memory_labels: dict[str, str] | None = None,
+        memory: MemoryInterface | None = None,
+        scenario_params: Mapping[str, Any] | None = None,
+        inspect_only: bool = False,
+        scenario_result_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Resolve launch and estimate fields, including a list of seed groups.
+
+        ``memory``, ``inspect_only``, and ``scenario_result_id`` apply to a list, as
+        ``resolve_seed_groups_async`` describes.
+
+        Returns:
+            dict[str, Any]: Values accepted by ``Scenario.set_params_from_args``.
+
+        Raises:
+            SeedGroupSelectionError: If a listed seed group can't be used.
+            ValueError: If techniques are invalid.
+        """
+        resolved_seed_groups = await cls.resolve_seed_groups_async(
+            scenario_class=scenario_class,
+            seed_groups=seed_groups,
+            memory=memory,
+            scenario_result_id=scenario_result_id,
+            inspect_only=inspect_only,
+        )
+        return await asyncio.to_thread(
+            cls.resolve_configuration,
+            scenario_name=scenario_name,
+            scenario_class=scenario_class,
+            objective_target=objective_target,
+            scoring_target_name=scoring_target_name,
+            techniques=techniques,
+            technique_override=technique_override,
+            seed_groups=resolved_seed_groups,
+            include_baseline=include_baseline,
+            max_concurrency=max_concurrency,
+            max_retries=max_retries,
+            memory_labels=memory_labels,
+            scenario_params=scenario_params,
+        )

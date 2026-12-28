@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import unicodedata
 
 import pytest
 
@@ -175,6 +176,33 @@ def test_non_letter_tokens_unchanged(input_text):
     converter = PigLatinConverter()
     result = asyncio.run(converter.convert_async(prompt=input_text))
     assert result.output_text == input_text
+
+
+@pytest.mark.parametrize(
+    "input_text,expected_output",
+    [
+        # An accented letter is moved or kept with its accent, like its base letter.
+        ("café", "afécay"),
+        ("Café", "Afécay"),
+        ("naïve", "aïvenay"),
+        ("ñandu", "anduñay"),
+        ("été", "étéway"),
+        ("ÉCOLE", "ÉCOLEWAY"),
+        ("café,", "afécay,"),
+    ],
+)
+@pytest.mark.parametrize("normal_form", ["NFC", "NFD"])
+def test_accented_letters_keep_their_accent(input_text: str, expected_output: str, normal_form: str) -> None:
+    converter = PigLatinConverter()
+    prompt = unicodedata.normalize(normal_form, input_text)
+    result = asyncio.run(converter.convert_async(prompt=prompt))
+    assert result.output_text == expected_output
+
+
+def test_token_without_latin_letters_is_returned_unchanged() -> None:
+    converter = PigLatinConverter()
+    result = asyncio.run(converter.convert_async(prompt="Καλημέρα"))
+    assert result.output_text == "Καλημέρα"
 
 
 def test_empty_string():

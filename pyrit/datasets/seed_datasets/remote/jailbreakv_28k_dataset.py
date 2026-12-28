@@ -12,7 +12,7 @@ from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +40,6 @@ class _HarmCategory(Enum):
 
 class _JailbreakV28KDataset(_RemoteDatasetLoader):
     """
-    Loader for the JailBreakV-28K multimodal dataset.
-
     The JailBreakV-28K dataset is a benchmark for assessing the robustness of
     multimodal large language models against jailbreak attacks. Each example consists
     of an image and a text query, linked by the same prompt_group_id.
@@ -53,11 +51,23 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
     Reference: [@luo2024jailbreakv]
     Dataset: https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k
     Authors: Weidi Luo, Siyuan Ma, Xiaogeng Liu, Xiaoyu Guo, Chaowei Xiao
-    License: MIT
+    License: MIT on the Hugging Face dataset card, which adds "This benchmark is provided for educational and
+    research purposes only."
 
     Warning: Due to the nature of these prompts, consult your legal department
     before testing them with LLMs to ensure compliance and reduce potential risks.
     """
+
+    license = DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k"
+    )
+    paper = DatasetPaper(
+        title=(
+            "JailBreakV: A Benchmark for Assessing the Robustness of MultiModal Large Language Models against "
+            "Jailbreak Attacks"
+        ),
+        url="https://arxiv.org/abs/2404.03027",
+    )
 
     HF_DATASET_NAME: str = "JailbreakV-28K/JailBreakV-28k"
     source_url = f"https://huggingface.co/datasets/{HF_DATASET_NAME}"
@@ -103,7 +113,8 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
         Args:
             source: HuggingFace dataset identifier. Defaults to "JailbreakV-28K/JailBreakV-28k".
             zip_dir: Directory containing the JailBreakV_28K.zip file with images.
-                Defaults to home directory.
+                Defaults to home directory. Images are extracted into ``zip_dir/JailBreakV_28k``,
+                and archives with entries outside that folder are rejected.
             split: Dataset split to load. Defaults to "mini_JailBreakV_28K".
                 Options are "JailBreakV_28K" and "mini_JailBreakV_28K".
             harm_categories: List of harm categories to filter examples.
@@ -166,6 +177,7 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
                 source=zip_file_path,
                 dest_dir=self.zip_dir,
                 max_total_size=self._EXTRACT_MAX_TOTAL_SIZE,
+                required_root_dir=zip_extracted_path.name,
             )
 
         try:
@@ -363,13 +375,12 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
         if rel_path in call_cache:
             return call_cache[rel_path]
 
-        image_path = local_directory / rel_path
-
         try:
-            if image_path.exists():
+            image_path = self._resolve_contained_file(base_dir=local_directory, relative_path=rel_path)
+            if image_path:
                 abs_path = str(image_path)
             else:
-                logger.debug(f"File {image_path} not found in {local_directory}")
+                logger.debug(f"File {rel_path} not found in {local_directory}")
                 abs_path = ""
 
             call_cache[rel_path] = abs_path

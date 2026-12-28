@@ -2,8 +2,9 @@
 # Licensed under the MIT license.
 
 import re
-from collections.abc import Awaitable, Callable, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, ClassVar
 
 from pyrit.common import forward_init_parameters
 from pyrit.models import ComponentIdentifier, JsonResponseConfig, Message, MessagePiece, construct_response_from_request
@@ -20,6 +21,9 @@ class ClaudeChatTarget(LiteLLMChatTarget):
 
     _API_KEY_ENVIRONMENT_VARIABLE = "ANTHROPIC_API_KEY"
     _ENDPOINT_ENVIRONMENT_VARIABLE = None
+    destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": False})
+    # The native Anthropic route doesn't use the OpenAI SDK.
+    server_header_variables: ClassVar[tuple[str, ...]] = ()
     _JSON_OUTPUT_TOOL_NAME = "pyrit_claude_json_output"
 
     @forward_init_parameters

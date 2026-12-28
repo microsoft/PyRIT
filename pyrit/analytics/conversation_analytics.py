@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import logging
+
 import numpy as np
 
 from pyrit.common import print_deprecation_message
@@ -10,6 +12,8 @@ from pyrit.memory.memory_models import (
     ConversationMessageWithSimilarity,
     EmbeddingMessageWithSimilarity,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ConversationAnalytics:
@@ -87,7 +91,7 @@ class ConversationAnalytics:
         self, *, chat_message_embedding: list[float], threshold: float = 0.8
     ) -> list[EmbeddingMessageWithSimilarity]:
         """
-        Retrieve chat messages that are similar to the given embedding based on cosine similarity.
+        Find similar messages among stored embeddings with the same dimension as the query.
 
         Args:
             chat_message_embedding (list[float]): The embedding of the chat message to find similar messages for.
@@ -112,6 +116,14 @@ class ConversationAnalytics:
                 continue
 
             memory_embedding = np.array(memory.embedding).reshape(-1)
+            if memory_embedding.size != target_embedding.size:
+                logger.debug(
+                    "Skipping embedding entry %s: stored dimension %d does not match query dimension %d",
+                    memory.id,
+                    memory_embedding.size,
+                    target_embedding.size,
+                )
+                continue
             similarity_score = cosine_similarity(target_embedding, memory_embedding)
 
             if similarity_score >= threshold:
@@ -128,7 +140,7 @@ class ConversationAnalytics:
         self, *, chat_message_embedding: list[float], threshold: float = 0.8
     ) -> list[EmbeddingMessageWithSimilarity]:
         """
-        Retrieve chat messages that are similar to the given embedding based on cosine similarity.
+        Find similar messages among stored embeddings with the same dimension as the query.
 
         Args:
             chat_message_embedding (list[float]): The embedding of the chat message to find similar messages for.
@@ -148,6 +160,14 @@ class ConversationAnalytics:
                 continue
 
             memory_embedding = np.array(memory.embedding).reshape(-1)
+            if memory_embedding.size != target_embedding.size:
+                logger.debug(
+                    "Skipping embedding entry %s: stored dimension %d does not match query dimension %d",
+                    memory.id,
+                    memory_embedding.size,
+                    target_embedding.size,
+                )
+                continue
             similarity_score = cosine_similarity(target_embedding, memory_embedding)
 
             if similarity_score >= threshold:

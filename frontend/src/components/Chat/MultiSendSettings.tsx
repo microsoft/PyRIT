@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type SyntheticEvent } from 'react'
 
 import {
   Button, Popover, PopoverSurface, PopoverTrigger, Radio, RadioGroup, Text, Tooltip,
@@ -25,7 +25,7 @@ interface MultiSendSettingsProps {
 export default function MultiSendSettings({ options, disabled, onChange, disabledReason }: MultiSendSettingsProps) {
   const styles = useMultiSendSettingsStyles()
   const [open, setOpen] = useState(false)
-  const handleConverterChange = (_event: FormEvent<HTMLDivElement>, data: RadioGroupOnChangeData): void => {
+  const handleConverterChange = (_event: SyntheticEvent<HTMLDivElement>, data: RadioGroupOnChangeData): void => {
     if (data.value === 'shared' || data.value === 'per_branch') {
       onChange({ ...options, requestConverterMode: data.value })
     }

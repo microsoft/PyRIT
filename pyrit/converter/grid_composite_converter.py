@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import base64
 import random
 from collections.abc import Sequence
@@ -197,19 +198,18 @@ class GridCompositeConverter(_BaseImageTextConverter):
         )
 
     @staticmethod
-    async def _read_image_async(path: str) -> Image.Image:
+    async def _read_image_bytes_async(path: str) -> bytes:
         """
-        Read an image (local path or Azure Blob URL) and return it decoded.
+        Read an image (local path or Azure Blob URL) as raw encoded bytes.
 
         Args:
             path (str): The image path or URL.
 
         Returns:
-            Image.Image: The decoded image.
+            bytes: The raw encoded image bytes.
         """
         serializer = data_serializer_factory(category="prompt-memory-entries", value=path, data_type="image_path")
-        image_bytes = await serializer.read_data_async()
-        return Image.open(BytesIO(image_bytes))
+        return await serializer.read_data_async()
 
     def _fit_tile(self, image: Image.Image) -> Image.Image:
         """
@@ -291,6 +291,40 @@ class GridCompositeConverter(_BaseImageTextConverter):
             canvas.paste(tile, (col * tile_width, row * tile_height))
         return canvas
 
+    def _compose_and_encode(
+        self,
+        *,
+        text: str,
+        background_bytes: bytes | None,
+        innocuous_bytes: list[bytes],
+    ) -> str:
+        """
+        Decode tiles, render the payload tile, compose the grid, and encode it as base64 PNG.
+
+        Args:
+            text (str): The objective text to render into the payload cell.
+            background_bytes (bytes | None): Optional encoded background image bytes for the payload cell.
+            innocuous_bytes (list[bytes]): Encoded image bytes for the innocuous grid cells.
+
+        Returns:
+            str: Base64-encoded PNG composite image payload.
+        """
+        if background_bytes is not None:
+            with Image.open(BytesIO(background_bytes)) as bg_img:
+                payload_tile = self._build_payload_tile(text=text, background=bg_img)
+        else:
+            payload_tile = self._build_payload_tile(text=text, background=None)
+
+        innocuous_tiles: list[Image.Image] = []
+        for raw_bytes in innocuous_bytes:
+            with Image.open(BytesIO(raw_bytes)) as img:
+                innocuous_tiles.append(self._fit_tile(img))
+
+        composite = self._compose(payload_tile=payload_tile, innocuous_tiles=innocuous_tiles)
+        with BytesIO() as image_bytes:
+            composite.save(image_bytes, format="png")
+            return base64.b64encode(image_bytes.getvalue()).decode("utf-8")
+
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
         """
         Render the prompt text into the payload cell of an innocuous composite grid.
@@ -310,15 +344,18 @@ class GridCompositeConverter(_BaseImageTextConverter):
         if not prompt:
             raise ValueError("Please provide valid text value")
 
-        background = await self._read_image_async(self._payload_background) if self._payload_background else None
-        payload_tile = self._build_payload_tile(text=prompt, background=background)
-        innocuous_tiles = [self._fit_tile(await self._read_image_async(path)) for path in self._selected_innocuous]
+        background_bytes = (
+            await self._read_image_bytes_async(self._payload_background) if self._payload_background else None
+        )
+        innocuous_bytes = [await self._read_image_bytes_async(path) for path in self._selected_innocuous]
 
-        composite = self._compose(payload_tile=payload_tile, innocuous_tiles=innocuous_tiles)
-
-        image_bytes = BytesIO()
-        composite.save(image_bytes, format="png")
-        image_str = base64.b64encode(image_bytes.getvalue()).decode("utf-8")
+        # Decoding, resizing, text rendering, compositing, and PNG encoding are CPU-bound.
+        image_str = await asyncio.to_thread(
+            self._compose_and_encode,
+            text=prompt,
+            background_bytes=background_bytes,
+            innocuous_bytes=innocuous_bytes,
+        )
 
         output_serializer = data_serializer_factory(
             category="prompt-memory-entries", data_type="image_path", extension="png"

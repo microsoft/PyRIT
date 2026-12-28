@@ -21,7 +21,6 @@ services:
     volumes:
       - notebooks:/app/notebooks
       - data:/app/data
-      - ../assets:/app/assets
       - ~/.pyrit/.env:/home/vscode/.pyrit/.env:ro
       - ~/.pyrit/.env.local:/home/vscode/.pyrit/.env.local:ro
     environment:
@@ -50,7 +49,6 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      - ../assets:/app/assets
       - ~/.pyrit/.env:/home/vscode/.pyrit/.env:ro
       - ~/.pyrit/.env.local:/home/vscode/.pyrit/.env.local:ro
       - ~/.pyrit/.pyrit_conf:/home/vscode/.pyrit/.pyrit_conf:ro

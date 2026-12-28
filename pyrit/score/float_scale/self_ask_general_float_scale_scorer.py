@@ -18,6 +18,7 @@ from pyrit.score.response_handler import (
     NumericRangeResponseHandler,
     ResponseHandler,
 )
+from pyrit.score.scorer import ScoringValueSource  # noqa: TC001
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
 if TYPE_CHECKING:
@@ -64,6 +65,7 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
         metadata_output_key: str = "metadata",
         category_output_key: str = "category",
         response_json_schema: JsonSchemaDefinition | None = None,
+        value_source: ScoringValueSource = "converted",
     ) -> None:
         """
         Initialize the SelfAskGeneralFloatScaleScorer.
@@ -87,7 +89,8 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
             prompt_format_string (str | None): User prompt template with the same placeholders.
             response_handler (ResponseHandler | None): Parser for the target's raw output. Defaults
                 to a ``JsonSchemaResponseHandler`` built from the ``*_output_key`` arguments that
-                uses ``CategoryConflictPolicy.PREFER_CONFIGURED``.
+                uses ``CategoryConflictPolicy.PREFER_CONFIGURED``. A ``CallableResponseHandler``
+                must supply a non-secret ``parser_fingerprint`` for the scorer's identifier.
             validator (ScorerPromptValidator | None): Custom validator. If omitted, a default
                 validator will be used requiring text input and ``MatchesObjective``. Supply a
                 validator without ``is_objective_required`` for a fixed, constructor-configured rubric.
@@ -99,6 +102,8 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
             response_json_schema (JsonSchemaDefinition | None): An optional JSON schema constraining
                 the scoring response. When provided, it is forwarded to the scoring target, which
                 enforces it natively when supported or omits it via normalization. Defaults to None.
+            value_source (ScoringValueSource): Piece representation to score: ``"converted"`` or
+                ``"original"``.
 
         Raises:
             ValueError: If ``chat_target`` is not provided, if system_prompt_format_string is not
@@ -107,7 +112,7 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
         if chat_target is None:
             raise ValueError("A chat_target must be provided.")
 
-        super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
+        super().__init__(validator=validator or self._DEFAULT_VALIDATOR, value_source=value_source)
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=type(self).TARGET_REQUIREMENTS)
         if not system_prompt_format_string:
@@ -115,6 +120,7 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
         self._system_prompt_format_string = system_prompt_format_string
         self._prompt_format_string = prompt_format_string
         self._scale = scale
+
         # A caller-supplied handler owns its own wire format; otherwise the default JSON handler
         # carries the schema and enforces the numeric score contract for the round-trip.
         wire_format_handler = response_handler or JsonSchemaResponseHandler(
@@ -149,6 +155,7 @@ class SelfAskGeneralFloatScaleScorer(MessageFloatScaleScorer):
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
             prompt_target=self._prompt_target.get_identifier(),
+            children={"response_handler": self._response_handler.get_identifier()},
         )
 
     async def _score_piece_with_expectation_async(

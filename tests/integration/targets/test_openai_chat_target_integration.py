@@ -15,7 +15,7 @@ import uuid
 
 import pytest
 
-from pyrit.common.path import HOME_PATH
+from pyrit.common.path import DOCS_PATH
 from pyrit.models import MessagePiece, TokenUsage
 from pyrit.prompt_target import (
     OpenAIChatAudioConfig,
@@ -29,7 +29,7 @@ from pyrit.prompt_target.common.chat_completions_response_parser import (
 )
 
 # Path to sample audio file for testing
-SAMPLE_AUDIO_FILE = HOME_PATH / "assets" / "converted_audio.wav"
+SAMPLE_AUDIO_FILE = DOCS_PATH / "assets" / "converted_audio.wav"
 
 
 @pytest.mark.run_only_if_all_tests

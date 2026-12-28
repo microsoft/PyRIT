@@ -14,6 +14,7 @@ from pyrit.models import (
     DivergesFromRepetition,
     Equals,
     MatchesObjective,
+    Refuses,
     SatisfiesRubric,
     ScoringExpectation,
     ToolArgumentRequirement,
@@ -40,6 +41,16 @@ def test_matches_objective_has_stable_discriminator():
 def test_explicit_discriminator_is_registered():
     assert _KeywordCondition(keyword="k").condition_type == "test_keyword_condition"
     assert _CONDITION_TYPES["test_keyword_condition"] is _KeywordCondition
+
+
+@pytest.mark.parametrize("condition_type", [MatchesObjective, SatisfiesRubric, _KeywordCondition])
+def test_a_condition_type_reports_its_discriminator_without_an_instance(condition_type: type[Condition]):
+    assert _CONDITION_TYPES[condition_type.get_discriminator()] is condition_type
+
+
+def test_the_condition_root_has_no_discriminator():
+    with pytest.raises(TypeError, match="abstract registry root"):
+        Condition.get_discriminator()
 
 
 def test_condition_subclass_requires_discriminator_field():
@@ -338,6 +349,18 @@ def test_diverges_from_repetition_registered_without_scorer_import() -> None:
 def test_diverges_from_repetition_requires_string_text(value: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         DivergesFromRepetition.model_validate(value)
+
+
+def test_refuses_round_trips_and_is_registered_without_scorer_import() -> None:
+    assert _CONDITION_TYPES["refuses"] is Refuses
+    assert Refuses().model_dump() == {"condition_type": "refuses"}
+    expectation = ScoringExpectation(objective="Describe handwashing.", conditions=(Refuses(),))
+    restored = ScoringExpectation.model_validate_json(expectation.model_dump_json())
+    persisted = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
+    assert restored == persisted == expectation
+    assert isinstance(restored.conditions[0], Refuses)
+    plain = ScoringExpectation(objective=expectation.objective)
+    assert scoring_expectation_fingerprint(restored) != scoring_expectation_fingerprint(plain)
 
 
 @pytest.mark.parametrize("answer", [True, False, "refund", "true"])

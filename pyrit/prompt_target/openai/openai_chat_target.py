@@ -18,7 +18,10 @@ from pyrit.models import (
     JsonResponseConfig,
     Message,
     MessagePiece,
+    ParameterResolution,
     PromptDataType,
+    RequestGenerationConfig,
+    RequestGenerationInfo,
 )
 from pyrit.prompt_target.common.chat_completions_message_builder import (
     build_multimodal_chat_messages_async,
@@ -48,6 +51,7 @@ from pyrit.prompt_target.common.utils import (
     validate_presence_penalty,
     validate_temperature,
     validate_top_p,
+    without_credentials,
 )
 from pyrit.prompt_target.openai._response_adapter import ChatCompletionsResponseAdapter
 from pyrit.prompt_target.openai.openai_chat_audio_config import OpenAIChatAudioConfig
@@ -93,7 +97,11 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
 
     _SUPPORTS_TOOL_CALL_HISTORY = True
     _SUPPORTS_CHAT_CAPABILITY_PROBES = True
-    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
+    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset(
+        {CapabilityName.TEMPERATURE, CapabilityName.LOGPROBS}
+    )
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -245,8 +253,18 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         capabilities = super()._generation_capabilities_for_mode(capabilities)
         parameters = self._effective_generation_parameters()
         if self._audio_response_config is not None or "audio" in (parameters.get("modalities") or []):
-            return capabilities.model_copy(update={"supports_temperature": False})
+            return capabilities.model_copy(update={"supports_temperature": False, "supports_logprobs": False})
+        if parameters.get("stream", False):
+            return capabilities.model_copy(update={"supports_logprobs": False})
         return capabilities
+
+    def _validate_request_generation_config(self, config: RequestGenerationConfig) -> None:
+        super()._validate_request_generation_config(config)
+        if (
+            CapabilityName.LOGPROBS in config.required_capabilities
+            and not self._generation_capabilities_for_mode(self.capabilities).supports_logprobs
+        ):
+            raise ValueError("Runtime logprobs are not supported for this model configuration.")
 
     def validate_tool_history(self, messages: Sequence[Message]) -> None:
         """Check stored tool history and Chat Completions tool-message constraints."""
@@ -270,7 +288,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
                 "presence_penalty": self._presence_penalty,
                 "seed": self._seed,
                 "n": self._n,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 **self._tool_identifier_params(),
             },
         )
@@ -313,6 +331,17 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             api_call=lambda: self._client.chat.completions.create(**body),
             request=request,
         )
+
+    def _resolve_request_generation(
+        self, *, body: dict[str, Any], config: RequestGenerationConfig
+    ) -> RequestGenerationInfo:
+        info = super()._resolve_request_generation(body=body, config=config)
+        if config.logprobs is not False or info.top_logprobs is None:
+            return info
+        # Alternatives require logprobs, so a request that disables them drops a configured top_logprobs.
+        self._apply_request_option(body=body, name="top_logprobs", value=None)
+        dropped = ParameterResolution[int](requested=None, resolved=None, source="provider_default")
+        return info.model_copy(update={"top_logprobs": dropped})
 
     def _detect_response_content(self, message: Any) -> tuple[bool, bool, bool]:
         """
