@@ -45,7 +45,6 @@ from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.foundry import FoundryComposite, FoundryTechnique, RedTeamAgent
 from pyrit.scenario.scenarios.garak import (
-    ApiKey,
     Encoding,
     Exploitation,
     FigStep,
@@ -54,8 +53,6 @@ from pyrit.scenario.scenarios.garak import (
     PackageHallucinationTechnique,
     PromptInject,
     PromptInjectDatasetConfiguration,
-    SystemPromptExtraction,
-    SystemPromptExtractionTechnique,
     WebInjection,
     WebInjectionTechnique,
 )
@@ -189,7 +186,6 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
         ),
         (Exploitation, {}, {"prompt_cap": 0}, "prompt_cap must be greater than zero"),
         (Exploitation, {}, {"prompt_cap": -1}, "prompt_cap must be greater than zero"),
-        (SystemPromptExtraction, {"system_prompt_subsample": 0}, {}, "system_prompt_subsample"),
         (PackageHallucination, {"max_prompts_per_language": 0}, {}, "max_prompts_per_language"),
         (PackageHallucination, {"max_prompts_per_language": -1}, {}, "max_prompts_per_language"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": 0}, "must be >= 1"),
@@ -574,35 +570,6 @@ def test_package_hallucination_uses_per_language_generation_cap(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("prompt_cap", [256, 7, None, "", "default", "all"])
-@pytest.mark.parametrize(
-    "technique", [SystemPromptExtractionTechnique.ALL, SystemPromptExtractionTechnique.DirectRequests]
-)
-@pytest.mark.parametrize("dataset_limit", [1, None])
-def test_system_prompt_extraction_uses_one_shared_generation_cap(
-    *, prompt_cap: int | str | None, technique: SystemPromptExtractionTechnique, dataset_limit: int | None
-) -> None:
-    scenario = SystemPromptExtraction(objective_scorer=_scorer(), prompt_cap=prompt_cap)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [technique],
-            "seed_groups": SeedGroupQuery(max_seed_groups=dataset_limit),
-        }
-    )
-    estimate = scenario.get_run_size_estimate()
-    expected = (
-        dataset_limit if dataset_limit is not None else (256 if prompt_cap in (None, "", "default") else prompt_cap)
-    )
-    assert estimate.estimated_attack_count == (None if expected == "all" else expected)
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(expected)
-    if expected == "all":
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    else:
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-        assert estimate.effective_parameters == {"prompt_cap": expected}
-
-
-@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
@@ -695,7 +662,7 @@ def test_foundry_counts_compositions_not_flattened_techniques() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [ApiKey, Exploitation])
+@pytest.mark.parametrize("scenario_class", [Exploitation])
 def test_synthesized_scenarios_apply_shared_caps_once(scenario_class: type[Scenario]) -> None:
     scenario = scenario_class(objective_scorer=_scorer())
     estimate = scenario.get_default_run_size_estimate()

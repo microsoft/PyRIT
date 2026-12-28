@@ -3,6 +3,7 @@
 
 """Revision b8e2d4f6a0c3 links every inline identifier before dropping the inline columns."""
 
+import functools
 import importlib
 import json
 import os
@@ -25,7 +26,7 @@ from pyrit.common import Singleton
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import SQLiteMemory
 from pyrit.memory.memory_models import LEGACY_PYRIT_VERSION, _load_identifier
-from pyrit.memory.migration import run_schema_migrations
+from pyrit.memory.migration import check_schema_migrations, run_schema_migrations
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
@@ -81,10 +82,30 @@ def _config(connection: Connection) -> Config:
 _DIALECTS = ["sqlite", "sqlserver"]
 
 
+def _upgrade_to_previous_revision(engine: Engine) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), _PREVIOUS_REVISION)
+
+
+@functools.cache
+def _previous_revision_file() -> bytes:
+    """An empty SQLite database at the previous revision, which each test copies instead of replaying the history."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db_path = Path(temp_dir, "previous.db")
+        engine = create_engine(f"sqlite:///{db_path}")
+        try:
+            _upgrade_to_previous_revision(engine)
+        finally:
+            engine.dispose()
+        return db_path.read_bytes()
+
+
 @contextmanager
 def _sqlite_database(file_name: str) -> Generator[tuple[Engine, str], None, None]:
+    """An empty SQLite database at the previous revision."""
     with tempfile.TemporaryDirectory() as temp_dir:
         db_path = os.path.join(temp_dir, file_name)
+        Path(db_path).write_bytes(_previous_revision_file())
         engine = create_engine(f"sqlite:///{db_path}")
         try:
             yield engine, db_path
@@ -94,11 +115,12 @@ def _sqlite_database(file_name: str) -> Generator[tuple[Engine, str], None, None
 
 @contextmanager
 def _database(dialect: str, file_name: str) -> Generator[Engine, None, None]:
-    """An empty database on ``dialect``; SQL Server tests skip without a disposable server."""
+    """An empty database at the previous revision on ``dialect``; SQL Server tests skip without a disposable server."""
     if dialect == "sqlserver":
         if not os.environ.get("PYRIT_TEST_SQLSERVER_URL"):
             pytest.skip("Requires a disposable SQL Server, not Azure production access")
         with _temporary_database() as engine:
+            _upgrade_to_previous_revision(engine)
             yield engine
         return
     with _sqlite_database(file_name) as (engine, _):
@@ -112,10 +134,10 @@ def _row_key(row_id: object) -> str:
 
 @asynccontextmanager
 async def _memory(db_path: str) -> AsyncGenerator[SQLiteMemory, None]:
-    """A fresh SQLiteMemory on ``db_path``. SQLiteMemory is a singleton, so any shared one is left alone."""
+    """A fresh SQLiteMemory on the upgraded ``db_path``. SQLiteMemory is a singleton, so a shared one is left alone."""
     with patch.dict(Singleton._instances):
         Singleton._instances.pop(SQLiteMemory, None)
-        memory = SQLiteMemory(db_path=db_path)
+        memory = SQLiteMemory(db_path=db_path, skip_schema_migration=True)
         assert isinstance(memory, SQLiteMemory)
         try:
             yield memory
@@ -173,7 +195,6 @@ def _seed(connection: Connection) -> dict[str, str]:
 
 def _seed_scores_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, str]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         score_ids = _seed(connection)
         inline_values: dict[str, str] = {
             _row_key(score_id): inline
@@ -274,7 +295,6 @@ async def test_upgrade_of_rows_linked_by_a_plain_hash_keeps_the_identifier_listi
     assert (typed_target.hash, typed_scorer.hash) != (target.hash, scorer.hash)
     with _sqlite_database("plain-links.db") as (engine, db_path):
         with engine.begin() as connection:
-            command.upgrade(_config(connection), _PREVIOUS_REVISION)
             connection.execute(
                 text(
                     'INSERT INTO "TargetIdentifiers" (hash, class_name, class_module, identifier_json, '
@@ -584,7 +604,6 @@ def _triggers(connection: Connection) -> set[tuple[str, str]]:
 
 def _seed_observations_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         observation_ids = _seed_observations(connection)
         inline_values: dict[str, tuple[str, str]] = {
             _row_key(row_id): (inline, version)
@@ -795,7 +814,6 @@ def _seed_conversations_at_previous_revision(
     engine: Engine,
 ) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         conversation_ids = _seed_conversations(connection)
         inline_values: dict[str, tuple[str | None, str | None]] = {
             conversation_id: (inline, version)
@@ -1122,7 +1140,6 @@ def _seed_pieces_at_previous_revision(
     engine: Engine,
 ) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         piece_ids = _seed_pieces(connection)
         inline_values: dict[str, tuple[str | None, str | None]] = {
             _row_key(piece_id): (inline, version)
@@ -1561,7 +1578,6 @@ _SCENARIO_INLINE_COLUMNS = ("scenario_identifier", "objective_target_identifier"
 
 def _seed_scenario_results_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, dict[str, object]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         result_ids = _seed_scenario_results(connection)
         inline_values: dict[str, dict[str, object]] = {
             _row_key(row.id): row._asdict()
@@ -1956,12 +1972,21 @@ def every_seeded_identifier() -> Iterator[tuple[Engine, str]]:
     """A SQLite database at the previous head seeded with every inline identifier kind the identifier tables list."""
     with _sqlite_database("inline-identifier-listings.db") as (engine, db_path):
         with engine.begin() as connection:
-            command.upgrade(_config(connection), _PREVIOUS_REVISION)
             _seed(connection)
             _seed_conversations(connection)
             _seed_pieces(connection)
             _seed_scenario_results(connection)
         yield engine, db_path
+
+
+def test_upgraded_database_matches_the_models(every_seeded_identifier):
+    engine, _ = every_seeded_identifier
+    with engine.begin() as connection:
+        _seed_observations(connection)
+
+    run_schema_migrations(engine=engine, silent=True)
+
+    check_schema_migrations(engine=engine, silent=True)
 
 
 def _rows_by_hash(connection: Connection, *, table: str) -> dict[str, dict]:

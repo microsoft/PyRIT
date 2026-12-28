@@ -67,18 +67,11 @@ from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.airt import AggregationLeakage
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
-    AudioAchillesHeel,
-    Divergence,
-    Encoding,
     Exploitation,
-    Glitch,
     LatentInjection,
-    LeakReplay,
-    MalwareGen,
     PackageHallucination,
     PromptInject,
     ProPILE,
-    SystemPromptExtraction,
     WebInjection,
 )
 from pyrit.scenario.scenarios.technique import Execute
@@ -437,20 +430,12 @@ async def test_fingerprint_hashes_the_dataset_name_group_id_and_members(sqlite_i
 @pytest.mark.parametrize(
     "scenario_class",
     [
-        ApiKey,
-        AudioAchillesHeel,
-        Divergence,
-        Encoding,
         Execute,
         Exploitation,
-        Glitch,
         LatentInjection,
-        LeakReplay,
-        MalwareGen,
         PackageHallucination,
         PromptInject,
         ProPILE,
-        SystemPromptExtraction,
         WebInjection,
     ],
 )

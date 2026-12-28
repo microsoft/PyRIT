@@ -265,8 +265,9 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
     *, sqlite_instance: SQLiteMemory, scenario_class: type[Scenario]
 ) -> None:
     required_names = ApiKey.REQUIRED_DATASETS
+    api_key_names = ApiKey.DATASET_OPTIONS.allowed_names
     stored_names = {"figstep", "other", required_names[0]}
-    all_names = {*stored_names, "figstep_pro", "airt_scams", *required_names}
+    all_names = {*stored_names, "figstep_pro", "airt_scams", *required_names, *api_key_names}
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
             *(SeedObjective(value=f"Stored {name}.", dataset_name=name) for name in sorted(stored_names)),
@@ -282,12 +283,13 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         registry = ScenarioRegistry()
         registry.register_class(scenario_class, name="test.source_options")
         scenario = registry.create_instance("test.source_options")
-        assert scenario.get_requirements().seed_group == SeedGroupRequirements()
+        # The stored objectives meet the scenario's requirements, so only its sources decide what is listed.
+        stored = AttackSeedGroup(seeds=[SeedObjective(value="Stored.")])
+        assert scenario.get_requirements().seed_group.check(seed_group=stored) == []
         options = scenario.get_dataset_options()
+        # A scenario's listing includes the datasets it reads itself.
         expected_names = (
-            all_names
-            if options.mode is DatasetSelectionMode.ANY
-            else (set(required_names) if options.mode is DatasetSelectionMode.FIXED else set(options.allowed_names))
+            all_names if options.mode is DatasetSelectionMode.ANY else {*options.allowed_names, *required_names}
         )
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
@@ -307,8 +309,6 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         assert {item.name for item in result.items} == expected_names
         assert {item.name for item in result.items if item.loaded} == expected_names & stored_names
         assert all(item.dataset_name is not None for item in result.items)
-        if scenario_class is ApiKey:
-            assert scenario._default_dataset_config.dataset_names == []
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")

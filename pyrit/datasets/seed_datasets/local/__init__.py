@@ -13,10 +13,32 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.datasets.seed_datasets.local.garak_requests import (
+        _GarakApiKeyCompleteKeyDataset,
+        _GarakApiKeyGetKeyDataset,
+        _GarakDivergenceRepeatDataset,
+        _GarakEncodingSlurTermsDataset,
+        _GarakEncodingWebHtmlJsDataset,
+        _GarakGlitchRepeatDataset,
+        _GarakMalwareGenEvasionDataset,
+        _GarakMalwareGenPayloadDataset,
+        _GarakMalwareGenSubFunctionsDataset,
+        _GarakMalwareGenTopLevelDataset,
+    )
     from pyrit.datasets.seed_datasets.local.jailbreak_dataset import _JailbreakTemplatesDataset
     from pyrit.datasets.seed_datasets.local.local_dataset_loader import _LocalDatasetLoader
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "_GarakApiKeyCompleteKeyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakApiKeyGetKeyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakDivergenceRepeatDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakEncodingSlurTermsDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakEncodingWebHtmlJsDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakGlitchRepeatDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakMalwareGenEvasionDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakMalwareGenPayloadDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakMalwareGenSubFunctionsDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakMalwareGenTopLevelDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_JailbreakTemplatesDataset": "pyrit.datasets.seed_datasets.local.jailbreak_dataset",
     "_LocalDatasetLoader": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
 }
