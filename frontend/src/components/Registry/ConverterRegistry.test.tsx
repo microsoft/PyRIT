@@ -166,7 +166,9 @@ describe('ConverterRegistry', () => {
     renderRegistry()
 
     const table = await screen.findByRole('table', { name: 'Converter instances' })
-    expect(within(table).queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    // Only a converter that's gone after a restart says so before its row is expanded.
+    const origins = within(table).getAllByText(/^(Saved|From configuration|Temporary)$/)
+    expect(origins.map((origin) => origin.closest('tr'))).toEqual([within(table).getByText('launch_base64').closest('tr')])
     const identityOf = async (name: string): Promise<string> => {
       await user.click(within(table).getByRole('button', { name: `Identity for ${name}` }))
       return within(table).getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
@@ -190,9 +192,21 @@ describe('ConverterRegistry', () => {
     renderRegistry()
 
     const table = await screen.findByRole('table', { name: 'Converter instances' })
-    expect(within(table).getAllByRole('button', { name: /^Edit converter / }).map((button) => button.getAttribute('aria-label')))
-      .toEqual(['Edit converter saved_base64'])
     const edit = within(table).getByRole('button', { name: 'Edit converter saved_base64' })
+    expect(edit).not.toHaveAttribute('aria-disabled', 'true')
+    for (const [name, reason] of [
+      ['startup_base64', "An initializer registered it, so it can't be edited here."],
+      ['launch_base64', "It's temporary, so it has no saved settings to edit."],
+    ]) {
+      const blocked = within(table).getByRole('button', { name: `Edit converter ${name}` })
+      expect(blocked).toHaveAccessibleDescription(reason)
+      blocked.focus()
+      expect(blocked).toHaveFocus()
+      await user.keyboard('{Enter}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    }
+    expect(within(table).queryByRole('button', { name: 'Edit converter unlabeled_base64' })).not.toBeInTheDocument()
+
     await user.click(edit)
     await user.click(within(await screen.findByRole('dialog', { name: "Edit converter 'saved_base64'" }))
       .getByRole('button', { name: 'Cancel' }))

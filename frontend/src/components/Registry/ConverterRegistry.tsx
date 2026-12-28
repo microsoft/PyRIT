@@ -28,7 +28,7 @@ import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { ConverterInstance } from '@/types'
-import { originHeading } from '@/utils/registryOrigin'
+import { ORIGIN_LABELS, originHeading } from '@/utils/registryOrigin'
 
 import CreateConverterDialog from './CreateConverterDialog'
 import DeleteEntryButton from './DeleteEntryButton'
@@ -320,7 +320,10 @@ export default function ConverterRegistry() {
                 <RegistryIdentityRow key={converter.converter_id} name={converter.converter_id}
                   identity={converter.identifier} columns={5} expanded={expanded.has(converter.converter_id)}
                   onToggle={() => toggleDetails(converter.converter_id)}
-                  identityHeading={originHeading(converter.origin, 'converter')}>
+                  identityHeading={originHeading(converter.origin, 'converter')}
+                  nameContent={converter.origin === 'temporary' && (
+                    <Badge appearance="outline" color="informative" size="small">{ORIGIN_LABELS.temporary}</Badge>
+                  )}>
                   <TableCell>
                     <div className={pageStyles.type}>
                     <Text>{converter.identifier.class_name}</Text>

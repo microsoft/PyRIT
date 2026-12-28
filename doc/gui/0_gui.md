@@ -280,7 +280,9 @@ administrator can delete its file from the list on the **Configuration** page,
 then select **Reinitialize PyRIT** or restart the backend.
 
 The edit icon on a saved converter's row changes its settings, but not its name
-or type. Chats and runs that use the converter from then on get the new settings;
+or type. On other rows it's grayed out and says why, and a temporary converter
+also has a **Temporary** badge by its name. Chats and runs that use the converter
+from then on get the new settings;
 work already running, and other entries that use it, keep the old ones until PyRIT
 is reinitialized or the backend restarts. A cleared number, list, or choice goes
 back to its default; cleared text stays empty. A list the dialog can't show as
