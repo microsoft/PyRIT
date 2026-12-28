@@ -105,6 +105,11 @@ Use **New attack** to start a blank draft. The **History** tab
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
 
+Select the info icon below a message to see **Generation details**: the saved
+temperature evidence and, when the provider reported it, the token counts (for
+example `Tokens: 160 (input: 128, output: 32)`). Messages with no saved details
+show no icon.
+
 Long message text shows an eight-line preview with a **Show more** or **Show less**
 control. This only changes the display, not the saved conversation, copying, or exports.
 
@@ -376,7 +381,7 @@ charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
 capabilities.
-See [target capability discovery](../code/targets/0_prompt_targets.md#discovering-live-target-capabilities)
+See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 
 ![Registry page with registered targets and component tabs](images/registry.png)

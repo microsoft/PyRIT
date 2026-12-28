@@ -94,8 +94,9 @@ opens or when you select them, once per visit. A failed load shows its error wit
 loads data. **Launch scan** stays usable while datasets load: the run is saved first, shown as **Preparing
 datasets**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
 has no provider. If loading fails, the run fails before any attack executes and can't be resumed; use **Rerun with
-changes** to start a new run. Scans without dataset inputs or named sources launch directly, and Python and API
-launches that don't ask for background preparation load their datasets before the run starts.
+changes** to start a new run. A scan that selects no dataset launches directly, and an API launch that doesn't ask
+for background preparation loads its datasets before the run starts. A scan started from Python loads nothing:
+call `await scenario.load_datasets_async()` first, or the run raises `MissingDatasetError` naming that call.
 
 Loads and runs that write the same dataset take turns, and each checks what is stored again when its turn comes,
 so a dataset that finished loading while a run waited isn't fetched twice. This coordination covers one backend
