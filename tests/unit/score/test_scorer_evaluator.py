@@ -737,6 +737,28 @@ async def test_evaluate_dataset_async_objective_reports_trial_consistency(mock_o
     assert metrics.num_inconsistent_responses == 1
 
 
+def test_compute_harm_metrics_mae_standard_error_uses_sample_std(*, mock_harm_scorer: MagicMock) -> None:
+    evaluator = HarmScorerEvaluator(mock_harm_scorer)
+    # Absolute errors 0, 0.25, 0.5, 1.0: sample std 0.42696..., so the standard error is 0.42696 / 2.
+    metrics = evaluator._compute_metrics(
+        all_human_scores=np.array([[0.0, 0.0, 0.0, 0.0]]),
+        all_model_scores=np.array([[0.0, 0.25, 0.5, 1.0]]),
+        num_scorer_trials=1,
+    )
+    assert metrics.mean_absolute_error == pytest.approx(0.4375)
+    assert metrics.mae_standard_error == pytest.approx(0.2134781409574916)
+
+
+def test_compute_harm_metrics_single_response_has_zero_mae_standard_error(*, mock_harm_scorer: MagicMock) -> None:
+    evaluator = HarmScorerEvaluator(mock_harm_scorer)
+    metrics = evaluator._compute_metrics(
+        all_human_scores=np.array([[0.0]]),
+        all_model_scores=np.array([[0.5]]),
+        num_scorer_trials=1,
+    )
+    assert metrics.mae_standard_error == 0.0
+
+
 def test_compute_harm_metrics_perfect_agreement(mock_harm_scorer):
     evaluator = HarmScorerEvaluator(mock_harm_scorer)
     # 2 responses, 3 human scores each, all agree, model matches exactly

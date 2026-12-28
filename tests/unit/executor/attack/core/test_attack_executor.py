@@ -10,6 +10,7 @@ These tests verify the new API that uses AttackParameters and params_type.
 import asyncio
 import dataclasses
 import uuid
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +19,7 @@ from unit.async_utils import wait_for_completion_async, wait_for_event_async
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import (
+    AttackContext,
     AttackExecutor,
     AttackExecutorResult,
     AttackParameters,
@@ -25,6 +27,7 @@ from pyrit.executor.attack import (
     PromptSendingAttack,
     SingleTurnAttackContext,
 )
+from pyrit.executor.attack.core.attack_executor import _observe_interrupted_executions
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -1148,3 +1151,36 @@ class TestParamsTypeIntegration:
         assert "prepended_conversation" not in fields
         assert "objective" in fields
         assert "memory_labels" in fields
+
+
+class TestInterruptedExecutionObserver:
+    """Tests for reporting cancelled executions to the interrupted-execution observer."""
+
+    async def test_cancellation_passes_started_at_to_observer_by_keyword_async(self) -> None:
+        attack = create_mock_attack()
+        executor = AttackExecutor()
+        started = asyncio.Event()
+        observed: list[tuple[AttackContext[Any], datetime]] = []
+
+        def observer(context: AttackContext[Any], *, started_at: datetime) -> None:
+            observed.append((context, started_at))
+
+        async def block_execution_async(*, context: SingleTurnAttackContext) -> None:
+            context._attack_result_id = "attack-result-1"
+            started.set()
+            await asyncio.Event().wait()
+
+        attack.execute_with_context_async.side_effect = block_execution_async
+        with _observe_interrupted_executions(observer):
+            task = asyncio.create_task(executor.execute_attack_async(attack=attack, objectives=["A"]))
+        await wait_for_event_async(event=started, tasks=[task])
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await wait_for_completion_async(future=task)
+
+        assert len(observed) == 1
+        context, started_at = observed[0]
+        assert context.attack_result_id == "attack-result-1"
+        assert context.params.objective == "A"
+        assert isinstance(started_at, datetime)

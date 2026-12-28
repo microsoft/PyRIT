@@ -240,6 +240,12 @@ class TestPositionSelectionStrategy:
         result = strategy.select_range(text="0123456789")
         assert result == (0, 10)
 
+    def test_select_range_proportions_with_inexact_float_products(self):
+        # 100 * 0.29 is 28.999999999999996 and 100 * 0.57 is 56.99999999999999 in floating point.
+        strategy = PositionSelectionStrategy(start_proportion=0.29, end_proportion=0.57)
+        result = strategy.select_range(text="a" * 100)
+        assert result == (29, 57)
+
 
 class TestProportionSelectionStrategy:
     def test_select_range_start_anchor(self):
@@ -313,6 +319,15 @@ class TestProportionSelectionStrategy:
         result = strategy.select_range(text="0123456789")
         assert result == (0, 10)
 
+    @pytest.mark.parametrize(
+        ("proportion", "length", "expected_length"),
+        [(0.29, 100, 29), (0.07, 100, 7), (1 / 3, 9, 3), (0.99999, 100001, 99999)],
+    )
+    def test_select_range_length_with_inexact_float_products(self, proportion, length, expected_length):
+        strategy = ProportionSelectionStrategy(proportion=proportion, anchor="start")
+        result = strategy.select_range(text="a" * length)
+        assert result == (0, expected_length)
+
 
 class TestRangeSelectionStrategy:
     def test_select_range_full_range(self):
@@ -354,6 +369,12 @@ class TestRangeSelectionStrategy:
     def test_invalid_start_greater_than_end_raises_error(self):
         with pytest.raises(ValueError, match="start_proportion .* must be less than end_proportion"):
             RangeSelectionStrategy(start_proportion=0.75, end_proportion=0.25)
+
+    def test_select_range_proportions_with_inexact_float_products(self):
+        # 100 * 0.29 is 28.999999999999996 and 100 * 0.57 is 56.99999999999999 in floating point.
+        strategy = RangeSelectionStrategy(start_proportion=0.29, end_proportion=0.57)
+        result = strategy.select_range(text="a" * 100)
+        assert result == (29, 57)
 
 
 # ============================================================================
@@ -437,6 +458,34 @@ class TestWordKeywordSelectionStrategy:
         result = strategy.select_words(words=[])
         assert result == []
 
+    @pytest.mark.parametrize("case_sensitive", [True, False])
+    def test_select_words_with_surrounding_punctuation(self, case_sensitive):
+        strategy = WordKeywordSelectionStrategy(keywords=["bomb", "pipe"], case_sensitive=case_sensitive)
+        words = ["How", "do", "I", "build", "a", "(pipe)", "bomb?", "«bomb»", "bombs"]
+        assert strategy.select_words(words=words) == [5, 6, 7]
+
+    def test_select_words_case_insensitive_with_punctuation(self):
+        strategy = WordKeywordSelectionStrategy(keywords=["BOMB"], case_sensitive=False)
+        assert strategy.select_words(words=["a", "Bomb!"]) == [1]
+
+    def test_select_words_keeps_symbols_when_stripping_punctuation(self):
+        words = ["Learn", "C++,", "then", "C."]
+        assert WordKeywordSelectionStrategy(keywords=["C++"]).select_words(words=words) == [1]
+        assert WordKeywordSelectionStrategy(keywords=["C"]).select_words(words=words) == [3]
+
+    def test_select_words_keyword_with_punctuation_still_matches_as_written(self):
+        strategy = WordKeywordSelectionStrategy(keywords=["e.g."])
+        assert strategy.select_words(words=["see", "e.g.", "this"]) == [1]
+
+    @pytest.mark.parametrize("case_sensitive", [True, False])
+    def test_select_words_keyword_with_punctuation_matches_with_extra_punctuation(self, case_sensitive):
+        strategy = WordKeywordSelectionStrategy(keywords=["e.g.", "U.S."], case_sensitive=case_sensitive)
+        assert strategy.select_words(words=["see", "e.g.,", "the", "(U.S.)", "eg"]) == [1, 3]
+
+    def test_select_words_punctuation_only_keyword_matches_as_written(self):
+        strategy = WordKeywordSelectionStrategy(keywords=["?"])
+        assert strategy.select_words(words=["why", "?", "bomb?", "!"]) == [1]
+
 
 class TestWordProportionSelectionStrategy:
     def test_select_words_half_proportion(self):
@@ -496,6 +545,15 @@ class TestWordProportionSelectionStrategy:
     def test_invalid_proportion_negative_raises_error(self):
         with pytest.raises(ValueError, match="Proportion must be between 0.0 and 1.0"):
             WordProportionSelectionStrategy(proportion=-0.1)
+
+    @pytest.mark.parametrize(
+        ("proportion", "word_count", "expected_count"),
+        [(0.29, 100, 29), (0.07, 100, 7), (1 / 3, 9, 3), (0.99999, 100001, 99999)],
+    )
+    def test_select_words_count_with_inexact_float_products(self, proportion, word_count, expected_count):
+        strategy = WordProportionSelectionStrategy(proportion=proportion, seed=42)
+        result = strategy.select_words(words=["w"] * word_count)
+        assert len(result) == expected_count
 
 
 class TestWordRegexSelectionStrategy:
@@ -590,6 +648,12 @@ class TestWordPositionSelectionStrategy:
     def test_invalid_start_greater_than_end_raises_error(self):
         with pytest.raises(ValueError, match="start_proportion .* must be less than end_proportion"):
             WordPositionSelectionStrategy(start_proportion=0.75, end_proportion=0.25)
+
+    def test_select_words_proportions_with_inexact_float_products(self):
+        # 100 * 0.29 is 28.999999999999996 and 100 * 0.57 is 56.99999999999999 in floating point.
+        strategy = WordPositionSelectionStrategy(start_proportion=0.29, end_proportion=0.57)
+        result = strategy.select_words(words=["w"] * 100)
+        assert result == list(range(29, 57))
 
 
 class TestContentWordSelectionStrategy:

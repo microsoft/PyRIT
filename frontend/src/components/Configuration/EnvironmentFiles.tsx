@@ -73,6 +73,7 @@ export default function EnvironmentFiles({
         if (cancelled || editRevision.current !== revision) return
         const selected = refreshing && selectedId
           ? await configurationApi.getEnvironmentFile(selectedId) : null
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets cancelled during the await; TS narrowing cannot see assignments from other closures
         if (!cancelled && editRevision.current === revision) {
           loadedSnapshot.current = { generation, reloadCount }
           setHasLoadedFiles(true)

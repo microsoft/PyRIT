@@ -32,8 +32,9 @@ from pyrit.score.system_prompt import _render_system_prompt_template
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from uuid import UUID
 
-    from pyrit.models import Observation, UnvalidatedScore
+    from pyrit.models import MessageScorable, Observation, UnvalidatedScore
     from pyrit.score.observation.execution import _ObservationEvidence
 
 _DEFAULT_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "nemotron_safety_guard" / "nemotron_safety_guard_prompt.yaml"
@@ -160,9 +161,12 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
     the label must name one ``HarmCategory``. ``exploits.csv`` is labeled with the exploits pillar,
     which combines insecure code and malware, so this scorer cannot be evaluated on it.
 
-    The scored message is the model response, judged once with the text of all its pieces. The
-    prompt it is judged against is, in order, the fixed ``user_prompt``, the latest earlier user
-    turn of the scored conversation, or the scoring objective.
+    The scorer joins the response's supported text pieces and asks the guard for one judgment.
+    All category scores come from that judgment, so ``FloatScaleThresholdScorer`` can
+    recompute the verdict without calling the guard again.
+
+    The prompt the response is judged against is, in order, the fixed ``user_prompt``, the
+    latest earlier user turn of the scored conversation, or the scoring objective.
 
     The bundled request is the prompt NeMo Guardrails sends to both models, as one user message.
     Serve the model from a chat endpoint that applies its chat template, such as vLLM's OpenAI
@@ -295,6 +299,11 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
             )
         )
         return await self._score_piece_with_expectation_async(piece, expectation=expectation)
+
+    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[UUID]:
+        """Return only the first supported piece ID, where ``_score_async`` anchors the joined response."""
+        supported_ids = await super()._get_judged_piece_ids_async(scorable=scorable)
+        return supported_ids[:1]
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None

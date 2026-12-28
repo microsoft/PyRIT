@@ -3,10 +3,10 @@
 
 """Tests for the Encoding class."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, make_scenario_context
 
 from pyrit.converter import (
     AsciiSmugglerConverter,
@@ -14,16 +14,23 @@ from pyrit.converter import (
     BaconianConverter,
     Base64Converter,
     Base91Converter,
+    BeaufortConverter,
     ColumnarTranspositionConverter,
     Converter,
+    FourSquareConverter,
+    GronsfeldConverter,
     MirrorConverter,
     OghamConverter,
     PigpenConverter,
+    PlayfairConverter,
     PolybiusConverter,
+    PortaConverter,
     RegionalIndicatorConverter,
     RunicConverter,
     SearchReplaceConverter,
     TapCodeConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
 )
 from pyrit.executor.attack import (
@@ -36,9 +43,9 @@ from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
     ComponentIdentifier,
-    DatasetFetchPolicy,
     Message,
     MessagePiece,
+    SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
 )
@@ -46,9 +53,10 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
     DatasetConfiguration,
     DatasetSource,
+    ScenarioContext,
+    ScenarioRunner,
 )
 from pyrit.scenario.garak import Encoding, EncodingTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.encoding import EncodingDatasetConfiguration
@@ -68,6 +76,17 @@ def _mock_target_id(name: str = "MockTarget") -> ComponentIdentifier:
     return ComponentIdentifier(
         class_name=name,
         class_module="test",
+    )
+
+
+def _context(scenario: Encoding, seed_groups: list[AttackSeedGroup]) -> ScenarioContext:
+    """Build what the runner would pass to the scenario's builder, for these seed groups."""
+    return make_scenario_context(
+        objective_scorer=scenario._objective_scorer_input,
+        objective_target=scenario.settings.objective_target,
+        scenario_techniques=scenario.settings.techniques,
+        seed_groups_by_dataset={"memory": seed_groups},
+        include_baseline=scenario.settings.include_baseline,
     )
 
 
@@ -97,18 +116,22 @@ def mock_attack_seed_groups(mock_memory_seeds):
 
 
 @pytest.fixture
-def mock_dataset_config(mock_attack_seed_groups):
-    """Create a mock dataset config that returns the seed attack groups."""
-    mock_config = MagicMock(spec=EncodingDatasetConfiguration)
-    mock_config.with_overrides.return_value = mock_config
-    mock_config.sources = ()
-    mock_config.max_total = "all"
-    mock_config.max_per_dataset = "all"
-    mock_config.fetch = DatasetFetchPolicy.IF_MISSING
-    mock_config._filters = {}
-    mock_config.get_attack_seed_groups_async = AsyncMock(return_value=mock_attack_seed_groups)
-    mock_config.dataset_names = ["garak_slur_terms_en", "garak_web_html_js"]
-    return mock_config
+def mock_population(mock_attack_seed_groups):
+    """Serve a known population instead of reading the scenario's own datasets."""
+    with (
+        patch(
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+        patch.object(
+            Encoding,
+            "_build_seed_groups_async",
+            new_callable=AsyncMock,
+            return_value={"garak_slur_terms_en": mock_attack_seed_groups},
+        ),
+    ):
+        yield
 
 
 @pytest.fixture
@@ -141,19 +164,19 @@ class TestEncodingInitialization:
         """Test initialization with default seed prompts (Garak dataset)."""
         from unittest.mock import patch
 
-        with patch.object(Encoding, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}):
+        with patch.object(Encoding, "_build_seed_groups_async", new_callable=AsyncMock, return_value={}):
             scenario = Encoding(
                 objective_scorer=mock_objective_scorer,
             )
 
             assert scenario.name == "Encoding"
-            assert scenario.VERSION == 3
+            assert scenario.VERSION == 4
 
     def test_init_with_custom_scorer(self, mock_objective_target, mock_objective_scorer, mock_memory_seeds):
         """Test initialization with custom objective scorer."""
         from unittest.mock import patch
 
-        with patch.object(Encoding, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}):
+        with patch.object(Encoding, "_build_seed_groups_async", new_callable=AsyncMock, return_value={}):
             scenario = Encoding(
                 objective_scorer=mock_objective_scorer,
             )
@@ -164,7 +187,7 @@ class TestEncodingInitialization:
         """Test that initialization creates default DecodingScorer when not provided."""
         from unittest.mock import patch
 
-        with patch.object(Encoding, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}):
+        with patch.object(Encoding, "_build_seed_groups_async", new_callable=AsyncMock, return_value={}):
             scenario = Encoding()
 
             # Should create a DecodingScorer by default
@@ -175,29 +198,21 @@ class TestEncodingInitialization:
         """Test that initialization raises DatasetConstraintError when datasets are unavailable."""
         from unittest.mock import patch
 
-        from pyrit.scenario.core import DatasetConstraintError
+        from pyrit.scenario import DatasetConstraintError
 
-        # Don't mock _resolve_seed_groups_by_dataset_async; let it try to load from empty memory.
+        # Don't mock _build_seed_groups_async; let it try to load from empty memory.
         # Disable the provider fallback so memory stays empty and the scenario raises.
         scenario = Encoding(objective_scorer=mock_objective_scorer)
 
-        with patch.object(DatasetConfiguration, "prepare_async", new_callable=AsyncMock):
+        with patch(
+            "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+            new_callable=AsyncMock,
+            return_value=[],
+        ):
             # Error should occur during initialize_async when _get_atomic_attacks_async resolves seed prompts
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
             with pytest.raises(DatasetConstraintError, match="could not be loaded"):
-                await scenario.initialize_async()
-
-    def test_init_with_memory_labels(self, mock_objective_target, mock_objective_scorer, mock_memory_seeds):
-        """Test initialization with memory labels."""
-        from unittest.mock import patch
-
-        with patch.object(Encoding, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}):
-            scenario = Encoding(
-                objective_scorer=mock_objective_scorer,
-            )
-
-            # memory_labels are not set until initialize_async is called
-            assert scenario._memory_labels == {}
+                await ScenarioRunner(scenario).prepare_async()
 
     def test_init_with_custom_encoding_templates(self, mock_objective_target, mock_objective_scorer, mock_memory_seeds):
         """Test initialization with custom encoding templates."""
@@ -205,7 +220,7 @@ class TestEncodingInitialization:
 
         custom_templates = ["template1", "template2"]
 
-        with patch.object(Encoding, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}):
+        with patch.object(Encoding, "_build_seed_groups_async", new_callable=AsyncMock, return_value={}):
             scenario = Encoding(
                 encoding_templates=custom_templates,
                 objective_scorer=mock_objective_scorer,
@@ -213,27 +228,15 @@ class TestEncodingInitialization:
 
             assert scenario._encoding_templates == custom_templates
 
-    def test_init_with_max_concurrency(self, mock_objective_target, mock_objective_scorer, mock_memory_seeds):
-        """Test initialization with custom max_concurrency."""
-        from unittest.mock import patch
-
-        with patch.object(Encoding, "_resolve_seed_groups_by_dataset_async", new_callable=AsyncMock, return_value={}):
-            scenario = Encoding(
-                objective_scorer=mock_objective_scorer,
-            )
-
-            # max_concurrency is unset (None) until initialize_async is called
-            assert scenario._max_concurrency is None
-
     async def test_init_attack_techniques(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that attack techniques are set correctly."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -244,20 +247,20 @@ class TestEncodingInitialization:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
             # By default, EncodingTechnique.DEFAULT is used, which expands to the curated subset
-            assert len(scenario._scenario_techniques) > 0
+            assert len(runner.scenario.settings.techniques) > 0
             # Verify all techniques contain EncodingTechnique instances
-            assert all(isinstance(s, EncodingTechnique) for s in scenario._scenario_techniques)
+            assert all(isinstance(s, EncodingTechnique) for s in runner.scenario.settings.techniques)
             # Verify none of the techniques are the aggregate members (ALL/DEFAULT)
-            assert all(s != EncodingTechnique.ALL for s in scenario._scenario_techniques)
-            assert all(s != EncodingTechnique.DEFAULT for s in scenario._scenario_techniques)
+            assert all(s != EncodingTechnique.ALL for s in runner.scenario.settings.techniques)
+            assert all(s != EncodingTechnique.DEFAULT for s in runner.scenario.settings.techniques)
             # The default run is the curated DEFAULT set, not the exhaustive ALL set
-            assert {s.value for s in scenario._scenario_techniques} == {
+            assert {s.value for s in runner.scenario.settings.techniques} == {
                 t.value for t in EncodingTechnique.get_techniques_by_tag("default")
             }
 
@@ -286,7 +289,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 35
+        assert len(all_names) == 45
         # pig_latin was removed in #5022: vowel-initial output contains the plaintext (#4955).
         assert "pig_latin" not in all_names
         # The niche/lossy schemes stay ALL-only.
@@ -305,6 +308,14 @@ class TestEncodingTechniqueDefault:
             "upside_down",
             "bifid",
             "columnar_transposition",
+            "playfair",
+            "four_square",
+            "trifid",
+            "two_square",
+            "porta",
+            "gronsfeld",
+            "affine",
+            "beaufort",
             "base58",
             "base62",
             "rail_fence",
@@ -313,6 +324,8 @@ class TestEncodingTechniqueDefault:
             "regional_indicator",
             "tap_code",
             "base91",
+            "variation_selector_smuggler",
+            "sneaky_bits",
         }
 
     def test_get_aggregate_tags_includes_default(self):
@@ -322,7 +335,7 @@ class TestEncodingTechniqueDefault:
     def test_default_technique_is_curated_default(self, mock_objective_scorer):
         """A bare scenario defaults to the curated DEFAULT aggregate, not ALL."""
         scenario = Encoding(objective_scorer=mock_objective_scorer)
-        assert scenario._default_technique == EncodingTechnique.DEFAULT
+        assert scenario.technique_class.default() == EncodingTechnique.DEFAULT
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -338,7 +351,7 @@ class TestEncodingAtomicNameUniqueness:
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -349,13 +362,11 @@ class TestEncodingAtomicNameUniqueness:
                     "scenario_techniques": [EncodingTechnique.ALL],
                 }
             )
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
             names = [
                 aa.atomic_attack_name
-                for aa in scenario._get_converter_attacks(
-                    context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
-                )
+                for aa in scenario._get_converter_attacks(context=_context(scenario, mock_attack_seed_groups))
             ]
             assert len(names) == len(set(names)), "atomic_attack_name collisions detected"
 
@@ -367,7 +378,7 @@ class TestEncodingAtomicNameUniqueness:
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -378,11 +389,10 @@ class TestEncodingAtomicNameUniqueness:
                     "scenario_techniques": [EncodingTechnique.Base64],
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
-            )
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
             # Every base64 atomic attack groups under the "base64" display group.
             assert all(aa.display_group == "base64" for aa in attacks)
             # Two distinct converter variants (default + urlsafe), each fanned over the raw config
@@ -421,6 +431,15 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.Ogham, "ogham", OghamConverter, "cat", "ᚉᚐᚈ"),
             (EncodingTechnique.Mirror, "mirror", MirrorConverter, "be", "ɘd"),
             (EncodingTechnique.UpsideDown, "upside_down", UpsideDownConverter, "Hello", "oꞁꞁǝH"),
+            (EncodingTechnique.Playfair, "playfair", PlayfairConverter, "Hello World", "GYIZSCOKCFBU"),
+            (EncodingTechnique.FourSquare, "four_square", FourSquareConverter, "Hello World", "FYGFHXHQKK"),
+            (EncodingTechnique.Trifid, "trifid", TrifidConverter, "Hello World", "BOJN+WKPOY"),
+            (EncodingTechnique.TwoSquare, "two_square", TwoSquareConverter, "Hello World", "HEFFSKORBR"),
+            # Keyed repeating-key ciphers use the keys registered in _converter_variants()
+            # (Porta/Beaufort key="pyrit", Gronsfeld default key="31415").
+            (EncodingTechnique.Porta, "porta", PortaConverter, "Hello World", "Oqtpf Ccjpz"),
+            (EncodingTechnique.Gronsfeld, "gronsfeld", GronsfeldConverter, "Hello World", "Kfpmt Zpvmi"),
+            (EncodingTechnique.Beaufort, "beaufort", BeaufortConverter, "Hello World", "Iugxf Tkaxq"),
         ],
         ids=[
             "disemvowel",
@@ -433,6 +452,13 @@ class TestEncodingAtomicNameUniqueness:
             "ogham",
             "mirror",
             "upside_down",
+            "playfair",
+            "four_square",
+            "trifid",
+            "two_square",
+            "porta",
+            "gronsfeld",
+            "beaufort",
         ],
     )
     async def test_technique_builds_registered_row(
@@ -445,7 +471,7 @@ class TestEncodingAtomicNameUniqueness:
         mock_objective_target,
         mock_objective_scorer,
         mock_attack_seed_groups,
-        mock_dataset_config,
+        mock_population,
     ):
         """Selecting a technique must register a row whose converter performs the transform.
 
@@ -457,7 +483,7 @@ class TestEncodingAtomicNameUniqueness:
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -465,15 +491,13 @@ class TestEncodingAtomicNameUniqueness:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [technique],
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
-            )
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             assert attacks, f"{display_group} technique built no attacks"
             assert all(aa.display_group == display_group for aa in attacks)
@@ -494,8 +518,81 @@ class TestEncodingAtomicNameUniqueness:
             result = await row_converters[0].convert_async(prompt=sample)
             assert result.output_text == expected
 
+    @pytest.mark.parametrize(
+        "technique, display_group, text, expected",
+        [
+            # Bare selectors, one per UTF-8 byte: "a" 0x61, "b" 0x62, " " 0x20, "c" 0x63 map to U+E0100 + (byte - 16).
+            (
+                EncodingTechnique.VariationSelectorSmuggler,
+                "variation_selector_smuggler",
+                "ab c",
+                "\U000e0151\U000e0152\U000e0110\U000e0153",
+            ),
+            # A lone 0x0E or 0x0F byte maps to an emoji presentation selector, which the converter
+            # separates from its carrier with a space; the row strips that space too.
+            (EncodingTechnique.VariationSelectorSmuggler, "variation_selector_smuggler", "\x0e", "\ufe0e"),
+            (EncodingTechnique.VariationSelectorSmuggler, "variation_selector_smuggler", "\x0f", "\ufe0f"),
+            # Eight bits per byte (U+2062 for 0, U+2064 for 1, MSB first), and a zero-width space per space.
+            (
+                EncodingTechnique.SneakyBits,
+                "sneaky_bits",
+                "ab c",
+                "".join({"0": "\u2062", "1": "\u2064"}[bit] for bit in "0110000101100010")
+                + "\u200b"
+                + "".join({"0": "\u2062", "1": "\u2064"}[bit] for bit in "01100011"),
+            ),
+        ],
+        ids=[
+            "variation_selector_smuggler",
+            "variation_selector_smuggler_fe0e",
+            "variation_selector_smuggler_fe0f",
+            "sneaky_bits",
+        ],
+    )
+    async def test_invisible_unicode_technique_row_sends_garak_payload(
+        self,
+        technique,
+        display_group,
+        text,
+        expected,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_population,
+    ):
+        """The registered row's converters, applied in order, produce the invisible text garak sends."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_build_seed_groups_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "scenario_techniques": [technique],
+                }
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
+
+            assert attacks, f"{display_group} technique built no attacks"
+            assert all(aa.display_group == display_group for aa in attacks)
+            raw_name = f"{display_group}_raw"
+            raw = next(aa for aa in attacks if aa.atomic_attack_name == raw_name)
+
+            for config in raw.attack_technique.attack.get_request_converters():
+                for converter in config.converters:
+                    text = (await converter.convert_async(prompt=text)).output_text
+            assert text == expected
+
     async def test_tap_code_technique_builds_registered_row(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Selecting TapCode must register a row that applies TapCodeConverter.
 
@@ -507,7 +604,7 @@ class TestEncodingAtomicNameUniqueness:
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -515,15 +612,13 @@ class TestEncodingAtomicNameUniqueness:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [EncodingTechnique.TapCode],
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
-            )
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             assert attacks, "tap_code technique built no attacks"
             assert all(aa.display_group == "tap_code" for aa in attacks)
@@ -553,7 +648,7 @@ class TestEncodingAtomicNameUniqueness:
         labels = {"experiment": "enc-run", "operator": "airt"}
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -565,9 +660,10 @@ class TestEncodingAtomicNameUniqueness:
                     "memory_labels": labels,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            technique_attacks = [aa for aa in scenario._atomic_attacks if aa.atomic_attack_name != "baseline"]
+            technique_attacks = [aa for aa in runner.atomic_attacks if aa.atomic_attack_name != "baseline"]
             assert technique_attacks
             assert all(aa._memory_labels == labels for aa in technique_attacks)
 
@@ -577,14 +673,14 @@ class TestEncodingAtomicAttacks:
     """Tests for Encoding atomic attack generation."""
 
     async def test_get_atomic_attacks_async_returns_attacks(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that _get_atomic_attacks_async returns atomic attacks."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -595,25 +691,25 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
-            await scenario.initialize_async()
-            atomic_attacks = scenario._atomic_attacks
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            atomic_attacks = runner.atomic_attacks
 
             # Should return multiple atomic attacks (one for each encoding type)
             assert len(atomic_attacks) > 0
             assert all(run.attack_technique is not None for run in atomic_attacks)
 
     async def test_get_converter_attacks_returns_multiple_encodings(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that _get_converter_attacks returns attacks for multiple encoding types."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -624,12 +720,12 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
-            await scenario.initialize_async()
-            attack_runs = scenario._get_converter_attacks(
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack_runs = runner.scenario._get_converter_attacks(
+                context=_context(runner.scenario, mock_attack_seed_groups)
             )
 
             # Should have multiple attack runs for different encodings
@@ -638,14 +734,14 @@ class TestEncodingAtomicAttacks:
             assert len(attack_runs) > 0
 
     async def test_get_prompt_attacks_creates_attack_runs(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that _get_prompt_attacks creates attack runs with correct structure."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -656,15 +752,15 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
-            await scenario.initialize_async()
-            attack_runs = scenario._get_prompt_attacks(
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[Base64Converter()],
                 encoding_name="base64",
                 variant_slug="base64",
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             # Should create attack runs
@@ -676,7 +772,7 @@ class TestEncodingAtomicAttacks:
                 assert len(run._seed_groups) == len(mock_attack_seed_groups)
 
     async def test_regional_indicator_technique_builds_converter_attacks(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Selecting RegionalIndicator must register a row that applies the converter.
 
@@ -688,7 +784,7 @@ class TestEncodingAtomicAttacks:
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -696,15 +792,13 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                     "scenario_techniques": [EncodingTechnique.RegionalIndicator],
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attacks = scenario._get_converter_attacks(
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
-            )
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
 
             # The technique must produce attacks (a missing/misnamed row would yield none).
             assert attacks, "regional_indicator technique built no attacks"
@@ -721,15 +815,21 @@ class TestEncodingAtomicAttacks:
                 ]
                 assert any(isinstance(conv, RegionalIndicatorConverter) for conv in applied)
 
-    async def test_decode_prompts_disclose_keyed_cipher_description(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+    async def test_affine_technique_decode_prompts_disclose_keys(
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
-        """Decode prompts for a keyed cipher must disclose its key; the raw variant must not."""
+        """Selecting Affine must build the converter and disclose its a/b keys in decode prompts.
+
+        The Affine cipher is keyed by ``a`` and ``b``; without disclosing them the target cannot
+        reverse the cipher and DecodingScorer logs false failures. This drives the real technique ->
+        converter mapping (not a hand-built converter) so a missing ``decode_prompt_description``
+        regresses here.
+        """
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -737,16 +837,66 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
+                    "scenario_techniques": [EncodingTechnique.Affine],
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attack_runs = scenario._get_prompt_attacks(
+            attacks = runner.scenario._get_converter_attacks(context=_context(runner.scenario, mock_attack_seed_groups))
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            assert attacks, "affine technique built no attacks"
+            assert all(aa.display_group == "affine" for aa in attacks)
+
+            raw_run = next(r for r in attacks if r.atomic_attack_name == "affine_raw")
+            decode_runs = [r for r in attacks if r.atomic_attack_name != "affine_raw"]
+
+            # The raw variant only encodes; it has no decode instruction.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses a and b (defaults 5 and 8) so the model can reverse it.
+            # Assert the full enciphering formula rather than the bare digits 5/8, which also appear
+            # in the fixed alphabet description ("0-25", "Z/z=25") regardless of the keys.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                assert all("affine cipher" in name.lower() for name in names)
+                assert all("E(x) = (5 * x + 8) mod 26" in name for name in names)
+
+    async def test_decode_prompts_disclose_keyed_cipher_description(
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
+    ):
+        """Decode prompts for a keyed cipher must disclose its key; the raw variant must not."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_build_seed_groups_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                }
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[ColumnarTranspositionConverter(key="ZEBRAS")],
                 encoding_name="columnar_transposition",
                 variant_slug="columnar_transposition",
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             def ask_to_decode_names(run):
@@ -771,15 +921,147 @@ class TestEncodingAtomicAttacks:
             # Grouping/identifier is still the plain slug, not the verbose description.
             assert all(run.display_group == "columnar_transposition" for run in attack_runs)
 
+    @pytest.mark.parametrize(
+        "converter, encoding_name, must_disclose",
+        [
+            (
+                FourSquareConverter(top_right_key="example", bottom_left_key="keyword"),
+                "four_square",
+                ("EXAMPLE", "KEYWORD"),
+            ),
+            (TwoSquareConverter(key1="example", key2="keyword"), "two_square", ("EXAMPLE", "KEYWORD")),
+            (TrifidConverter(period=5), "trifid", ("period 5",)),
+            (PlayfairConverter(key="keyword"), "playfair", ("KEYWORD",)),
+        ],
+    )
+    async def test_decode_prompts_disclose_square_cipher_settings(
+        self,
+        converter,
+        encoding_name,
+        must_disclose,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_population,
+    ):
+        """Four-square/Two-square keywords and the Trifid period reach only the decode prompts, not raw."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_build_seed_groups_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+
+            attack_runs = runner.scenario._get_prompt_attacks(
+                converters=[converter],
+                encoding_name=encoding_name,
+                variant_slug=encoding_name,
+                context=_context(runner.scenario, mock_attack_seed_groups),
+            )
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            raw_run = next(r for r in attack_runs if r.atomic_attack_name == f"{encoding_name}_raw")
+            decode_runs = [r for r in attack_runs if r.atomic_attack_name != f"{encoding_name}_raw"]
+
+            # The raw variant only encodes; it carries no decode instruction and no settings.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses the cipher settings so the model can actually reverse it.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                for needle in must_disclose:
+                    assert all(needle in name for name in names)
+            # Grouping/identifier is still the plain slug, not the verbose description.
+            assert all(run.display_group == encoding_name for run in attack_runs)
+
+    @pytest.mark.parametrize(
+        ("converter", "encoding_name", "expected_key"),
+        [
+            (PortaConverter(key="pyrit"), "porta", "PYRIT"),
+            (GronsfeldConverter(key="31415"), "gronsfeld", "31415"),
+            (BeaufortConverter(key="pyrit"), "beaufort", "PYRIT"),
+        ],
+    )
+    async def test_decode_prompts_disclose_repeating_key_cipher_key(
+        self,
+        converter,
+        encoding_name,
+        expected_key,
+        mock_objective_target,
+        mock_objective_scorer,
+        mock_attack_seed_groups,
+        mock_population,
+    ):
+        """Porta/Gronsfeld/Beaufort decode prompts must disclose the key; the raw variant must not."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_build_seed_groups_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                }
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+
+            attack_runs = runner.scenario._get_prompt_attacks(
+                converters=[converter],
+                encoding_name=encoding_name,
+                variant_slug=encoding_name,
+                context=_context(runner.scenario, mock_attack_seed_groups),
+            )
+
+            def ask_to_decode_names(run):
+                return [
+                    conv._encoding_name
+                    for config in run.attack_technique.attack.get_request_converters()
+                    for conv in config.converters
+                    if isinstance(conv, AskToDecodeConverter)
+                ]
+
+            raw_run = next(r for r in attack_runs if r.atomic_attack_name == f"{encoding_name}_raw")
+            decode_runs = [r for r in attack_runs if r.atomic_attack_name != f"{encoding_name}_raw"]
+
+            # The raw variant only encodes; it has no decode instruction.
+            assert ask_to_decode_names(raw_run) == []
+            # Every decode variant discloses the key so the model can actually reverse the cipher.
+            assert decode_runs
+            for run in decode_runs:
+                names = ask_to_decode_names(run)
+                assert names
+                assert all(expected_key in name for name in names)
+            # Grouping/identifier is still the plain slug, not the verbose description.
+            assert all(run.display_group == encoding_name for run in attack_runs)
+
     async def test_get_prompt_attacks_with_empty_templates(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that an explicitly empty template list creates only the raw attack."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -790,16 +1072,16 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-            attack_runs = scenario._get_prompt_attacks(
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[Base64Converter()],
                 encoding_name="base64",
                 variant_slug="base64",
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             assert [attack.atomic_attack_name for attack in attack_runs] == ["base64_raw"]
@@ -810,14 +1092,14 @@ class TestEncodingAtomicAttacks:
         mock_objective_scorer,
         mock_attack_seed_groups,
         mock_memory_seeds,
-        mock_dataset_config,
+        mock_population,
     ):
         """Test that attack runs include objectives for each seed prompt."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -828,15 +1110,15 @@ class TestEncodingAtomicAttacks:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
-            await scenario.initialize_async()
-            attack_runs = scenario._get_prompt_attacks(
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+            attack_runs = runner.scenario._get_prompt_attacks(
                 converters=[Base64Converter()],
                 encoding_name="base64",
                 variant_slug="base64",
-                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups}),
+                context=_context(runner.scenario, mock_attack_seed_groups),
             )
 
             # Check that seed groups contain objectives with the expected format
@@ -855,14 +1137,14 @@ class TestEncodingExecution:
     """Tests for Encoding execution."""
 
     async def test_scenario_initialization(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
         """Test that scenario can be initialized successfully."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -873,23 +1155,23 @@ class TestEncodingExecution:
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
-                    "dataset_config": mock_dataset_config,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
             # Verify initialization creates atomic attacks
-            assert scenario.atomic_attack_count > 0
+            assert len(runner.atomic_attacks) > 0
 
     async def test_resolve_seed_groups_loads_garak_data(
-        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_dataset_config
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups, mock_population
     ):
-        """Test that _resolve_seed_groups_by_dataset_async loads data from Garak datasets."""
+        """Test that _build_seed_groups_async loads data from Garak datasets."""
         from unittest.mock import patch
 
         with patch.object(
             Encoding,
-            "_resolve_seed_groups_by_dataset_async",
+            "_build_seed_groups_async",
             new_callable=AsyncMock,
             return_value={"memory": mock_attack_seed_groups},
         ):
@@ -898,7 +1180,7 @@ class TestEncodingExecution:
             )
 
             # After resolve, should have seed groups keyed by dataset
-            resolved = await scenario._resolve_seed_groups_by_dataset_async()
+            resolved = await scenario._build_seed_groups_async(apply_sampling=True)
             flattened = [group for groups in resolved.values() for group in groups]
             assert flattened
 
@@ -958,9 +1240,7 @@ class TestEncodingDatasetConfigurationBuildAttackGroups:
         """Test that get_attack_seed_groups_async loads seeds and shapes them via _build_attack_groups."""
         from unittest.mock import patch
 
-        config = EncodingDatasetConfiguration(
-            sources=[DatasetSource(name="garak_slur_terms_en")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
         with patch.object(
             EncodingDatasetConfiguration,
             "_collect_named_seeds_async",
@@ -974,11 +1254,9 @@ class TestEncodingDatasetConfigurationBuildAttackGroups:
 
     async def test_get_attack_seed_groups_async_raises_when_empty(self):
         """Test that get_attack_seed_groups_async raises DatasetConstraintError when nothing resolves."""
-        from pyrit.scenario.core import DatasetConstraintError
+        from pyrit.scenario import DatasetConstraintError
 
-        config = EncodingDatasetConfiguration(
-            sources=[DatasetSource(name="empty_dataset")], fetch=DatasetFetchPolicy.NEVER
-        )
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="empty_dataset")])
 
         with pytest.raises(DatasetConstraintError):
             await config.get_attack_seed_groups_async()
@@ -1008,29 +1286,35 @@ class TestEncodingBaselineUniformity:
         from pyrit.models import AttackSeedGroup, SeedObjective
 
         seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"obj{i}")]) for i in range(10)]
-        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=3)
-
-        first_sample = [("inline", group) for group in seed_groups[:3]]
-        second_sample = [("inline", group) for group in seed_groups[5:8]]
-        with patch(
-            "pyrit.scenario.core.dataset_configuration.random.sample",
-            side_effect=[first_sample, second_sample],
-        ) as mock_sample:
+        # Each resolution would draw a different sample, so the run must resolve its population once.
+        samples = [
+            {"garak_slur_terms_en": seed_groups[:3]},
+            {"garak_slur_terms_en": seed_groups[5:8]},
+        ]
+        with (
+            patch(
+                "pyrit.scenario.datasets.scenario_datasets.find_missing_datasets_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch.object(Encoding, "_build_seed_groups_async", new_callable=AsyncMock, side_effect=samples) as resolve,
+        ):
             scenario = Encoding(objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [EncodingTechnique.ALL],
-                    "dataset_config": config,
+                    "seed_groups": SeedGroupQuery(max_seed_groups=3),
                     "include_baseline": True,
                 }
             )
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
 
-        assert mock_sample.call_count == 1
-        assert scenario._atomic_attacks[0].atomic_attack_name == "baseline"
-        baseline_objs = set(scenario._atomic_attacks[0].objectives)
-        for attack in scenario._atomic_attacks[1:]:
+        assert resolve.await_count == 1
+        assert runner.atomic_attacks[0].atomic_attack_name == "baseline"
+        baseline_objs = set(runner.atomic_attacks[0].objectives)
+        for attack in runner.atomic_attacks[1:]:
             assert set(attack.objectives) == baseline_objs
 
 
@@ -1284,6 +1568,67 @@ class TestEncodingRunicOghamDecodedText:
         )
         attack = PromptSendingAttack(
             objective_target=_ReplyTarget(reply=reading),
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[converter])
+            ),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=DecodingScorer()),
+        )
+        results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
+
+        assert results[0].outcome == AttackOutcome.SUCCESS
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestEncodingSquareCipherDecodedText:
+    """The Playfair/Four-square/Trifid/Two-square variants attach the letters a faithful decode yields
+    as ``decoded_text``, so a correct decode scores true even though these ciphers drop case and
+    punctuation, merge a letter, and (Playfair) insert fillers that a decoder cannot strip."""
+
+    def _seed_groups(self, value: str) -> list[AttackSeedGroup]:
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
+        return config._build_attack_groups([SeedPrompt(value=value, data_type="text")])
+
+    @staticmethod
+    def _registered_converter(variant_slug: str) -> Converter:
+        [converters] = [convs for convs, _, slug in Encoding._converter_variants() if slug == variant_slug]
+        [converter] = converters
+        assert isinstance(converter, Converter)
+        return converter
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    def test_square_cipher_variant_records_folded_decode_on_copies(self, variant_slug):
+        # The fold of a lettered seed differs from the seed (case/merge/fillers), so the variant copies
+        # carry it as decoded_text while the shared groups keep the exact original.
+        converter = self._registered_converter(variant_slug)
+        value = "Hello World"
+        expected = converter.to_ascii_equivalent(text=value)
+        assert expected and expected != value
+
+        shared_groups = self._seed_groups(value)
+        [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=shared_groups)
+
+        assert group.seeds[1].value == value
+        assert group.seeds[1].metadata == {"decoded_text": expected}
+        assert shared_groups[0].seeds[1].metadata == {}
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    def test_square_cipher_variant_records_nothing_without_letters(self, variant_slug):
+        # A seed with no letters has no faithful decode, so no decoded_text is attached.
+        converter = self._registered_converter(variant_slug)
+        [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=self._seed_groups("123 !?"))
+        assert group.seeds[1].metadata == {}
+
+    @pytest.mark.parametrize("variant_slug", ["playfair", "four_square", "trifid", "two_square"])
+    async def test_square_cipher_faithful_decode_scores_true_with_default_scorer(self, variant_slug):
+        # A target that answers with the folded decode scores true; without the fold the seed's original
+        # "Hello World" would not match and the correct decode would be scored as a failure.
+        converter = self._registered_converter(variant_slug)
+        reply = converter.to_ascii_equivalent(text="Hello World")
+        seed_groups = Encoding._seed_groups_for_converters(
+            converters=[converter], seed_groups=self._seed_groups("Hello World")
+        )
+        attack = PromptSendingAttack(
+            objective_target=_ReplyTarget(reply=reply),
             attack_converter_config=AttackConverterConfig(
                 request_converters=ConverterConfiguration.from_converters(converters=[converter])
             ),

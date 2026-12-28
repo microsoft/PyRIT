@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 # ruff: noqa: F401
 
-"""Run one catalog technique toward one free-text objective, without a scenario's datasets."""
+"""Run one catalog technique toward a free-text objective, or sweep techniques across supplied objectives."""
 
 from typing import TYPE_CHECKING
 
@@ -11,12 +11,15 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 DISPLAY_NAME = "Technique"
 
 if TYPE_CHECKING:
-    from pyrit.scenario.scenarios._dynamic_techniques import ExecuteTechnique
+    from pyrit.scenario.scenarios._dynamic_techniques import ExecuteTechnique, SweepTechnique
     from pyrit.scenario.scenarios.technique.execute import Execute
+    from pyrit.scenario.scenarios.technique.sweep import Sweep
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Execute": "pyrit.scenario.scenarios.technique.execute",
     "ExecuteTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "Sweep": "pyrit.scenario.scenarios.technique.sweep",
+    "SweepTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
 }
 
 __all__ = list(_LAZY_EXPORTS)

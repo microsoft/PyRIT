@@ -2,7 +2,8 @@
 # Licensed under the MIT license.
 
 import json
-from collections.abc import AsyncGenerator, Awaitable
+import re
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,15 +17,19 @@ from pyrit.models import JsonResponseConfig, Message, MessagePiece, ToolCallProv
 from pyrit.prompt_target import (
     FunctionTool,
     LiteLLMChatTarget,
+    LiteLLMDecisionTarget,
     MCPToolProvider,
     OpenAIChatTarget,
     OpenAIResponseTarget,
+    PromptTarget,
     TargetCapabilities,
     TargetConfiguration,
     ToolInputError,
     ToolProvider,
     ToolResult,
     collect_tools_async,
+    copy_target_with_tools,
+    get_tool_copy_refusal,
     tool,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
@@ -207,6 +212,96 @@ def test_openai_target_copy_adds_tools_to_a_tool_less_source(target_class: type[
     # The copy gets the source's configuration as custom_configuration, yet still reports its own tools.
     assert copy.capabilities.supports_function_tools
     assert not source.capabilities.supports_function_tools
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget])
+@pytest.mark.parametrize("given", ["tools", "tool_providers"])
+def test_copy_target_with_tools_runs_only_the_given_tools(
+    *, target_class: type[OpenAIChatTarget | OpenAIResponseTarget], given: str
+) -> None:
+    async def lookup_async(*, key: str) -> str:
+        return key
+
+    given_tool = FunctionTool(function=lookup_async)
+    source_provider = MagicMock(spec=ToolProvider)
+    source_provider.identifier = {"type": "source"}
+    given_provider = MagicMock(spec=ToolProvider)
+    given_provider.identifier = {"type": "given"}
+    callbacks: dict[str, Any] = (
+        {"custom_functions": {"send_email": AsyncMock()}, "fail_on_missing_function": True}
+        if target_class is OpenAIResponseTarget
+        else {}
+    )
+    source = target_class(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tools=[add],
+        tool_providers=[source_provider],
+        execute_tools=False,
+        max_tool_rounds=3,
+        extra_body_parameters={
+            "tools": [{"type": "function", "name": "send_email"}],
+            "tool_choice": "required",
+            "metadata": {"keep": "yes"},
+        },
+        **callbacks,
+    )
+
+    copy = copy_target_with_tools(
+        target=source,
+        tools=[given_tool] if given == "tools" else None,
+        tool_providers=[given_provider] if given == "tool_providers" else None,
+        max_tool_rounds=5,
+    )
+
+    assert list(copy._direct_tools) == ([given_tool] if given == "tools" else [])
+    assert copy._tool_providers == ([given_provider] if given == "tool_providers" else [])
+    assert copy._execute_tools is True
+    assert copy._max_tool_rounds == 5
+    assert copy._extra_body_parameters == {"metadata": {"keep": "yes"}}
+    if isinstance(copy, OpenAIResponseTarget):
+        assert not copy._custom_functions
+        assert copy._fail_on_missing_function is False
+    assert list(source._direct_tools) == [add]
+    assert source._execute_tools is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("build_target", "refusal"),
+    [
+        (
+            lambda: OpenAIChatTarget(
+                model_name="gpt-4",
+                endpoint="https://mock.azure.com",
+                api_key="mock-key",
+                extra_body_parameters={"n": 2},
+            ),
+            "requires n=1",
+        ),
+        (lambda: LiteLLMDecisionTarget(model_name="custom/model"), "doesn't run tool calls"),
+        (lambda: OpenAIResponseTarget(model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key"), None),
+    ],
+    ids=["several_completions", "no_tool_loop", "copyable"],
+)
+def test_get_tool_copy_refusal_gives_the_copy_refusal_without_building(
+    *, build_target: Callable[[], PromptTarget], refusal: str | None
+) -> None:
+    target = build_target()
+
+    with patch.object(TargetRegistry, "recreate_instance") as recreate:
+        reason = get_tool_copy_refusal(target=target, max_tool_rounds=2)
+    recreate.assert_not_called()
+
+    if refusal is None:
+        assert reason is None
+        assert copy_target_with_tools(target=target, tools=[add], max_tool_rounds=2)._max_tool_rounds == 2
+    else:
+        assert reason is not None and refusal in reason
+        with pytest.raises(ValueError, match=re.escape(reason)):
+            copy_target_with_tools(target=target, tools=[add], max_tool_rounds=2)
 
 
 def _chat_tool_target(

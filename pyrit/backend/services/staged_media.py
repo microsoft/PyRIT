@@ -13,6 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from filelock import FileLock
 
 from pyrit.common.path import CONFIGURATION_DIRECTORY_PATH
+from pyrit.models import STAGED_UPLOAD_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ class StagingQuotaExceededError(ValueError):
 class StagedMediaStore:
     """Keep uploaded bytes for one day, including across backend restarts."""
 
-    PREFIX = "pyrit-upload:"
+    PREFIX = STAGED_UPLOAD_PREFIX
     RETENTION_SECONDS = 24 * 60 * 60
     CLEANUP_INTERVAL_SECONDS = 60
     MAX_STAGED_BYTES = 1024 * 1024 * 1024

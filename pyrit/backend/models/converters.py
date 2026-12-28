@@ -191,6 +191,13 @@ class PreviewStep(BaseModel):
     input_data_type: PromptDataType = Field(..., description="Input data type")
     output_value: str = Field(..., description="Output from this converter")
     output_data_type: PromptDataType = Field(..., description="Output data type")
+    output_value_url: str | None = Field(
+        default=None,
+        description=(
+            "Client-fetchable URL for a media output (e.g. /api/media?path=... or a SAS-signed blob URL). "
+            "None for text."
+        ),
+    )
     source: SourceInstanceSpec | None = None
     identifier: ConverterIdentifier | None = None
     provenance: str | None = None
@@ -231,4 +238,11 @@ class ConverterPreviewResponse(BaseModel):
     original_value_data_type: PromptDataType = Field(..., description="Data type of original value")
     converted_value: str = Field(..., description="Final converted text")
     converted_value_data_type: PromptDataType = Field(..., description="Data type of converted value")
+    converted_value_url: str | None = Field(
+        default=None,
+        description=(
+            "Client-fetchable URL for a media converted value (e.g. /api/media?path=... or a SAS-signed blob URL). "
+            "None for text."
+        ),
+    )
     steps: list[PreviewStep] = Field(..., description="Step-by-step conversion results")

@@ -15,6 +15,7 @@ from sqlalchemy.orm import MappedColumn
 
 from pyrit.memory import (
     AttackResultEntry,
+    CentralMemory,
     EmbeddingDataEntry,
     PromptMemoryEntry,
     SeedEntry,
@@ -33,6 +34,7 @@ from pyrit.memory.memory_models import (
     ConversationMessageWithSimilarity,
     ConverterIdentifierEntry,
     EmbeddingMessageWithSimilarity,
+    ObservationSourceIdentifierEntry,
     ScenarioIdentifierEntry,
     ScenarioResultEntry,
     ScoreEntry,
@@ -251,6 +253,7 @@ def test_scorer_identifier_entry_constructs_hash_only_sub_scorer_edges():
         (AttackIdentifier, AttackIdentifierEntry),
         (AttackTechniqueIdentifier, AttackTechniqueIdentifierEntry),
         (AtomicAttackIdentifier, AtomicAttackIdentifierEntry),
+        (ComponentIdentifier, ObservationSourceIdentifierEntry),
     ],
 )
 def test_identifier_entry_maps_promoted_children_by_cardinality(
@@ -295,6 +298,7 @@ def test_identifier_child_relationships_delete_orphans() -> None:
         (AttackIdentifier, AttackIdentifierEntry),
         (AttackTechniqueIdentifier, AttackTechniqueIdentifierEntry),
         (AtomicAttackIdentifier, AtomicAttackIdentifierEntry),
+        (ComponentIdentifier, ObservationSourceIdentifierEntry),
     ],
 )
 def test_identifier_entry_maps_promoted_scalars_to_columns(
@@ -458,17 +462,21 @@ class TestPromptMemoryEntry:
         assert entry.original_value_data_type == "text"
         assert entry.response_error == "none"
 
-    def test_init_stores_converter_identifiers_as_dicts(self):
-        piece = _make_message_piece()
+    def test_init_links_converters_in_the_order_applied(self):
+        first, second = (ComponentIdentifier(class_name=name, class_module="pyrit.converters") for name in "AB")
+        piece = _make_message_piece(converter_identifiers=[first, second, first])
         entry = PromptMemoryEntry(entry=piece)
-        assert isinstance(entry.converter_identifiers, list)
-        assert isinstance(entry.converter_identifiers[0], dict)
+        assert [(link.position, link.converter_identifier_hash) for link in entry.converter_identifier_links] == [
+            (0, first.hash),
+            (1, second.hash),
+            (2, first.hash),
+        ]
 
-    def test_roundtrip_get_message_piece(self):
+    async def test_roundtrip_get_message_piece(self):
         piece = _make_message_piece()
-        entry = PromptMemoryEntry(entry=piece)
-        # Simulate relationship loading
-        entry.scores = []
+        memory = CentralMemory.get_memory_instance()
+        await memory.add_message_pieces_to_memory_async(message_pieces=[piece])
+        (entry,) = memory._query_entries(PromptMemoryEntry, conditions=PromptMemoryEntry.id == piece.id)
         recovered = entry.get_message_piece()
         assert recovered.original_value == piece.original_value
         assert recovered.converted_value == piece.converted_value
@@ -497,16 +505,18 @@ class TestScoreEntry:
         assert entry.score_type == "float_scale"
         assert entry.scored_expectation == {"schema_version": 1, "objective": "test objective", "conditions": []}
 
-    def test_roundtrip_get_score(self):
+    async def test_roundtrip_get_score(self):
         score = _make_score()
-        entry = ScoreEntry(entry=score)
+        memory = CentralMemory.get_memory_instance()
+        await memory.add_scores_to_memory_async(scores=[score])
+        (entry,) = memory._query_entries(ScoreEntry, conditions=ScoreEntry.id == score.id)
         recovered = entry.get_score()
         assert recovered.score_value == score.score_value
         assert recovered.score_type == score.score_type
         assert isinstance(recovered.scorer_class_identifier, ComponentIdentifier)
 
     def test_to_dict(self):
-        score = _make_score()
+        score = _make_score(scorer_class_identifier=None)
         entry = ScoreEntry(entry=score)
         d = entry.to_dict()
         assert d["score_value"] == "0.9"
@@ -921,17 +931,15 @@ class TestAttackResultEntry:
         assert "int_val" in result
         assert "non_serializable" not in result
 
-    def test_get_attack_result_prefers_atomic_over_stale_attack_identifier(self):
-        """When atomic_attack_identifier and attack_identifier disagree, atomic wins."""
+    def test_get_attack_result_reads_the_linked_identifier_row(self):
+        """The result keeps only the identifier hash; the identifier itself comes from the linked row."""
         correct_attack_id = ComponentIdentifier(class_name="CorrectAttack", class_module="pyrit.backend")
         atomic_id = AtomicAttackIdentifier.build(attack_identifier=correct_attack_id)
         ar = _make_attack_result(atomic_attack_identifier=atomic_id)
         entry = AttackResultEntry(entry=ar)
+        assert entry.atomic_attack_identifier_hash == atomic_id.hash
 
-        # Simulate a stale attack_identifier column (as if it wasn't updated)
-        stale_id = ComponentIdentifier(class_name="StaleAttack", class_module="pyrit.backend")
-        entry.attack_identifier = stale_id.model_dump()
-
+        entry.atomic_attack_identifier_entry = AtomicAttackIdentifierEntry.from_domain_model(atomic_id)
         round_tripped = entry.get_attack_result()
         strategy = round_tripped.get_attack_strategy_identifier()
         assert strategy is not None
@@ -960,6 +968,13 @@ class TestScenarioResultEntry:
         defaults.update(overrides)
         return make_scenario_result(**defaults)
 
+    @staticmethod
+    def _linked_entry(sr: ScenarioResult) -> ScenarioResultEntry:
+        """Build an entry with its scenario identifier row attached, as a query would load it."""
+        entry = ScenarioResultEntry(entry=sr)
+        entry.scenario_identifier_entry = ScenarioIdentifierEntry.from_domain_model(sr.scenario_identifier)
+        return entry
+
     def test_init_from_scenario_result(self):
         sr = self._make_scenario_result()
         entry = ScenarioResultEntry(entry=sr)
@@ -970,27 +985,38 @@ class TestScenarioResultEntry:
 
     def test_roundtrip_get_scenario_result(self):
         sr = self._make_scenario_result()
-        entry = ScenarioResultEntry(entry=sr)
+        entry = self._linked_entry(sr)
         recovered = entry.get_scenario_result()
         assert recovered.scenario_name == "test_scenario"
         assert recovered.scenario_run_state == "COMPLETED"
+        assert recovered.scenario_identifier == sr.scenario_identifier
+        assert recovered.objective_target_identifier == sr.objective_target_identifier
         # attack_results should be empty after roundtrip (populated by memory_interface)
         assert recovered.attack_results == {}
 
+    def test_get_scenario_result_without_a_scenario_identifier_uses_its_name_and_version(self):
+        """Results written before v1.0 link no scenario identifier; their name and version survive."""
+        entry = ScenarioResultEntry(entry=self._make_scenario_result(scenario_version=3))
+        entry.scenario_identifier_hash = None
+        recovered = entry.get_scenario_result()
+        assert recovered.scenario_identifier.class_name == "test_scenario"
+        assert recovered.scenario_version == 3
+        assert recovered.objective_target_identifier is None
+
     def test_roundtrip_display_group_map(self) -> None:
         sr = self._make_scenario_result(display_group_map={"base64": "encoding"})
-        entry = ScenarioResultEntry(entry=sr)
+        entry = self._linked_entry(sr)
         assert entry.get_scenario_result().display_group_map == {"base64": "encoding"}
 
     @pytest.mark.parametrize("stored", [None, "", "null", "{}"])
     def test_get_scenario_result_empty_display_group_map(self, stored: str | None) -> None:
-        entry = ScenarioResultEntry(entry=self._make_scenario_result())
+        entry = self._linked_entry(self._make_scenario_result())
         entry.display_group_map_json = stored
         assert entry.get_scenario_result().display_group_map == {}
 
     @pytest.mark.parametrize("stored", ["{not json", '["a"]', '"a"', '{"a": 1}', '{"a": null}'])
     def test_get_scenario_result_rejects_invalid_display_group_map(self, stored: str) -> None:
-        entry = ScenarioResultEntry(entry=self._make_scenario_result())
+        entry = self._linked_entry(self._make_scenario_result())
         entry.display_group_map_json = stored
         with pytest.raises(ValidationError):
             entry.get_scenario_result()
@@ -1002,7 +1028,7 @@ class TestScenarioResultEntry:
         assert "test_scenario" in s
 
     def test_init_without_objective_target_raises(self):
-        """The denormalized target column is the filter key, so a targetless result is rejected."""
+        """Target-based queries filter on the target link, so a targetless result is rejected."""
         sr = self._make_scenario_result(objective_target_identifier=None)
         with pytest.raises(ValueError, match="objective_target_identifier is required"):
             ScenarioResultEntry(entry=sr)

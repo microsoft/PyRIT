@@ -53,6 +53,26 @@ def clean_credential_value(value: str, *, name: str) -> str:
     return cleaned
 
 
+def validate_api_key_header(name: str) -> None:
+    """
+    Check the HTTP header name chosen for an API key.
+
+    Raises:
+        ValueError: If the name is invalid, reserved for authorization, or controls routing or framing.
+    """
+    if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
+        raise ValueError("api_key_header must be a valid HTTP header name.")
+    normalized = name.lower()
+    if normalized in FRAMING_HEADER_NAMES or normalized in {
+        "authorization",
+        "proxy-authorization",
+        "forwarded",
+        "x-forwarded-host",
+        "trailer",
+    }:
+        raise ValueError("api_key_header can't be Authorization or a header that controls how a request is sent.")
+
+
 def clean_request_headers(headers: Mapping[str, str]) -> dict[str, str]:
     """
     Check header names and values, trimming surrounding whitespace.

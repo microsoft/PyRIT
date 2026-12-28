@@ -38,6 +38,7 @@ from pyrit.executor.attack import (
     TAPAttackContext,
     TreeOfAttacksWithPruningAttack,
 )
+from pyrit.executor.attack.compound.sequential_attack import _SequenceStoppedError
 from pyrit.executor.attack.multi_turn.chunked_request import ChunkedRequestAttackParameters
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
@@ -459,7 +460,9 @@ class TestExecutionExpectationTransport:
         )
         with pytest.raises(RuntimeError, match="condition") as error:
             await compound.execute_async(objective="parent objective", expectation=_expectation())
-        assert isinstance(error.value.__cause__, ValueError)
+        # The child failed before it could record an error result, so the sequence stops at it.
+        assert isinstance(error.value.__cause__, _SequenceStoppedError)
+        assert isinstance(error.value.__cause__.__cause__, ValueError)
         assert target.prompt_sent == []
 
     async def test_red_teaming_executes_auxiliary_with_explicit_expectation_async(self) -> None:
