@@ -26,6 +26,8 @@ from pyrit.score import (
     SubStringScorer,
 )
 
+pytestmark = pytest.mark.usefixtures("patch_central_database")
+
 
 def _seed_group(*, value: str = "objective", conditions: list[OutputMatches] | None = None) -> AttackSeedGroup:
     return AttackSeedGroup(seeds=[SeedObjective(value=value, conditions=conditions or [])])
