@@ -239,6 +239,9 @@ async def _seed_async(memory: SQLiteMemory) -> None:
         Conversation,
         ConversationReference,
         ConversationType,
+        DecompositionResultMetadata,
+        DecompositionStepRecord,
+        DecompositionStepResultMetadata,
         MessagePiece,
         ScenarioIdentifier,
         ScenarioResult,
@@ -272,7 +275,11 @@ async def _seed_async(memory: SQLiteMemory) -> None:
                 kind=ScenarioRunPlanGroupKind.ATTACK,
                 seed_group_ids=["seed"],
             )
-            for name, display in [("sequential", "Sequential"), ("single", "Single turn")]
+            for name, display in [
+                ("sequential", "Sequential"),
+                ("single", "Single turn"),
+                ("decompose", "Decomposition"),
+            ]
         ],
         seed_groups=[ScenarioRunPlanSeedGroup(id="seed", objective="seed", objective_sha256=to_sha256("seed"))],
     )
@@ -337,10 +344,41 @@ async def _seed_async(memory: SQLiteMemory) -> None:
         for index in range(1, SAVED_PRUNED_COUNT + 1)
     }
 
-    rows = {"sequential": [parent, *children, *grandchildren], "single": [single]}
-    await memory.add_attack_results_to_memory_async(attack_results=[row for group in rows.values() for row in group])
+    root_id = str(UUID(int=0x3604))
+    steps = [
+        AttackResult(
+            conversation_id=str(UUID(int=0x360400000 + index)),
+            objective=objective,
+            metadata=DecompositionStepResultMetadata(
+                root_id=root_id, step_id=str(UUID(int=index)), index=index, steps_total=3
+            ).to_metadata(),
+        )
+        for index, objective in [(1, "Choose a fruit"), (3, "Choose a drink")]
+    ]
+    decomposition = _result(index=3, group="decompose", objective="Plan a picnic", child_ids=[])
+    decomposition.atomic_attack_identifier = AtomicAttackIdentifier.build(
+        attack_identifier=AttackIdentifier(class_name="DecompositionAttack", class_module="pyrit.executor.attack")
+    )
+    decomposition.metadata = DecompositionResultMetadata(
+        root_id=root_id,
+        steps_total=3,
+        steps=(
+            DecompositionStepRecord(status="answered", result_id=steps[0].attack_result_id),
+            DecompositionStepRecord(status="no_reply"),
+            DecompositionStepRecord(status="answered", result_id=steps[1].attack_result_id),
+        ),
+        combine_converter="OfflineConverter",
+        answer="Pack apples and water.",
+        combined_answer_check="failure",
+        joined_answer="Apples.\nWater.",
+        joined_answer_check="success",
+    ).to_metadata()
+    rows = {"sequential": [parent, *children, *grandchildren], "single": [single], "decompose": [decomposition]}
+    await memory.add_attack_results_to_memory_async(
+        attack_results=[row for group in [*rows.values(), steps] for row in group]
+    )
     pieces: list[MessagePiece] = []
-    for group in rows.values():
+    for group in [*rows.values(), steps]:
         for row in group:
             if not row.conversation_id:
                 continue

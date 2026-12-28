@@ -44,6 +44,15 @@ export const useAttackAttemptDetailsStyles = makeStyles({
     alignSelf: 'stretch',
   },
   retry: { ...mobileTouchTarget },
+  steps: {
+    margin: `${tokens.spacingVerticalM} 0`,
+    padding: 0,
+    listStyleType: 'none',
+  },
+  step: {
+    paddingBlock: tokens.spacingVerticalS,
+    borderBottom: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+  },
   findings: {
     display: 'flex',
     flexDirection: 'column',

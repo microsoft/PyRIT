@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 import { Button, MessageBar, MessageBarActions, MessageBarBody, Text, mergeClasses } from '@fluentui/react-components'
 import { Link } from 'react-router'
 
@@ -35,6 +37,8 @@ interface AttackAttemptDetailsProps {
   /** Route to the attempt's conversation. Supplied by the host so this stays route-agnostic. */
   readonly conversationPath: string | null
   readonly conversationState?: unknown
+  /** Evidence for results whose conversations belong to individual steps. */
+  readonly stepDetails?: ReactNode
   /** Offered first when attaching this attack to a finding. */
   readonly findingOperationId?: string | null | undefined
   /** Frame the details as a standalone card when they are shown inline on a page. */
@@ -51,6 +55,7 @@ export default function AttackAttemptDetails({
   objectiveScorer,
   conversationPath,
   conversationState,
+  stepDetails,
   findingOperationId,
   framed = false,
 }: AttackAttemptDetailsProps) {
@@ -93,6 +98,7 @@ export default function AttackAttemptDetails({
           </MessageBar>}
         </DetailFact>
       </DetailFacts>
+      {stepDetails}
       <DetailFacts label="Attack components" className={mergeClasses(styles.divided, styles.components)}>
         <DetailFact label="Technique"><IdentityDisclosure name={techniqueName} identity={techniqueDetails} /></DetailFact>
         <DetailFact label="Objective scorer">
@@ -133,9 +139,9 @@ export default function AttackAttemptDetails({
           </Link>
         ) : !attempt && preparing ? (
           <Button disabled>Watch live conversation</Button>
-        ) : (
+        ) : !stepDetails ? (
           <Text className={styles.meta}>No conversation was saved for this result.</Text>
-        )}
+        ) : null}
         {attempt && <AttachToFindingsButton attackResultId={attempt.attack_result_id} defaultOperationId={findingOperationId}
           disabled={!completed} onAttached={refreshFindings} />}
       </div>

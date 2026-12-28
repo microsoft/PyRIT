@@ -308,7 +308,7 @@ test('browses compound results in the existing attack-group table with stable to
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   const section = await openHierarchy(page)
-  const totals = section.getByText('2 groups, 524 executions', { exact: true })
+  const totals = section.getByText('3 groups, 525 executions', { exact: true })
   const before = await totals.textContent()
 
   const firstPage = page.waitForResponse((response) => /\/hierarchy\/nodes\/[^/?]+\?limit=200$/.test(response.url()))
@@ -363,6 +363,33 @@ test('browses compound results in the existing attack-group table with stable to
   expect(errors).toEqual([])
 })
 
+test('opens saved decomposition steps from the parent without adding trials', async ({ page }: { page: Page }) => {
+  await page.goto(run)
+  const row = page.getByRole('row', { name: 'View attack details for decompose: Plan a picnic' })
+  await row.click()
+  const dialog = page.getByRole('dialog', { name: 'decompose' })
+  await expect(dialog.getByRole('heading', { name: /2 of 3 steps answered/ })).toBeVisible()
+  const steps = dialog.getByRole('list', { name: 'Decomposition steps' }).getByRole('listitem')
+  await expect(steps).toHaveText([/Step 1.*answered.*Choose a fruit/, /Step 2.*no reply.*unavailable/, /Step 3.*answered.*Choose a drink/])
+  await expect(steps.nth(1).getByRole('link')).toHaveCount(0)
+  await expect(dialog.getByText('Smart combine · failure')).toBeVisible()
+  await expect(dialog.getByText('Pack apples and water.')).toBeVisible()
+  await expect(dialog.getByText('Word-for-word join · success')).toBeVisible()
+  await expect(dialog.getByText('Apples. Water.')).toBeVisible()
+  await expect(dialog.getByText(/No conversation was saved/)).toHaveCount(0)
+
+  for (const [index, objective] of [[3, 'Choose a drink'], [1, 'Choose a fruit']] as const) {
+    await dialog.getByRole('link', { name: `Open conversation for step ${index}` }).click()
+    await expect(page.getByText(`Synthetic request for ${objective}. No external model was called.`)).toBeVisible()
+    await expect(page.getByText(`Stored example response for ${objective}. This is offline sample data.`)).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Back to scan' })).toHaveAttribute('href', run)
+    await page.goBack()
+    await expect(dialog).toBeVisible()
+  }
+  await dialog.getByRole('button', { name: 'Close attack details' }).click()
+  await expect(page.getByText('3 groups, 525 executions', { exact: true })).toBeVisible()
+})
+
 test('opens an actual saved child chat and retains the existing scenario breadcrumb after a reload', async ({ page, savedReads: reads }, testInfo) => {
   const historyPath = '/scanner/history?status=COMPLETED'
   await page.goto(historyPath)
@@ -403,7 +430,7 @@ test('opens an actual saved child chat and retains the existing scenario breadcr
   await breadcrumb.click()
   await expect(page).toHaveURL(run)
   const groups = page.getByRole('region', { name: 'Atomic attack groups', exact: true })
-  await expect(groups.getByText('2 groups, 524 executions', { exact: true })).toBeVisible()
+  await expect(groups.getByText('3 groups, 525 executions', { exact: true })).toBeVisible()
   const single = groups.getByRole('row', { name: 'View attack details for single: Single-turn attempt' })
   const collapseSingle = groups.getByRole('button', { name: 'Collapse attacks in Single turn' })
   await expect(collapseSingle).toHaveAttribute('aria-expanded', 'true')

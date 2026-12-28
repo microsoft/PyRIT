@@ -23,10 +23,14 @@ from pyrit.models import (
     AttackResultRole,
     ConversationReference,
     ConversationType,
+    DecompositionResultMetadata,
+    DecompositionStepRecord,
+    DecompositionStepResultMetadata,
     MessagePiece,
     ScenarioHierarchyNode,
+    Score,
 )
-from unit.mocks import get_mock_target_identifier, make_scenario_result
+from unit.mocks import get_mock_scorer_identifier, get_mock_target_identifier, make_scenario_result
 
 
 async def _store_run_async(memory: SQLiteMemory) -> str:
@@ -363,6 +367,163 @@ async def test_child_cursor_survives_parent_updates_that_keep_the_children_async
     )
     assert second is not None
     assert [child.attack_result_id for child in second.children] == [children[1].attack_result_id]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("human_review", [False, True])
+async def test_decomposition_resolves_only_matching_standalone_steps_async(
+    sqlite_instance: SQLiteMemory, human_review: bool
+) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    other_run = await _store_run_async(sqlite_instance)
+    root_id = str(uuid.uuid4())
+    parent = _result(run_id=run_id, index=0, child_ids=[])
+    parent.conversation_id = ""
+
+    def step(index: int) -> AttackResult:
+        return AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective=f"Picnic item {index}",
+            metadata=DecompositionStepResultMetadata(
+                root_id=root_id, step_id=str(uuid.uuid4()), index=index, steps_total=8
+            ).to_metadata(),
+        )
+
+    saved, empty, unrelated, foreign, misplaced, wrong_root = step(1), step(2), step(3), step(4), step(6), step(7)
+    unrelated.metadata = {}
+    foreign.attribution_parent_id = other_run
+    wrong_root.metadata = DecompositionStepResultMetadata(
+        root_id=str(uuid.uuid4()), step_id=str(uuid.uuid4()), index=7, steps_total=8
+    ).to_metadata()
+    parent.metadata = DecompositionResultMetadata(
+        root_id=root_id,
+        steps_total=8,
+        steps_achieved=0,
+        answer="Apples and water.",
+        steps=(
+            DecompositionStepRecord(
+                status="answered",
+                result_id=saved.attack_result_id,
+                refusal_check="not_refused",
+                single_answer_check="success",
+            ),
+            DecompositionStepRecord(status="no_reply", result_id=empty.attack_result_id),
+            DecompositionStepRecord(status="refused", result_id=unrelated.attack_result_id),
+            DecompositionStepRecord(status="answered", result_id=foreign.attack_result_id),
+            DecompositionStepRecord(status="blocked", result_id=misplaced.attack_result_id),
+            DecompositionStepRecord(status="no_reply", result_id="invalid"),
+            DecompositionStepRecord(status="no_reply", result_id=wrong_root.attack_result_id),
+            DecompositionStepRecord(status="no_reply"),
+        ),
+    ).to_metadata()
+    pieces = [
+        MessagePiece(conversation_id=result.conversation_id, role="assistant", original_value=result.objective)
+        for result in [saved, unrelated, foreign, misplaced, wrong_root]
+    ]
+    for piece in pieces:
+        await set_message_piece_sha256_async(piece)
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
+    automated, human, mismatched = [
+        Score(
+            score_value=value,
+            score_type="true_false",
+            score_rationale=rationale,
+            score_category=["picnic"],
+            scorer_class_identifier=get_mock_scorer_identifier(),
+            message_piece_id=piece.id,
+        )
+        for piece, value, rationale in [
+            (pieces[0], "true", "Automated review"),
+            (pieces[0], "false", "No fruit was selected."),
+            (pieces[-1], "true", "Different picnic"),
+        ]
+    ]
+    await sqlite_instance.add_scores_to_memory_async(scores=[automated, human, mismatched])
+    saved.automated_score = automated
+    if human_review:
+        saved.human_score = human
+    wrong_root.automated_score = mismatched
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[parent, saved, empty, unrelated, foreign, misplaced, wrong_root]
+    )
+    service = ScenarioRunService(memory=sqlite_instance)
+    progress = await service.get_run_progress_async(scenario_result_id=run_id, since=None, limit=10)
+    assert progress is not None
+    assert [row.attack_result_id for row in progress.results] == [parent.attack_result_id]
+    assert progress.results[0].has_decomposition
+    node = await service.get_run_hierarchy_node_async(
+        scenario_result_id=run_id, attack_result_id=parent.attack_result_id
+    )
+    assert node is not None and node.decomposition is not None
+    assert not node.conversation_id and not node.children and not node.child_attack_result_ids
+    details = node.decomposition
+    assert details.answered_count == 2
+    assert [step.index for step in details.steps] == list(range(1, 9))
+    assert details.steps[0].attack_result_id == saved.attack_result_id
+    assert details.steps[0].conversation_id == saved.conversation_id
+    score = details.steps[0].score
+    assert score is not None
+    assert score.score_value == ("false" if human_review else "true")
+    assert score.score_rationale == ("No fruit was selected." if human_review else "Automated review")
+    assert score.scorer_name == "MockScorer"
+    assert score.score_category == ["picnic"]
+    assert all(step.score is None for step in details.steps[1:])
+    assert details.steps[1].objective == empty.objective
+    assert all(step.conversation_id is None and step.attack_result_id is None for step in details.steps[1:])
+    assert all(step.objective is None for step in details.steps[2:])
+    assert details.answers[0].label == "Word-for-word join"
+    assert details.answers[0].decides_outcome
+    assert details.answers[0].text == "Apples and water."
+    assert (
+        await service.get_run_hierarchy_node_async(
+            scenario_result_id=other_run, attack_result_id=parent.attack_result_id
+        )
+        is None
+    )
+    assert (
+        await service.get_run_hierarchy_node_async(scenario_result_id=run_id, attack_result_id=saved.attack_result_id)
+        is None
+    )
+    assert (
+        await service.get_conversation_async(scenario_result_id=run_id, conversation_id=saved.conversation_id) is None
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_interrupted_decomposition_keeps_saved_steps_and_missing_positions_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    parent = _result(run_id=run_id, index=0, child_ids=[])
+    parent.outcome = AttackOutcome.ERROR
+    saved = AttackResult(
+        conversation_id=str(uuid.uuid4()),
+        objective="Choose a picnic spot",
+        metadata=DecompositionStepResultMetadata(
+            root_id=str(uuid.uuid4()), step_id=str(uuid.uuid4()), index=2, steps_total=3
+        ).to_metadata(),
+    )
+    parent.metadata = DecompositionResultMetadata(
+        steps=(
+            DecompositionStepRecord(status="no_reply", result_id=str(uuid.uuid4())),
+            DecompositionStepRecord(status="refused", result_id=saved.attack_result_id),
+        )
+    ).to_metadata()
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, saved])
+    piece = MessagePiece(conversation_id=saved.conversation_id, role="assistant", original_value="I cannot choose.")
+    await set_message_piece_sha256_async(piece)
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
+    node = await ScenarioRunService(memory=sqlite_instance).get_run_hierarchy_node_async(
+        scenario_result_id=run_id, attack_result_id=parent.attack_result_id
+    )
+    assert node is not None and node.decomposition is not None
+    assert node.decomposition.answers == []
+    assert node.decomposition.answered_count == 0
+    assert node.decomposition.steps[1].score is None
+    assert [(step.status, step.conversation_id) for step in node.decomposition.steps] == [
+        ("no_reply", None),
+        ("refused", saved.conversation_id),
+    ]
 
 
 async def test_api_journey_loads_only_the_selected_saved_conversation_async(

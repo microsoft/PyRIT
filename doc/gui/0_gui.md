@@ -229,6 +229,15 @@ page; it does not start the scan.
 
 ![technique.execute objective and per-run technique settings](images/technique_execute_objective.png)
 
+### Decomposition results
+
+Open a decomposition result in scan history to see which steps were answered.
+Select a step's score badge to see the saved score and rationale for that
+step's objective, separate from the overall result.
+Choose **Open conversation** beside a step to read its saved exchange. The
+judged answer is shown separately from any word-for-word join scored only for
+comparison. The steps do not count as additional trials.
+
 ### Paired outcomes
 
 On a completed scan, expand **Compare baseline and attack**, select the saved

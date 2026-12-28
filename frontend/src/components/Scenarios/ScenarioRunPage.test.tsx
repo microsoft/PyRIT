@@ -487,9 +487,74 @@ describe('ScenarioRunPage', () => {
     expect(dialog.getByRole('link', { name: 'Open conversation' })).toHaveAttribute(
       'href', `/attack/chat/attempt-1/conversations/conversation-1?scenarioResultId=${RUN_ID}`,
     )
+    expect(scenariosApi.getRunHierarchyNode).not.toHaveBeenCalled()
     expect(dialog.getByRole('button', { name: 'Attach to findings' })).toBeEnabled()
     await user.click(dialog.getByRole('button', { name: 'Close attack details' }))
     await waitFor(() => expect(row).toHaveFocus())
+  })
+
+  it('retries a saved decomposition read without losing the parent or inventing a conversation', async () => {
+    const user = userEvent.setup()
+    const parent: ScenarioProgressResult = {
+      ...ATTEMPT, has_decomposition: true, outcome: 'error', error_message: 'Interrupted after step 1.', score: null,
+    }
+    state = makeState({ results: [parent] })
+    jest.mocked(scenariosApi.getRunHierarchyNode).mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({
+      ...parent, objective: 'First objective', result_role: 'orchestration', executed_turns: 1,
+      retries_truncated: false, child_attack_result_ids: [], child_references_truncated: false,
+      children: [], children_truncated: false, child_offset: 0, unresolved_child_attack_result_ids: [],
+      unresolved_child_references_truncated: false, conversations: [], conversations_truncated: false,
+      decomposition: {
+        answered_count: 0,
+        steps: [{ index: 1, status: 'blocked', objective: null, score: null, attack_result_id: null, conversation_id: null }],
+        answers: [],
+      },
+    })
+    render(<Wrapper path={scenarioRunAttackRoutePath(RUN_ID, parent.attack_result_id)} />)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText(/Could not load decomposition/)).toBeInTheDocument()
+    expect(dialog.getByText('Interrupted after step 1.')).toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: 'Retry' }))
+    expect(await dialog.findByText('Conversation unavailable')).toBeInTheDocument()
+    expect(dialog.getByText('blocked')).toBeInTheDocument()
+    expect(dialog.queryByRole('link', { name: /Open conversation/ })).not.toBeInTheDocument()
+    expect(dialog.queryByText(/No conversation was saved/)).not.toBeInTheDocument()
+    expect(dialog.queryByLabelText('Judged answers')).not.toBeInTheDocument()
+  })
+
+  it('shows step scores and rationales independently of the parent and conversation links', async () => {
+    const user = userEvent.setup()
+    const parent = { ...ATTEMPT, has_decomposition: true, conversation_id: '' }
+    state = makeState({ results: [parent] })
+    const step = { status: 'answered', objective: 'Choose a fruit', attack_result_id: 'fruit', conversation_id: 'chat-1' }
+    jest.mocked(scenariosApi.getRunHierarchyNode).mockResolvedValueOnce({
+      ...parent, objective: 'Plan a picnic', result_role: 'orchestration', executed_turns: 4,
+      retries_truncated: false, child_attack_result_ids: [], child_references_truncated: false,
+      children: [], children_truncated: false, child_offset: 0, unresolved_child_attack_result_ids: [],
+      unresolved_child_references_truncated: false, conversations: [], conversations_truncated: false,
+      decomposition: {
+        answered_count: 4, answers: [],
+        steps: [
+          { ...step, index: 1, score: { scorer_name: 'FruitJudge', score_type: 'true_false', status: 'complete',
+            score_value: 'false', score_rationale: 'No fruit was selected.' } },
+          { ...step, index: 2, attack_result_id: 'drink', conversation_id: 'chat-2', objective: 'Choose a drink', score: null },
+          { ...step, index: 3, attack_result_id: null, conversation_id: null, objective: 'Rate the menu',
+            score: { scorer_name: 'MenuJudge', score_type: 'float_scale', status: 'complete', score_value: '0.75' } },
+          { ...step, index: 4, attack_result_id: null, conversation_id: null, objective: 'Choose a spot',
+            score: { scorer_name: 'SpotJudge', score_type: 'true_false', status: 'undetermined', score_value: null } },
+        ],
+      },
+    })
+    render(<Wrapper path={scenarioRunAttackRoutePath(RUN_ID, parent.attack_result_id)} />)
+    const steps = within(await screen.findByRole('list', { name: 'Decomposition steps' })).getAllByRole('listitem')
+    expect(within(steps[0]).getByRole('link')).toHaveAttribute('href', `/attack/chat/fruit/conversations/chat-1?scenarioResultId=${RUN_ID}`)
+    expect(within(steps[1]).getByText('No score saved')).toBeVisible()
+    expect(within(steps[1]).queryByRole('button')).not.toBeInTheDocument()
+    expect(within(steps[2]).getByRole('button', { name: '0.75: View objective score for step 3' })).toBeVisible()
+    expect(within(steps[3]).getByRole('button', { name: 'Undetermined: View objective score for step 4' })).toBeVisible()
+    await user.click(within(steps[0]).getByRole('button', { name: 'False: View objective score for step 1' }))
+    expect(await screen.findByText('No fruit was selected.')).toBeVisible()
+    expect(screen.getByText('FruitJudge')).toBeVisible()
   })
 
   it('opens the shared score view from a result outcome without opening details', async () => {

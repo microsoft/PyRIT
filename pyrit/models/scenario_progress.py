@@ -239,6 +239,8 @@ class ScenarioProgressResult(BaseModel):
     result_role: AttackResultRole = AttackResultRole.UNKNOWN
     #: Ordered results this orchestration parent ran, as persisted by ``SequentialAttack``.
     child_attack_result_ids: list[str] = Field(default_factory=list)
+    #: Step evidence is available on demand, not part of the scenario's trial population.
+    has_decomposition: bool = False
     #: Related conversation IDs for this attack attempt (e.g. pruned, adversarial, preparation).
     related_conversation_ids: list[str] = Field(default_factory=list)
     #: 1-based position of this result among its orchestration parent's children.

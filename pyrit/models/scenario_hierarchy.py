@@ -3,7 +3,7 @@
 
 from typing import ClassVar, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from pyrit.models.catalog import AttackErrorSummary, AttackRetrySummary
 from pyrit.models.conversation_summary import ConversationSummary
@@ -52,6 +52,39 @@ class ScenarioOrchestrationParentSummary(BaseModel):
             self.child_attack_result_ids = self.child_attack_result_ids[: self.max_child_references]
             self.child_references_truncated = True
         return self
+
+
+class ScenarioDecompositionStep(BaseModel):
+    """A recorded step, with a Chat destination only when the saved conversation is available."""
+
+    index: int
+    status: str
+    objective: str | None = None
+    score: ScenarioProgressScore | None = None
+    attack_result_id: str | None = None
+    conversation_id: str | None = None
+
+
+class ScenarioDecompositionAnswer(BaseModel):
+    """A judged answer and whether it determined the parent outcome."""
+
+    label: str
+    text: str
+    verdict: str | None
+    decides_outcome: bool
+
+
+class ScenarioDecompositionDetails(BaseModel):
+    """Evidence for one decomposition, separate from the run's attributed children."""
+
+    steps: list[ScenarioDecompositionStep]
+    answers: list[ScenarioDecompositionAnswer]
+
+    @computed_field
+    @property
+    def answered_count(self) -> int:
+        """The number of answered steps, independent of verdicts and transcript availability."""
+        return sum(step.status == "answered" for step in self.steps)
 
 
 class ScenarioHierarchyNode(BaseModel):
@@ -110,6 +143,9 @@ class ScenarioHierarchyNode(BaseModel):
 
     # Orchestration details if role is ORCHESTRATION or has children
     orchestration: ScenarioOrchestrationParentSummary | None = None
+    has_decomposition: bool = False
+    #: Loaded only for the selected node, never in the hierarchy preview.
+    decomposition: ScenarioDecompositionDetails | None = None
 
     @model_validator(mode="after")
     def _bound_child_references(self) -> Self:

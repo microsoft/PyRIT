@@ -50,6 +50,7 @@ from pyrit.backend.services.pagination import (
 )
 from pyrit.backend.services.saved_conversation_read_service import SavedConversationReadService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.services.scenario_decomposition import read_decomposition_async
 from pyrit.backend.services.scenario_progress_read_model import (
     ScenarioPlanLookup,
     ScenarioProgressReadModel,
@@ -3647,7 +3648,7 @@ class ScenarioRunService:
         if conversations is None:
             return None
 
-        return self._progress_read_model.build_hierarchy_node(
+        node = self._progress_read_model.build_hierarchy_node(
             delta=target_delta,
             result=target_result,
             children_deltas=children_deltas,
@@ -3662,6 +3663,11 @@ class ScenarioRunService:
             child_limit=max_immediate_children,
             next_children_cursor=next_children_cursor,
         )
+        if node.has_decomposition:
+            node.decomposition = await read_decomposition_async(
+                memory=self._memory, scenario_result_id=scenario_result_id, attack_result_id=node.attack_result_id
+            )
+        return node
 
     async def get_run_results_async(self, *, scenario_result_id: str) -> ScenarioResult | None:
         """
