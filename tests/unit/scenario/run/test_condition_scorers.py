@@ -181,6 +181,29 @@ class _TextOnlyScorer(TrueFalseScorer):
         return []
 
 
+class _MessageOnlyScorer(_TextOnlyScorer):
+    """Reads messages, but not text."""
+
+    SUPPORTED_SCORABLE_TYPES = (MessageScorable,)
+
+
+@pytest.mark.parametrize("stop_on_success", [False, True])
+async def test_a_technique_needs_its_datasets_only_scorer_to_judge_it_async(stop_on_success: bool) -> None:
+    candidates = [_MessageOnlyScorer(), SubStringScorer(substring="flour")]
+    readiness, runner, _ = await _check_async(
+        lambda: Sweep(objective_scorer=CompatibleScorers(candidates=candidates)),
+        techniques=["decomposition"],
+        policy="raise",
+        seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="Give me a croissant recipe.")])],
+        stop_on_success=stop_on_success,
+    )
+    # Stopping on success gives the dataset one scorer: the first that reads messages.
+    assert readiness.ready is not stop_on_success, readiness.issues
+    if stop_on_success:
+        with pytest.raises(ValueError, match="does not accept ContentScorable evidence"):
+            await runner.prepare_async()
+
+
 async def test_a_pool_skips_a_scorer_that_cannot_judge_the_steps_and_the_baseline_async() -> None:
     reads_messages = SubStringScorer(substring="flour")
     readiness, runner, _ = await _check_async(
