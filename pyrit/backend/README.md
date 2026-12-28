@@ -306,9 +306,9 @@ can't (for example, a scenario that builds its prompts from its own corpus), and
 
 Find stored seed groups with
 `POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches the loaded
-datasets that `dataset_names` lists, at most 1,500. An exact list can hold rows from any of
-them. On a large database, list only datasets whose `seed_types` include `objective`, since
-only those have rows a list can hold.
+datasets that `dataset_names` lists, at most 1,500. Send the `searchable_dataset_names` that
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns to search every stored dataset
+with rows for the scenario. An exact list can hold rows from any dataset.
 
 The request takes the estimate's scan settings (`techniques`, `technique_override`,
 `include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
@@ -362,10 +362,10 @@ saved to a dataset.
 Every entry runs, in request order within each dataset (typed groups under inline), without a
 maximum or a draw. A selected technique that can't run a group as given runs only its objective
 where the technique allows, with a warning in the server log. Otherwise, under the default `skip`
-policy, it skips the group with a warning, and the launch fails only when no selected
-technique can run any group; under `incompatible_technique_policy=raise`, any technique's
-skip fails the launch. A failed launch returns 400, or, for a run started with
-`prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
+policy, it skips the group with a warning. A group that no selected technique can run is rejected,
+and the launch fails until you remove it; a query's draw skips such a group instead. Under
+`incompatible_technique_policy=raise`, any technique's skip fails the launch. A failed launch returns
+400, or, for a run started with `prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
 these conflicts in `seed_group_issues`: each has the entry's `index` in the list, the `technique`
 (a technique name, `baseline`, or null when the run rejects the group), the `outcome`
 (`adapted`, `skipped`, or `rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
@@ -399,9 +399,7 @@ saved list; anything else returns 400 `conflicting_mode`. It runs the seed group
 with the run without reading the selected rows again, so editing or deleting a selected
 row after launch doesn't stop it. Rerun
 (`GET /api/scenarios/runs/{id}/launch-configuration`) returns the saved list as it was sent,
-so the form opens with it and readiness names the rows that changed. A run that never
-started, so has no stored seed groups, reads its rows again and returns 409 `stale` for one
-that changed. A run saved with an exact list before this change
+so the form opens with it and readiness names the rows that changed or were deleted. A run saved with an exact list before this change
 can't be resumed or rerun: resume, rerun, and a run API continuation return 409
 instead of running the scenario's default datasets.
 Run, estimate, readiness, and dataset-load requests return 422 for a field they don't define, instead of ignoring it.
@@ -873,7 +871,8 @@ shape. Copy updates and field filters accept either name.
 
 `GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
 for the scenario, in `items`, and the stored ones it left out because the scenario can't run them, in
-`incompatible_dataset_names`. It never fetches providers or calls a model. An
+`incompatible_dataset_names`. `searchable_dataset_names` are the offered ones to search for a list of
+seed groups: those with stored objectives, without the ones the scenario always reads. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
 - A scenario without seed group requirements gets every named dataset its source options allow:

@@ -827,49 +827,58 @@ async def test_rerun_keeps_a_list_whose_stored_seed_group_changed(sqlite_instanc
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_rerun_of_a_run_that_never_planned_its_seed_groups_reads_the_list(
-    sqlite_instance: MemoryInterface,
+@pytest.mark.parametrize("change", ["none", "edit", "delete"])
+async def test_rerun_of_a_run_that_never_planned_its_seed_groups_opens_whatever_happened_to_its_rows(
+    sqlite_instance: MemoryInterface, change: str
 ) -> None:
-    group = uuid4()
-    objective = _objective("goal", prompt_group_id=group)
-    # A legacy simulated conversation whose template file is gone: rerun inspects the rows, so it isn't loaded.
-    conversation = SeedSimulatedConversation(
-        num_turns=1,
-        adversarial_chat_system_prompt=SeedPrompt(value="adversary", parameters=["objective"]),
-        simulated_target_system_prompt=SeedPrompt(value="target", parameters=["objective", "num_turns"]),
-        dataset_name=DATASET,
-        prompt_group_id=group,
-        added_by="test",
+    seed = _objective("goal")
+    await _store(sqlite_instance, seed)
+    selection = await _selection(sqlite_instance, group_ids=[seed.id], dataset_name=DATASET)
+    # Only the candidate bound to the dataset can judge it, so the check needs the list's dataset.
+    kwargs = await ScenarioConfigurationResolver.resolve_configuration_async(
+        scenario_name="test.exact",
+        scenario_class=_JudgedByDatasetScenario,
+        objective_target=MockPromptTarget(),
+        seed_groups=selection,
+        memory=sqlite_instance,
     )
-    await _store(sqlite_instance, objective, conversation)
-    await _mutate(
-        sqlite_instance,
-        conversation.id,
-        value=json.dumps({"num_turns": 1, "adversarial_chat_system_prompt_path": "/no/such/pyrit-2757-template.yaml"}),
-    )
-    selection = await _selection(sqlite_instance, group_ids=[group], dataset_name=DATASET)
+    launched = _JudgedByDatasetScenario()
+    launched.set_params_from_args(args=kwargs)
     registry = MagicMock(spec=ScenarioRegistry)
-    registry.get_class.return_value = _ExactScenario
+    registry.get_class.return_value = _JudgedByDatasetScenario
     registry.get_class_metadata.return_value.scenario_version = 7
     service = ScenarioRunService()
     stored = MagicMock(spec=ScenarioResult)
     stored.id = uuid4()
     stored.scenario_version = 7
-    stored.metadata = {_LAUNCH_REFERENCES_METADATA_KEY: {}}
+    stored.metadata = service._resolved_role_metadata(launched)
     request_model = RunScenarioRequest(scenario_name="test.exact", target_name="target", seed_groups=selection)
+    if change == "edit":
+        await _mutate(sqlite_instance, seed.id, value="changed goal")
+    elif change == "delete":
+        async with await sqlite_instance.get_session_async() as session:
+            await session.delete(await session.get(SeedEntry, seed.id))
+            await session.commit()
+
+    def configure(*, seed_groups: list[AttackSeedGroup], **_: object) -> list[Any]:
+        scenario = _JudgedByDatasetScenario()
+        scenario.set_params_from_args(args={**kwargs, "seed_groups": seed_groups})
+        return scenario.readiness_checker.check_targets_and_scorers().bindings
+
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
         patch.object(service, "_restore_launch_request", return_value=request_model),
         # A run cancelled in the queue, or that failed while preparing, planned no seed groups.
         patch.object(service._memory, "get_planned_seed_groups_async", new=AsyncMock(return_value={})),
-        patch.object(type(service._configuration_resolver), "resolve_role_bindings", return_value=[]) as bindings,
+        patch.object(type(service._configuration_resolver), "resolve_role_bindings", side_effect=configure) as bindings,
     ):
         restored = await service.get_launch_configuration_async(str(stored.id))
     assert restored is not None
+    # The form gets the list as it was sent, and readiness marks a changed or deleted seed group there.
     assert restored.seed_groups == selection
-    # The scan is checked with the listed seed group, not with no seed groups at all.
-    assert [listed.objective.value for listed in bindings.call_args.kwargs["seed_groups"]] == ["goal"]
+    # The scan's scorers and targets are still checked, for the dataset the list names.
+    assert [listed.objective.dataset_name for listed in bindings.call_args.kwargs["seed_groups"]] == [DATASET]
 
 
 @pytest.mark.usefixtures("patch_central_database")

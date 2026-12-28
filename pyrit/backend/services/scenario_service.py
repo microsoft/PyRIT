@@ -373,8 +373,12 @@ class ScenarioService:
                     loaded_dataset_names={item.name for item in named if item.loaded},
                 )
             )
+        items = [item for item in named if item.name in compatible]
         return CompatibleDatasetListResponse(
-            items=[item for item in named if item.name in compatible],
+            items=items,
+            searchable_dataset_names=scenario.datasets.list_searchable(
+                seed_types_by_dataset={item.name: item.seed_types for item in items}
+            ),
             incompatible_dataset_names=[item.name for item in named if item.loaded and item.name not in compatible],
         )
 

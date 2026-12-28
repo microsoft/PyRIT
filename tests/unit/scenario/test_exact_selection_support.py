@@ -114,13 +114,13 @@ def _typed_groups() -> list[AttackSeedGroup]:
     [scenario for scenario in _SCENARIOS if scenario.get_exact_selection_unsupported_reason() is None],
     ids=lambda scenario: scenario.__name__,
 )
-def test_scenario_that_runs_exact_lists_accepts_some_typed_seed_group(scenario_class: type[Scenario]) -> None:
+async def test_scenario_that_runs_exact_lists_accepts_some_typed_seed_group(scenario_class: type[Scenario]) -> None:
     """A scenario that rejects every one declares why it can't run a list, so the form doesn't offer it one."""
     scenario = scenario_class()
-    scenario.set_params_from_args(args=_required_parameters(scenario_class))
     groups = _typed_groups()
+    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": groups})
 
-    issues = scenario._create_components().seed_group_checker.get_issues(groups)
+    issues = await scenario.readiness_checker.check_seed_groups_async(groups)
 
     rejected = {issue.index: issue.reason for issue in issues if issue.outcome is SeedGroupOutcome.REJECTED}
     assert len(rejected) < len(groups), rejected

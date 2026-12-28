@@ -92,6 +92,9 @@ class CompatibleDatasetListResponse(DatasetListResponse):
     incompatible_dataset_names: list[str] = Field(
         default_factory=list, description="Stored datasets left out because the scenario can't run them"
     )
+    searchable_dataset_names: list[str] = Field(
+        default_factory=list, description="The offered datasets to search for seed groups an exact list can hold"
+    )
 
 
 class DatasetLoadRequest(BaseModel):

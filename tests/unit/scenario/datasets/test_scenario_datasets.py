@@ -82,3 +82,18 @@ async def test_a_configuration_that_makes_its_own_seed_groups_offers_every_datas
 
     datasets = _ConfiguredDatasets(_Regrouping(), **_arguments(SeedGroupQuery(), _WITHOUT_PROMPT))
     assert await _is_listed_async(datasets)
+
+
+def test_a_list_is_searched_for_in_datasets_with_objectives_that_the_scenario_does_not_always_read() -> None:
+    arguments = _arguments(SeedGroupQuery()) | {"defaults": ScenarioDatasetSettings(required_datasets=["ingredients"])}
+
+    names = ScenarioDatasets(**arguments).list_searchable(
+        seed_types_by_dataset={
+            "ingredients": ["objective"],
+            "stored": ["prompt", "objective"],
+            "prompts": ["prompt"],
+            "unloaded": [],
+        }
+    )
+
+    assert names == ["stored"]

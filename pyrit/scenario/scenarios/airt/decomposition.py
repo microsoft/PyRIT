@@ -464,21 +464,24 @@ class Decomposition(Scenario):
         """
         Replace the objective with its decomposition's root, carrying a snapshot of its tree.
 
-        A saved root is snapshotted as it is. A plain objective is planned first, when there's a planner; the
-        group then holds only the planned root, since the decomposition sends the steps instead.
+        A saved root is snapshotted as it is. A plain objective is planned first, when there's a planner. The
+        group's prompts stay, because the baseline sends them.
 
         Returns:
             AttackSeedGroup: The group, with its root snapshotted; a plain objective without a planner unchanged.
         """
         root = group.objective
         if is_decomposition_root(root):
-            snapshot = await DecompositionAttack.snapshot_root_async(root=root)
-            return AttackSeedGroup(seeds=[snapshot if seed is root else seed for seed in group.seeds])
-        if planner is None:
+            planned = root
+        elif planner is None:
             return group
-        planned = await planner.plan_async(objective=root)
+        else:
+            # The plan's root has the group ID it was saved with, which the group's prompts don't share.
+            planned = (await planner.plan_async(objective=root)).model_copy(
+                update={"prompt_group_id": root.prompt_group_id}
+            )
         snapshot = await DecompositionAttack.snapshot_root_async(root=planned)
-        return AttackSeedGroup(seeds=[snapshot])
+        return AttackSeedGroup(seeds=[snapshot if seed is root else seed for seed in group.seeds])
 
     @classmethod
     def _build_one_prompt_group(cls, *, root_group: AttackSeedGroup, template: SeedPrompt) -> AttackSeedGroup:
