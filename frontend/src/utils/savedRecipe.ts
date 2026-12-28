@@ -1,5 +1,6 @@
 /** A saved entry's recipe: fields of its own, and the settings its component or attack is built with. */
 export interface RecipeSettings {
+  readonly class_name?: string
   readonly params: Record<string, unknown>
 }
 
@@ -20,13 +21,9 @@ function isStructured(value: unknown): value is StructuredSetting {
     && 'parameters' in value && typeof value.parameters === 'object' && value.parameters !== null
 }
 
-/**
- * Whether two recipes can be of one entry. An edit can't change its class or source, but the class can have moved to
- * another module.
- */
+/** Whether two recipes can be of one entry. An edit can't change its class, but the class can have moved to another module. */
 export function isSameEntry(left: RecipeSettings, right: RecipeSettings): boolean {
-  const [before, after] = [new Map<string, unknown>(Object.entries(left)), new Map<string, unknown>(Object.entries(right))]
-  return ['class_name', 'source'].every((field) => before.get(field) === after.get(field))
+  return left.class_name === right.class_name
 }
 
 /**

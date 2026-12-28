@@ -84,9 +84,9 @@ async def update_saved_entry_async(
     The recipe replaces the one the caller read; a recipe that leaves out who saved the entry keeps who did. The
     running entry stays registered until the rebuilt one replaces it, and work and entries that resolved the old entry
     keep it until the next apply or restart. An entry that isn't running, such as one that failed to restore, is only
-    saved; the next apply or restart restores it. The name, the class or attack type, the converter a copy copies, and
-    who saved it stay the same. With ``running_only``, a target is first sent one test request, as a new target is,
-    since it replaces the running one; an entry that's only saved isn't, as restore doesn't check one.
+    saved; the next apply or restart restores it. The name, the class or attack type, and who saved it stay the same.
+    With ``running_only``, a target is first sent one test request, as a new target is, since it replaces the running
+    one; an entry that's only saved isn't, as restore doesn't check one.
 
     Args:
         kind (RegistryRecipeKind): The kind of entry.
@@ -110,7 +110,7 @@ async def update_saved_entry_async(
         RegistryEntryChangedError: If the file changed since it was read, including while the new settings were built.
         SavedEntryUnusableError: If the file can't be read, isn't a valid entry, or was saved by a newer PyRIT.
         SavedEntryEditError: If the recipe isn't one of the kind or has a field only another kind has, or changes the
-            class or attack type, the converter a copy copies, or who saved the entry.
+            class or attack type or who saved the entry.
         NotSaveableError: If the new settings can't be saved, as for a new entry.
         SavedEntryConflictError: If the new settings conflict with another entry, as for a new entry; with
             ``running_only``, the entry isn't saved; the entries the recipe names would lead back to it; or a saved
@@ -119,8 +119,7 @@ async def update_saved_entry_async(
         PermissionError: If the new settings need an administrator, as for a new entry.
         TargetUnhealthyError: With ``running_only``, if a test request shows the changed target can't be used. Nothing
             is saved or replaced.
-        ValueError: If the new settings aren't valid, as for a new entry, or the converter a saved copy copies isn't
-            registered.
+        ValueError: If the new settings aren't valid, as for a new entry.
     """
     try:
         changed = StoredRecipe(

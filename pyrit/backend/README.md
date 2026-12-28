@@ -427,9 +427,7 @@ or keep an uploaded file. A saved converter or scorer can use this server's keys
 the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
 `AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
-converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
-Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
-converter sends requests and how it signs in. A private converter or scorer can't be saved (**422**). A taken
+converter copy made with `source` can't be saved, and neither can a private converter or scorer (**422**). A taken
 converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
 **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
@@ -487,13 +485,13 @@ save one:
   Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
   cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
-  another kind's `auth_mode`, `server_credential`, or `source`). A parameter's number that a browser only wrote another
-  way, such as 2 for 2.0, stays as it was saved. Its class or attack type, the converter a copy copies
-  (`source`), and who saved it can't change (**422**). The entry is rebuilt through
+  another kind's `auth_mode` or `server_credential`). A parameter's number that a browser only wrote another way, such
+  as 2 for 2.0, stays as it was saved. Its class or attack type and who saved it can't change (**422**). The entry is
+  rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
   saved, the **403** for settings only an administrator can use, the checks for a server credential this server
   lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be
-  used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
+  used; see Target health). The running entry stays registered
   until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
   settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
   `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry

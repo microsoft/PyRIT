@@ -283,11 +283,9 @@ The edit icon on a saved converter's row changes its settings, but not its name
 or type. Chats and runs that use the converter from then on get the new settings;
 work already running, and other entries that use it, keep the old ones until PyRIT
 is reinitialized or the backend restarts. Clearing a setting puts it back to its
-default. A copy made with **Add to registry** still follows the converter it
-copies for each setting it doesn't change, and text cleared in it stays empty. If
-the converter changed since the dialog read it, **Look again** puts your changes on
-top of its latest settings and names any setting that both changed, so check them
-and save again.
+default. If the converter changed since the dialog read it, **Look again** puts
+your changes on top of its latest settings and names any setting that both
+changed, so check them and save again.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -367,9 +365,8 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
-converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+edit, adds a Temporary copy under a new name. To keep a converter, create it with
+**New Converter**. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 

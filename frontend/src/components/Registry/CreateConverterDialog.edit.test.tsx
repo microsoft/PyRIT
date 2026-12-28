@@ -1,11 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { convertersApi, savedRecipesApi, targetsApi } from '@/services/api'
 import { makeTarget } from '@/test-utils/targetFixtures'
-import type { ComponentRecipe, ConverterInstance, Parameter } from '@/types'
+import type { ComponentRecipe, Parameter } from '@/types'
 
 import CreateConverterDialog from './CreateConverterDialog'
 
@@ -342,141 +342,5 @@ describe('CreateConverterDialog changing a saved converter', () => {
     expect(screen.queryByText('No converter types are available.')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await textbox(/^offset/)).toHaveValue('5')
-  })
-
-  describe('that is a copy', () => {
-    const source: ConverterInstance = {
-      converter_id: 'original',
-      identifier: {
-        class_name: 'TextConverter', class_module: 'pyrit.converter', hash: 'original-hash', pyrit_version: '1.0.0',
-      },
-      parameters: [
-        parameter('offset', 'int', { default: '3' }), parameter('suffix', 'str', { default: '!' }),
-        parameter('words', 'list[str]', { is_list: true, default: ['x', 'y'] }),
-      ],
-    }
-    const copy = recipe({ suffix: '?', font: null }, { source: 'original' })
-
-    beforeEach(() => {
-      mockedConvertersApi.listConverters.mockResolvedValue({ items: [source] })
-    })
-
-    it("shows its source's settings under its own, and saves only its changes", async () => {
-      const user = userEvent.setup()
-      mockRecipe([copy, 'v1'])
-      renderEdit()
-
-      const offset = await textbox(/^offset/)
-      expect(offset).toHaveValue('3')
-      expect(await textbox(/^suffix/)).toHaveValue('?')
-      expect(await textbox(/^words/)).toHaveValue('x, y')
-      expect(screen.getByText(/^A saved copy of original\. The settings it doesn't change follow original\./))
-        .toHaveTextContent('Connection settings stay with original.')
-      expect(screen.queryByRole('textbox', { name: /^region/ })).not.toBeInTheDocument()
-
-      await user.clear(offset)
-      await user.type(offset, '4')
-      // Leaving the text out would follow the source's, so it's sent empty.
-      await user.clear(await textbox(/^suffix/))
-      await user.click(saveButton())
-      await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
-      expect(sentRecipe()).toEqual({ ...copy, params: { ...copy.params, offset: 4, suffix: '' } })
-    })
-
-    it("follows its source again for a setting put back to the source's value", async () => {
-      const user = userEvent.setup()
-      mockRecipe([copy, 'v1'])
-      renderEdit()
-
-      const suffix = await textbox(/^suffix/)
-      await user.clear(suffix)
-      await user.type(suffix, '!')
-      await user.click(saveButton())
-
-      await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
-      expect(sentRecipe()).toEqual({ ...copy, params: { font: null } })
-    })
-
-    it("follows its source once its own value is cleared, also when they're the same", async () => {
-      const user = userEvent.setup()
-      const ownWords = { ...copy, params: { ...copy.params, words: ['x', 'y'] } }
-      mockRecipe([ownWords, 'v1'])
-      renderEdit()
-
-      const suffix = await textbox(/^suffix/)
-      await user.type(suffix, '?')
-      await user.click(saveButton())
-      await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
-      expect(sentRecipe()).toEqual({ ...ownWords, params: { ...ownWords.params, suffix: '??' } })
-
-      mockedRecipesApi.replace.mockClear()
-      await user.clear(await textbox(/^words/))
-      await user.click(saveButton())
-      await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(2) })
-      expect(sentRecipe()).toEqual({ ...copy, params: { ...copy.params, suffix: '??' } })
-    })
-
-    it("changes part of its source's structured setting and keeps the rest as its source has it", async () => {
-      const user = userEvent.setup()
-      const selection = parameter('selection', 'WordSelection', { variants: { keywords: [
-        parameter('keywords', 'list[str]', { is_list: true }), parameter('case_sensitive', 'bool'),
-      ] } })
-      const setting = (caseSensitive: boolean) => ({
-        type: 'keywords', parameters: { keywords: ['alpha,beta'], case_sensitive: caseSensitive },
-      })
-      mockConverterType('TextConverter', [...PARAMETERS, selection])
-      mockedConvertersApi.listConverters.mockResolvedValue({ items: [
-        { ...source, parameters: [...(source.parameters ?? []), { ...selection, default: setting(true) as never }] },
-      ] })
-      mockRecipe([copy, 'v1'])
-      renderEdit()
-
-      const caseSensitive = await screen.findByLabelText(/^case_sensitive/)
-      await user.selectOptions(caseSensitive, 'false')
-      await user.click(saveButton())
-      await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
-      expect(sentRecipe()).toEqual({ ...copy, params: { ...copy.params, selection: setting(false) } })
-      // Put back, it follows its source again, so there's nothing to save.
-      await user.selectOptions(caseSensitive, 'true')
-      expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
-    })
-
-    it("shows its source's newer settings after looking again", async () => {
-      const user = userEvent.setup()
-      mockRecipe([copy, 'v1'], [copy, 'v2'])
-      mockedRecipesApi.replace.mockRejectedValueOnce(axiosError(409, { type: '/errors/entry-changed', detail: 'Changed.' }))
-      renderEdit()
-
-      const suffix = await textbox(/^suffix/)
-      await user.type(suffix, '?')
-      await user.click(saveButton())
-      mockedConvertersApi.listConverters.mockResolvedValue({ items: [{
-        ...source, parameters: [parameter('offset', 'int', { default: '8' }), parameter('suffix', 'str', { default: '~' })],
-      }] })
-      await user.click(await screen.findByRole('button', { name: 'Look again' }))
-
-      await waitFor(async () => { expect(await textbox(/^offset/)).toHaveValue('8') })
-      expect(await textbox(/^suffix/)).toHaveValue('??')
-      // What the setting is put back to is the source's value now, not when the dialog opened.
-      await user.clear(await textbox(/^suffix/))
-      await user.type(await textbox(/^suffix/), '~')
-      await user.click(saveButton())
-      await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
-      expect(mockedRecipesApi.replace).toHaveBeenLastCalledWith('converters', 'saved_text', 'v2', {
-        ...copy, params: { font: null },
-      })
-    })
-
-    it("says when its source isn't registered", async () => {
-      mockedConvertersApi.listConverters.mockResolvedValue({ items: [] })
-      mockRecipe([copy, 'v1'])
-      renderEdit()
-
-      const dialog = await screen.findByRole('dialog')
-      expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-        "It's a copy of 'original', which isn't registered now, so it can't be changed.")
-      expect(screen.queryByRole('textbox', { name: /^offset/ })).not.toBeInTheDocument()
-      expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
-    })
   })
 })

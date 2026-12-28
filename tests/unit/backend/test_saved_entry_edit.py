@@ -45,7 +45,6 @@ from pyrit.models.catalog import (
     StoredRecipe,
 )
 from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
-from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import (
     AttackTechniqueRegistry,
@@ -144,29 +143,6 @@ async def _save_replace(root: Path) -> None:
     await ConverterService().create_converter_async(
         request=CreateConverterRequest(
             name="cat_replace", type="SearchReplaceConverter", params={"pattern": "cat", "replace": "dog"}, persist=True
-        ),
-        owner=ADA,
-        recipes_source=str(root),
-    )
-
-
-def _register_startup_replace() -> SearchReplaceConverter:
-    startup = SearchReplaceConverter(pattern="cat", replace="dog")
-    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
-        ConverterRegistry.get_registry_singleton().instances.register(startup, name="startup_replace")
-    return startup
-
-
-async def _save_copy(root: Path) -> None:
-    startup = _register_startup_replace()
-    await ConverterService().create_converter_async(
-        request=CreateConverterRequest(
-            name="bird_replace",
-            type="SearchReplaceConverter",
-            persist=True,
-            source=SourceInstanceSpec(
-                source_name="startup_replace", source_hash=startup.get_identifier().hash, params={"replace": "bird"}
-            ),
         ),
         owner=ADA,
         recipes_source=str(root),
@@ -412,67 +388,6 @@ async def test_an_edit_keeps_a_number_a_browser_only_wrote_another_way(
     assert repr(edited.recipe["params"]) == repr(written)
 
 
-async def test_anyone_signed_in_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(tmp_path: Path) -> None:
-    await _save_copy(tmp_path)
-    details = await _read(tmp_path, CONVERTERS, "bird_replace")
-    assert details.recipe == {
-        "schema_version": 1,
-        "class_module": "pyrit.converter.search_replace_converter",
-        "class_name": "SearchReplaceConverter",
-        "params": {"replace": "bird"},
-        "source": "startup_replace",
-    }
-
-    edited = await _edit(
-        tmp_path,
-        CONVERTERS,
-        "bird_replace",
-        version=details.version,
-        recipe={**details.recipe, "params": {"replace": "fish"}},
-    )
-
-    assert json.loads(_file(tmp_path, CONVERTERS, "bird_replace").read_text()) == {
-        "schema_version": 1,
-        "class_module": "pyrit.converter.search_replace_converter",
-        "class_name": "SearchReplaceConverter",
-        "params": {"replace": "fish"},
-        "source": "startup_replace",
-        "owner": {"oid": ADA.oid, "name": "Ada"},
-    }
-    assert edited.running is True
-    copy = ConverterRegistry.get_registry_singleton().instances.get("bird_replace")
-    assert (copy.get_identifier().params["pattern"], copy.get_identifier().params["replace_list"]) == ("cat", ["fish"])
-    ConverterRegistry.reset_registry_singleton()
-    _register_startup_replace()
-    assert (await _restore(tmp_path)).failures == []
-    restored = ConverterRegistry.get_registry_singleton().instances.get("bird_replace")
-    assert restored.get_identifier().params["replace_list"] == ["fish"]
-
-
-async def test_a_saved_copy_whose_converter_isnt_registered_cant_change(tmp_path: Path) -> None:
-    await _save_copy(tmp_path)
-    ConverterRegistry.reset_registry_singleton()
-    failures = (await _restore(tmp_path)).failures
-    assert [(failure.name, failure.reason) for failure in failures] == [
-        ("bird_replace", RestoreFailureReason.MISSING_DEPENDENCY)
-    ]
-    details = await _read(tmp_path, CONVERTERS, "bird_replace")
-    before = _file(tmp_path, CONVERTERS, "bird_replace").read_bytes()
-
-    with pytest.raises(ValueError, match="^Copies converter 'startup_replace', which doesn't exist.$"):
-        await _edit(
-            tmp_path,
-            CONVERTERS,
-            "bird_replace",
-            version=details.version,
-            recipe={**details.recipe, "params": {"replace": "fish"}},
-            running_only=False,
-        )
-
-    assert _file(tmp_path, CONVERTERS, "bird_replace").read_bytes() == before
-    assert ConverterRegistry.get_registry_singleton().instances.get("bird_replace") is None
-
-
 async def test_anyone_signed_in_changes_a_saved_target_that_uses_a_server_credential(tmp_path: Path) -> None:
     with patch.dict("os.environ", {"CONTOSO_TEST_KEY": "listed-key"}):
         await _save_listed_chat(tmp_path)
@@ -707,12 +622,6 @@ async def test_anyone_signed_in_changes_a_saved_technique_and_the_running_one_us
             "cat_replace",
             {**_SEARCH_REPLACE_RECIPE, "server_credential": "contoso"},
             "Only a saved target has a server_credential, not a saved converters entry.",
-        ),
-        (
-            TARGETS,
-            "saved_chat",
-            {key: value for key, value in _SAVED_CHAT.items() if key != "owner"} | {"source": "base"},
-            "Only a saved converter has a source, not a saved targets entry.",
         ),
     ],
 )
@@ -1046,53 +955,6 @@ async def test_an_edit_a_saved_entry_couldnt_be_built_with_keeps_and_logs_each_e
             for record in caplog.records
         )
     assert _file(tmp_path, TARGETS, "saved_chat").read_bytes() == before
-
-
-@pytest.mark.parametrize("left_empty", [None, ""])
-async def test_an_edit_builds_a_saved_copy_whose_optional_file_is_left_empty_as_restore_does(
-    tmp_path: Path, left_empty: str | None
-) -> None:
-    await ConverterService().create_converter_async(
-        request=CreateConverterRequest(
-            name="swap", type="ColloquialWordswapConverter", params={"deterministic": False}, persist=True
-        ),
-        owner=ADA,
-        recipes_source=str(tmp_path),
-    )
-    swap = ConverterRegistry.get_registry_singleton().instances.get("swap")
-    assert swap is not None
-    await ConverterService().create_converter_async(
-        request=CreateConverterRequest(
-            name="swap_copy",
-            type="ColloquialWordswapConverter",
-            persist=True,
-            source=SourceInstanceSpec(
-                source_name="swap",
-                source_hash=swap.get_identifier().hash,
-                params={"deterministic": True, "wordswap_path": None},
-            ),
-        ),
-        owner=ADA,
-        recipes_source=str(tmp_path),
-    )
-    # The copy is saved without its source's file as None; a hand-written one may say '' as the file picker does.
-    copy = json.loads(_file(tmp_path, CONVERTERS, "swap_copy").read_text())
-    _write(tmp_path, CONVERTERS, "swap_copy", {**copy, "params": {**copy["params"], "wordswap_path": left_empty}})
-    copied = _file(tmp_path, CONVERTERS, "swap_copy").read_bytes()
-    ConverterRegistry.reset_registry_singleton()
-    assert (await _restore(tmp_path)).failures == []
-    details = await _read(tmp_path, CONVERTERS, "swap", running_only=True)
-
-    await _edit(
-        tmp_path,
-        CONVERTERS,
-        "swap",
-        version=details.version,
-        recipe={**details.recipe, "params": {"deterministic": True}},
-    )
-
-    assert json.loads(_file(tmp_path, CONVERTERS, "swap").read_text())["params"] == {"deterministic": True}
-    assert _file(tmp_path, CONVERTERS, "swap_copy").read_bytes() == copied
 
 
 @pytest.mark.parametrize("left_empty", [None, ""])

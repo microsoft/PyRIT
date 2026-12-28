@@ -823,8 +823,8 @@ export type CreateConverterRequest = {
 } | {
   source: SourceInstanceSpec
   params?: never
-  /** Save the copy as its changes, rebuilt from the converter it copies after a restart. */
-  persist?: boolean
+  /** A copy made with `source` is always Temporary. */
+  persist?: never
 })
 
 /** A converter to check before saving it, as a create request would give it. */
@@ -3150,8 +3150,6 @@ export interface ComponentRecipe {
   class_module: string
   class_name: string
   params: Record<string, unknown>
-  /** The converter a saved copy copies; its params are the copy's changes. */
-  source?: string
 }
 
 /** A saved entry's file. */
