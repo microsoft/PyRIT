@@ -36,6 +36,12 @@ interface ScenarioDatasetTableProps {
   loadErrors?: Readonly<Record<string, string>>
   /** Load the named datasets again after a failure. Without it, no Retry is offered. */
   onRetryLoad?: (names: string[]) => void
+  /** Stored datasets whose stored copy differs from the version this PyRIT build installs. */
+  differingNames?: readonly string[]
+  /** Whether checking the stored datasets against this PyRIT build failed. */
+  differenceCheckFailed?: boolean
+  /** Check the stored datasets against this PyRIT build again. Without it, no Retry is offered. */
+  onRetryDifferenceCheck?: () => void
   /** The server lists only datasets the scenario may be able to run, so none load automatically or reset as a group. */
   compatibleOnly?: boolean
   /** Stored datasets the compatible list left out because their contents don't meet the scenario's requirements. */
@@ -56,7 +62,8 @@ interface ScenarioDatasetTableProps {
 
 export default function ScenarioDatasetTable({
   request, defaults, options, datasets, disabled, loading, metadataError,
-  loadingNames = [], loadErrors = {}, onRetryLoad, compatibleOnly = false, incompatibleDatasetNames = [],
+  loadingNames = [], loadErrors = {}, onRetryLoad, differingNames = [], differenceCheckFailed = false,
+  onRetryDifferenceCheck, compatibleOnly = false, incompatibleDatasetNames = [],
   required = false, selectionError = null, pickerRef,
   onReload, onChange, onValidationChange,
 }: ScenarioDatasetTableProps) {
@@ -140,6 +147,7 @@ export default function ScenarioDatasetTable({
   useEffect(() => { onValidationChange(reportedProblems) }, [reportedProblems, onValidationChange])
 
   const loadingSelected = rows.some((name) => loadingNames.includes(name))
+  const differs = rows.some((name) => differingNames.includes(name))
   // One message per distinct failure, so each Retry re-arms only the datasets that failed together. A dataset
   // stored since its load failed, such as by a later load of the whole selection, no longer needs a Retry.
   const failedLoads = new Map<string, string[]>()
@@ -191,6 +199,20 @@ export default function ScenarioDatasetTable({
             aria-label="Retry loading this scenario's datasets" onClick={onReload}>Retry</Button>
         </MessageBarActions>
       </MessageBar>}
+      {/* The marked rows say which ones differ. */}
+      {differs && <MessageBar intent="warning">
+        <MessageBarBody>
+          {"Some stored copies differ from this PyRIT build. Reload on a dataset's page replaces its stored copy, "
+            + 'including manual edits.'}
+        </MessageBarBody>
+      </MessageBar>}
+      {differenceCheckFailed && <MessageBar intent="warning">
+        <MessageBarBody>{"Couldn't check the stored datasets against this PyRIT build."}</MessageBarBody>
+        {onRetryDifferenceCheck && <MessageBarActions>
+          <Button size="small" className={styles.button} disabled={disabled}
+            aria-label="Retry checking datasets" onClick={onRetryDifferenceCheck}>Retry</Button>
+        </MessageBarActions>}
+      </MessageBar>}
       {/* The maximum shows its own problem. */}
       {problems.filter((problem) => problem !== limitProblem).map(({ message }) => <MessageBar key={message} intent="error">
         <MessageBarBody role="alert">{message}</MessageBarBody>
@@ -220,7 +242,9 @@ export default function ScenarioDatasetTable({
                 {datasetNameWithOrigin(name, metadata)}
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
-              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}</TableCell>
+              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
+              {differingNames.includes(name)
+                && <Text block size={200} className={styles.loadingHint}>Differs from this PyRIT build</Text>}</TableCell>
               <TableCell><Text>{pending ? '' : size}</Text></TableCell>
               <TableCell>{metadata?.loaded ? <div className={styles.metadata}>
                 {metadata.harm_categories.map((category) => canFilter && !isRequired
