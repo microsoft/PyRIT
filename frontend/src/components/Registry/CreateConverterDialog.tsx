@@ -986,7 +986,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
               )}
               {!loading && converterTypes.length > 0 && (!changingSaved || selectedType) && (
                 <>
-                  <HelpField
+                  {!changingSaved && <HelpField
                     label="Converter type"
                     help="The transformation to apply. Types are grouped by the content they accept and produce, such as text to text or text to image."
                     required
@@ -1063,7 +1063,7 @@ export default function CreateConverterDialog({ open, onClose, job }: CreateConv
                         </OptionGroup>
                       ))}
                     </Combobox>
-                  </HelpField>
+                  </HelpField>}
                   {selectedConverterType && (
                     <div className={styles.selectedTypeSummary}>
                       <div className={styles.selectedTypeHeader}>

@@ -107,7 +107,9 @@ describe('CreateConverterDialog changing a saved converter', () => {
     expect(words).toHaveValue('["a, b","c"]')
     expect(words).toHaveAttribute('readonly')
     expect(screen.getByRole('combobox', { name: /converter_target/ })).toHaveValue('chat')
-    expect(screen.getByRole('combobox', { name: 'Converter type' })).toBeDisabled()
+    // The type can't change, so it's shown once, without the field that picks one.
+    expect(screen.getByText('TextConverter')).toBeVisible()
+    expect(screen.queryByRole('combobox', { name: 'Converter type' })).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: /registry name/i })).not.toBeInTheDocument()
     // Nothing to save yet.
     expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
@@ -337,7 +339,8 @@ describe('CreateConverterDialog changing a saved converter', () => {
     mockedConvertersApi.listConverterTypes.mockRejectedValue(new Error('registry unavailable'))
     await user.click(screen.getByRole('button', { name: 'Look again' }))
 
-    expect(await screen.findByText(/Also changed since you opened it: offset\./)).toBeVisible()
+    expect(await screen.findByText('These are the latest settings, with your changes on top. '
+      + 'Someone else also changed offset; saving replaces their value.')).toBeVisible()
     expect(await textbox(/^offset/)).toHaveValue('7')
     expect(await textbox(/^suffix/)).toHaveValue('...')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -347,6 +350,23 @@ describe('CreateConverterDialog changing a saved converter', () => {
     expect(mockedRecipesApi.replace).toHaveBeenLastCalledWith('converters', 'saved_text', 'v2', {
       ...newer, params: { ...newer.params, offset: 7 },
     })
+  })
+
+  it('says that nothing is left to save when the newer settings already have the changes', async () => {
+    const user = userEvent.setup()
+    // The first save was written, but its answer was lost.
+    mockRecipe([SAVED, 'v1'], [recipe({ ...SAVED.params, offset: 7 }), 'v2'])
+    mockedRecipesApi.replace.mockRejectedValueOnce(axiosError(409, { type: '/errors/entry-changed', detail: 'Changed.' }))
+    renderEdit()
+
+    const offset = await textbox(/^offset/)
+    await user.clear(offset)
+    await user.type(offset, '7')
+    await user.click(saveButton())
+    await user.click(await screen.findByRole('button', { name: 'Look again' }))
+
+    expect(await screen.findByText('The saved settings already have your changes.')).toBeVisible()
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('shows a target registered since it was opened after looking again', async () => {
@@ -369,6 +389,8 @@ describe('CreateConverterDialog changing a saved converter', () => {
     await user.click(screen.getByRole('button', { name: 'Look again' }))
 
     await waitFor(() => { expect(screen.getByRole('combobox', { name: /converter_target/ })).toHaveValue('new_chat') })
+    // Nobody else changed the offset, so saving replaces nobody's value.
+    expect(screen.getByText('These are the latest settings, with your changes on top.')).toBeVisible()
     expect(await textbox(/^offset/)).toHaveValue('51')
   })
 
