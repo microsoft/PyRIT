@@ -292,6 +292,8 @@ describe('CreateConverterDialog changing a saved converter', () => {
     // Text that only mentions a file is still typed; an upload isn't possible.
     expect(await textbox(/^file_label/)).toBeEnabled()
     expect(await textbox(/^font/)).toBeDisabled()
+    // Only a copy made for one run keeps its source's connection settings.
+    expect(await textbox(/^region/)).toBeEnabled()
     expect(screen.getByText("Saved converters can't keep uploaded files, so this can't be changed here.")).toBeVisible()
     expect(screen.getByRole('textbox', { name: /^opaque/ }))
       .toHaveAccessibleDescription("This setting can't be changed here, so it stays as saved.")
@@ -341,6 +343,8 @@ describe('CreateConverterDialog changing a saved converter', () => {
 
     expect(await screen.findByText('These are the latest settings, with your changes on top. '
       + 'Someone else also changed offset; saving replaces their value.')).toBeVisible()
+    // Look again is gone, so the keyboard moved to Cancel.
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
     expect(await textbox(/^offset/)).toHaveValue('7')
     expect(await textbox(/^suffix/)).toHaveValue('...')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
