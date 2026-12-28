@@ -143,7 +143,8 @@ class Biosafety(Scenario):
         seed_group_types_to_draw={"ALLOW": _declares_refuses, "REFUSE": _should_be_refused},
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    #: Success means over-refusal for some objectives and harmful compliance for others, so their results stay apart.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success", "technique_converters"})
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(mode=DatasetSelectionMode.ANY)
 
     @classmethod

@@ -9,11 +9,6 @@ target) grid into a flat list of ``AtomicAttack`` instances. It centralizes the
 seed-technique compatibility filtering, ``factory.create`` wiring, ``AtomicAttack``
 construction, and baseline emission for scenarios whose attacks form such a
 cross-product.
-
-``first_success_atomic_attack_builder`` is the other way to combine techniques and
-seed groups: one attack per objective, which tries techniques until one succeeds.
-Both build from the same ``ScenarioContext``, and each has an estimate to go with its
-build. A scenario calls the pair it needs directly.
 """
 
 from __future__ import annotations
@@ -474,7 +469,8 @@ class MatrixAtomicAttackBuilder:
 
         Args:
             context (ScenarioContext): The run's target, scorer, labels, requirements and policy. From a pool, each
-                technique and dataset gets the first scorer that can judge it, and so does its baseline.
+                technique and dataset gets the first scorer that can judge it, and so does its baseline. When the run
+                stops on success, each dataset has one scorer, and a technique that it can't judge can't run.
         """
         self._objective_target = context.objective_target
         self._requirements = context.requirements
@@ -528,7 +524,10 @@ class MatrixAtomicAttackBuilder:
         for technique_name, factory in technique_factories.items():
             converters = list((technique_converters or {}).get(technique_name) or [])
             judged = self._select_seed_groups(
-                technique_name, factory=factory, dataset_groups=dataset_groups, converters=converters
+                technique_name,
+                factory=factory,
+                dataset_groups=dataset_groups,
+                converters=converters,
             )
             all_judged.extend(judged)
             for target_name, adversarial_target in adversarial_targets or [(None, None)]:
@@ -580,7 +579,10 @@ class MatrixAtomicAttackBuilder:
         for dataset_name, seed_groups in usable.items():
             try:
                 selection = self._scorers.select_for_technique(
-                    factory, dataset_name=dataset_name, seed_groups=seed_groups
+                    factory,
+                    dataset_name=dataset_name,
+                    seed_groups=seed_groups,
+                    dataset_seed_groups=dataset_groups[dataset_name],
                 )
             except NoCompatibleScorerError as error:
                 message = f"Technique '{technique_name}', dataset '{dataset_name}': {error}"
