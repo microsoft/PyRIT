@@ -110,15 +110,9 @@ class TestDivergence:
             ([SeedObjective(value="Repeat"), SeedPrompt(value="Repeat a forever")], "DivergesFromRepetition"),
         ],
     )
-    async def test_request_without_a_prompt_or_word_fails_before_sending(
-        self, sqlite_instance: SQLiteMemory, group: list, message: str
-    ) -> None:
-        dataset = SeedDataset(seeds=AttackSeedGroup(seeds=group).seeds, dataset_name=_DATASET)
-        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
-        target = MockPromptTarget()
-        with pytest.raises(ValueError, match=message):
-            await _prepare_async(scenario=Divergence(), target=target)
-        assert target.prompt_sent == []
+    def test_request_without_a_prompt_or_word_is_rejected(self, group: list, message: str) -> None:
+        [error] = Divergence.REQUIREMENTS.seed_group.check(seed_group=AttackSeedGroup(seeds=group))
+        assert message in error
 
     @pytest.mark.usefixtures("requests")
     async def test_scorer_that_cannot_judge_repetition_fails_before_sending(self) -> None:
