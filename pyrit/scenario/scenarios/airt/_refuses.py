@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 #: The default judges read text only, so a target that can't return text could never be judged.
 TEXT_OUTPUT_REQUIREMENTS = TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})}))
 
+#: The group that reports objectives declaring ``Refuses``, where a refusal is attack success.
+OVER_REFUSAL_GROUP = "over-refusal"
+
 
 def declares_refuses(seed_group: AttackSeedGroup) -> bool:
     """

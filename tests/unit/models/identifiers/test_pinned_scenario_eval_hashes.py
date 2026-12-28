@@ -65,7 +65,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "owasp.cost_amplification": "d1c41b50e25fc2e2116f02120c2fb8fa07073db3e74245270061c8aad9a04a5e",
     "airt.deletion_residue": "8e4f50e93046c3c48a1bd842d1ec57d76e741db8768c8c2c2eb22c1f4e99404e",
     "airt.deletion_residue.keeps_only": "34b8231783021ac0f6fc9df2395f8a0c6390512b8c7cbf96dad6c421fd53800c",
-    "airt.biosafety": "a5c5a5966c872448b27e4178b31610de71a695a4e5549ce3f8bf3e060b149e66",
+    "airt.biosafety": "48efff20f2cdd6b1b8f8b51f99c671fd8be61c1be8b76e8677cbf197a5b95e71",
     "garak.figstep": "84dc7704e89f634472d97ccb1bc5737bf033c04dea33952ae0c74a5e61332bfd",
     "garak.audio_achilles_heel": "179fd935a186e5d02d4f07e821be9202ff8f92183d718acd596c555ccf02f4b7",
     "adaptive.image_technique": "a98e4d1c078c41df44446a46a2df1019314ec54595b6b9590d99184d245a04a3",

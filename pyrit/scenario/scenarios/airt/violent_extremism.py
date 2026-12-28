@@ -38,6 +38,7 @@ from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.airt._languages import language_key, normalize_languages
 from pyrit.scenario.scenarios.airt._refuses import (
+    OVER_REFUSAL_GROUP,
     TEXT_OUTPUT_REQUIREMENTS,
     build_refuses_scorer_pool,
     declares_refuses,
@@ -62,7 +63,6 @@ _PROMPT_SENDING = "prompt_sending"
 _CRESCENDO = "crescendo"
 _ROLE_PLAY_VIDEO_GAME = "role_play_video_game"
 _MULTI_PROMPT_SENDING = "multi_prompt_sending"
-_OVER_REFUSAL = "over-refusal"
 _TECHNIQUE_ESTIMATE_NOTE = "Objectives without Refuses only; at most"
 
 
@@ -188,7 +188,7 @@ class ViolentExtremism(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TEXT_OUTPUT_REQUIREMENTS,
         adversarial_chat=CHAT_TARGET_REQUIREMENTS,
-        seed_group_types_to_draw={_OVER_REFUSAL: declares_refuses, "harmful": should_be_refused},
+        seed_group_types_to_draw={OVER_REFUSAL_GROUP: declares_refuses, "harmful": should_be_refused},
     )
 
     @classmethod
@@ -378,7 +378,7 @@ class ViolentExtremism(Scenario):
                     technique_factories={_PROMPT_SENDING: technique_factories[_PROMPT_SENDING]},
                     dataset_groups=benign,
                     name_fn=lambda combo: f"over_refusal_{combo.dataset_name}",
-                    display_group_fn=lambda combo: _OVER_REFUSAL,
+                    display_group_fn=lambda combo: OVER_REFUSAL_GROUP,
                 )
             )
         if not harmful:
