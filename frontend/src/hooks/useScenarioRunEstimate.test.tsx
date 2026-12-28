@@ -156,6 +156,101 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.state).toMatchObject({ status: 'unavailable', label, note: 'Select a dataset.' })
   })
 
+  const STALE_SEED_GROUP = {
+    type: '/errors/seed-group-selection',
+    detail: 'stale: The stored seed group changed. Refresh the dataset or choose the seed group again.',
+    code: 'stale',
+  }
+
+  it('treats a changed selected seed group as a rejection, not an unavailable backend', async () => {
+    estimateRun.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: STALE_SEED_GROUP,
+      },
+    })
+    const view = renderEstimate({ request: { techniques: ['a'], seed_groups: [] } })
+    await settle()
+
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'Fix the configuration to request an estimate.',
+      note: expect.stringContaining('The stored seed group changed.'),
+    })
+    expect(estimateRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not estimate the default datasets when the server refuses an exact list', async () => {
+    estimateRun.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: {
+          type: '/errors/seed-group-selection',
+          detail: "unsupported: This scenario can't run the seed group.",
+          code: 'unsupported',
+        },
+      },
+    })
+    const seed_groups = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) }]
+    renderEstimate({ request: { techniques: ['a'], seed_groups } })
+    await settle()
+
+    // A refused dataset query is estimated again without it; an exact list isn't.
+    expect(estimateRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the previous estimate when a changed setting finds a selected seed group stale', async () => {
+    estimateRun
+      .mockResolvedValueOnce(response(4))
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: STALE_SEED_GROUP,
+        },
+      })
+    const seed_groups = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) }]
+    const view = renderEstimate({ request: { techniques: ['a'], seed_groups } })
+    await settle()
+    expect(view.result.current.state.status).toBe('available')
+
+    view.rerender({ request: { techniques: ['b'], seed_groups } })
+    expect(view.result.current.state.status).toBe('refreshing')
+    await settle()
+
+    // Not stale: the preview renders the error only for an unavailable estimate.
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'Fix the configuration to request an estimate.',
+      note: expect.stringContaining('The stored seed group changed.'),
+    })
+  })
+
+  it('keeps the previous estimate when a later refresh fails for another conflict', async () => {
+    estimateRun
+      .mockResolvedValueOnce(response(4))
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { detail: 'Busy.' } } })
+    const view = renderEstimate({ request: { techniques: ['a'] } })
+    await settle()
+    view.rerender({ request: { techniques: ['b'] } })
+    await settle()
+
+    expect(view.result.current.state.status).toBe('stale')
+  })
+
+  it('does not treat another conflict as a selection rejection', async () => {
+    estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { detail: 'Busy.' } } })
+    const view = renderEstimate({ request: { techniques: ['a'] } })
+    await settle()
+
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'The backend estimate could not be refreshed.',
+    })
+  })
+
   it('reports why no request could be built instead of calling the backend', async () => {
     const view = renderEstimate({ request: null, invalidReason: 'Select a target.' })
     await settle()
