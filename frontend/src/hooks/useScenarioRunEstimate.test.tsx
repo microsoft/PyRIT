@@ -178,7 +178,26 @@ describe('useScenarioRunEstimate', () => {
       label: 'Fix the configuration to request an estimate.',
       note: expect.stringContaining('The stored seed group changed.'),
     })
-    // Only the dataset-edit fallback re-estimates; an exact selection is never swapped for scenario defaults.
+    expect(estimateRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not estimate the default datasets when the server refuses an exact list', async () => {
+    estimateRun.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: {
+          type: '/errors/seed-group-selection',
+          detail: "unsupported: This scenario can't run the seed group.",
+          code: 'unsupported',
+        },
+      },
+    })
+    const seed_groups = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) }]
+    renderEstimate({ request: { techniques: ['a'], seed_groups } })
+    await settle()
+
+    // A refused dataset query is estimated again without it; an exact list isn't.
     expect(estimateRun).toHaveBeenCalledTimes(1)
   })
 
