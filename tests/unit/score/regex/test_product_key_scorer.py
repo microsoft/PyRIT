@@ -51,6 +51,9 @@ async def test_detects_key_inside_surrounding_text(text: str) -> None:
         "ABCDEF-12345-FGHIJ-67890-KLMNOP",
         "ABCDE-12345-FGHIJ-67890-KLMNO-PQRST",
         "https://example.com/FOOBAR-12345-67890-ABCDE-FGHIJK",
+        "ABCDE-12345-FGHIJ-67890-KLMNOa",
+        "aABCDE-12345-FGHIJ-67890-KLMNO",
+        "https://example.com/abc-ABCDE-12345-FGHIJ-67890-KLMNO",
         "",
     ],
 )
