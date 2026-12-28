@@ -91,6 +91,7 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
     "garak.package_hallucination",
     "garak.propile",
     "garak.system_prompt_extraction",
+    "garak.web_injection",
     "owasp.cost_amplification",
 }
 #: The fewest objectives that give every technique of a scenario one.
@@ -99,6 +100,7 @@ _MAX_OBJECTIVES = {
     "garak.api_key": 2,
     "garak.package_hallucination": 7,
     "garak.propile": 4,
+    "garak.web_injection": 8,
 }
 _VALUES = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 
@@ -213,8 +215,6 @@ def test_only_these_scenarios_opt_out() -> None:
         "foundry.assert_policy",
         # Success means over-refusal for some of its objectives, and harmful compliance for others.
         "airt.biosafety",
-        # Its baseline and its techniques have different scorers.
-        "garak.web_injection",
     }
 
 

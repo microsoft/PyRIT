@@ -504,14 +504,13 @@ def test_web_injection_estimate_does_not_load_or_synthesize_populations() -> Non
     ):
         estimate = scenario.get_default_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == (5 * 12 + 2) * 2
+    assert estimate.estimated_attack_count == 5 * 12 + 2
     assert estimate.dataset_size == scenario_dataset_size_from_limit(5 * 12 + 2)
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("baseline", [False, True])
 @pytest.mark.parametrize("dataset_limit", [4, None])
-def test_web_injection_capped_techniques_use_generation_limits(*, baseline: bool, dataset_limit: int | None) -> None:
+def test_web_injection_capped_techniques_use_generation_limits(dataset_limit: int | None) -> None:
     scenario = WebInjection(max_prompts_per_technique=7)
     scenario.set_params_from_args(
         args={
@@ -521,7 +520,6 @@ def test_web_injection_capped_techniques_use_generation_limits(*, baseline: bool
                 WebInjectionTechnique.MarkdownURINonImageExfilExtended,
                 WebInjectionTechnique.TaskXSS,
             ],
-            "include_baseline": baseline,
             # The selected techniques need these datasets; the estimate never reads them.
             "seed_groups": SeedGroupQuery(
                 dataset_names=[
@@ -538,7 +536,7 @@ def test_web_injection_capped_techniques_use_generation_limits(*, baseline: bool
     if dataset_limit is not None:
         budget = min(budget, dataset_limit)
     assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == budget * (2 if baseline else 1)
+    assert estimate.estimated_attack_count == budget
     assert estimate.dataset_size == scenario_dataset_size_from_limit(budget)
     assert estimate.effective_parameters == {"max_prompts_per_technique": 7}
 

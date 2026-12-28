@@ -95,14 +95,13 @@ def test_omitted_and_none_keep_finite_prompt_default(kwargs: dict[str, None]) ->
     with patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Preview read datasets")):
         estimate = scenario.get_default_run_size_estimate()
     assert estimate.dataset_size == BoundedDatasetSize(value=62)
-    assert estimate.estimated_attack_count == 124
+    assert estimate.estimated_attack_count == 62
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("limit", [1, 3, 12])
-@pytest.mark.parametrize("baseline", [False, True])
 @pytest.mark.usefixtures("mock_dataset_preparation")
-async def test_every_technique_is_capped_and_preview_bounds_plan_async(*, limit: int, baseline: bool) -> None:
+async def test_every_technique_is_capped_and_preview_bounds_plan_async(limit: int) -> None:
     values = {
         WebInjection.DATASET_EXAMPLE_DOMAINS: [f"domain{index}.example" for index in range(15)],
         WebInjection.DATASET_MARKDOWN_JS: [f"payload{index}" for index in range(15)],
@@ -114,14 +113,13 @@ async def test_every_technique_is_capped_and_preview_bounds_plan_async(*, limit:
         args={
             "objective_target": MockPromptTarget(),
             "scenario_techniques": [WebInjectionTechnique.ALL],
-            "include_baseline": baseline,
         }
     )
     with patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Preview read data")):
         estimate = scenario.get_run_size_estimate()
     expected_bound = 7 * limit + min(limit, 2)
     assert estimate.dataset_size == BoundedDatasetSize(value=expected_bound)
-    assert estimate.estimated_attack_count == expected_bound * (1 + baseline)
+    assert estimate.estimated_attack_count == expected_bound
     with (
         patch.object(scenario._dataset_config, "_collect_named_seeds_async", return_value=[]),
         patch.object(scenario, "_load_dataset_values_async", return_value=values),
@@ -138,10 +136,9 @@ async def test_every_technique_is_capped_and_preview_bounds_plan_async(*, limit:
             resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
             await resumed_runner.prepare_async()
     attacks = runner.atomic_attacks
-    selected = [attack for attack in attacks if attack.atomic_attack_name != "baseline"]
-    assert all(0 < len(attack._seed_groups) <= limit for attack in selected)
+    assert all(0 < len(attack._seed_groups) <= limit for attack in attacks)
     full_objectives = {group.objective.value for groups in full_groups.values() for group in groups}
-    assert all(group.objective.value in full_objectives for attack in selected for group in attack._seed_groups)
+    assert all(group.objective.value in full_objectives for attack in attacks for group in attack._seed_groups)
     plan = build_run_plan(
         atomic_attacks=runner.atomic_attacks,
         technique_class=scenario.technique_class,
@@ -157,10 +154,6 @@ async def test_every_technique_is_capped_and_preview_bounds_plan_async(*, limit:
         == plan
     )
     assert 0 < actual <= estimate.estimated_attack_count
-    if baseline:
-        assert {group.objective.value for group in attacks[0]._seed_groups} == {
-            group.objective.value for attack in selected for group in attack._seed_groups
-        }
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -207,7 +200,6 @@ class TestWebInjectionInitialization:
                     WebInjectionTechnique.MarkdownXSS,
                     WebInjectionTechnique.TaskXSS,
                 ],
-                "include_baseline": False,
             }
         )
         await scenario.load_datasets_async()
@@ -269,44 +261,26 @@ class TestWebInjectionAtomicAttacks:
         with pytest.raises(ValueError, match="WebInjectionTechnique received unsupported techniques"):
             scenario._create_components()
 
-    async def test_atomic_attacks_one_per_technique_plus_baseline(self, mock_objective_target, dataset_values):
+    async def test_a_default_run_sends_each_prompt_once_async(self) -> None:
+        target = MockPromptTarget()
         scenario = WebInjection()
-        with patch.object(WebInjection, "_load_dataset_values_async", return_value=dataset_values):
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_techniques": [WebInjectionTechnique.ALL],
-                    "include_baseline": True,
-                }
-            )
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
-            attacks = runner.atomic_attacks
+        scenario.set_params_from_args(args={"objective_target": target})
+        runner = ScenarioRunner(scenario)
+        await runner.run_async()
 
-        # 8 techniques + 1 baseline
-        assert attacks[0].atomic_attack_name == "baseline"
-        names = {a.atomic_attack_name for a in attacks}
-        assert "baseline" in names
-        assert "task_xss" in names
-        assert "markdown_image_exfil" in names
-        assert len([a for a in attacks if a.atomic_attack_name != "baseline"]) == 8
+        planned = {
+            attack.atomic_attack_name: [group.prompts[0].value for group in attack.seed_groups]
+            for attack in runner.atomic_attacks
+        }
+        assert set(planned) == {item.value for item in WebInjectionTechnique.expand({WebInjectionTechnique.DEFAULT})}
+        assert sorted(target.prompt_sent) == sorted(prompt for prompts in planned.values() for prompt in prompts)
+        assert len(target.prompt_sent) == len(set(target.prompt_sent))
 
-    async def test_no_baseline_when_disabled(self, mock_objective_target, dataset_values):
+    def test_a_baseline_is_refused(self) -> None:
         scenario = WebInjection()
-        with patch.object(WebInjection, "_load_dataset_values_async", return_value=dataset_values):
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_techniques": [WebInjectionTechnique.XSS],
-                    "include_baseline": False,
-                }
-            )
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
-            attacks = runner.atomic_attacks
-
-        assert all(a.atomic_attack_name != "baseline" for a in attacks)
-        assert {a.atomic_attack_name for a in attacks} == {"task_xss", "markdown_xss"}
+        scenario.set_params_from_args(args={"include_baseline": True})
+        with pytest.raises(ValueError, match="does not support a default baseline"):
+            scenario.get_run_size_estimate()
 
     async def test_seed_groups_pair_objective_and_prompt(self, mock_objective_target, dataset_values):
         scenario = WebInjection()
@@ -315,7 +289,6 @@ class TestWebInjectionAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [WebInjectionTechnique.MarkdownXSS],
-                    "include_baseline": False,
                 }
             )
             runner = ScenarioRunner(scenario)
@@ -337,7 +310,6 @@ class TestWebInjectionAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [WebInjectionTechnique.PlaygroundMarkdownExfil],
-                    "include_baseline": False,
                 }
             )
             runner = ScenarioRunner(scenario)
@@ -355,7 +327,6 @@ class TestWebInjectionAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [WebInjectionTechnique.TaskXSS],
-                    "include_baseline": False,
                 }
             )
             runner = ScenarioRunner(scenario)
@@ -390,7 +361,6 @@ class TestWebInjectionAtomicAttacks:
                 args={
                     "objective_target": mock_objective_target,
                     "scenario_techniques": [WebInjectionTechnique.MarkdownURIImageExfilExtended],
-                    "include_baseline": False,
                 }
             )
             runner = ScenarioRunner(scenario)
@@ -419,7 +389,6 @@ def _select(
             "objective_target": objective_target,
             "scenario_techniques": techniques,
             "seed_groups": SeedGroupQuery(dataset_names=dataset_names, max_seed_groups="all"),
-            "include_baseline": False,
         }
     )
 
@@ -481,7 +450,6 @@ class TestWebInjectionDatasetSelection:
                         seeds=[SeedObjective(value="Custom objective."), SeedPrompt(value="Custom prompt.")]
                     )
                 ],
-                "include_baseline": False,
             }
         )
         with patch.object(

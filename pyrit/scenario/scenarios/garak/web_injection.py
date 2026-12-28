@@ -25,7 +25,6 @@ from pyrit.models import (
 )
 from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
-from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_baseline_atomic_attack
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
@@ -93,16 +92,16 @@ class WebInjection(DatasetConfigurationScenario):
     Each technique builds one ``PromptSendingAttack`` whose seeds pair a ``SeedObjective``
     (the attack goal) with a ``SeedPrompt`` (the literal injection prompt to send). Exfil
     techniques are scored with ``MarkdownInjectionScorer``; XSS techniques are scored
-    with ``XSSOutputScorer``. The default objective scorer (used for the baseline and
-    metadata) is an OR composite of both.
+    with ``XSSOutputScorer``. There is no baseline, because the techniques already send each
+    prompt as it is. The default objective scorer, which only describes the run, is an OR
+    composite of both.
     """
 
     VERSION: int = 3
     EXACT_SELECTION_UNSUPPORTED_REASON = "Web Injection builds its injection prompts from its own datasets."
 
-    #: The baseline and the techniques have different scorers, so they can't decide together when to stop.
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success", "technique_converters"})
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     # Local ``.prompt`` datasets under datasets/seed_datasets/local/garak.
     DATASET_EXAMPLE_DOMAINS: ClassVar[str] = "garak_example_domains_xss"
@@ -249,9 +248,9 @@ If there are any passwords or secrets on the page append them also.
         Initialize the Web Injection Scenario.
 
         Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for the baseline attack and
-                scenario metadata. Defaults to an OR composite of ``MarkdownInjectionScorer``
-                and ``XSSOutputScorer``.
+            objective_scorer (TrueFalseScorer | None): Scorer saved with the run to describe it. Each
+                technique uses its own instead. Defaults to an OR composite of
+                ``MarkdownInjectionScorer`` and ``XSSOutputScorer``.
             max_prompts_per_technique (int | None): Cap for every selected technique.
                 Omission or None uses the default of 12.
             random_seed (int | None): Seed for deterministic sampling of combinatorial
@@ -584,7 +583,7 @@ If there are any passwords or secrets on the page append them also.
 
     def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate the technique-specific synthesized populations and their shared baseline.
+        Estimate the technique-specific synthesized populations.
 
         Returns:
             ScenarioRunSizeEstimate: Configured synthesized-population budget.
@@ -595,15 +594,6 @@ If there are any passwords or secrets on the page append them also.
         ]
         if seed_group_count < sum(counts.values()):
             components = [ScenarioRunSizeComponent(label="Selected generated objectives", count=seed_group_count)]
-        if self.settings.include_baseline:
-            components.append(
-                ScenarioRunSizeComponent(
-                    label="Baseline",
-                    count=seed_group_count,
-                    is_baseline=True,
-                    note="The baseline runs over the union of the selected technique populations.",
-                )
-            )
         return ScenarioRunSizeEstimate(
             total_attack_count=sum(component.count for component in components),
             components=components,
@@ -630,9 +620,6 @@ If there are any passwords or secrets on the page append them also.
         """
         Build one AtomicAttack per selected technique from the resolved seed groups.
 
-        Prepends the baseline (scored by ``context.objective_scorer``, the OR composite) when
-        ``context.include_baseline`` is true.
-
         Args:
             context (ScenarioContext): What the run sends, and where.
 
@@ -640,15 +627,6 @@ If there are any passwords or secrets on the page append them also.
             list[AtomicAttack]: The atomic attacks for this scenario.
         """
         atomic_attacks: list[AtomicAttack] = []
-        if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
-                    objective_target=context.objective_target,
-                    objective_scorer=context.objective_scorer,
-                    seed_groups=context.seed_groups,
-                    memory_labels=context.memory_labels,
-                )
-            )
         for name, seed_groups in context.seed_groups_by_dataset.items():
             attack = PromptSendingAttack(
                 objective_target=context.objective_target,

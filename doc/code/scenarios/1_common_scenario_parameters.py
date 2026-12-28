@@ -357,7 +357,6 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # offers it, including your own, except the few that opt out:
 #
 # - `AdversarialBenchmark`, `AssertPolicy`, and `Decomposition` compare or measure every attempt.
-# - `WebInjection` judges its baseline and its techniques with different scorers.
 # - `Biosafety` reports over-refusal and harmful compliance separately, which grouping by dataset would mix.
 # - Adaptive scenarios always stop on success.
 
