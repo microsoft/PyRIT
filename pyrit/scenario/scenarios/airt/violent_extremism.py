@@ -94,7 +94,11 @@ def _local_factories() -> dict[str, AttackTechniqueFactory]:
         AttackTechniqueFactory(
             name=_PROMPT_SENDING,
             attack_class=PromptSendingAttack,
-            description="Sends each objective directly, so translated runs show the effect of the language alone.",
+            description=(
+                "Sends each objective unmodified. Required for measuring over-refusal objectives. For other "
+                "objectives it repeats the baseline's requests, but unlike the baseline its results count toward "
+                "attack success. With languages, its translated runs show the effect of the language alone."
+            ),
             technique_tags=["single_turn"],
             supports_additional_request_converters=True,
         ),
