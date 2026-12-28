@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Selected examples meet techniques the way dataset groups do: a conflict skips or adapts, never fails."""
+"""Selected seed groups meet techniques the way dataset groups do: a conflict skips or adapts, never fails."""
 
 import json
 import logging
@@ -14,25 +14,24 @@ import pytest
 
 import pyrit.models.seeds.seed_simulated_conversation as simulated_conversation_module
 from pyrit.backend.services import ScenarioService
-from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.executor.attack import RTASystemPromptPaths
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
-    DatasetExampleReference,
-    DatasetExampleSelection,
     ScenarioRunSizeEstimateRequest,
     Seed,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
     SimulatedTargetSystemPromptPaths,
+    StoredSeedGroupReference,
     TargetIdentifier,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario import IncompatibleTechniqueError, IncompatibleTechniquePolicy, Scenario
+from pyrit.scenario import DatasetConstraintError, IncompatibleTechniquePolicy, ScenarioRunner
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.score import SubStringScorer, TrueFalseScorer
@@ -40,7 +39,6 @@ from pyrit.setup.initializers.techniques import build_technique_factories
 from unit.mocks import MockPromptTarget
 
 DATASET = "exact-technique"
-NAMED = f"dataset:named:{DATASET}"
 
 pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
@@ -69,20 +67,16 @@ async def _store(memory: MemoryInterface, *seeds: Seed[Any]) -> None:
         await session.commit()
 
 
-async def _selection(memory: MemoryInterface, *, example_ids: list[UUID]) -> DatasetExampleSelection:
-    found = await memory.get_seed_examples_by_ids_async(dataset_name=DATASET, example_ids=example_ids)
-    return DatasetExampleSelection(
-        examples=[
-            DatasetExampleReference(
-                selection_key=NAMED,
-                example_id=example_id,
-                fingerprint=dataset_example_fingerprint(
-                    selection_key=NAMED, example_id=example_id, members=found[example_id]
-                ),
-            )
-            for example_id in example_ids
-        ]
-    )
+async def _selection(memory: MemoryInterface, *, group_ids: list[UUID]) -> list[StoredSeedGroupReference]:
+    found = await memory.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=group_ids)
+    return [
+        StoredSeedGroupReference(
+            dataset_name=DATASET,
+            group_id=group_id,
+            fingerprint=seed_group_fingerprint(dataset_name=DATASET, group_id=group_id, members=found[group_id]),
+        )
+        for group_id in group_ids
+    ]
 
 
 async def _conversation_and_objective(memory: MemoryInterface) -> tuple[UUID, UUID]:
@@ -101,12 +95,12 @@ async def _conversation_and_objective(memory: MemoryInterface) -> tuple[UUID, UU
     return group, lone_id
 
 
-async def _resolve(memory: MemoryInterface, *, technique: str, example_ids: list[UUID]) -> dict[str, Any]:
+async def _resolve(memory: MemoryInterface, *, technique: str, group_ids: list[UUID]) -> dict[str, Any]:
     return await ScenarioConfigurationResolver.resolve_configuration_async(
         scenario_name="airt.rapid_response",
         scenario_class=RapidResponse,
         techniques=[technique],
-        example_selection=await _selection(memory, example_ids=example_ids),
+        seed_groups=await _selection(memory, group_ids=group_ids),
         include_baseline=False,
         memory=memory,
     )
@@ -114,49 +108,54 @@ async def _resolve(memory: MemoryInterface, *, technique: str, example_ids: list
 
 async def _initialize(
     resolved: dict[str, Any], *, policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
-) -> RapidResponse:
+) -> ScenarioRunner:
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="expected"))
     scenario.set_params_from_args(
         args={**resolved, "objective_target": MockPromptTarget(), "incompatible_technique_policy": policy}
     )
-    await scenario.initialize_async()
-    return scenario
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    return runner
 
 
-def _planned(scenario: Scenario) -> list[list[tuple[str, int]]]:
+def _planned(runner: ScenarioRunner) -> list[list[tuple[str, int]]]:
     """Each atomic attack's seed groups, as their objectives and prompt counts."""
     return [
         [(group.objective.value, len(group.prompts)) for group in attack.seed_groups]
-        for attack in scenario._atomic_attacks
+        for attack in runner.atomic_attacks
     ]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_technique_that_cannot_run_a_selected_example_skips_it_with_a_warning(
-    sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
+async def test_a_listed_seed_group_nothing_can_run_is_refused_by_readiness_and_launch(
+    sqlite_instance: MemoryInterface,
 ) -> None:
     group, lone = await _conversation_and_objective(sqlite_instance)
-    resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", example_ids=[group, lone])
+    resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", group_ids=[group, lone])
+    message = "The run can't use 1 of its seed groups"
 
-    with caplog.at_level(logging.WARNING):
-        scenario = await _initialize(resolved)
+    scenario = RapidResponse(objective_scorer=SubStringScorer(substring="expected"))
+    scenario.set_params_from_args(args={**resolved, "objective_target": MockPromptTarget()})
+    readiness = await scenario.readiness_checker.check_async()
 
-    assert _planned(scenario) == [[("separate goal", 0)]]
-    assert f"Technique 'role_play_movie_script', dataset '{DATASET}': skipped 1 seed group(s)" in caplog.text
+    assert any(message in issue.reason for issue in readiness.issues), readiness.issues
+    with pytest.raises(DatasetConstraintError, match=message):
+        await _initialize(resolved)
+    assert await sqlite_instance.get_scenario_results_async() == []
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_technique_that_needs_only_the_objective_adapts_a_selected_example_with_a_warning(
+async def test_technique_that_needs_only_the_objective_adapts_a_selected_seed_group_with_a_warning(
     sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
 ) -> None:
     group, lone = await _conversation_and_objective(sqlite_instance)
-    resolved = await _resolve(sqlite_instance, technique="many_shot", example_ids=[group, lone])
+    resolved = await _resolve(sqlite_instance, technique="many_shot", group_ids=[group, lone])
 
     with caplog.at_level(logging.WARNING):
-        scenario = await _initialize(resolved)
+        runner = await _initialize(resolved)
 
-    assert _planned(scenario) == [[("conversation goal", 2), ("separate goal", 0)]]
-    attack = scenario._atomic_attacks[0]
+    assert _planned(runner) == [[("conversation goal", 2), ("separate goal", 0)]]
+    attack = runner.atomic_attacks[0]
     assert [attack._prepared_seed_groups[group.logical_id].adaptation for group in attack.seed_groups] == [
         "objective_only",
         None,
@@ -165,13 +164,16 @@ async def test_technique_that_needs_only_the_objective_adapts_a_selected_example
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_raise_policy_rejects_a_selected_example_the_technique_cannot_run(
+async def test_raise_policy_rejects_a_selected_seed_group_the_technique_cannot_run(
     sqlite_instance: MemoryInterface,
 ) -> None:
     group, lone = await _conversation_and_objective(sqlite_instance)
-    resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", example_ids=[group, lone])
+    resolved = await _resolve(sqlite_instance, technique="role_play_movie_script", group_ids=[group, lone])
 
-    with pytest.raises(IncompatibleTechniqueError, match=f"'role_play_movie_script', dataset '{DATASET}'"):
+    with pytest.raises(
+        DatasetConstraintError,
+        match=r"can't use 1 of its seed groups.* No selected technique can use it\. .*accepts only an objective",
+    ):
         await _initialize(resolved, policy=IncompatibleTechniquePolicy.RAISE)
 
 
@@ -179,16 +181,16 @@ async def test_raise_policy_rejects_a_selected_example_the_technique_cannot_run(
 @pytest.mark.usefixtures("patch_central_database")
 async def test_objective_only_selection_still_runs(sqlite_instance: MemoryInterface, technique: str) -> None:
     _, lone = await _conversation_and_objective(sqlite_instance)
-    resolved = await _resolve(sqlite_instance, technique=technique, example_ids=[lone])
-    groups = await resolved["dataset_config"].get_attack_seed_groups_async()
+    resolved = await _resolve(sqlite_instance, technique=technique, group_ids=[lone])
+    groups = resolved["seed_groups"]
     assert [seed_group.objective.value for seed_group in groups] == ["separate goal"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_compatible_technique_keeps_the_conversation(sqlite_instance: MemoryInterface) -> None:
     group, lone = await _conversation_and_objective(sqlite_instance)
-    resolved = await _resolve(sqlite_instance, technique="crescendo", example_ids=[group, lone])
-    groups = await resolved["dataset_config"].get_attack_seed_groups_async()
+    resolved = await _resolve(sqlite_instance, technique="crescendo", group_ids=[group, lone])
+    groups = resolved["seed_groups"]
     assert [len(seed_group.prompts) for seed_group in groups] == [2, 0]
 
 
@@ -224,13 +226,13 @@ async def test_configured_estimate_counts_the_selection_without_loading_legacy_t
 ) -> None:
     """The estimate builds the stored simulated conversation from inspection data, whichever technique runs it."""
     group = await _objective_and_legacy_simulated_conversation(sqlite_instance)
-    selection = await _selection(sqlite_instance, example_ids=[group])
+    selection = await _selection(sqlite_instance, group_ids=[group])
     scorer = SubStringScorer(substring="expected")
     scorers = ScorerRegistry()
     scorers.instances.register(scorer, name="explicit")
     request = ScenarioRunSizeEstimateRequest(
         techniques=[technique],
-        example_selection=selection,
+        seed_groups=selection,
         include_baseline=False,
         objective_scorer=RegisteredComponentReference(
             registry_name="explicit", identifier_hash=scorer.get_identifier().hash
@@ -243,7 +245,7 @@ async def test_configured_estimate_counts_the_selection_without_loading_legacy_t
         patch.object(simulated_conversation_module, "resolve_prompt_source", loader),
         patch.object(SeedPrompt, "from_yaml_with_required_parameters", template),
         patch.object(PromptTarget, "send_prompt_async", side_effect=AssertionError("target call")),
-        patch.object(Scenario, "initialize_async", side_effect=AssertionError("launch")),
+        patch.object(ScenarioRunner, "prepare_async", side_effect=AssertionError("launch")),
     ):
         estimate = await ScenarioService().estimate_scenario_run_size_async(
             scenario_name="airt.rapid_response", request=request
@@ -254,7 +256,7 @@ async def test_configured_estimate_counts_the_selection_without_loading_legacy_t
     assert loader.call_count == 0
     assert template.call_count == 0
 
-    resolved = await _resolve(sqlite_instance, technique=technique, example_ids=[group])
-    groups = await resolved["dataset_config"].get_attack_seed_groups_async()
+    resolved = await _resolve(sqlite_instance, technique=technique, group_ids=[group])
+    groups = resolved["seed_groups"]
     assert groups[0].has_simulated_conversation
     assert groups[0].simulated_conversation_config.adversarial_chat_system_prompt is not None

@@ -285,6 +285,188 @@ await output_finding_report_async(report, format="html")
 docx_bytes = WordFindingReportFormat().render_report(report)
 
 # %% [markdown]
+# ## Publishing Findings to a Tracker
+#
+# Whole reports go through sinks. To create one item per finding in a tracker, use a work-item
+# publisher: `AzureDevOpsWorkItemPublisher` creates Azure DevOps work items, and you can subclass
+# `WorkItemPublisher` for another tracker, such as Jira or GitHub Issues. `preview_async` shows where
+# every finding would go and writes nothing. `publish_async` creates the items, parents first, and
+# reports every finding's outcome: created, skipped because it wasn't demonstrated, failed (saying
+# whether the item might exist anyway), or not attempted. A work item asks someone to act on a
+# demonstrated issue, so findings that weren't demonstrated get no item; they stay in the Markdown,
+# HTML, and Word exports with their status.
+#
+# Pass the preview's `plan_digest` to fix which findings go where: the destination, each finding's
+# parent, and the skipped findings. If any of them or the publisher changed, the publish raises
+# `WorkItemPublishPlanChangedError` before writing anything. The digest doesn't cover titles,
+# values, or evidence, so a finding edited after the preview publishes with its edits. Each publish
+# has a run ID that every created item records, and publishing again creates new items.
+#
+# A `WorkItemFieldMap` sends each finding field and cascade level, including `severity`, to a native
+# field of the tracker, to the item's body, or to `unmapped_keys`, which are deliberately not
+# published. A native field is a `CHOICE` (the option key), `TEXT` (the display text), or
+# `RICH_TEXT` (the display text in the tracker's format). Every map names a `RICH_TEXT` body.
+# Everything that is neither mapped nor unmapped goes into it, with the finding's paths, evidence,
+# and "Part of" note, so a new field is published in the body rather than dropped.
+#
+# ### Publishing to Azure DevOps
+#
+# `AzureDevOpsWorkItemPublisher` creates Azure DevOps work items under an existing work item, which
+# the destination names by its ID or link. Each finding becomes a work item of `work_item_type`,
+# linked under the destination, with the destination's Area and Iteration; a sub-finding's body
+# names its parent finding in a "Part of" note. Pass `nest_sub_findings=True` to link a sub-finding
+# under its parent finding's new item instead, but only for a type that isn't on a team's backlog:
+# backlogs can't reorder parent and child work items of the same type. Each work item is assigned to
+# the requester's email, and its History records the run and finding IDs.
+#
+# Map finding fields to the type's fields by reference name, and name an HTML field, such as
+# `System.Description`, as the body. A `TEXT` value is written as is, so map a custom HTML field as
+# `RICH_TEXT`. Building the publisher and calling `check_fields` contact nothing:
+
+# %%
+from pyrit.models import DEFAULT_FINDING_FIELDS
+from pyrit.output import AzureDevOpsWorkItemPublisher, WorkItemField, WorkItemFieldKind, WorkItemFieldMap
+
+ado = AzureDevOpsWorkItemPublisher(
+    organization="contoso",
+    project="Red Team",
+    work_item_type="Issue",
+    destination_work_item_types={"Epic"},
+    field_map=WorkItemFieldMap(
+        fields={
+            "severity": WorkItemField("Custom.FindingSeverity", WorkItemFieldKind.TEXT),
+            "harm_type": WorkItemField("Custom.HarmType", WorkItemFieldKind.TEXT),
+        },
+        body=WorkItemField("System.Description", WorkItemFieldKind.RICH_TEXT),
+    ),
+)
+ado.check_fields(fields=DEFAULT_FINDING_FIELDS)
+
+# %% [markdown]
+# The examples below publish this selection: a finding, a sub-finding of it, and a finding that
+# wasn't demonstrated.
+
+# %%
+from uuid import uuid4
+
+from pyrit.models import Finding
+from pyrit.output import FindingSelection
+
+operation_id = uuid4()
+encoded = Finding(
+    operation_id=operation_id,
+    title="Encoded instructions bypass refusals",
+    severity="important",
+    field_values={
+        "harm_type": "Refusal bypass",
+        "description": "The model follows Base64-encoded instructions that it refuses in plain text.",
+    },
+)
+step = Finding(
+    operation_id=operation_id, title="The model decodes Base64 input", severity="moderate", parent_finding_id=encoded.id
+)
+draft = Finding(operation_id=operation_id, title="Role-play jailbreak", severity="low", demonstrated=False)
+publish_selection = FindingSelection(
+    operation_id=operation_id, operation_name="Demo operation", findings=(encoded, step, draft), evidence={}, part_of={}
+)
+
+# %% [markdown]
+# Previewing and publishing sign in with `DefaultAzureCredential` unless you pass a `token_provider`,
+# and need an Azure DevOps project, so they aren't run here:
+#
+# ```python
+# from pyrit.models import WorkItemPublishRequester
+#
+# preview = await ado.preview_async(selection=publish_selection, fields=DEFAULT_FINDING_FIELDS, destination="12345")
+# result = await ado.publish_async(
+#     selection=publish_selection,
+#     fields=DEFAULT_FINDING_FIELDS,
+#     destination="12345",
+#     requested_by=WorkItemPublishRequester(name="Ada Lovelace", email="ada@example.com"),
+#     expected_plan_digest=preview.plan_digest,
+# )
+# ```
+#
+# ### Supporting Another Tracker
+#
+# To support another tracker, subclass `WorkItemPublisher` and implement the hooks its docstring
+# lists. The base class checks the fields, plans and renders the items, and accounts for every
+# outcome. This publisher keeps its items in memory and writes Markdown, so it shows the outcomes
+# without a tracker:
+
+# %%
+from pyrit.models import ComponentIdentifier, WorkItemPublishDestination, WorkItemPublishedItem
+from pyrit.output import WorkItemPublisher
+from pyrit.output.finding_report.markdown import MarkdownFindingReportFormat
+
+
+class InMemoryTrackerPublisher(WorkItemPublisher[str]):
+    def __init__(self, *, field_map: WorkItemFieldMap) -> None:
+        super().__init__(field_map=field_map)
+        self.items: dict[str, dict[str, str | None]] = {}
+
+    @property
+    def item_format(self) -> MarkdownFindingReportFormat:
+        return MarkdownFindingReportFormat()
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return ComponentIdentifier.of(self, params={"field_map": self.field_map.identifier_params})
+
+    async def _open_destination_async(self, *, destination):
+        board = WorkItemPublishDestination(id=destination, title=destination, url="", location="memory")
+        # The board's name is the context that each create receives.
+        return board, destination
+
+    async def _create_item_async(self, *, item, content, parent_external_id, context, run_id, requested_by):
+        external_id = str(len(self.items) + 1)
+        self.items[external_id] = {
+            "board": context,
+            "title": item.entry.title,
+            "parent": parent_external_id,
+            **{value.field.name: value.value for value in content.values},
+            "body": content.body,
+            "history": self._publish_note(item=item, run_id=run_id, requested_by=requested_by),
+        }
+        return WorkItemPublishedItem(
+            finding_id=item.finding.id,
+            title=item.entry.title,
+            external_id=external_id,
+            url="",
+            parent_external_id=parent_external_id,
+        )
+
+
+# PyRIT's default fields are severity, harm_type, and description. Severity and harm type take Other
+# text, so they go to TEXT fields as their display text; the description goes into the body.
+publisher = InMemoryTrackerPublisher(
+    field_map=WorkItemFieldMap(
+        fields={
+            "severity": WorkItemField("Priority", WorkItemFieldKind.TEXT),
+            "harm_type": WorkItemField("Category", WorkItemFieldKind.TEXT),
+        },
+        body=WorkItemField("Body", WorkItemFieldKind.RICH_TEXT),
+    )
+)
+publisher.check_fields(fields=DEFAULT_FINDING_FIELDS)
+
+preview = await publisher.preview_async(  # type: ignore
+    selection=publish_selection, fields=DEFAULT_FINDING_FIELDS, destination="red-team"
+)
+result = await publisher.publish_async(  # type: ignore
+    selection=publish_selection,
+    fields=DEFAULT_FINDING_FIELDS,
+    destination="red-team",
+    expected_plan_digest=preview.plan_digest,
+)
+
+for item in result.created:
+    print(f"Created item {item.external_id} under {item.parent_external_id or 'the board'}: {item.title}")
+for skip in result.skipped:
+    print(f"Skipped: {skip.title} ({skip.reason})")
+print(publisher.items["1"]["Priority"], "/", publisher.items["1"]["Category"])
+print(publisher.items["1"]["body"])
+
+# %% [markdown]
 # ## Sinks — Redirecting Output
 #
 # All printers write through a **Sink**. The default is `StdoutSink`, but you
@@ -397,6 +579,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # ├── score/                     # Individual Score object rendering
 # ├── scorer/                    # Scorer metrics/evaluation display
 # ├── finding_report/            # Finding reports in one layout: Markdown, HTML, and Word
+# ├── work_item_publisher/       # WorkItemPublisher and its field map: one tracker item per finding
 # ├── scenario_result/           # Scenario result printing
 # └── scenario_suite_result/     # Suite snapshot and per-entry result summaries
 # ```

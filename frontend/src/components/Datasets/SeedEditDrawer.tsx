@@ -43,7 +43,7 @@ import {
   type RowBase,
   type RowDraft,
 } from './seedDraft'
-import { SEED_TYPE_DESCRIPTIONS } from './seedExampleQuery'
+import { SEED_TYPE_DESCRIPTIONS } from './seedGroupQuery'
 import { roleLabel, rowSections, type RowSection } from './seedRows'
 import SeedMedia from './SeedMedia'
 import { useSeedEditDrawerStyles } from './SeedEditDrawer.styles'

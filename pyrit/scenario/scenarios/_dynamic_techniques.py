@@ -7,7 +7,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pyrit.scenario.core import ScenarioTechnique
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 
     AdversarialBenchmarkTechnique: type[ScenarioTechnique]
     BiosafetyTechnique: type[ScenarioTechnique]

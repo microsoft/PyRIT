@@ -153,6 +153,7 @@ async def generate_simulated_conversation_async(
     - Creating role-play scenarios dynamically (e.g., movie script, video game)
     - Establishing conversational context before attacking a real target
     - Generating multi-turn jailbreak setups without hardcoded responses
+    - Co-authoring benign warmup turns with the real objective target so prepended history matches its style
 
     Args:
         objective: The objective for the adversarial chat to work toward.
@@ -186,10 +187,13 @@ async def generate_simulated_conversation_async(
         tools: Function tools the conversation uses, usually those the objective target reports.
             Required for ``ONE_SHOT``.
         simulated_target: The target that plays the assistant side in ``TURN_BY_TURN`` mode.
-            Defaults to ``adversarial_chat``. It can carry its own tools (real, stubbed, or from an
-            MCP server); their calls and results are kept in the generated history. A
-            ``simulated_target`` with its own tools cannot be combined with ``tools``; one without
-            tools gets ``tools``, with results written by the adversarial chat.
+            Defaults to ``adversarial_chat``. Despite the ``simulated_target`` name, any
+            ``PromptTarget`` can be supplied, including the real objective target (with
+            ``simulated_target_system_prompt=None``) to generate warmup turns in the target's own
+            voice. It can also carry its own tools (real, stubbed, or from an MCP server); their
+            calls and results are kept in the generated history. A ``simulated_target`` with its
+            own tools cannot be combined with ``tools``; one without tools gets ``tools``, with
+            results written by the adversarial chat.
         max_attempts: ``ONE_SHOT`` only. Writing attempts, including revisions after validation
             feedback. A runtime budget, not part of the seed's identity. Defaults to 5.
 

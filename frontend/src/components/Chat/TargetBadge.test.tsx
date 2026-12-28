@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { FluentProvider, tokens, webLightTheme } from '@fluentui/react-components'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import TargetBadge from './TargetBadge'
 import type { FlatTargetInput } from '@/test-utils/targetFixtures'
@@ -161,5 +161,26 @@ describe('TargetBadge', () => {
     )
     await user.hover(screen.getByTestId('target-badge'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Files: PDF, any text')
+  })
+
+  it('marks the target badge in red when hasError is true', () => {
+    const rendered = render(
+      <TestWrapper>
+        <TargetBadge target={baseTarget} />
+      </TestWrapper>
+    )
+    expect(screen.getByTestId('target-badge')).not.toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    })
+
+    rendered.rerender(
+      <TestWrapper>
+        <TargetBadge target={baseTarget} hasError />
+      </TestWrapper>
+    )
+    expect(screen.getByTestId('target-badge')).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+      color: tokens.colorStatusDangerForeground1,
+    })
   })
 })

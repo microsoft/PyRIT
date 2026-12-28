@@ -92,6 +92,7 @@ from pyrit.models import (
     scorable_from_dict,
 )
 from pyrit.models.operation import operation_name_key
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
 from pyrit.models.seeds.seed_record import _build_seed
 
@@ -127,6 +128,33 @@ def _bounded_conversation_id(  # pyrit-keyword-only-exempt SQLAlchemy @validates
             f"{CONVERSATION_ID_MAX_LENGTH}: {conversation_id[:CONVERSATION_ID_MAX_LENGTH]}..."
         )
     return conversation_id
+
+
+def _bounded_dataset_name(  # pyrit-keyword-only-exempt SQLAlchemy @validates callback
+    _entry: object, _key: str, dataset_name: str | None
+) -> str | None:
+    """
+    Reject a dataset name that SQL Server can't store.
+
+    Returns:
+        str | None: The unchanged name.
+
+    Raises:
+        ValueError: If the name is longer than ``MAX_DATASET_NAME_LENGTH``.
+    """
+    # NVARCHAR counts UTF-16 units, so characters such as emoji count twice.
+    length = len(dataset_name.encode("utf-16-le")) // 2 if dataset_name else 0
+    if dataset_name and length > MAX_DATASET_NAME_LENGTH:
+        raise ValueError(
+            f"dataset_name is {length} characters; the most memory stores is "
+            f"{MAX_DATASET_NAME_LENGTH}: {dataset_name[:MAX_DATASET_NAME_LENGTH]}..."
+        )
+    return dataset_name
+
+
+# SQL Server otherwise reuses one plan for every dataset name. A small dataset's plan looks up each seed through
+# the name index, which is slow for a large dataset, so a read of a whole dataset or a page is planned each time.
+PLAN_FOR_EACH_DATASET = "OPTION (RECOMPILE)"
 
 
 def _load_identifier(
@@ -421,7 +449,8 @@ class DatasetLifecycleEntry(Base):
 
     __tablename__ = "DatasetLifecycleEntries"
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
+    _validate_dataset_name = validates("dataset_name")(_bounded_dataset_name)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     deleted_seeds: Mapped[int] = mapped_column(INTEGER, nullable=False, default=0)
@@ -454,7 +483,7 @@ class PromptGenerationEntry(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
     generator: Mapped[str] = mapped_column(String(64), nullable=False)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     execution_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
@@ -2158,13 +2187,30 @@ class SeedEntry(Base):
     """
 
     __tablename__ = "SeedPromptEntries"
-    __table_args__ = {"extend_existing": True}
+    __table_args__ = (
+        # The included columns answer dataset lists, summaries, and pages, so SQL Server doesn't read whole seeds.
+        Index(
+            "ix_SeedPromptEntries_dataset_name",
+            "dataset_name",
+            mssql_include=[
+                "prompt_group_id",
+                "seed_type",
+                "role",
+                "data_type",
+                "origin",
+                "harm_categories",
+                "date_added",
+            ],
+        ),
+        {"extend_existing": True},
+    )
     id = mapped_column(CustomUUID, nullable=False, primary_key=True)
     value = mapped_column(Unicode, nullable=False)
     value_sha256 = mapped_column(Unicode, nullable=True)
     data_type: Mapped[PromptDataType] = mapped_column(String, nullable=False)
     name = mapped_column(String, nullable=True)
-    dataset_name = mapped_column(Unicode, nullable=True)
+    dataset_name = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=True)
+    _validate_dataset_name = validates("dataset_name")(_bounded_dataset_name)
     harm_categories: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     description = mapped_column(String, nullable=True)
     authors: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
@@ -2243,7 +2289,7 @@ class SeedEntry(Base):
             self.role = entry.role
         elif isinstance(entry, SeedSimulatedConversation):
             # The simulated conversation occupies its own sequence slot in the
-            # group, and the seed example ordering reads the column, so the
+            # group, and the seed group ordering reads the column, so the
             # declared sequence persists instead of silently becoming NULL.
             self.parameters = None
             self.sequence = entry.sequence

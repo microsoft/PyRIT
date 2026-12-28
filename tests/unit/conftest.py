@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import gc
 import os
 import sqlite3
 import sys
@@ -10,6 +11,7 @@ import time
 import weakref
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
@@ -24,15 +26,28 @@ from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, SQLiteMemory, migration
 from pyrit.models import SeedDataset
 from pyrit.prompt_target import configure_target_health_checks
+from pyrit.prompt_target.common import target_health
 from pyrit.setup.finding_fields import reset_active_finding_fields
 from test_support.async_fixture_errors import pytest_fixture_setup  # noqa: F401
 from test_support.fixtures import use_sqlite_memory
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 # This limits retries and speeds up execution
 os.environ["CUSTOM_RESULT_RETRY_MAX_NUM_ATTEMPTS"] = "5"
 os.environ["RETRY_MAX_NUM_ATTEMPTS"] = "2"
 os.environ["RETRY_WAIT_MIN_SECONDS"] = "0"
 os.environ["RETRY_WAIT_MAX_SECONDS"] = "1"
+
+
+def pytest_collection_finish() -> None:
+    """
+    Keep the collected suite out of garbage collection.
+
+    Every worker holds all collected tests until it exits. Scanning them makes each full collection, such as
+    a test's own ``gc.collect()``, take seconds.
+    """
+    gc.freeze()
+
 
 _sqlite_statement_starts: weakref.WeakKeyDictionary[ExecutionContext, float] = weakref.WeakKeyDictionary()
 
@@ -85,13 +100,17 @@ def _note_sqlite_busy_wait(context: ExceptionContext) -> None:
 
 
 @pytest.fixture(autouse=True)
-def disable_target_health_checks() -> None:
+def disable_target_health_checks() -> Generator[None, None, None]:
     """
     Keep target health checks off for unit tests, which use mock targets and often count their requests.
 
-    Tests of the checks turn them on with the ``target_health_checks_on`` fixture.
+    Tests of the checks turn them on with the ``target_health_checks_on`` fixture. A stalled CI machine can outlast
+    the 30 seconds a probe normally gets, which makes its result inconclusive, so probes get the test watchdog
+    instead. Tests of that deadline set their own.
     """
     configure_target_health_checks(enabled=False)
+    with patch.object(target_health, "HEALTH_PROBE_TIMEOUT_SECONDS", TEST_WATCHDOG_SECONDS):
+        yield
 
 
 @pytest.fixture
@@ -107,7 +126,7 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
     """Block live dataset lookup and discovery unless a test explicitly supplies fake providers."""
     message = (
         "Unit tests must not resolve live dataset providers. "
-        "Use inline seeds, mock prepare_async, or patch lookup with fake providers in preparation tests."
+        "Use inline seeds, mock load_datasets_async, or patch lookup with fake providers in preparation tests."
     )
     with (
         patch.object(
@@ -124,10 +143,10 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
 @pytest.fixture
 def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
     """Set when a caller waits for a dataset writer another caller holds."""
-    from pyrit.scenario.core import dataset_configuration
+    from pyrit.datasets import dataset_loading
 
     waiting = asyncio.Event()
-    writer_class = dataset_configuration._DatasetWriter
+    writer_class = dataset_loading._DatasetWriter
 
     class _ObservedLock(asyncio.Lock):
         async def acquire(self) -> Literal[True]:
@@ -135,17 +154,17 @@ def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
                 waiting.set()
             return await super().acquire()
 
-    with patch.object(dataset_configuration, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
+    with patch.object(dataset_loading, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
         yield waiting
 
 
 if sys.platform == "win32":
-    from test_support.event_loop import abortive_wakeup_sockets
+    from test_support.event_loop import private_wakeup_pipes
 
     @pytest.fixture(scope="session", autouse=True)
-    def _abortive_event_loop_wakeup_sockets() -> Generator[None, None, None]:
+    def _private_event_loop_wakeup_pipes() -> Generator[None, None, None]:
         # Covers pytest-asyncio runners, asyncio.run, TestClient and anyio portals, and loops in product code.
-        with abortive_wakeup_sockets():
+        with private_wakeup_pipes():
             yield
 
 
@@ -169,6 +188,20 @@ def sqlite_template() -> Generator[sqlite3.Connection, None, None]:
             yield connection
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def migrated_db_path(sqlite_template: sqlite3.Connection, tmp_path: Path) -> Path:
+    """
+    Copy the migrated template into a database file for one test.
+
+    Use it when a test needs a file, for example to open several connections, and is not about migrations.
+    """
+    path = tmp_path / "migrated.db"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("PRAGMA synchronous = OFF")
+        sqlite_template.backup(connection)
+    return path
 
 
 @pytest.fixture

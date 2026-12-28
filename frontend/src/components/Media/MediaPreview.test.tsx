@@ -222,7 +222,7 @@ describe('MediaPreview', () => {
       const expired = 'https://account.blob.core.windows.net/container/pic.png?sig=expired'
       const fresh = 'https://account.blob.core.windows.net/container/pic.png?sig=fresh'
       const reason = failure === 'cancelled'
-        ? new DOMException('The example changed.', 'AbortError')
+        ? new DOMException('The seed group changed.', 'AbortError')
         : new Error('unavailable')
       const refresh = jest.fn(async (): Promise<string> => fresh).mockRejectedValueOnce(reason)
       renderPreview({ type: 'image', src: expired, alt: 'pic', lazy: true, recovery: true, onRetry: refresh })
@@ -391,7 +391,7 @@ describe('MediaPreview', () => {
       alt: 'pic',
       lazy: true,
       recovery: true,
-      onRetry: () => Promise.reject(new DOMException('The example changed before the link refreshed.', 'AbortError')),
+      onRetry: () => Promise.reject(new DOMException('The seed group changed before the link refreshed.', 'AbortError')),
     })
     await user.click(screen.getByRole('button', { name: 'Show image preview' }))
     fireEvent.error(screen.getByAltText('pic'))

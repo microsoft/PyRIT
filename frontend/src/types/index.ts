@@ -368,6 +368,7 @@ export interface Message {
   /** Saved provider parameter evidence, not a new request option. */
   generationDescription?: string
   generationDetails?: string
+  tokenUsageDetails?: string
 }
 
 export interface MessageError {
@@ -1781,21 +1782,21 @@ export interface DatasetProviderInfo {
  * Null counts mean the total is unknown, not zero.
  */
 export interface DatasetInfo {
+  /** Display name; `(unnamed)` for the seeds stored without a dataset name. */
   name: string
-  selection_key: string
+  /** The `dataset_name` other requests take; null for the seeds stored without a dataset name, which requests send empty. */
+  dataset_name: string | null
   loaded: boolean
   provider_available: boolean
-  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
-  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
-  logical_examples: number | null
+  seed_group_count: number | null
   seed_pieces: number | null
   objectives: number | null
   /** Rows with an objective, rows without one, and seeds beyond each row's first; the library counts them. */
   objective_rows: number | null
   prompt_rows: number | null
-  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
+  /** Counted only in a list requested for one `dataset_name`; null in the full catalog. */
   attached_prompts: number | null
   /** Stored seed types; the seed-type filter offers only these. */
   seed_types: SeedType[]
@@ -1803,10 +1804,10 @@ export interface DatasetInfo {
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
   has_unlabeled_harm_categories: boolean
-  /** Authors and groups the stored seeds name, earliest-added first; read only for one `selection_key`. */
+  /** Authors and groups the stored seeds name, earliest-added first; read only for one `dataset_name`. */
   authors?: string[] | null
   groups?: string[] | null
-  /** When the first stored seed was added (ISO 8601); read only for one `selection_key`. */
+  /** When the first stored seed was added (ISO 8601); read only for one `dataset_name`. */
   first_added_at?: string | null
 }
 
@@ -1851,7 +1852,7 @@ export interface SeedCondition {
 }
 
 /**
- * Wire shape of `SeedRecord` from the seed-example detail endpoint.
+ * Wire shape of `SeedRecord` from the seed-group detail endpoint.
  * This is stored inspection data, not an executable seed.
  */
 export interface SeedRecord {
@@ -1894,10 +1895,10 @@ export interface SeedPreviewMedia {
 }
 
 /** Wire shape of `SeedGroupSummary`: one stored seed group from `GET /api/datasets/seeds`. */
-export interface SeedExampleSummary {
+export interface SeedGroupSummary {
   /** The seed group's dataset; null for the seeds stored without a dataset name. */
   dataset_name: string | null
-  example_id: string
+  group_id: string
   name: string | null
   /** Up to 500 characters, or a type label. */
   preview: string
@@ -1939,16 +1940,16 @@ export interface EditableSeed {
 }
 
 /** Wire shape of `SeedGroupListResponse`. `total` counts matching seed groups. */
-export interface SeedExampleListResponse {
-  items: SeedExampleSummary[]
+export interface SeedGroupListResponse {
+  items: SeedGroupSummary[]
   pagination: PaginationInfo
   total: number
   /** With `editable`: the dataset's version, which an update must name. */
   version?: string | null
 }
 
-/** Wire shape of `SeedExampleDetailResponse`, including stored members in server order. */
-export interface SeedExampleDetailResponse extends SeedExampleSummary {
+/** Wire shape of `SeedGroupDetailResponse`, including stored members in server order. */
+export interface SeedGroupDetailResponse extends SeedGroupSummary {
   members: SeedRecord[]
   /** With `editable`: the dataset's version, which an update must name. */
   version?: string | null
@@ -1968,16 +1969,15 @@ export interface DatasetSeedResult {
   index: number
   id: string
   /** The row the seed belongs to, as `GET /api/datasets/seeds` lists it. */
-  example_id: string
+  group_id: string
   operation: 'added' | 'updated'
 }
 
 /** Wire shape of a committed `POST /api/datasets`; an update adds the written seeds and the new version. */
 export interface DatasetMutationResponse {
   name: string
-  selection_key: string
   seed_pieces: number
-  logical_examples: number
+  seed_group_count: number
   /** False after an update deleted the dataset's last seed. */
   dataset_exists?: boolean
   version?: string | null
@@ -1985,8 +1985,9 @@ export interface DatasetMutationResponse {
 }
 
 /** Query for `GET /api/datasets/seeds`. Facet arrays are repeated singular parameters. */
-export interface SeedExampleListParams {
-  selection_key: string
+export interface SeedGroupListParams {
+  /** The dataset's name; empty for the seeds stored without a dataset name. */
+  dataset_name: string
   limit?: number
   cursor?: string
   search?: string
@@ -2001,21 +2002,42 @@ export interface SeedExampleListParams {
 
 // --- Scenarios ---
 
-export type ScenarioDatasetLimit = number | 'all' | 'default'
-export type DatasetFetchPolicy = 'never' | 'if_missing' | 'always'
+export type SeedGroupLimit = number | 'all'
 
-export interface ScenarioDatasetSourceInput {
-  name: string
-  max_size?: ScenarioDatasetLimit | null
-  fetch?: DatasetFetchPolicy | 'default' | null
+/** Stored datasets a run draws seed groups from, and how many it keeps. An unset field takes the scenario's default. */
+export interface SeedGroupQuery {
+  dataset_names?: string[] | null
+  /** An empty list keeps every harm category. */
+  harm_categories?: string[] | null
+  /** An empty list keeps every data type. */
+  data_types?: string[] | null
+  max_seed_groups?: SeedGroupLimit | null
 }
 
-export interface ScenarioDatasetRequest {
-  sources?: ScenarioDatasetSourceInput[] | null
-  max_per_dataset?: ScenarioDatasetLimit | null
-  max_total?: ScenarioDatasetLimit | null
-  fetch?: DatasetFetchPolicy | 'default' | null
-  filters?: Record<string, string[]> | null
+/** One entry of an exact selection: a stored seed group or a typed one. */
+export type SeedGroupSelectionEntry =
+  | { dataset_name: string | null; group_id: string; fingerprint: string }
+  | { objective: string; harm_categories?: string[]; turns?: unknown[] }
+
+/** A query that seed groups are drawn from, or a list of seed groups that all run. */
+export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
+
+export interface SeedGroupDrawDatasetReport {
+  name: string
+  checked_count: number
+  kept_count: number
+  nothing_checked_reason: string | null
+}
+
+export interface SeedGroupDrawReport {
+  checked_count: number
+  kept_count: number
+  max_seed_groups: SeedGroupLimit
+  reached_check_limit: boolean
+  datasets: SeedGroupDrawDatasetReport[]
+  skip_reasons: { reason: string; count: number }[]
+  techniques_without_compatible_seed_groups: string[]
+  techniques_left_out_by_maximum: string[]
 }
 
 export interface ScenarioDatasetOptions {
@@ -2024,28 +2046,26 @@ export interface ScenarioDatasetOptions {
   /** The fewest named datasets a run needs, when the scenario has no usable defaults. */
   min_selected?: number | null
   max_selected?: number | null
-  per_dataset_limit: boolean
   total_limit: boolean
   supports_overrides: boolean
   filters: boolean
-  source_settings?: boolean
-  /** Only stored datasets whose contents pass the scenario's checks can be selected. */
+  /** Only the scenario's own datasets and stored datasets that may pass its checks are offered. */
   compatible_only?: boolean
 }
 
-export interface ScenarioDatasetSourceSettings {
-  name: string
-  max_size: number | 'all'
-  fetch: DatasetFetchPolicy
-  configured_provider: boolean
+export interface ScenarioDatasetSettings {
+  /** Datasets the scenario reads in full, whatever is selected. */
+  required_datasets: string[]
+  dataset_names: string[]
+  harm_categories: string[]
+  data_types: string[]
+  max_seed_groups: SeedGroupLimit
 }
 
-export interface ScenarioDatasetSettings {
-  sources: ScenarioDatasetSourceSettings[]
-  max_per_dataset: number | 'all'
-  max_total: number | 'all'
-  fetch: DatasetFetchPolicy
-  filters: Record<string, string[]>
+/** The datasets to offer for one scenario, from `GET /api/scenarios/catalog/{name}/datasets`. */
+export interface ScenarioCompatibleDatasetListResponse extends DatasetListResponse {
+  /** Stored datasets left out because their contents don't meet the scenario's requirements. */
+  incompatible_dataset_names?: string[]
 }
 
 export interface ScenarioDatasetLoadResponse {
@@ -2080,6 +2100,26 @@ export interface RegisteredScenario {
   /** All declared names, including opaque inputs with dedicated controls. */
   supported_parameter_names: string[]
   default_run_size: ScenarioRunSizeEstimateResponse
+  /** What the scenario requires from each role of a run, described by the library. */
+  requirements?: ScenarioRequirementsSummary
+}
+
+/** One requirement, described as a lowercase phrase that completes "with ...". */
+export interface RequirementSummary {
+  name: string
+  description: string
+}
+
+/** What a scenario requires from each role of a run; an empty list requires nothing. */
+export interface ScenarioRequirementsSummary {
+  objective_target: RequirementSummary[]
+  seed_group: RequirementSummary[]
+  /** Groups that fail these are left out of the baseline; they don't block a run. */
+  baseline_seed_group: RequirementSummary[]
+  objective_scorer: RequirementSummary[]
+  /** May apply only to certain techniques. */
+  adversarial_chat: RequirementSummary[]
+  required_techniques: RequirementSummary[]
 }
 
 export interface ScenarioTechniqueSummary {
@@ -2127,8 +2167,8 @@ export interface ScenarioPreset {
    */
   show_in_scanner?: boolean
   techniques?: string[] | null
-  /** Dataset sources, limits, fetch policy, and filters. Omit to use the scenario defaults. */
-  datasets?: ScenarioDatasetRequest | null
+  /** Which datasets to draw from, and how many seed groups. Omit to use the scenario's default. */
+  seed_groups?: SeedGroupQuery | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
   /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
@@ -2302,10 +2342,14 @@ export interface ScenarioConfigurationIssue {
   source?: LaunchValueSource | null
 }
 
-/** Resolved dependencies and every discoverable configuration issue. */
+/** Resolved dependencies and every issue that keeps the run from starting. */
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
+  /** Datasets that aren't stored and can be loaded; the selection's contents are checked only once they are. */
+  missing_datasets?: string[]
+  /** What a draw of the query keeps and skips now; launch draws again. */
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export type ScenarioSuiteExecutionStatus =
@@ -2364,10 +2408,7 @@ export interface RunScenarioRequest {
   initializers?: string[] | null
   techniques?: string[] | null
   technique_override?: TechniqueOverride | null
-  dataset_names?: string[] | null
-  max_dataset_size?: number | 'all' | 'default' | '' | null
-  dataset_filters?: Record<string, string[]> | null
-  datasets?: ScenarioDatasetRequest
+  seed_groups?: ScenarioSeedGroups | null
   max_concurrency?: number
   max_retries?: number
   include_baseline?: boolean | null
@@ -2433,10 +2474,7 @@ export interface ScenarioRunSizeEstimateRequest {
   adversarial_target_name?: string | null
   techniques?: string[] | null
   technique_override?: TechniqueOverride | null
-  dataset_names?: string[] | null
-  max_dataset_size?: number | 'all' | 'default' | '' | null
-  dataset_filters?: Record<string, string[]> | null
-  datasets?: ScenarioDatasetRequest
+  seed_groups?: ScenarioSeedGroups | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
 }
@@ -2468,7 +2506,6 @@ export interface ScenarioRunEstimateDataset {
 }
 
 export interface ScenarioRunEstimate {
-  scope: 'default' | 'request'
   datasetSize: ScenarioDatasetSizeEstimate
   approximate?: boolean
   total: number | null
@@ -2491,7 +2528,6 @@ export type ScenarioRunEstimateResult =
     }
   | {
       status: 'unavailable'
-      scope: 'default' | 'request'
       label: string
       note?: string | undefined
     }
@@ -2499,7 +2535,6 @@ export type ScenarioRunEstimateResult =
 export type ScenarioRunEstimateState =
   | {
       status: 'loading'
-      scope: 'default' | 'request'
     }
   | {
       status: 'refreshing'
@@ -2585,6 +2620,8 @@ export interface ScenarioRunSummary {
   overload_summaries?: ScenarioOverloadSummary[]
   /** The run has not yet finished preparing its datasets. */
   dataset_preparation_pending?: boolean
+  /** What the run's query kept and skipped; null for an exact list and for runs saved without one. */
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export interface ScenarioTargetSummary {
@@ -2669,6 +2706,8 @@ export interface ScenarioProgressHeader {
   overload_summaries?: ScenarioOverloadSummary[]
   /** The run has not yet finished preparing its datasets. */
   dataset_preparation_pending?: boolean
+  /** What the run's query kept and skipped; null for an exact list and for runs saved without one. */
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export interface ScenarioQueueEntry {
@@ -3151,6 +3190,26 @@ export interface OperationListItem extends Operation {
 
 export interface OperationListResponse {
   items: OperationListItem[]
+}
+
+/** What was run for an Operation, by ID. */
+export interface OperationActivity {
+  /** Every attack, including those that scenario runs made. */
+  attacks: number
+  scenario_runs: number
+  /** Models behind the objective targets, or a target's deployment or class where it records no model. */
+  targets: string[]
+  operators: string[]
+  /** Null when nothing was run. */
+  last_activity_at: string | null
+}
+
+export interface OperationSummary extends OperationListItem {
+  activity: OperationActivity
+}
+
+export interface OperationSummaryListResponse {
+  items: OperationSummary[]
 }
 
 export interface FindingCreate {

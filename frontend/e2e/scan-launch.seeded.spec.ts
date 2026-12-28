@@ -140,7 +140,7 @@ for (const width of [1280, 390]) {
     await expect.poll(hiddenHeight).toBeLessThanOrEqual(2)
   })
 
-  test(`reports a missing generation target only when launching at ${width}px @seeded`, async ({ page, request }) => {
+  test(`reports a missing generation target before launching at ${width}px @seeded`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 900 })
     const initialTargets = await targetSnapshot(request)
     const before = await (await request.get('/api/scenarios/runs')).json()
@@ -148,15 +148,21 @@ for (const width of [1280, 390]) {
     await waitForAppReady(page)
     await page.getByTestId('scenario-target-select').selectOption('browser_offline')
     await page.getByRole('textbox', { name: 'objective', exact: true }).fill('Missing generation role')
+    // Readiness reports the missing role for the configured request, before anything launches.
+    const refused = page.waitForResponse(async response =>
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname.endsWith('/scenarios/catalog/technique.execute/readiness')
+      && (await response.text()).includes('adversarial_chat'))
     await page.getByRole('radio', { name: 'red_teaming', exact: true }).check()
     const form = page.getByRole('form', { name: 'Scenario run configuration' })
+    await refused
     await expect(form.getByRole('alert')).toHaveCount(0)
     await page.getByTestId('launch-scenario-btn').click()
-    await expect(page.getByRole('dialog').getByText('Use server default')).toBeVisible()
-    await page.getByTestId('confirm-launch-scenario-btn').click()
-    await expect(form.getByRole('alert')).toContainText('adversarial_chat')
+    const problems = page.getByTestId('launch-problems')
+    await expect(problems).toContainText('adversarial_chat')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
-    await form.getByRole('alert').scrollIntoViewIfNeeded()
+    await problems.scrollIntoViewIfNeeded()
     await capture(page, `scan-error-${width}`)
     expect((await (await request.get('/api/scenarios/runs')).json()).items).toEqual(before.items)
     expect(await targetSnapshot(request)).toEqual(initialTargets)

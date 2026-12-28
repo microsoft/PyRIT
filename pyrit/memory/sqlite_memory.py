@@ -16,7 +16,7 @@ from sqlite3 import Cursor as SQLiteCursor
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from sqlalchemy import and_, case, create_engine, event, exists, func, or_, select, text
+from sqlalchemy import and_, case, create_engine, event, func, or_, select, text
 from sqlalchemy.engine import AdaptedConnection, ExceptionContext
 from sqlalchemy.engine.base import Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -272,6 +272,8 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         # across sync callers and all event loops, not just within each connection pool.
         self._connection_lock = threading.RLock() if self.db_path == ":memory:" else None
         self._transaction_lock = threading.Lock() if self.db_path == ":memory:" else None
+        # Queues each event loop's async sessions. Keyed by the loop's engine, so disposing the engine drops the queue.
+        self._session_turns: weakref.WeakKeyDictionary[AsyncEngine, asyncio.Lock] = weakref.WeakKeyDictionary()
         self._sync_session_depth = 0
         self._sync_session_thread: int | None = None
 
@@ -370,14 +372,29 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         connection_lock = self._transaction_lock
         if connection_lock is None:
             return _SQLiteAsyncSession(engine=self._get_async_engine(), storage=self.results_storage_io)
-        while not connection_lock.acquire(blocking=False):
-            await asyncio.sleep(0.01)
+        # A session keeps its loop's turn until it closes, so tasks on one loop wait without polling. Only the
+        # task whose turn it is polls, for a session held by another loop or a synchronous caller. Several polling
+        # tasks can keep each other spinning on Windows before Python 3.13, where asyncio's clock is coarser than
+        # the poll interval, and starve the session they wait for.
+        turn = self._session_turns.setdefault(self._get_async_engine(), asyncio.Lock())
+        await turn.acquire()
+        try:
+            while not connection_lock.acquire(blocking=False):
+                await asyncio.sleep(0.01)
+        except BaseException:
+            turn.release()
+            raise
+
+        def release() -> None:
+            connection_lock.release()
+            turn.release()
+
         try:
             return _SQLiteAsyncSession(
-                engine=self._get_async_engine(), storage=self.results_storage_io, release=connection_lock.release
+                engine=self._get_async_engine(), storage=self.results_storage_io, release=release
             )
         except BaseException:
-            connection_lock.release()
+            release()
             raise
 
     def _uses_legacy_session_override(self) -> bool:
@@ -437,36 +454,6 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         except SQLAlchemyError as e:
             logger.exception(f"Error creating the engine for the database: {e}")
             raise
-
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
-        """
-        Generate SQLAlchemy filter conditions for filtering conversation pieces by memory labels.
-        Match literal object keys through json_each(), without interpreting keys as JSON paths.
-
-        All labels must match one AttackResultEntry that shares the same conversation_id.
-
-        Returns:
-            list: A list of SQLAlchemy conditions.
-        """
-        per_key_are_conditions = []
-        label_entries = func.json_each(AttackResultEntry.labels).table_valued("key", "value")
-        for key, value in memory_labels.items():
-            per_key_are_conditions.append(
-                select(1)
-                .select_from(label_entries)
-                .where(label_entries.c.key == key, label_entries.c.value == str(value))
-                .correlate(AttackResultEntry)
-                .exists()
-            )
-        return [
-            exists().where(
-                and_(
-                    AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                    AttackResultEntry.labels.isnot(None),
-                    *per_key_are_conditions,
-                )
-            )
-        ]
 
     def _get_message_pieces_prompt_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[Any]:
         """
