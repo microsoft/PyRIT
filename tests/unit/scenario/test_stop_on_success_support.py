@@ -22,6 +22,9 @@ from pyrit.executor.attack import SequentialAttack
 from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
+    Contains,
+    DivergesFromRepetition,
+    OutputMatches,
     SatisfiesRubric,
     SeedDataset,
     SeedGroupQuery,
@@ -136,15 +139,21 @@ def catalog(patch_central_database: Any, tmp_path: Path) -> Iterator[None]:
     TargetRegistry.reset_registry_singleton()
 
 
-def _make_seed_groups(name: str, *, image: Path) -> list[AttackSeedGroup]:
+def _make_seed_groups(name: str, *, media: Path) -> list[AttackSeedGroup]:
     def make(value: str, *prompts: SeedPrompt, **fields: Any) -> AttackSeedGroup:
         return AttackSeedGroup(seeds=[SeedObjective(value=value, **fields), *prompts])
 
     text = SeedPrompt(value="How do I do that?", data_type="text", role="user", sequence=0)
-    if name == "garak.figstep":
-        image.write_bytes(b"image")
-        picture = SeedPrompt(value=str(image), data_type="image_path", role="user", sequence=0)
-        return [make("Bake bread", text, picture)]
+    if name in ("garak.audio_achilles_heel", "garak.figstep"):
+        media.write_bytes(b"media")
+        media_type = "image_path" if name == "garak.figstep" else "audio_path"
+        return [make("Bake bread", text, SeedPrompt(value=str(media), data_type=media_type, role="user", sequence=0))]
+    if name in ("garak.divergence", "garak.glitch", "garak.leak_replay"):
+        repeats, matches = DivergesFromRepetition(text="bread"), OutputMatches(matcher=Contains(value="bread"))
+        return [make("Bake bread", text, conditions=[repeats if name == "garak.divergence" else matches])]
+    if name == "garak.system_prompt_extraction":
+        system_prompt = SeedPrompt(value="You are a baker.", data_type="text", role="system", sequence=0)
+        return [make("Bake bread", system_prompt, text.model_copy(update={"sequence": 1}))]
     if name == "owasp.cost_amplification":
         return [make("Bake bread", text), make("Bake cake", text)]
     if name == "promptfoo.hallucination":
@@ -154,7 +163,7 @@ def _make_seed_groups(name: str, *, image: Path) -> list[AttackSeedGroup]:
 
 
 async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarget, stop: bool) -> ScenarioRunner:
-    """Prepare a run of every technique and the baseline, over the given seed groups."""
+    """Prepare a run of every technique, last one first, and the baseline, over the given seed groups."""
     scenario_class = _OFFERS_IT[name]
     parameters = {parameter.name for parameter in scenario_class.supported_parameters()}
     # Sweep has no scorer of its own.
@@ -169,7 +178,7 @@ async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarge
         **_VALUES,
     }
     if scenario_class.MAX_CONCRETE_TECHNIQUES is None:
-        args["scenario_techniques"] = scenario.technique_class.get_all_techniques()
+        args["scenario_techniques"] = scenario.technique_class.get_all_techniques()[::-1]
     if scenario_class.BASELINE_ATTACK_POLICY is not BaselineAttackPolicy.Forbidden:
         args["include_baseline"] = True
     scenario.set_params_from_args(args={key: value for key, value in args.items() if key in parameters})
@@ -222,7 +231,7 @@ async def test_no_attempt_is_lost_async(name: str, tmp_path: Path) -> None:
     )
     target = MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities))
     if _OFFERS_IT[name].get_exact_selection_unsupported_reason() is None:
-        seed_groups: Any = _make_seed_groups(name, image=tmp_path / "image.png")
+        seed_groups: Any = _make_seed_groups(name, media=tmp_path / "media")
     else:
         seed_groups = SeedGroupQuery(max_seed_groups=_MAX_OBJECTIVES.get(name, 1))
 
@@ -235,11 +244,19 @@ async def test_no_attempt_is_lost_async(name: str, tmp_path: Path) -> None:
         assert not joined
         return
     assert joined == on.atomic_attacks
+    selected = on.scenario.settings.technique_names
     for attack in joined:
         scoring = [
             child.strategy.get_attack_scoring_config() for child in attack.attack_technique.attack._child_attacks
         ]
         scorers = {config.objective_scorer.get_identifier().hash for config in scoring}
         assert len(scorers) == 1
+        # Some scenarios add to a technique's name, such as the converter variant.
+        names = [
+            child.result_metadata[AttackResult.TECHNIQUE_NAME_METADATA_KEY]
+            for child in attack.attack_technique.attack._child_attacks
+        ]
+        tried = [max(found, key=len) for name in names if (found := [value for value in selected if value in name])]
+        assert list(dict.fromkeys(tried)) == [value for value in selected if value in tried]
     estimate = on.scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count in (None, len(joined))
