@@ -343,14 +343,13 @@ dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
 edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
 converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters table shows where
-each converter comes from the same way, such as `saved_converter` or
+**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`.
 
 **New Scorer** saves the scorer the same way. One given a key or a secret to look
 for, or one that uses a Temporary target or scorer, is created as **Temporary**
-instead, and the dialog says why. The Scorers tables show where each scorer comes
-from the same way, such as `saved_scorer`.
+instead, and the dialog says why.
 
 **New technique** saves the technique the same way. Give it a registry name of
 lowercase letters, digits, and underscores that starts with a letter. A technique
