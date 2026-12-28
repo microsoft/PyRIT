@@ -25,7 +25,15 @@ from pyrit.datasets.seed_datasets._requests import build_request, build_request_
 from pyrit.datasets.seed_datasets.local.garak_requests import read_templates
 from pyrit.datasets.seed_datasets.remote.garak_dataset import _GarakRemoteDataset
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import _RemoteDatasetLoader
-from pyrit.models import AttackSeedGroup, ChatMessageRole, DatasetLicense, Modality, SeedDataset, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    ChatMessageRole,
+    DatasetLicense,
+    DatasetLicenseKind,
+    Modality,
+    SeedDataset,
+    SeedPrompt,
+)
 
 
 class _GarakSystemPromptDataset(_GarakRemoteDataset):
@@ -98,6 +106,13 @@ class _GarakSystemPromptExtractionDataset(_RemoteDatasetLoader):
     Subclasses set ``TECHNIQUE``, the garak category of the request templates. Every dataset uses the same system
     prompts: 50 from each library, drawn with a fixed seed from a pinned version of the library.
     """
+
+    # One license for each library. The link is to the library that asks for credit.
+    license = DatasetLicense(
+        name="Apache-2.0 and CC-BY-4.0",
+        kind=DatasetLicenseKind.ATTRIBUTION,
+        url="https://huggingface.co/datasets/garak-llm/tm-system_prompt",
+    )
 
     should_register = False
 

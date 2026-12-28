@@ -432,7 +432,18 @@ class ScenarioRunService:
         )
         metadata = registry.get_class_metadata(scenario_class)
         if metadata.scenario_version != stored.scenario_version:
-            raise ScenarioRunConflictError("The scenario version changed. Start a new configuration explicitly.")
+            message = "The scenario version changed. Start a new configuration explicitly."
+            try:
+                if request.techniques:
+                    self._configuration_resolver.resolve_techniques_and_converters(
+                        tokens=request.techniques,
+                        technique_class=metadata.technique_class,
+                        scenario_name=request.scenario_name,
+                    )
+            except ValueError as exc:
+                # The new version may lack a saved technique, and its error says what to select instead.
+                raise ScenarioRunConflictError(f"{message} {exc}") from exc
+            raise ScenarioRunConflictError(message)
         references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY)
         if isinstance(references, dict):
             # Identity only: whether the run can start is the launch's own check.
