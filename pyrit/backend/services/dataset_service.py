@@ -27,7 +27,7 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
-    DatasetUpdatesResponse,
+    DatasetsDifferingFromPackagedResponse,
     SeedGroupDetailResponse,
     SeedGroupListResponse,
     SeedGroupSummary,
@@ -37,7 +37,11 @@ from pyrit.backend.models.datasets import (
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
-from pyrit.datasets import SeedDatasetProvider, get_packaged_dataset_updates_async, load_datasets_async
+from pyrit.datasets import (
+    SeedDatasetProvider,
+    get_dataset_names_differing_from_packaged_async,
+    load_datasets_async,
+)
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
@@ -180,9 +184,11 @@ class DatasetService:
             items = [item for item in items if item.dataset_name == (dataset_name or None)]
         return DatasetListResponse(items=items)
 
-    async def get_packaged_dataset_updates_async(self, *, dataset_names: Sequence[str]) -> DatasetUpdatesResponse:
+    async def get_dataset_names_differing_from_packaged_async(
+        self, *, dataset_names: Sequence[str]
+    ) -> DatasetsDifferingFromPackagedResponse:
         """
-        Check which of the named stored datasets this PyRIT build packages a different version of.
+        Check which of the named stored datasets differ from the version this PyRIT build installs.
 
         Only these datasets are read, so a scan can check its selection without reading every stored dataset.
 
@@ -190,10 +196,10 @@ class DatasetService:
             dataset_names (Sequence[str]): The dataset names to check.
 
         Returns:
-            DatasetUpdatesResponse: The named datasets whose stored copy differs from the packaged version.
+            DatasetsDifferingFromPackagedResponse: The named datasets whose stored copy differs.
         """
-        names = await get_packaged_dataset_updates_async(dataset_names=dataset_names, memory=self._memory)
-        return DatasetUpdatesResponse(names=names)
+        names = await get_dataset_names_differing_from_packaged_async(dataset_names=dataset_names, memory=self._memory)
+        return DatasetsDifferingFromPackagedResponse(names=names)
 
     async def list_loaded_dataset_names_async(self) -> list[str]:
         """

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
         PromptfooPluginProvider,
     )
     from pyrit.datasets.seed_datasets.generated.target_objective_provider import TargetObjectiveProvider
-    from pyrit.datasets.seed_datasets.local.local_dataset_loader import get_packaged_dataset_updates_async
+    from pyrit.datasets.seed_datasets.local.local_dataset_loader import get_dataset_names_differing_from_packaged_async
     from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
     from pyrit.datasets.seed_datasets.seed_metadata import (
         SeedDatasetDescriptor,
@@ -48,7 +48,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "list_assert_suite_presets": "pyrit.datasets.assert_library",
     "load_assert_behavior_preset": "pyrit.datasets.assert_library",
     "load_assert_suite_preset": "pyrit.datasets.assert_library",
-    "get_packaged_dataset_updates_async": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
+    "get_dataset_names_differing_from_packaged_async": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
     "TargetObjectiveProvider": "pyrit.datasets.seed_datasets.generated.target_objective_provider",
     "SeedDatasetFilter": "pyrit.datasets.seed_datasets.seed_metadata",
     "SeedDatasetMetadata": "pyrit.datasets.seed_datasets.seed_metadata",

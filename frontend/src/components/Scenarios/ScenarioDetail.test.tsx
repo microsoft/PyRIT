@@ -44,7 +44,7 @@ jest.mock('@/services/api', () => ({
     name, dataset_name: name, loaded: true, provider_available: true,
     seed_group_count: 8, seed_pieces: null, objectives: null, modalities: ['text', 'image_path', 'audio_path'],
     harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
-  })) }), listUpdates: jest.fn().mockResolvedValue({ names: [] }) },
+  })) }), listDifferingFromPackaged: jest.fn().mockResolvedValue({ names: [] }) },
   scenarioPresetsApi: { get: jest.fn() },
   promptGeneratorsApi: { list: jest.fn().mockResolvedValue({ items: [] }) },
   scenariosApi: {
@@ -420,7 +420,7 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.loadDatasets).mockReset().mockResolvedValue({
       items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all' },
     })
-    jest.mocked(datasetsApi.listUpdates).mockReset().mockResolvedValue({ names: [] })
+    jest.mocked(datasetsApi.listDifferingFromPackaged).mockReset().mockResolvedValue({ names: [] })
     mockEstimateRun.mockResolvedValue(makeEstimate(8))
     mockGetReadiness.mockReset().mockResolvedValue({ bindings: [], issues: [] })
     mockStartRun.mockResolvedValue({ scenario_result_id: 'sr-default' })
@@ -442,12 +442,29 @@ describe('ScenarioDetail', () => {
     jest.useRealTimers()
   })
 
-  it('checks the selected datasets for updates in this build and names them under Cached', async () => {
-    jest.mocked(datasetsApi.listUpdates).mockResolvedValue({ names: ['harmbench'] })
+  it('checks the selected datasets against this PyRIT build and marks the ones that differ', async () => {
+    jest.mocked(datasetsApi.listDifferingFromPackaged).mockResolvedValue({ names: ['harmbench'] })
     renderDetail('/scanner/launch/foundry.red_team_agent')
     const datasets = await screen.findByRole('region', { name: 'Datasets' })
-    expect(await within(datasets).findByText(/^This PyRIT build has updates for: harmbench\./)).toBeInTheDocument()
-    expect(datasetsApi.listUpdates).toHaveBeenCalledWith(['harmbench'], expect.any(AbortSignal))
+    expect(await within(datasets).findByText('Differs from this PyRIT build')).toBeInTheDocument()
+    expect(within(datasets).getByText(/^Some stored copies differ from this PyRIT build\./)).toBeInTheDocument()
+    expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledWith(['harmbench'], expect.any(AbortSignal))
+  })
+
+  it('says when the check against this PyRIT build fails and checks again on Retry', async () => {
+    const user = userEvent.setup()
+    jest.mocked(datasetsApi.listDifferingFromPackaged)
+      .mockRejectedValueOnce(new Error('Request failed with status code 422'))
+      .mockResolvedValueOnce({ names: ['harmbench'] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    expect(await within(datasets).findByText("Couldn't check the stored datasets against this PyRIT build."))
+      .toBeInTheDocument()
+    expect(within(datasets).queryByText('Differs from this PyRIT build')).not.toBeInTheDocument()
+    await user.click(within(datasets).getByRole('button', { name: 'Retry checking datasets' }))
+    expect(await within(datasets).findByText('Differs from this PyRIT build')).toBeInTheDocument()
+    expect(within(datasets).queryByText(/^Couldn't check the stored datasets/)).not.toBeInTheDocument()
+    expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledTimes(2)
   })
 
   it('loads a missing selected dataset on its own and keeps Launch available while it loads', async () => {

@@ -51,9 +51,9 @@ import type {
   AttackListResponse,
   DatasetInfo,
   DatasetListResponse,
-  DatasetUpdatesResponse,
   DatasetManifest,
   DatasetMutationResponse,
+  DatasetsDifferingFromPackagedResponse,
   SeedGroupDetailResponse,
   SeedGroupListParams,
   SeedGroupListResponse,
@@ -1297,13 +1297,14 @@ export const datasetsApi = {
     return response.data
   },
 
-  /** Checks which of the named stored datasets this PyRIT build packages a different version of. */
-  listUpdates: async (names: readonly string[], signal?: AbortSignal): Promise<DatasetUpdatesResponse> => {
-    const response = await apiClient.get<DatasetUpdatesResponse>('/datasets/updates', withConfig({
-      params: { name: names },
-      paramsSerializer: { indexes: null },
-      signal,
-    }))
+  /** Checks which of the named stored datasets differ from the version this PyRIT build installs. */
+  listDifferingFromPackaged: async (
+    names: readonly string[], signal?: AbortSignal,
+  ): Promise<DatasetsDifferingFromPackagedResponse> => {
+    const response = await apiClient.get<DatasetsDifferingFromPackagedResponse>(
+      '/datasets/differing-from-packaged',
+      withConfig({ params: { name: names }, paramsSerializer: { indexes: null }, signal }),
+    )
     return response.data
   },
 

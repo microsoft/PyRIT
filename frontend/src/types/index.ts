@@ -1816,9 +1816,9 @@ export interface DatasetListResponse {
   items: DatasetInfo[]
 }
 
-/** Wire shape of `DatasetUpdatesResponse` from `GET /api/datasets/updates`. */
-export interface DatasetUpdatesResponse {
-  /** The checked stored datasets that this PyRIT build packages a different version of. */
+/** Wire shape of `DatasetsDifferingFromPackagedResponse` from `GET /api/datasets/differing-from-packaged`. */
+export interface DatasetsDifferingFromPackagedResponse {
+  /** The checked stored datasets whose stored copy differs from the version this PyRIT build installs. */
   names: string[]
 }
 

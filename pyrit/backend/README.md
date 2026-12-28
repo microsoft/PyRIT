@@ -541,10 +541,10 @@ row previews the dataset page shows. The page sends `reload` from **Reload**.
 
 Runs and presets saved with a `fetch` setting still load, rerun, and resume; the setting is ignored.
 
-`GET /api/datasets/updates?name=<dataset>` (repeat `name` for each dataset) returns the named stored datasets whose
-copy differs from the version this PyRIT build packages, through the library's `get_packaged_dataset_updates_async`.
-It reads only the named datasets, so the GUI checks a scan's selection with it rather than the full listing; `always`
-replaces those copies.
+`GET /api/datasets/differing-from-packaged?name=<dataset>` (repeat `name` for each dataset, at most 100) returns the
+named stored datasets whose stored copy differs from the version this PyRIT build installs, through the library's
+`get_dataset_names_differing_from_packaged_async`. It reads only the named datasets, so the GUI checks a scan's
+selection with it rather than the full listing. `POST /api/datasets/load` with `reload: true` replaces such a copy.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing source

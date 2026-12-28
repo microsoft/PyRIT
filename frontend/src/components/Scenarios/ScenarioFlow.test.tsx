@@ -23,7 +23,7 @@ jest.mock('@/hooks/useScenarioRunProgress', () => ({
 
 jest.mock('@/services/api', () => ({
   datasetsApi: {
-    listUpdates: jest.fn().mockResolvedValue({ names: [] }),
+    listDifferingFromPackaged: jest.fn().mockResolvedValue({ names: [] }),
   },
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [{

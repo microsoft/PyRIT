@@ -29,7 +29,7 @@ from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
     DatasetLoadRequest,
     DatasetMutationResponse,
-    DatasetUpdatesResponse,
+    DatasetsDifferingFromPackagedResponse,
     DatasetUploadResponse,
     SeedGroupDetailResponse,
     SeedGroupListResponse,
@@ -219,19 +219,19 @@ async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
     return await get_dataset_service().load_dataset_async(dataset_name=request.dataset_name, reload=request.reload)
 
 
-@router.get("/updates", response_model=DatasetUpdatesResponse)
-async def get_dataset_updates_async(
+@router.get("/differing-from-packaged", response_model=DatasetsDifferingFromPackagedResponse)
+async def get_dataset_names_differing_from_packaged_async(
     name: list[IdentifierStr] = Query(..., max_length=MAX_ITEMS, description="Dataset names to check"),
-) -> DatasetUpdatesResponse:
+) -> DatasetsDifferingFromPackagedResponse:
     """
-    Check which of the named stored datasets this PyRIT build packages a different version of.
+    Check which of the named stored datasets differ from the version this PyRIT build installs.
 
-    A scan that loads datasets with ``always`` replaces those stored copies with the packaged versions.
+    Reloading a dataset (``POST /api/datasets/load`` with ``reload``) replaces its stored copy with that version.
 
     Returns:
-        DatasetUpdatesResponse: The named datasets whose stored copy differs from the packaged version.
+        DatasetsDifferingFromPackagedResponse: The named datasets whose stored copy differs.
     """
-    return await get_dataset_service().get_packaged_dataset_updates_async(dataset_names=name)
+    return await get_dataset_service().get_dataset_names_differing_from_packaged_async(dataset_names=name)
 
 
 @router.get(

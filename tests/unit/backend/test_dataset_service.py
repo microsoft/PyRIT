@@ -567,7 +567,7 @@ def test_get_dataset_service_is_singleton():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_updates_route_names_requested_datasets_this_build_packages_differently_async(
+async def test_differing_from_packaged_route_names_requested_datasets_that_differ_async(
     sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
 ) -> None:
     seeds = [
@@ -580,7 +580,9 @@ async def test_updates_route_names_requested_datasets_this_build_packages_differ
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
         ) as client:
-            response = await client.get("/api/datasets/updates", params=[("name", "custom"), ("name", "airt_fairness")])
+            response = await client.get(
+                "/api/datasets/differing-from-packaged", params=[("name", "custom"), ("name", "airt_fairness")]
+            )
     finally:
         get_dataset_service.cache_clear()
 
