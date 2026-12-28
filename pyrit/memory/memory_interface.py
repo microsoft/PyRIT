@@ -4347,18 +4347,16 @@ class MemoryInterface(abc.ABC):
         observations: Sequence[Observation],
         intermediate_score_ids: frozenset[str] = frozenset(),
     ) -> None:
-        """Build score, observation, identifier, and ordered-link rows in one session."""
+        """
+        Build score, observation, identifier, and ordered-link rows in one session.
+
+        Args:
+            session (Session): The caller's locked write transaction.
+            scores (Sequence[Score]): Scores with canonical managed anchors.
+            observations (Sequence[Observation]): Validated new score-owned observations.
+            intermediate_score_ids (frozenset[str]): Nested judgment IDs excluded from default score queries.
+        """
         entries = [ScoreEntry(entry=score, is_intermediate=str(score.id) in intermediate_score_ids) for score in scores]
-        observation_entries = [ObservationEntry(entry=observation) for observation in observations]
-        observation_message_links = [
-            ObservationMessagePieceEntry(
-                observation_id=observation.id,
-                position=position,
-                message_piece_id=piece_id,
-            )
-            for observation in observations
-            for position, piece_id in enumerate(observation.evidence_message_piece_ids)
-        ]
         score_observation_links = [
             ScoreObservationEntry(
                 score_id=uuid.UUID(str(score.id)),
@@ -4375,13 +4373,117 @@ class MemoryInterface(abc.ABC):
         }
         for scorer in scorers.values():
             self._persist_scorer_identifier(session=session, scorer_identifier=_stored_scorer_identifier(scorer))
+        self._persist_observation_rows(session=session, observations=observations)
+        session.add_all(entries)
+        session.add_all(score_observation_links)
+
+    def _persist_observation_rows(
+        self,
+        *,
+        session: Session,
+        observations: Sequence[Observation],
+        is_explicitly_retained: bool = False,
+    ) -> None:
+        """
+        Add canonical observation rows, source identifiers, and evidence links.
+
+        Callers own identity/evidence validation and the surrounding write transaction.
+
+        Args:
+            session (Session): The active transaction, with observation/evidence locks held.
+            observations (Sequence[Observation]): Validated new observations to insert without rewriting anchors.
+            is_explicitly_retained (bool): Whether the new rows survive last-score cleanup. Defaults to False.
+        """
         sources = {observation.source_identifier.hash: observation.source_identifier for observation in observations}
         for source in sources.values():
             self._persist_identifier(session=session, identifier=source, entry_type=ObservationSourceIdentifierEntry)
-        session.add_all(observation_entries)
-        session.add_all(observation_message_links)
-        session.add_all(entries)
-        session.add_all(score_observation_links)
+        for observation in observations:
+            entry = ObservationEntry(entry=observation)
+            entry.is_explicitly_retained = is_explicitly_retained
+            session.add(entry)
+            session.add_all(
+                ObservationMessagePieceEntry(
+                    observation_id=observation.id, position=position, message_piece_id=piece_id
+                )
+                for position, piece_id in enumerate(observation.evidence_message_piece_ids)
+            )
+
+    def _save_observation(self, *, observation: Observation) -> uuid.UUID:
+        """
+        Retain a detached canonical observation in one locked transaction.
+
+        Args:
+            observation (Observation): The revalidated snapshot supplied by the async boundary.
+
+        Returns:
+            uuid.UUID: The original observation ID, after commit.
+
+        Raises:
+            ValueError: If stored evidence conflicts with this ID or referenced evidence is invalid.
+            SQLAlchemyError: If persistence fails; all row and ownership changes are rolled back.
+        """
+        with closing(self._get_session()) as session:
+            try:
+                _begin_sqlite_write(session)
+                _lock_observations(session=session, observation_ids=[observation.id])
+                entry = session.get(ObservationEntry, observation.id, populate_existing=True)
+                if entry is not None and entry.get_observation() != observation:
+                    raise ValueError(f"Observation {observation.id} already exists with different evidence.")
+                self._validate_observation_evidence(session=session, observations=[observation])
+                if entry is None:
+                    self._persist_observation_rows(
+                        session=session, observations=[observation], is_explicitly_retained=True
+                    )
+                else:
+                    entry.is_explicitly_retained = True
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                logger.error("Error saving observation (%s)", type(error).__name__)
+                raise
+            except ValueError:
+                session.rollback()
+                raise
+        return observation.id
+
+    def _delete_observation(self, *, observation_id: uuid.UUID) -> None:
+        """
+        Delete an unlinked observation without cascading to scores or shared evidence.
+
+        Args:
+            observation_id (uuid.UUID): The normalized ID whose parent row is locked before checking score links.
+
+        Raises:
+            LookupError: If the observation does not exist.
+            ValueError: If any score still references the observation.
+            SQLAlchemyError: If deletion fails; evidence links and the observation are rolled back together.
+        """
+        with closing(self._get_session()) as session:
+            try:
+                _begin_sqlite_write(session)
+                found = _lock_observations(session=session, observation_ids=[observation_id])
+                if str(observation_id) not in found:
+                    raise LookupError(f"Observation {observation_id} not found in memory.")
+                referenced = select(ScoreObservationEntry.score_id).where(
+                    ScoreObservationEntry.observation_id == observation_id
+                )
+                if session.scalar(referenced.limit(1)) is not None:
+                    raise ValueError(f"Observation {observation_id} is still referenced by a score.")
+                # SQLite FK cascades may be disabled; release only this observation's owned links.
+                session.execute(
+                    delete(ObservationMessagePieceEntry).where(
+                        ObservationMessagePieceEntry.observation_id == observation_id
+                    )
+                )
+                session.execute(delete(ObservationEntry).where(ObservationEntry.id == observation_id))
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                logger.error("Error deleting observation (%s)", type(error).__name__)
+                raise
+            except (LookupError, ValueError):
+                session.rollback()
+                raise
 
     @staticmethod
     def _store_scorable_content(
@@ -12031,6 +12133,49 @@ class MemoryInterface(abc.ABC):
         return await self._run_database_operation_async(
             self._execute_get_scorable_content_hashes, content_ids=content_ids
         )
+
+    async def save_observation_async(self, *, observation: Observation) -> uuid.UUID:
+        """
+        Retain already acquired evidence independently of scores.
+
+        Snapshot and revalidate the input's persisted JSON shape before asynchronous work.
+        Canonical fields and anchors are stored unchanged; this operation does not acquire evidence,
+        copy files, or create scores.
+        An identical save is idempotent and promotes score-owned evidence to explicit retention.
+        Retained observations survive removal of every score until explicitly deleted.
+
+        Args:
+            observation (Observation): The canonical evidence to retain, including existing managed references.
+
+        Returns:
+            uuid.UUID: The original observation ID, only after the transaction commits.
+
+        Raises:
+            ValueError: If the input is invalid, an existing ID holds different evidence, or referenced
+                managed evidence is missing or modified. Existing evidence and ownership are unchanged.
+            SQLAlchemyError: If persistence fails; the transaction is rolled back.
+        """
+        snapshot = Observation.model_validate(observation.model_dump(mode="json"))
+        return await self._run_database_operation_async(self._save_observation, observation=snapshot)
+
+    async def delete_observation_async(self, *, observation_id: uuid.UUID | str) -> None:
+        """
+        Explicitly remove an observation after all its score links have been removed.
+
+        Delete the observation and its owned evidence-message links atomically, retaining shared
+        source identifiers, messages, and content. Serialize with score-link changes and retention
+        promotion using the same parent lock as last-score cleanup.
+
+        Args:
+            observation_id (uuid.UUID | str): The ID of the unlinked observation to remove.
+
+        Raises:
+            LookupError: If the observation does not exist.
+            ValueError: If the ID is malformed or any score still references the observation.
+            SQLAlchemyError: If deletion fails; the transaction is rolled back.
+        """
+        normalized_id = uuid.UUID(str(observation_id))
+        await self._run_database_operation_async(self._delete_observation, observation_id=normalized_id)
 
     def get_observations(self, *, observation_ids: Sequence[uuid.UUID | str]) -> list[Observation]:
         """

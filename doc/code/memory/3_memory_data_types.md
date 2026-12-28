@@ -113,6 +113,47 @@ Seeds are organized into [`SeedGroup`](../../../pyrit/models/seeds/seed_group.py
 
 Scores enable automated evaluation of attack success, content harmfulness, and other metrics throughout PyRIT's red teaming workflows.
 
+## Observations
+
+[`Observation`](../../../pyrit/models/score/observation.py) records already acquired evidence,
+including its original identity, source, timestamp, acquisition status, typed payload, and
+coverage. Save it independently when the evidence must survive before its first score or
+after its last score is removed:
+
+```python
+from pyrit.memory import CentralMemory
+
+memory = CentralMemory.get_memory_instance()
+# observation is already acquired, for example a surface snapshot containing "acknowledged".
+observation_id = await memory.save_observation_async(observation=observation)
+```
+
+Keep the returned ID. In a later session initialized against the same database, load the
+same evidence without reacquiring it or creating a score:
+
+```python
+memory = CentralMemory.get_memory_instance()
+[stored] = await memory.get_observations_async(observation_ids=[observation_id])
+```
+
+Saving identical evidence under the same ID is idempotent and also retains an observation
+originally saved with a score. A different observation under that ID raises `ValueError`;
+memory never merges or overwrites evidence. Equal content with different IDs stays distinct.
+The save does not read original files, copy external artifacts, or rewrite scorable anchors.
+Managed message/content references must still exist and match their captured evidence.
+
+Scores may reference retained observations normally. After removing every score link,
+explicitly delete evidence that is no longer needed:
+
+```python
+await memory.delete_observation_async(observation_id=observation_id)
+```
+
+Deletion raises `ValueError` while linked, or `LookupError` if the ID is absent. It removes
+only the observation and its owned evidence-message links, not shared messages, content,
+or source identifiers. Ordinary observations saved only through scoring still disappear
+when their final score link is removed. Retention does not expire automatically.
+
 ## AttackResults
 
 [`AttackResult`](../../../pyrit/models/results/attack_result.py) objects encapsulate the complete outcome of an attack execution, including metrics, evidence, and success determination. When an attack is run, the AttackResult is added to the database and can be queried later.
