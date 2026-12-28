@@ -3,7 +3,6 @@
 
 import asyncio
 import logging
-from dataclasses import fields
 from pathlib import Path
 
 from typing_extensions import override
@@ -105,19 +104,4 @@ class _JailbreakTemplatesDataset(SeedDatasetProvider):
         Returns:
             SeedDatasetMetadata | None: Parsed metadata if any attributes are set, otherwise None.
         """
-        valid_fields = [f.name for f in fields(SeedDatasetMetadata)]
-        provider_class = type(self)
-        raw = {}
-        for key in valid_fields:
-            value = getattr(provider_class, key, None)
-            if value is None:
-                continue
-            raw[key] = value
-
-        if not raw:
-            return None
-
-        coerced = SeedDatasetMetadata._coerce_metadata_values(raw_metadata=raw)
-        result = SeedDatasetMetadata(**coerced)
-        SeedDatasetMetadata._validate_singular_fields(metadata=result)
-        return result
+        return SeedDatasetMetadata.from_class_attributes(type(self))

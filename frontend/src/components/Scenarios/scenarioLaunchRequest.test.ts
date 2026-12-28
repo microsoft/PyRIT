@@ -1,4 +1,4 @@
-import type { Parameter, RegisteredScenario } from '@/types'
+import type { Parameter, RegisteredScenario, SeedGroupSelectionEntry } from '@/types'
 
 import {
   buildEstimateRequest,
@@ -114,13 +114,48 @@ describe('scenario launch requests', () => {
     expect(run.ok && 'operation_id' in run.request).toBe(false)
   })
 
-  it("sends a saved run's exact list in place of the query", () => {
-    const seedGroupList = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
-    const input = makeInput({ seedGroupList, seedGroupEdits: {} })
+  describe('exact seed group requests', () => {
+    const seedGroupList: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'ds', group_id: '00000000-0000-0000-0000-000000000001', fingerprint: 'a'.repeat(64) },
+      { dataset_name: null, group_id: '00000000-0000-0000-0000-000000000002', fingerprint: 'b'.repeat(64) },
+      {
+        objective: 'Typed objective',
+        harm_categories: ['privacy'],
+        turns: [{ role: 'user', text: null, media: [{ data_type: 'image_path', value: '/results/a.png', mime_type: 'image/png' }] }],
+      },
+    ]
 
-    for (const result of [buildEstimateRequest(input), buildRunRequest(input)]) {
-      expect(result.ok && result.request.seed_groups).toEqual(seedGroupList)
-    }
+    it('sends the same stored and typed seed groups to the estimate and the launch, in place of the query', () => {
+      const input = makeInput({ seedGroupList, seedGroupEdits: {}, prepareDatasetsInBackground: true })
+
+      const estimate = buildEstimateRequest(input)
+      const run = buildRunRequest(input)
+
+      expect(estimate.ok && run.ok).toBe(true)
+      if (!estimate.ok || !run.ok) return
+      expect(estimate.request.seed_groups).toBe(seedGroupList)
+      expect(run.request.seed_groups).toBe(seedGroupList)
+      // A scenario's own required data still loads while the run starts.
+      expect(run.request.prepare_in_background).toBe(true)
+    })
+
+    it('ignores a dataset table error that the seed groups replaced', () => {
+      const result = buildEstimateRequest(makeInput({
+        seedGroupList,
+        datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }],
+      }))
+
+      expect(result.ok).toBe(true)
+    })
+
+    it('leaves a scenario without dataset input to the server, which reports unsupported', () => {
+      const scenario = makeScenario({
+        supported_parameter_names: ['objective_target', 'scenario_techniques', 'memory_labels'],
+      })
+      const result = buildEstimateRequest(makeInput({ scenario, seedGroupList }))
+
+      expect(result.ok && result.request.seed_groups).toBe(seedGroupList)
+    })
   })
 
   it('asks the run to prepare datasets only when the launch does, keeping it out of the estimate', () => {

@@ -216,6 +216,7 @@ _SAFE_SCENARIO_PARAMETER_NAMES = frozenset(
         "num_jailbreaks",
         "sub_harm",
         "incompatible_technique_policy",
+        "stop_on_success",
         "trials_per_objective",
         "version",
     }
@@ -432,7 +433,18 @@ class ScenarioRunService:
         )
         metadata = registry.get_class_metadata(scenario_class)
         if metadata.scenario_version != stored.scenario_version:
-            raise ScenarioRunConflictError("The scenario version changed. Start a new configuration explicitly.")
+            message = "The scenario version changed. Start a new configuration explicitly."
+            try:
+                if request.techniques:
+                    self._configuration_resolver.resolve_techniques_and_converters(
+                        tokens=request.techniques,
+                        technique_class=metadata.technique_class,
+                        scenario_name=request.scenario_name,
+                    )
+            except ValueError as exc:
+                # The new version may lack a saved technique, and its error says what to select instead.
+                raise ScenarioRunConflictError(f"{message} {exc}") from exc
+            raise ScenarioRunConflictError(message)
         references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY)
         if isinstance(references, dict):
             # Identity only: whether the run can start is the launch's own check.
@@ -444,7 +456,7 @@ class ScenarioRunService:
                 )
             except ValueError as exc:
                 raise ScenarioRunConflictError(
-                    "The saved scan dependencies changed or are unavailable. Review a new configuration explicitly."
+                    f"The saved scan can't run as it was saved. Review a new configuration explicitly. {exc}"
                 ) from exc
             current_references = {f"{binding.role}_hash": binding.identifier.hash for binding in bindings}
             if current_references != references:
@@ -548,11 +560,13 @@ class ScenarioRunService:
         if not isinstance(technique_class, type):
             return [local_factory] if local_factory is not None else []
         if configured_techniques is None:
-            selectors = (
-                [technique_class(token.partition(":")[0]) for token in request.techniques]
-                if request.techniques
-                else None
-            )
+            selectors = None
+            if request.techniques:
+                selectors, _ = ScenarioConfigurationResolver.resolve_techniques_and_converters(
+                    tokens=request.techniques,
+                    technique_class=technique_class,
+                    scenario_name=request.scenario_name,
+                )
             configured_techniques = technique_class.resolve(selectors, default=technique_class.default())
         else:
             configured_techniques = technique_class.resolve(configured_techniques, default=technique_class.default())
@@ -812,6 +826,11 @@ class ScenarioRunService:
             "scenario_techniques" in declared_names and request.techniques is None and identifier.techniques is None
         ) or ("seed_groups" in declared_names and seed_groups is None and identifier.datasets is None):
             raise ScenarioRunConflictError("The saved scenario identity is missing techniques or datasets.")
+        techniques = request.techniques
+        if techniques is None and "scenario_techniques" in declared_names and identifier.techniques is not None:
+            # The identity sorts the names, but a run that stops on success depends on the order it tries them in.
+            order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
+            techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
         return request.model_copy(
             update={
                 "seed_groups": seed_groups,
@@ -819,9 +838,7 @@ class ScenarioRunService:
                 "initializers": None,
                 "initializer_args": None,
                 "scenario_params": custom_params,
-                "techniques": request.techniques
-                if request.techniques is not None or "scenario_techniques" not in declared_names
-                else identifier.techniques,
+                "techniques": techniques,
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
             },

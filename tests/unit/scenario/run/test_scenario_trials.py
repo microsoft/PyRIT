@@ -33,6 +33,7 @@ from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.run._scenario_run_progress import drop_finished_objectives_async
 from pyrit.scenario.run.scenario_identity import _build_scenario_identifier, get_run_params_from_identifier
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
+from pyrit.scenario.scenarios.garak import WebInjection
 from pyrit.score import SubStringScorer
 
 _OBJECTIVES = ("first objective", "second objective")
@@ -183,15 +184,22 @@ class _FiveTrialScenario(_MatrixScenario):
     ("scenario_class", "identity_params", "expected"),
     [
         # A single trial, and runs saved before trials existed, have no count in their identity.
-        (_MatrixScenario, {"marker": "saved"}, {"marker": "saved", "trials_per_objective": 1}),
-        (_MatrixScenario, {"trials_per_objective": 3}, {"trials_per_objective": 3}),
+        (
+            _MatrixScenario,
+            {"marker": "saved"},
+            {"marker": "saved", "trials_per_objective": 1, "stop_on_success": False},
+        ),
+        (_MatrixScenario, {"trials_per_objective": 3}, {"trials_per_objective": 3, "stop_on_success": False}),
         # A missing count is one trial even where the class default is more.
-        (_FiveTrialScenario, {}, {"trials_per_objective": 1}),
-        # Scenarios that don't offer trials get no count.
+        (_FiveTrialScenario, {}, {"trials_per_objective": 1, "stop_on_success": False}),
+        (_MatrixScenario, {"stop_on_success": True}, {"trials_per_objective": 1, "stop_on_success": True}),
+        # WebInjection offers trials, but not stop_on_success.
+        (WebInjection, {}, {"trials_per_objective": 1}),
+        # Scenarios that don't offer either get neither.
         (TextAdaptive, {"marker": "saved"}, {"marker": "saved"}),
     ],
 )
-def test_run_params_from_identity_read_a_missing_trial_count_as_one(
+def test_run_params_from_identity_fill_in_what_the_identity_leaves_out(
     scenario_class: type[Scenario], identity_params: dict[str, object], expected: dict[str, object]
 ) -> None:
     assert get_run_params_from_identifier(scenario_class, identity_params=identity_params) == expected
@@ -220,9 +228,11 @@ async def test_a_scenario_that_takes_no_trial_count_runs_its_own_async() -> None
 
 
 @pytest.mark.usefixtures("patch_central_database", "test_technique")
-async def test_trials_must_be_positive_async() -> None:
-    scenario = _make_scenario(target=MockPromptTarget(), trials=0)
-    with pytest.raises(ValueError, match="trials_per_objective must be at least 1"):
+@pytest.mark.parametrize("name", ["trials_per_objective", "max_concurrency"])
+async def test_counts_must_be_positive_async(name: str) -> None:
+    scenario = _MatrixScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), name: 0})
+    with pytest.raises(ValueError, match=f"{name} must be at least 1"):
         await ScenarioRunner(scenario).prepare_async()
 
 

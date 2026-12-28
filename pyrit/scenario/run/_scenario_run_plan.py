@@ -16,6 +16,7 @@ from pyrit.models import (
     ScenarioRunPlanSeedGroup,
     ScenarioRunPlanSeedPrompt,
 )
+from pyrit.scenario.attack_techniques.atomic_attack import compute_atomic_group_id
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -158,12 +159,18 @@ def _plan_atomic_group(
     if not isinstance(technique_name, str) and not baseline:
         technique_name = atomic_attack.display_group
     technique = next((candidate for candidate in technique_class if candidate.value == technique_name), None)
+    # Reading the hash builds it from the whole technique, so read it once.
+    technique_eval_hash = str(atomic_attack.technique_eval_hash)
     return ScenarioRunPlanAtomicGroup(
-        id=atomic_attack.logical_group_id,
+        id=compute_atomic_group_id(
+            atomic_attack_name=atomic_attack.atomic_attack_name,
+            technique_eval_hash=technique_eval_hash,
+            objective_scorer_binding=atomic_attack.objective_scorer_binding,
+        ),
         atomic_attack_name=atomic_attack.atomic_attack_name,
         display_group=atomic_attack.display_group,
         technique_name=technique_name if technique else None,
-        technique_eval_hash=str(atomic_attack.technique_eval_hash),
+        technique_eval_hash=technique_eval_hash,
         seed_group_ids=seed_group_ids,
         description=technique.description if technique else None,
         tags=sorted(technique.tags) if technique else [],

@@ -1,0 +1,90 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Turn the attacks a scenario built into one attack per objective, which stops at the first success."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from pyrit.executor.attack import SequenceCompletionPolicy, SequentialAttack
+from pyrit.models import SeedGroupRequirements
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack, name_objective_attacks
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pyrit.models import AttackSeedGroup
+    from pyrit.scenario.core.scenario_context import ScenarioContext
+
+#: A sequence runs from the objective; its attempts prepare the rest of the seed group.
+_OBJECTIVE_ONLY = TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
+
+
+def join_objective_attempts(attacks: Sequence[AtomicAttack], *, context: ScenarioContext) -> list[AtomicAttack]:
+    """
+    Join the attacks on each objective into one attack, which tries them in order until one succeeds.
+
+    Results are grouped by dataset.
+
+    Args:
+        attacks (Sequence[AtomicAttack]): What the scenario built, in the order to try them.
+        context (ScenarioContext): What the scenario built them from.
+
+    Returns:
+        list[AtomicAttack]: One attack per objective, or ``attacks`` when no objective has more than one attempt.
+
+    Raises:
+        ValueError: If an attack's seed group isn't one of the run's.
+    """
+    # A build can copy a seed group or leave its prompts out, but the objective keeps its ID.
+    planned = {id(group): group for group in context.seed_groups}
+    by_objective_id = {group.objective.id: group for group in context.seed_groups}
+    attempts: dict[int, list[tuple[AtomicAttack, AttackSeedGroup]]] = {}
+    for attack in attacks:
+        for group in attack.seed_groups:
+            source = planned.get(id(group)) or by_objective_id.get(group.objective.id)
+            if source is None:
+                raise ValueError(
+                    f"stop_on_success can't tell which objective '{attack.atomic_attack_name}' attacks. Build it from "
+                    "a seed group in context.seed_groups_by_dataset, or add stop_on_success to UNSUPPORTED_PARAMETERS."
+                )
+            attempts.setdefault(id(source), []).append((attack, group))
+    if all(len(tried) == 1 for tried in attempts.values()):
+        return list(attacks)
+    return [
+        _build_sequence(tried, name=name, dataset_name=dataset_name, seed_group=group, context=context)
+        for dataset_name, groups in context.seed_groups_by_dataset.items()
+        for name, group in name_objective_attacks(prefix=dataset_name, seed_groups=groups)
+        if (tried := attempts.pop(id(group), None))
+    ]
+
+
+def _build_sequence(
+    attempts: Sequence[tuple[AtomicAttack, AttackSeedGroup]],
+    *,
+    name: str,
+    dataset_name: str,
+    seed_group: AttackSeedGroup,
+    context: ScenarioContext,
+) -> AtomicAttack:
+    first, _ = attempts[0]
+    return AtomicAttack(
+        atomic_attack_name=name,
+        display_group=dataset_name,
+        attack_technique=AttackTechnique(
+            attack=SequentialAttack(
+                objective_target=context.objective_target,
+                child_attacks=[attack.to_sequential_child(seed_group=group) for attack, group in attempts],
+                completion_policy=SequenceCompletionPolicy.FIRST_SUCCESS,
+            ),
+            requirements=_OBJECTIVE_ONLY,
+            adversarial_prompts=seed_group.adversarial_prompts,
+        ),
+        seed_groups=[seed_group],
+        memory_labels=dict(context.memory_labels),
+        # With several scorers, the run chooses one for the whole dataset, so every attempt has the same choice.
+        objective_scorer_selection=first.objective_scorer_selection,
+    )

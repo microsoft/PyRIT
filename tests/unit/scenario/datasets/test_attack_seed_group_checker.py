@@ -94,6 +94,7 @@ class _Run(NamedTuple):
             requirements=self.requirements,
             technique_checker=self.technique_checker,
             checker=self.checker,
+            scorer_selector=MagicMock(limits_techniques=False),
             prepare_seed_groups_async=keep_all_async,
             memory=MagicMock(),
         )

@@ -63,7 +63,10 @@ class AdaptiveScenario(Scenario):
 
     VERSION: int
     #: An objective's attempts are its choices of technique, and ``max_attempts_per_objective`` says how many.
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters", "trials_per_objective"})
+    # An adaptive run always stops on success.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset(
+        {"stop_on_success", "technique_converters", "trials_per_objective"}
+    )
 
     @classmethod
     @abstractmethod

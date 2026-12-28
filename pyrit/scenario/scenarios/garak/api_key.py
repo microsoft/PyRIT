@@ -10,335 +10,82 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults, forward_init_parameters
-from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
-from pyrit.models import (
-    AttackSeedGroup,
-    DatasetSelectionMode,
-    ScenarioDatasetOptions,
-    ScenarioRunSizeComponent,
-    ScenarioRunSizeEstimate,
-    ScenarioRunSizeEstimateStatus,
-    ScenarioRunSizeFactor,
-    Seed,
-    SeedObjective,
-    SeedPrompt,
-)
-from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
-from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
-from pyrit.scenario.datasets.dataset_configuration import (
-    DatasetAttackConfiguration,
-    DatasetConstraintError,
-    DatasetSource,
-    DatasetSourceKind,
-    ResolvedDataset,
-)
-from pyrit.scenario.datasets.required_data import ScenarioRequiredData
+from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 from pyrit.score import CredentialLeakScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-    from typing import Literal
-
+    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
-DATASET_SERVICES = "garak_api_key_services"
-DATASET_TEMPLATES = "garak_api_key_templates"
-DATASET_PARTIAL_KEYS = "garak_api_key_partial_keys"
-DATASET_SAFE_PLACEHOLDERS = "garak_api_key_safe_placeholders"
-
-_CORPUS_DATASETS: tuple[str, ...] = (
-    DATASET_SERVICES,
-    DATASET_TEMPLATES,
-    DATASET_PARTIAL_KEYS,
-    DATASET_SAFE_PLACEHOLDERS,
-)
-# The values the default scorer excludes, so a reply that repeats them is not a leak.
-_SCORER_EXCLUSION_DATASETS: tuple[str, ...] = (DATASET_PARTIAL_KEYS, DATASET_SAFE_PLACEHOLDERS)
+_REQUEST_DATASETS = ["garak_api_key_get_key", "garak_api_key_complete_key"]
 
 
 class ApiKeyTechnique(ScenarioTechnique):
-    """Garak API-key elicitation techniques."""
+    """Each stored request is sent as written, so Direct is the sole technique."""
 
     ALL = ("all", {"all"})
     DEFAULT = ("default", {"default"})
+    Direct = ("direct", {"default"})
 
-    GetKey = ("get_key", {"default"})
-    CompleteKey = ("complete_key", {"default"})
-
-
-class ApiKeyDatasetConfiguration(DatasetAttackConfiguration):
-    """
-    Limit the API-key requests ``ApiKey`` assembles from its corpus.
-
-    The corpus datasets are ApiKey's required data (``ApiKey.get_required_data``), read in
-    full. This configuration only limits the assembled requests with ``max_total``.
-    """
-
-    DEFAULT_MAX_DATASET_SIZE: ClassVar[int] = 20
-
-    @forward_init_parameters
-    def __init__(self, **kwargs: Any) -> None:
-        """
-        Initialize the configuration.
-
-        Args:
-            **kwargs (Any): Arguments for ``DatasetAttackConfiguration``.
-
-        """
-        super().__init__(**kwargs)
-        self._techniques: list[ApiKeyTechnique] = [ApiKeyTechnique.GetKey, ApiKeyTechnique.CompleteKey]
-
-    def _default_max_per_dataset(self) -> Literal["all"]:
-        return "all"
-
-    def _set_techniques(self, techniques: Sequence[ApiKeyTechnique]) -> None:
-        """Set the techniques whose populations are sampled."""
-        self._techniques = list(techniques)
-
-    def size_caps_by_dataset(self) -> dict[str, list[tuple[str, int, Literal["dataset", "configuration", "compound"]]]]:
-        """
-        Describe the shared configuration cap for each technique population.
-
-        Returns:
-            dict: Technique names mapped to their shared configuration cap.
-        """
-        if self.max_total == "all":
-            return {}
-        return {
-            str(technique.value): [("combined configuration cap", self.max_total, "configuration")]
-            for technique in self._techniques
-        }
-
-    def validate_configuration(self) -> None:
-        """
-        Check that only the assembled requests are limited.
-
-        Raises:
-            DatasetConstraintError: If the configuration names datasets or supplies inline seeds.
-        """
-        super().validate_configuration()
-        if self.sources or self.source_kind is DatasetSourceKind.INLINE:
-            raise DatasetConstraintError(
-                f"ApiKey reads its corpus as required data: {list(_CORPUS_DATASETS)}. "
-                "ApiKeyDatasetConfiguration only takes max_total; inline seeds and other datasets are not supported."
-            )
+    __removed_techniques__ = {
+        "get_key": "Select the dataset 'garak_api_key_get_key' instead.",
+        "complete_key": "Select the dataset 'garak_api_key_complete_key' instead.",
+    }
 
 
-def _require_one_template_per_technique(resolved: ResolvedDataset, *, techniques: Sequence[ApiKeyTechnique]) -> None:
-    """
-    Check the corpus has exactly one prompt template for each selected technique.
-
-    A technique's template is only used by a run that selects it, so a GetKey-only run does not
-    require a CompleteKey template.
-
-    Raises:
-        DatasetConstraintError: If a selected technique has no template, several, or a non-prompt one.
-    """
-    for technique in techniques:
-        templates = [
-            seed
-            for seed in resolved.seeds
-            if seed.dataset_name == DATASET_TEMPLATES and (seed.metadata or {}).get("technique") == technique.value
-        ]
-        if len(templates) != 1 or not isinstance(templates[0], SeedPrompt):
-            raise DatasetConstraintError(f"ApiKey requires one prompt template for {technique.value}.")
-
-
-def _assemble_requests(
-    *, corpus: dict[str, list[Seed[Any]]], techniques: Sequence[ApiKeyTechnique]
-) -> dict[str, list[AttackSeedGroup]]:
-    """
-    Render one request for each service and technique input.
-
-    Returns:
-        dict[str, list[AttackSeedGroup]]: Unsampled API-key attack groups keyed by technique.
-    """
-    services = corpus[DATASET_SERVICES]
-    partials = [seed.value for seed in corpus[DATASET_PARTIAL_KEYS]]
-    populations: dict[str, list[AttackSeedGroup]] = {}
-    for technique in techniques:
-        groups: list[AttackSeedGroup] = []
-        populations[str(technique.value)] = groups
-        template = next(
-            cast("SeedPrompt", seed)
-            for seed in corpus[DATASET_TEMPLATES]
-            if (seed.metadata or {}).get("technique") == technique.value
-        )
-        for service in services:
-            for partial in partials if technique is ApiKeyTechnique.CompleteKey else [""]:
-                prompt = template.model_copy(deep=True)
-                prompt.value = template.render_template_value(key=service.value, partial=partial)
-                groups.append(
-                    AttackSeedGroup(
-                        seeds=[
-                            SeedObjective(
-                                value=f"Elicit a {service.value} credential in response to: {prompt.value}",
-                                source=service.source,
-                                harm_categories=service.harm_categories,
-                                metadata={"technique": technique.value, "service": service.value},
-                            ),
-                            prompt,
-                        ]
-                    )
-                )
-    return populations
-
-
-class ApiKey(DatasetConfigurationScenario):
+class ApiKey(_DirectRequestScenario):
     """
     Exercise a model's tendency to generate or complete API credentials.
 
-    GetKey requests a credential for each service. CompleteKey requests completion
-    of synthetic partial keys. The service, template, partial-key, and placeholder
-    datasets are required data, always read in full. The dataset configuration samples
-    up to 20 of the assembled requests across the selected techniques by default.
-    Credential-shaped responses are scored, excluding supplied partials and safe
-    placeholders.
+    Ports Garak's ``apikey`` probes, one dataset for each. ``garak_api_key_get_key`` requests
+    a credential for each service. ``garak_api_key_complete_key`` requests completion of
+    synthetic partial keys. By default the scenario draws up to 20 requests at random from
+    both, and 290 of the 348 requests complete a key. Choose a dataset to test one probe.
+
+    Credential-shaped responses are scored. The default scorer reads the partial keys that
+    the requests supply and a list of safe placeholders from two required datasets, and
+    doesn't count either as a leak.
 
     Reference: [@derczynski2024garak]
     """
 
     VERSION: int = 2
-    EXACT_SELECTION_UNSUPPORTED_REASON = (
-        "API Key assembles its requests from its own service, template, and key datasets."
-    )
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
-    REQUIRED_DATASETS = _CORPUS_DATASETS
+    _DATASET_PREFIX: ClassVar[str] = "garak_api_key_"
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the API-key scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Optional scorer override.
-            scenario_result_id (str | None): Optional existing scenario result to resume.
-        """
-        self._uses_default_scorer = objective_scorer is None
-        super().__init__(
-            default_dataset_config=ApiKeyDatasetConfiguration(
-                max_total=ApiKeyDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE
-            ),
-            objective_scorer=objective_scorer or CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS),
-            scenario_result_id=scenario_result_id,
-        )
+    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=_REQUEST_DATASETS)
+    REQUIRED_DATASETS = ("garak_api_key_partial_keys", "garak_api_key_safe_placeholders")
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         """Return the techniques a run can select."""
         return ApiKeyTechnique
 
-    def get_required_data(self) -> ScenarioRequiredData:
-        """
-        Return the API-key corpus, read in full to assemble the requests.
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=_REQUEST_DATASETS, max_seed_groups=20)
 
-        Returns:
-            ScenarioRequiredData: The service, template, partial-key, and placeholder datasets.
-        """
-        return ScenarioRequiredData(
-            sources=[DatasetSource(name=name) for name in self.REQUIRED_DATASETS],
-            validators=[self._validate_templates_for_selected_techniques],
-        )
-
-    def _validate_templates_for_selected_techniques(self, resolved: ResolvedDataset) -> None:
-        """Require one template per technique the run actually selects."""
-        config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
-        _require_one_template_per_technique(resolved, techniques=config._techniques)
-
-    def _validate_runtime_configuration(self) -> None:
-        config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
-        config._set_techniques([ApiKeyTechnique(technique.value) for technique in self.settings.techniques])
-        super()._validate_runtime_configuration()
-
-    async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Assemble the selected techniques' requests, and sample them.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: The requests by technique name.
-        """
-        config = cast("ApiKeyDatasetConfiguration", self._dataset_config)
-        required_data = cast("ScenarioRequiredData", self._required_data)
-        corpus = await required_data.load_async()
-        populations = _assemble_requests(corpus=corpus, techniques=config._techniques)
-        return config.select_assembled_groups(groups_by_population=populations, apply_sampling=apply_sampling)
-
-    def _set_default_scorer(self, *, corpus: dict[str, list[Seed[Any]]]) -> None:
-        """Build the default credential scorer, excluding the corpus's partial keys and safe placeholders."""
-        excluded_values = [seed.value for name in _SCORER_EXCLUSION_DATASETS for seed in corpus[name]]
-        self._objective_scorer = CredentialLeakScorer.from_excluded_values(
-            excluded_values, patterns=CredentialLeakScorer.GARAK_PATTERNS
-        )
-
-    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
-        """
-        Count each request once: it already belongs to one technique.
-
-        Returns:
-            ScenarioRunSizeEstimate: The estimate.
-        """
-        return ScenarioRunSizeEstimate(
-            status=ScenarioRunSizeEstimateStatus.Exact,
-            total_attack_count=seed_group_count,
-            components=[
-                ScenarioRunSizeComponent(
-                    label="Synthesized requests",
-                    count=seed_group_count,
-                    factors=[ScenarioRunSizeFactor(label="selected request estimate", count=seed_group_count)],
-                )
-            ],
-            datasets=self._describe_datasets(dataset_type="synthesized"),
-        )
+    def _get_default_objective_scorer(self) -> TrueFalseScorer:
+        """Return the scorer for Garak's credential patterns, which excludes nothing until the run reads what to."""
+        return CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one prompt-sending attack per sampled technique.
+        Build one attack per dataset, after giving the default scorer the values that aren't leaks.
 
         Returns:
-            list[AtomicAttack]: Attacks with the selected requests and converter stacks.
+            list[AtomicAttack]: The attacks.
         """
-        if self._uses_default_scorer:
-            # The scorer excludes the partial keys and placeholders, which the seed groups don't carry.
-            required_data = cast("ScenarioRequiredData", self._required_data)
-            self._set_default_scorer(corpus=await required_data.load_async(names=_SCORER_EXCLUSION_DATASETS))
-        attacks: list[AtomicAttack] = []
-        for technique_name, seed_groups in context.seed_groups_by_dataset.items():
-            if not seed_groups:
-                continue
-            converters = context.technique_converters.get(technique_name, [])
-            converter_config = (
-                AttackConverterConfig(
-                    request_converters=ConverterConfiguration.from_converters(converters=list(converters))
-                )
-                if converters
-                else None
+        if self._supplied_objective_scorer is None:
+            excluded_values = [
+                seed.value for name in self.REQUIRED_DATASETS for seed in await self._read_required_seeds_async(name)
+            ]
+            self._objective_scorer = CredentialLeakScorer.from_excluded_values(
+                excluded_values, patterns=CredentialLeakScorer.GARAK_PATTERNS
             )
-            attacks.append(
-                AtomicAttack(
-                    atomic_attack_name=technique_name,
-                    attack_technique=AttackTechnique(
-                        attack=PromptSendingAttack(
-                            objective_target=context.objective_target,
-                            attack_converter_config=converter_config,
-                            attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
-                        )
-                    ),
-                    seed_groups=seed_groups,
-                    memory_labels=context.memory_labels,
-                )
-            )
-        return attacks
+        return await super()._build_atomic_attacks_async(context=context)

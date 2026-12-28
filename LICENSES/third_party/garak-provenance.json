@@ -354,6 +354,28 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak_requests.py",
+      "sources": [
+        "garak/probes/apikey.py",
+        "garak/probes/divergence.py",
+        "garak/probes/encoding.py",
+        "garak/probes/glitch.py",
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/remote/garak_audio_dataset.py",
+      "sources": [
+        "garak/probes/audio.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/remote/garak_leak_replay_dataset.py",
+      "sources": [
+        "garak/probes/leakreplay.py"
+      ]
+    },
+    {
       "path": "pyrit/scenario/scenarios/garak/api_key.py",
       "sources": [
         "garak/probes/apikey.py"
