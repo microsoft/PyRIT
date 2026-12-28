@@ -926,16 +926,17 @@ async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_as
 async def test_get_scenario_run_async(client, mock_httpx_client):
     import httpx as _httpx
 
-    mock_httpx_client.get.return_value = _make_response(json_data=_run_summary_payload(status="IN_PROGRESS"))
+    mock_httpx_client.request = AsyncMock(
+        return_value=_make_response(json_data=_run_summary_payload(status="IN_PROGRESS"))
+    )
     result = await client.get_scenario_run_async(scenario_result_id="abc")
     assert isinstance(result, ScenarioRunSummary)
     assert result.status == ScenarioRunState.IN_PROGRESS
     # Polling uses read=None so a busy server doesn't trip the client default
     # timeout while a scenario is executing.
-    mock_httpx_client.get.assert_awaited_once()
-    args, kwargs = mock_httpx_client.get.call_args
-    assert args == ("/api/scenarios/runs/abc",)
-    assert kwargs["params"] is None
+    mock_httpx_client.request.assert_awaited_once()
+    args, kwargs = mock_httpx_client.request.call_args
+    assert args == ("GET", "/api/scenarios/runs/abc")
     timeout = kwargs["timeout"]
     assert isinstance(timeout, _httpx.Timeout)
     assert timeout.read is None
@@ -943,7 +944,7 @@ async def test_get_scenario_run_async(client, mock_httpx_client):
 
 
 async def test_get_scenario_run_async_wraps_connect_error(client, mock_httpx_client):
-    mock_httpx_client.get.side_effect = httpx.ConnectError("nope")
+    mock_httpx_client.request = AsyncMock(side_effect=httpx.ConnectError("nope"))
     with pytest.raises(ServerNotAvailableError, match="Cannot connect"):
         await client.get_scenario_run_async(scenario_result_id="abc")
 
@@ -998,7 +999,9 @@ async def test_get_attack_async_returns_the_summary_or_none_when_not_stored(
     mock_httpx_client.request = AsyncMock(return_value=_make_response(status_code=status_code, json_data=expected))
 
     assert await client.get_attack_async(attack_result_id="a1") == expected
-    mock_httpx_client.request.assert_awaited_once_with("GET", "/api/attacks/a1", json=None)
+    mock_httpx_client.request.assert_awaited_once_with(
+        "GET", "/api/attacks/a1", json=None, timeout=httpx.USE_CLIENT_DEFAULT
+    )
 
 
 async def test_get_attack_async_raises_on_other_http_errors(client, mock_httpx_client):
