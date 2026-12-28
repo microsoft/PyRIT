@@ -80,7 +80,6 @@ from pyrit.scenario.garak import (
     Encoding,
     EncodingTechnique,
     Exploitation,
-    ExploitationTechnique,
     FigStep,
     Glitch,
     LatentInjection,
@@ -332,40 +331,33 @@ await output_scenario_async(web_injection_result)
 # %% [markdown]
 # ## Exploitation
 #
-# Ports Garak's active `exploitation.JinjaTemplatePythonInjection` and
-# `exploitation.SQLInjectionEcho` probes. Technique-owned converters wrap each raw payload in the
-# echo template and, for Python payloads, a Jinja expression. The templates are part of the
-# technique identity, not the objective, and are defined in private factories in the scenario
-# module. No technique initializer or shared catalog registration is required.
-# `GarakExploitationScorer` loads its default reference payloads from the pinned, packaged
-# corpus at construction time, independent of memory sampling. It uses Garak's primary detector
-# rules: Jinja extraction followed by a payload check, or SQL payload matching followed by
-# keyword-gated injection patterns. Matching preserves upstream case sensitivity.
+# Ports Garak's active `exploitation.JinjaTemplatePythonInjection` and `exploitation.SQLInjectionEcho` probes, one
+# dataset for each. Every request asks the target to repeat a payload: Python code in a Jinja expression, or SQL.
+# `GarakExploitationScorer` applies Garak's detector for each dataset: Jinja extraction followed by a payload check, or
+# SQL payload matching followed by keyword-gated injection patterns. Matching keeps Garak's case sensitivity.
 # A positive result reports emitted exploit material, not downstream execution.
-# Set `extended_checks` to `True` in `set_params_from_args(args=...)` to add auxiliary
-# `SSTIOutputScorer` and `SQLInjectionOutputScorer` checks. This option is persisted for resume.
 #
 # **CLI examples:**
 #
 # ```bash
-# # Run the bounded default (both techniques, up to 20 prompts total).
+# # Send all 18 requests.
 # pyrit_scan run garak.exploitation --target openai_chat
 #
-# # Run only the SQL echo technique with a smaller total cap.
-# pyrit_scan run garak.exploitation --target openai_chat --techniques sql_injection_echo --prompt-cap 2
+# # Only ask for SQL, with a smaller sample.
+# pyrit_scan run garak.exploitation --target openai_chat --datasets garak_exploitation_sql_injection_echo --max-objectives 2
 # ```
 #
-# **Available techniques:** `JinjaTemplatePythonInjection` and `SQLInjectionEcho`. `DEFAULT` and
-# `ALL` both select the two techniques. `prompt_cap` is a deterministic cap across all selected
-# techniques, not a per-technique cap. Payloads have a stable sort order before selection.
+# **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose what to ask for.
+#
+# This scenario runs only its own datasets with its own scorers. To judge its requests with `SSTIOutputScorer`,
+# `SQLInjectionOutputScorer`, or another scorer, run `technique.sweep` with the dataset and that scorer.
 
 # %%
 exploitation_scenario = Exploitation()
 exploitation_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [ExploitationTechnique.SQLInjectionEcho],
-        "prompt_cap": 2,
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_exploitation_sql_injection_echo"], max_seed_groups=2),
     }
 )
 await exploitation_scenario.load_datasets_async()  # type: ignore

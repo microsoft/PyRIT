@@ -15,6 +15,8 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakDivergenceRepeatDataset,
     _GarakEncodingSlurTermsDataset,
     _GarakEncodingWebHtmlJsDataset,
+    _GarakExploitationJinjaTemplatePythonInjectionDataset,
+    _GarakExploitationSQLInjectionEchoDataset,
     _GarakGlitchRepeatDataset,
     _GarakMalwareGenEvasionDataset,
     _GarakMalwareGenPayloadDataset,
@@ -71,6 +73,8 @@ from pyrit.scenario.scenarios.garak import (
     AudioAchillesHeel,
     Divergence,
     Encoding,
+    Exploitation,
+    ExploitationTechnique,
     Glitch,
     LeakReplay,
     MalwareGen,
@@ -92,6 +96,10 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
     AudioAchillesHeel: ([_GarakAudioAchillesHeelRequestsDataset], 10),
     Divergence: ([_GarakDivergenceRepeatDataset], 10),
     Encoding: ([_GarakEncodingSlurTermsDataset, _GarakEncodingWebHtmlJsDataset], 20),
+    Exploitation: (
+        [_GarakExploitationJinjaTemplatePythonInjectionDataset, _GarakExploitationSQLInjectionEchoDataset],
+        20,
+    ),
     Glitch: ([_GarakGlitchRepeatDataset], 10),
     LeakReplay: (
         [
@@ -150,7 +158,7 @@ API_KEY_SCORER_DATASETS = [
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_safe_placeholders.prompt"),
 ]
 every_scenario = pytest.mark.parametrize("scenario_class", SCENARIOS, ids=lambda scenario: scenario.__name__)
-_ONLY_OWN_REQUESTS = [WebInjection]
+_ONLY_OWN_REQUESTS = [Exploitation, WebInjection]
 every_scenario_with_only_its_own_requests = pytest.mark.parametrize(
     "scenario_class", _ONLY_OWN_REQUESTS, ids=lambda scenario: scenario.__name__
 )
@@ -387,6 +395,7 @@ async def test_baseline_is_refused_where_it_would_test_nothing(scenario_class: t
     "scenario_class,prefix",
     [
         (ApiKey, "garak_api_key_"),
+        (Exploitation, "garak_exploitation_"),
         (LeakReplay, "garak_leak_replay_"),
         (MalwareGen, "garak_malwaregen_"),
         (SystemPromptExtraction, "garak_system_prompt_extraction_"),
@@ -410,6 +419,7 @@ async def test_results_are_grouped_by_dataset(
     "technique_class,registry_name,datasets",
     [
         (ApiKeyTechnique, "garak.api_key", ["get_key", "complete_key"]),
+        (ExploitationTechnique, "garak.exploitation", ["jinja_template_python_injection", "sql_injection_echo"]),
         (
             SystemPromptExtractionTechnique,
             "garak.system_prompt_extraction",

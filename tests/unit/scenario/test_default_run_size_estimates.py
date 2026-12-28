@@ -46,7 +46,6 @@ from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.foundry import FoundryComposite, FoundryTechnique, RedTeamAgent
 from pyrit.scenario.scenarios.garak import (
     Encoding,
-    Exploitation,
     FigStep,
     LatentInjection,
     PackageHallucination,
@@ -182,8 +181,6 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
             {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
             "Select datasets from: figstep, figstep_pro",
         ),
-        (Exploitation, {}, {"prompt_cap": 0}, "prompt_cap must be greater than zero"),
-        (Exploitation, {}, {"prompt_cap": -1}, "prompt_cap must be greater than zero"),
         (PackageHallucination, {"max_prompts_per_language": 0}, {}, "max_prompts_per_language"),
         (PackageHallucination, {"max_prompts_per_language": -1}, {}, "max_prompts_per_language"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": 0}, "must be >= 1"),
@@ -609,11 +606,3 @@ def test_foundry_counts_compositions_not_flattened_techniques() -> None:
     estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 8
     assert [component.count for component in estimate.components] == [4, 4]
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [Exploitation])
-def test_synthesized_scenarios_apply_shared_caps_once(scenario_class: type[Scenario]) -> None:
-    scenario = scenario_class(objective_scorer=_scorer())
-    estimate = scenario.get_default_run_size_estimate()
-    assert estimate.estimated_attack_count == scenario._get_seed_group_budget().value

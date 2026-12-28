@@ -364,6 +364,13 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak_requests.py",
+      "revision": "61ed0b4e1a3d9334e84e42c92ca89f9decb5dcc2",
+      "sources": [
+        "garak/probes/exploitation.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak_web_injection.py",
       "sources": [
         "garak/probes/web_injection.py",

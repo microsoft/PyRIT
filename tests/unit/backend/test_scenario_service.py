@@ -71,7 +71,6 @@ from pyrit.scenario.scenarios.garak import (
     ApiKey,
     AudioAchillesHeel,
     Divergence,
-    Exploitation,
     FigStep,
     Glitch,
     LeakReplay,
@@ -239,8 +238,12 @@ def test_catalog_technique_identity_comes_from_factory_without_constructing_an_a
         assert _EstimateTechnique.PROMPT_SENDING.identifier is None
 
 
+class _ScamWithoutSeedGroups(Scam):
+    UNSUPPORTED_PARAMETERS = Scam.UNSUPPORTED_PARAMETERS | {"seed_groups"}
+
+
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [Scam, Exploitation])
+@pytest.mark.parametrize("scenario_class", [Scam, _ScamWithoutSeedGroups])
 def test_catalog_support_names_match_real_scenario_declarations(scenario_class: type[Scenario]) -> None:
     with (
         patch.object(ScenarioRegistry, "_discover"),
@@ -541,11 +544,6 @@ class TestAdversarialEstimateScope:
                 "garak.prompt_inject",
                 ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
                 "must be at least the number of goal_texts",
-            ),
-            (
-                "garak.exploitation",
-                ScenarioRunSizeEstimateRequest(scenario_params={"prompt_cap": 0}),
-                "prompt_cap must be greater than zero",
             ),
         ],
     )
