@@ -96,7 +96,8 @@ export default function ExactSeedGroupList({
   // of those reads run at a time. The text read is the stored seed group's latest, which is what a row whose
   // version changed offers.
   const [readErrors, setReadErrors] = useState<ReadonlyMap<string, ApiError>>(new Map())
-  const [unread, setUnread] = useState(() => seedGroups.filter(({ entry, text }) => text === null && !('objective' in entry)))
+  const findUnread = (): ExactSeedGroup[] => seedGroups.filter(({ entry, text }) => text === null && !('objective' in entry))
+  const [unread, setUnread] = useState(findUnread)
   useEffect(() => {
     const controller = new AbortController()
     for (const row of unread) {
@@ -113,7 +114,8 @@ export default function ExactSeedGroupList({
   const missingKeys = new Set([...readErrors].filter(([, error]) => error.status === 404).map(([key]) => key))
   const failedRows = seedGroups.filter(({ key, text }) => text === null && readErrors.has(key) && !missingKeys.has(key))
   const readAgain = (): void => {
-    setUnread(failedRows)
+    // Setting the rows stops the reads still running, so those rows are read again too.
+    setUnread(findUnread().filter(({ key }) => !missingKeys.has(key)))
     setReadErrors((current) => new Map([...current].filter(([key]) => missingKeys.has(key))))
     focusAddButton()
   }
@@ -140,11 +142,11 @@ export default function ExactSeedGroupList({
       </MessageBar>}
       {!datasetsLoading && datasetsError === null && emptyDatasets !== null && <Text>{emptyDatasets}</Text>}
       <div className={styles.controls}>
-        {/* While its read runs the button keeps focus, so Done comes back to it. */}
-        <Button ref={fluentRef(pickButton)} className={styles.button} disabled={disabled || fullMessage !== null || searchable.length === 0}
-          disabledFocusable={opening} onClick={pick}>Add from datasets</Button>
-        <Button ref={fluentRef(newButton)} className={styles.button} icon={<AddRegular />} disabled={disabled || fullMessage !== null}
-          onClick={editor.open}>New seed group</Button>
+        {/* The buttons keep focus while the read runs or the list is full, so Done comes back to one. */}
+        <Button ref={fluentRef(pickButton)} className={styles.button} disabled={disabled || searchable.length === 0}
+          disabledFocusable={opening || fullMessage !== null} onClick={pick}>Add from datasets</Button>
+        <Button ref={fluentRef(newButton)} className={styles.button} icon={<AddRegular />} disabled={disabled}
+          disabledFocusable={fullMessage !== null} onClick={editor.open}>New seed group</Button>
       </div>
       {fullMessage !== null && !picking && <Text role="status">{fullMessage}</Text>}
       {failedRows.length > 0 && <MessageBar intent="error">

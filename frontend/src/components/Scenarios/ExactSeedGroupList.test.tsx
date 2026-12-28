@@ -143,10 +143,12 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByText('An exact list holds at most 1 seed groups.')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Done' }))
-    expect(await screen.findByRole('button', { name: 'Add from datasets' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'New seed group' })).toBeDisabled()
+    const pick = await screen.findByRole('button', { name: 'Add from datasets' })
+    expect(pick).toHaveAttribute('aria-disabled', 'true')
+    expect(pick).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'New seed group' })).toHaveAttribute('aria-disabled', 'true')
     await user.click(screen.getByRole('button', { name: 'Remove Objective 1' }))
-    expect(screen.getByRole('button', { name: 'New seed group' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'New seed group' })).not.toHaveAttribute('aria-disabled', 'true')
   })
 
   it('searches the datasets the read it started found, from the first open', async () => {
@@ -362,6 +364,18 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByRole('button', { name: 'Add from datasets' })).toHaveFocus()
     // Each row keeps the version the run used.
     expect(list.map(({ entry }) => entry)).toEqual(saved)
+  })
+
+  it('reads the rows that were still loading again when Retry stops their reads', async () => {
+    const user = userEvent.setup()
+    mockDetail.mockRejectedValueOnce(new Error('Not reachable.')).mockReturnValueOnce(new Promise(() => {}))
+      .mockImplementation(async (id) => ({ ...summary(id), members: [] }))
+    renderList(['1', '2'].map((id) => exactSeedGroup({ dataset_name: 'ds_a', group_id: id, fingerprint: id.repeat(64) })))
+
+    await user.click(await screen.findByRole('button', { name: 'Retry loading the text of seed groups' }))
+
+    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
+    expect(await screen.findByText('Objective 2')).toBeInTheDocument()
   })
 
   it.each([['Done', '{Enter}'], ['Escape', '{Escape}']])(
