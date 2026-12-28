@@ -131,40 +131,48 @@ function serverPromptErrors(err: unknown): Partial<Record<EditableAdversarialPro
   return result
 }
 
-interface TechniqueEditorProps {
-  onClose?: () => void
-  onCreated?: () => void
+interface RunTechniqueJob {
+  kind: 'run'
   /** Both configurations remain source-pinned. The initial value can include applied run-local edits. */
-  original?: TechniqueConfiguration
+  original: TechniqueConfiguration
   initial?: TechniqueConfiguration | undefined
-  onApplied?: (result: TechniqueEditResponse) => void
+  onApplied: (result: TechniqueEditResponse) => void
   autoApply?: boolean
   onPending?: () => void
   onInvalid?: () => void
   disabled?: boolean
-  /** The saved technique to change, instead of creating one or changing one run's settings. */
-  savedName?: string
-  /** Called once the saved technique is changed. */
-  onSaved?: () => void
+}
+
+/** What the editor is opened for: a new technique, a registered one's settings for one run, or a change to a saved one. */
+type TechniqueEditorJob =
+  | { kind: 'create'; onCreated: () => void }
+  | RunTechniqueJob
+  | { kind: 'saved'; name: string; onSaved: () => void }
+
+const NOT_A_RUN: Partial<RunTechniqueJob> = {}
+
+interface TechniqueEditorProps {
+  job: TechniqueEditorJob
+  onClose?: () => void
 }
 
 /** Shared creation, saved-technique, and run-local editor. A run-local edit never registers a technique. */
-export default function TechniqueEditor({
-  onClose, onCreated, original, initial, onApplied, autoApply = false, onPending, onInvalid, disabled = false,
-  savedName, onSaved,
-}: TechniqueEditorProps) {
+export default function TechniqueEditor({ job, onClose }: TechniqueEditorProps) {
   const styles = useTechniqueEditorStyles()
-  const savedEdit = useSavedEntryEdit<TechniqueRecipe>('techniques', savedName ?? null)
-  const editing = original !== undefined
-  const changingSaved = savedName !== undefined
-  const creating = !editing && !changingSaved
+  const {
+    original, initial, onApplied, autoApply = false, onPending, onInvalid, disabled = false,
+  } = job.kind === 'run' ? job : NOT_A_RUN
+  const savedEdit = useSavedEntryEdit<TechniqueRecipe>('techniques', job.kind === 'saved' ? job.name : null)
+  const editing = job.kind === 'run'
+  const changingSaved = job.kind === 'saved'
+  const creating = job.kind === 'create'
   const configuration = initial ?? original
   const [types, setTypes] = useState<TechniqueTypeEntry[]>([])
   const [targetOptions, setTargetOptions] = useState<RegistryReferenceOption[]>([])
   const [converters, setConverters] = useState<ConverterInstance[]>([])
   const converterOptions = converters.map((entry) => ({ name: entry.converter_id, type: entry.identifier.class_name }))
   const [selectedType, setSelectedType] = useState(configuration?.attack_type ?? '')
-  const [name, setName] = useState(savedName ?? configuration?.source_name ?? '')
+  const [name, setName] = useState(job.kind === 'saved' ? job.name : configuration?.source_name ?? '')
   const [description, setDescription] = useState(configuration?.settings.description ?? '')
   const [tags, setTags] = useState('')
   const [values, setValues] = useState<Record<string, ParameterFormValue>>(() =>
@@ -435,7 +443,7 @@ export default function TechniqueEditor({
     setFocusRequest({ field })
   }
 
-  const saveChanges = async (): Promise<void> => {
+  const saveChanges = async (onSaved: () => void): Promise<void> => {
     if (savedForm.error !== null) { fail(savedForm.error); return }
     if (savedEdit.outdated || !savedForm.recipe || !savedForm.changed) return
     setSubmitting(true)
@@ -445,7 +453,7 @@ export default function TechniqueEditor({
     if (!active.current) return
     setSubmitting(false)
     if (refusal) fail(refusal.message)
-    else onSaved?.()
+    else onSaved()
   }
 
   const lookAgain = async (): Promise<void> => {
@@ -487,7 +495,7 @@ export default function TechniqueEditor({
         if (active.current) onApplied?.(response)
       } else {
         await techniquesApi.createTechnique({ name, ...settings, persist })
-        if (active.current) onCreated?.()
+        if (active.current && job.kind === 'create') job.onCreated()
       }
     } catch (err) {
       if (active.current) {
@@ -661,7 +669,7 @@ export default function TechniqueEditor({
       <DialogSurface className={styles.surface}>
         <DialogBody className={styles.body}>
           <DialogTitle>
-            {changingSaved ? `Edit technique '${savedName}'` : editing ? 'Edit technique' : 'New technique'}
+            {job.kind === 'saved' ? `Edit technique '${job.name}'` : editing ? 'Edit technique' : 'New technique'}
           </DialogTitle>
           <DialogContent className={styles.content}>
             {content}
@@ -689,7 +697,7 @@ export default function TechniqueEditor({
                 || persist === null
                 || (changingSaved && (savedEdit.outdated || !savedForm.changed))}
               disabledFocusable={persist === null || (changingSaved && submitting)}
-              onClick={() => { void (changingSaved ? saveChanges() : submit()) }}>
+              onClick={() => { void (job.kind === 'saved' ? saveChanges(job.onSaved) : submit()) }}>
               {submitting
                 ? editing ? 'Applying...' : persist ? 'Saving...' : 'Adding...'
                 : changingSaved ? 'Save changes'

@@ -191,8 +191,8 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
         </div>
       )}
       {createOpen && <CreateTechniqueDialog onClose={closeCreate} onCreated={() => { closeCreate(); void load() }} />}
-      {edited && <TechniqueEditor savedName={edited.name} onClose={closeEdit}
-        onSaved={() => { closeEdit(); watchFocus(); void load() }} />}
+      {edited && <TechniqueEditor onClose={closeEdit}
+        job={{ kind: 'saved', name: edited.name, onSaved: () => { closeEdit(); watchFocus(); void load() } }} />}
     </div>
   )
 }

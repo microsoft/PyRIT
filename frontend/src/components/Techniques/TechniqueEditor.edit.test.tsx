@@ -40,7 +40,7 @@ const onClose = jest.fn()
 function renderEdit(): void {
   render(
     <FluentProvider theme={webLightTheme}>
-      <TechniqueEditor savedName="escalate" onSaved={onSaved} onClose={onClose} />
+      <TechniqueEditor job={{ kind: 'saved', name: 'escalate', onSaved }} onClose={onClose} />
     </FluentProvider>,
   )
 }
