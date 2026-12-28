@@ -149,9 +149,6 @@ export default function ScenarioRunPreviewDialog({
                         : `${exactList.seedGroups.length} selected seed groups`}
                     </Text>
                     <SelectedSeedGroupsList {...exactList} />
-                    <Text size={200} className={styles.hint}>
-                      Runs these seed groups without dataset limits or filters
-                    </Text>
                   </div>
                 </dd>
               </div>}
