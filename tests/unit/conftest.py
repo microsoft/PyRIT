@@ -56,9 +56,11 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     """
     Name a hung test in the log, next to the stack traces that pytest's ``faulthandler_timeout`` prints.
 
-    The traces alone do not name a test that waits in an ``await``: they show only the event loop.
+    The traces alone do not name a test that waits in an ``await``: they show only the event loop. A test that
+    fails and then hangs in its teardown gets only the name, because pytest cancels the traces when a test fails.
     """
-    timeout = float(item.config.getini("faulthandler_timeout"))
+    has_faulthandler = item.config.pluginmanager.hasplugin("faulthandler")
+    timeout = float(item.config.getini("faulthandler_timeout")) if has_faulthandler else 0
     if not timeout:
         return (yield)
     # Write where faulthandler does: a running test's own output is captured, and lost when the job is stopped.
