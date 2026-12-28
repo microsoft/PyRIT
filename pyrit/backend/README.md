@@ -486,8 +486,9 @@ save one:
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
   cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
   another kind's `auth_mode` or `server_credential`). A parameter's number that a browser only wrote another way, such
-  as 2 for 2.0, stays as it was saved. Its class or attack type and who saved it can't change (**422**). The entry is
-  rebuilt through
+  as 2 for 2.0, stays as it was saved. So does a whole number above 2**53 that rounds to the same value in a browser:
+  9007199254740992 sent for a saved 9007199254740993 changes nothing. Its class or attack type and who saved it can't
+  change (**422**). The entry is rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
   saved, the **403** for settings only an administrator can use, the checks for a server credential this server
   lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be

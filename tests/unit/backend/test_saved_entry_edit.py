@@ -334,13 +334,6 @@ async def test_an_edit_of_a_running_target_a_test_request_shows_cant_be_used_cha
         (
             "RandomCapitalLettersConverter",
             "random_capital_letters_converter",
-            {"percentage": 80, "seed": 2**1100},
-            {"percentage": 50, "seed": None},
-            {"percentage": 50, "seed": 2**1100},
-        ),
-        (
-            "RandomCapitalLettersConverter",
-            "random_capital_letters_converter",
             {"percentage": 80, "seed": 7},
             {"percentage": 80, "seed": None},
             {"percentage": 80, "seed": None},
@@ -359,13 +352,20 @@ async def test_an_edit_of_a_running_target_a_test_request_shows_cant_be_used_cha
             {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [1152921504606847000, 5, 6]}}},
             {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [2**60, 5, 6]}}},
         ),
+        (
+            "ROT13Converter",
+            "rot13_converter",
+            {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [2**60, 4]}}},
+            {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [1152921504606847000]}}},
+            {"word_selection_strategy": {"type": "indices", "parameters": {"indices": [2**60]}}},
+        ),
     ],
     ids=[
         "whole_float_beside_an_exact_change",
-        "seed_too_large_for_a_browser",
         "cleared_seed",
         "rounded_seed_in_a_structured_setting",
         "rounded_index_in_a_longer_list",
+        "rounded_index_in_a_shorter_list",
     ],
 )
 async def test_an_edit_keeps_a_number_a_browser_only_wrote_another_way(

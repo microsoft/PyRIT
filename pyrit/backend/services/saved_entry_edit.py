@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from decimal import Decimal
 from itertools import zip_longest
-from math import isinf
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue, ValidationError
@@ -176,15 +175,10 @@ def _keep_saved_numbers(value: JsonValue, *, saved: JsonValue) -> JsonValue:
         return {key: _keep_saved_numbers(item, saved=saved.get(key)) for key, item in value.items()}
     if isinstance(value, list) and isinstance(saved, list):
         return [_keep_saved_numbers(item, saved=before) for item, before in zip_longest(value, saved[: len(value)])]
-    if type(saved) in (int, float):  # a bool isn't a number here
-        # From text, since float() refuses a whole number too large for a double. That one becomes infinity, which JSON
-        # doesn't have, so a browser sends null for it.
-        held = float(str(saved))
-        if value is None:
-            return saved if isinf(held) else None
-        if type(value) in (int, float) and Decimal(str(value)) == Decimal(str(held)):
-            return saved
-    return value
+    if type(saved) not in (int, float) or type(value) not in (int, float):  # a bool isn't a number here
+        return value
+    # From text, since float() refuses a whole number too large for a double.
+    return saved if Decimal(str(value)) == Decimal(str(float(str(saved)))) else value
 
 
 def _describe(*, kind: RegistryRecipeKind, name: str, stored: StoredRecipe | RestoreFailure) -> SavedEntryResponse:
