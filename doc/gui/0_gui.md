@@ -105,6 +105,11 @@ Use **New attack** to start a blank draft. The **History** tab
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
 
+Select the info icon below a message to see **Generation details**: the saved
+temperature evidence and, when the provider reported it, the token counts (for
+example `Tokens: 160 (input: 128, output: 32)`). Messages with no saved details
+show no icon.
+
 Long message text shows an eight-line preview with a **Show more** or **Show less**
 control. This only changes the display, not the saved conversation, copying, or exports.
 
@@ -376,7 +381,7 @@ charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
 capabilities.
-See [target capability discovery](../code/targets/0_prompt_targets.md#discovering-live-target-capabilities)
+See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 
 ![Registry page with registered targets and component tabs](images/registry.png)
@@ -409,6 +414,10 @@ A dataset that isn't loaded yet shows what its provider declares, including its 
 and paper but not its authors, which come from stored seeds, and a **Load dataset**
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
+
+**Reload** on a loaded dataset's page gets a new copy from its provider. It replaces every
+stored row, edits included, so it asks first. If it fails, or someone changes the dataset
+meanwhile, the stored rows stay.
 
 Each row's **…** menu copies the full text of a text row, opens **Details** below the
 table, or stages the row in Chat without copying text or reattaching files. **Use in a
@@ -465,9 +474,7 @@ returns to the catalog.
 A change names the dataset version it started from. When a teammate changed other rows, or
 other fields of the same row, meanwhile, it saves with their changes kept; when you both
 changed a field, or you removed something they changed, your edits stay in the drawer with
-their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
-dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
-stored rows, edits included.
+their version above it, and **Use theirs** or **Keep mine** settles each one.
 
 ### Generate datasets
 

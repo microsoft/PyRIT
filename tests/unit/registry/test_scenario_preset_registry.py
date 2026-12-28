@@ -14,13 +14,13 @@ from uuid import uuid4
 import pytest
 
 from pyrit.models import (
-    DatasetSourceInput,
     Parameter,
-    ScenarioDatasetRequest,
+    ScenarioDatasetSettings,
     ScenarioPreset,
     ScenarioPresetLaunchDefaults,
     ScenarioSuite,
     ScenarioSuiteEntry,
+    SeedGroupQuery,
 )
 from pyrit.registry import (
     ConverterRegistry,
@@ -140,11 +140,7 @@ class TestPresetCrud:
             description="Nightly smoke",
             author="tester",
             techniques=["crescendo"],
-            datasets=ScenarioDatasetRequest(
-                sources=[DatasetSourceInput(name="harmbench")],
-                max_total=25,
-                filters={"harm_categories": ["violence"]},
-            ),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -154,6 +150,63 @@ class TestPresetCrud:
 
         assert read_back is not None
         assert read_back.preset == preset
+
+    def test_a_preset_saved_before_seed_groups_opens_with_the_scenario_defaults(
+        self, *, registry: ScenarioPresetRegistry, scenario_registry: MagicMock, tmp_path: Path
+    ) -> None:
+        document = {
+            "scenario_name": SCENARIO_NAME,
+            "scenario_params": {"max_turns": 3},
+            "datasets": {"max_per_dataset": 3, "filters": {"data_types": ["text"]}},
+        }
+        content = json.dumps(document)
+        (tmp_path / "old.json").write_text(content, encoding="utf-8")
+        scenario_registry.get_dataset_defaults.return_value = ScenarioDatasetSettings(
+            dataset_names=["one", "two", "three"], max_seed_groups=10
+        )
+
+        loaded = registry.get_preset(name="old")
+
+        assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(
+            data_types=["text"], max_seed_groups=9
+        )
+        assert [stored.preset for stored in registry.list_presets()] == [loaded.preset]
+        scenario_registry.get_dataset_defaults.assert_called_with(SCENARIO_NAME, scenario_params={"max_turns": 3})
+        assert (tmp_path / "old.json").read_text(encoding="utf-8") == content
+
+    def test_a_preset_saved_without_a_limit_keeps_its_scenarios_old_one(
+        self, *, registry: ScenarioPresetRegistry, scenario_registry: MagicMock, tmp_path: Path
+    ) -> None:
+        document = {"scenario_name": "airt.rapid_response", "datasets": {"sources": [{"name": "airt_hate"}]}}
+        (tmp_path / "old.json").write_text(json.dumps(document), encoding="utf-8")
+        scenario_registry.get_dataset_defaults.return_value = ScenarioDatasetSettings(
+            dataset_names=["airt_hate", "airt_violence"], max_seed_groups=28
+        )
+
+        loaded = registry.get_preset(name="old")
+
+        assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(
+            dataset_names=["airt_hate"], max_seed_groups=4
+        )
+
+    def test_a_preset_saved_before_seed_groups_opens_when_its_scenario_is_gone(
+        self,
+        *,
+        registry: ScenarioPresetRegistry,
+        scenario_registry: MagicMock,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        document = {"scenario_name": "gone", "datasets": {"sources": [{"name": "one"}], "max_total": 4}}
+        (tmp_path / "old.json").write_text(json.dumps(document), encoding="utf-8")
+        scenario_registry.get_dataset_defaults.side_effect = KeyError("gone")
+
+        loaded = registry.get_preset(name="old")
+
+        assert loaded is not None and loaded.preset.seed_groups == SeedGroupQuery(
+            dataset_names=["one"], max_seed_groups=4
+        )
+        assert "Could not read the default datasets of scenario 'gone'" in caplog.text
 
     def test_update_with_the_version_from_a_read_succeeds(self, registry: ScenarioPresetRegistry) -> None:
         created = registry.save_preset(preset=_preset(), expected_version=None)
@@ -635,6 +688,20 @@ class TestAdvisoryValidation:
         assert [issue.field for issue in issues] == ["techniques"]
         assert "not_a_technique" in issues[0].message
         assert "crescendo" not in issues[0].message
+
+    def test_a_removed_technique_says_what_to_select_instead(
+        self, registry: ScenarioPresetRegistry, scenario_registry: MagicMock
+    ) -> None:
+        metadata = _metadata()
+        metadata.technique_class.__removed_techniques__ = {"get_key": "Select the dataset 'keys' instead."}
+        scenario_registry.get_registered_class_metadata.return_value = metadata
+
+        issues = registry.check_preset(preset=_preset(techniques=["get_key", "not_a_technique"]))
+
+        assert [issue.field for issue in issues] == ["techniques", "techniques"]
+        assert issues[0].message.endswith("Select the dataset 'keys' instead.")
+        assert "not_a_technique" in issues[1].message
+        assert "get_key" not in issues[1].message
 
     def test_an_aggregate_technique_is_not_reported_as_unknown(
         self, registry: ScenarioPresetRegistry, scenario_registry: MagicMock
