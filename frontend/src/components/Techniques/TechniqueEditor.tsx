@@ -49,8 +49,8 @@ const SETTING_LABELS: Readonly<Record<string, string>> = {
   adversarial_chat: 'Adversarial target',
   ...PROMPT_LABELS,
 }
-const SAVED_TECHNIQUE_REACH = 'From now on, scans that use this technique get the new settings. Scans already running '
-  + "keep the old ones. A scan that changed its settings for one run can't be resumed or run again as it was."
+const SAVED_TECHNIQUE_REACH = 'Scans use your changes from now on, except scans already running. A scan that changed '
+  + "this technique's settings for one run can't be resumed or run again as it was."
 const TEMPORARY_TECHNIQUE_NOTE = 'A Temporary technique is gone after the backend restarts or is reinitialized.'
 
 type TechniqueReferences = Pick<CreateTechniqueRequest, 'request_converters' | 'response_converters' | 'adversarial_chat'>

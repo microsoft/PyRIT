@@ -542,7 +542,7 @@ describe("CreateTargetDialog", () => {
   const defaultProps = {
     open: true,
     onClose: jest.fn(),
-    onCreated: jest.fn(),
+    job: { kind: "create" as const, onCreated: jest.fn() },
   };
 
   let dialogAccessibilityObserver: MutationObserver;
@@ -824,7 +824,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -868,7 +868,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -920,7 +920,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -1337,7 +1337,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -1426,7 +1426,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -1894,7 +1894,7 @@ describe("CreateTargetDialog", () => {
         private: false,
       });
     });
-    expect(defaultProps.onCreated).toHaveBeenCalledTimes(1);
+    expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1);
   });
 
   it("should show missing instance token guidance and allow retrying with an entered token", async () => {
@@ -1922,13 +1922,13 @@ describe("CreateTargetDialog", () => {
     await user.click(await findSubmitButton());
 
     expect(await screen.findByText(detail)).toBeVisible();
-    expect(defaultProps.onCreated).not.toHaveBeenCalled();
+    expect(defaultProps.job.onCreated).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", { name: /Model \/ Deployment Name/ })).toHaveValue("gpt-4.1");
 
     await user.type(screen.getByLabelText("GitHub Token", { selector: "input" }), "test-github-token");
     await user.click(await screen.findByRole("button", { name: "Create as Temporary" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenLastCalledWith({
       name: "github_copilot_gpt_4_1",
       persist: false,
@@ -2163,7 +2163,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -2220,7 +2220,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -2262,7 +2262,7 @@ describe("CreateTargetDialog", () => {
 
     render(
       <TestWrapper>
-        <CreateTargetDialog {...defaultProps} onCreated={onCreated} />
+        <CreateTargetDialog {...defaultProps} job={{ kind: "create", onCreated }} />
       </TestWrapper>
     );
 
@@ -3265,7 +3265,7 @@ describe("CreateTargetDialog saving", () => {
   const defaultProps = {
     open: true,
     onClose: jest.fn(),
-    onCreated: jest.fn(),
+    job: { kind: "create" as const, onCreated: jest.fn() },
   };
 
   let dialogAccessibilityObserver: MutationObserver;
@@ -3400,7 +3400,7 @@ describe("CreateTargetDialog saving", () => {
     expect(screen.getByRole("radio", { name: /Identity-based/ })).toBeChecked();
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "openai_chat_gpt_4o",
       type: "OpenAIChatTarget",
@@ -3557,7 +3557,7 @@ describe("CreateTargetDialog saving", () => {
     await pasteInto(user, screen.getByPlaceholderText("https://example.com/"), "https://agent.example.com");
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "a2a",
       type: "A2ATarget",
@@ -3605,7 +3605,7 @@ describe("CreateTargetDialog saving", () => {
     await pasteInto(user, screen.getByRole("textbox", { name: header }), "x-api-key");
     await user.click(alternative);
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith(expect.objectContaining({
       auth_mode: mode,
       params: { endpoint: AZURE_ENDPOINT, model_name: "gpt-4o" },
@@ -3656,7 +3656,7 @@ describe("CreateTargetDialog saving", () => {
     ));
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "openai_chat_gpt_4o",
       type: "OpenAIChatTarget",
@@ -3695,7 +3695,7 @@ describe("CreateTargetDialog saving", () => {
       `Saved targets can't use an API key yet. ${TEMPORARY_NOTE}`,
     );
     await user.click(screen.getByRole("button", { name: "Create as Temporary" }));
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "openai_chat_gpt_4o",
       type: "OpenAIChatTarget",
@@ -3742,7 +3742,7 @@ describe("CreateTargetDialog saving", () => {
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Create as Temporary" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "openai_chat_gpt_4o",
       type: "OpenAIChatTarget",
@@ -3817,7 +3817,7 @@ describe("CreateTargetDialog saving", () => {
 
     expect(screen.queryByText("This target can't be saved")).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "a2a",
       type: "A2ATarget",
@@ -3888,7 +3888,7 @@ describe("CreateTargetDialog saving", () => {
     expect(screen.queryByText(/It can still be created without saving it/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Create as Temporary" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget.mock.calls.map(([request]) => request.persist)).toEqual([true, false]);
     expect(mockedTargetsApi.createTarget.mock.calls[1][0]).toEqual({
       ...mockedTargetsApi.createTarget.mock.calls[0][0],
@@ -4374,7 +4374,7 @@ describe("CreateTargetDialog saving", () => {
     await user.selectOptions(select, "startup_chat");
     await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "weighted_round_robin",
       type: "RoundRobinTarget",
@@ -4432,7 +4432,7 @@ describe("CreateTargetDialog saving", () => {
     );
     await user.click(screen.getByRole("button", { name: "Create as Temporary" }));
 
-    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(defaultProps.job.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "weighted_round_robin",
       type: "RoundRobinTarget",

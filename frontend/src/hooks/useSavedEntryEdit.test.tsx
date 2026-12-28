@@ -119,14 +119,15 @@ describe('useSavedEntryEdit', () => {
   it.each([
     ['another type', { class_name: 'AsciiArtConverter' }],
     ['another attack', { type: 'CrescendoAttack' }],
-    ['a copy', { source: 'original' }],
   ])("doesn't put the changes on %s that was saved under the name since", async (_label, other) => {
     mockedApi.replace.mockRejectedValue(axiosError(409, { type: '/errors/entry-changed', detail: 'It changed.' }))
     const result = await renderReadEntry()
     await act(async () => { await result.current.save(recipe({ offset: 2 })) })
     const { reading } = result.current
 
-    mockedApi.read.mockResolvedValueOnce({ version: 'v2', problem: null, recipe: { ...recipe({ offset: 1 }), ...other } })
+    mockedApi.read.mockResolvedValueOnce({
+      version: 'v2', problem: null, recipe: { ...recipe({ offset: 1 }), ...other },
+    })
     let refusal: SavedEntryRefusal | null = null
     await act(async () => { refusal = await result.current.lookAgain(recipe({ offset: 2 })) })
 

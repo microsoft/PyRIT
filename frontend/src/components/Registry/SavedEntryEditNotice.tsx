@@ -1,6 +1,7 @@
 import { Button, MessageBar, MessageBarActions, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 
 import type { SavedEntryEdit } from '@/hooks/useSavedEntryEdit'
+import { sameJson } from '@/utils/savedRecipe'
 
 interface SavedEntryEditNoticeProps {
   edit: Pick<SavedEntryEdit<unknown>, 'reading' | 'unavailable' | 'retry'>
@@ -12,11 +13,11 @@ interface SavedEntryEditNoticeProps {
   reach?: string
 }
 
-/** Says whether a saved entry can be changed, what changing it reaches, and after Look again, what to check. */
+/** Says whether a saved entry can be changed, what changing it reaches, and after Look again, what that found. */
 export default function SavedEntryEditNotice({
   edit, singular, settingLabel = (name) => name,
-  reach = `From now on, chats and runs that use this ${singular} get the new settings. Work already running, and other `
-    + 'entries that use it, keep the old ones until PyRIT is reinitialized or the backend restarts.',
+  reach = 'Chats and runs use your changes from now on, except work already running. Entries that use this '
+    + `${singular} change after PyRIT is reinitialized or restarts.`,
 }: SavedEntryEditNoticeProps) {
   if (edit.unavailable !== null) {
     return (
@@ -27,16 +28,18 @@ export default function SavedEntryEditNotice({
     )
   }
   if (edit.reading === null) return <Spinner label={`Loading saved ${singular}...`} />
-  const { alsoChanged } = edit.reading
+  const { alsoChanged, saved, draft } = edit.reading
   return (
     <>
       <Text>{reach}</Text>
       {alsoChanged && (
-        <MessageBar intent="warning">
+        <MessageBar intent={alsoChanged.length > 0 ? 'warning' : 'info'}>
           <MessageBarBody role="status">
-            These are the latest settings, with your changes on top.
-            {alsoChanged.length > 0 && ` Also changed since you opened it: ${alsoChanged.map(settingLabel).join(', ')}.`} Check them, then
-            save.
+            {sameJson(saved, draft)
+              ? 'The saved settings already have your changes.'
+              : 'These are the latest settings, with your changes on top.'}
+            {alsoChanged.length > 0
+              && ` Someone else also changed ${alsoChanged.map(settingLabel).join(', ')}; saving replaces their ${alsoChanged.length === 1 ? 'value' : 'values'}.`}
           </MessageBarBody>
         </MessageBar>
       )}

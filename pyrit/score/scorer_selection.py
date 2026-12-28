@@ -17,11 +17,12 @@ execution fallback. Execution outcomes never advance the pool.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from pyrit.models import (
     Condition,
+    RequirementSummary,
     ScenarioRunPlanGroupKind,
     ScenarioRunPlanScorerBinding,
     Scorable,
@@ -88,6 +89,13 @@ _MISSING_CAPABILITY: dict[ScorerCapabilityName, str] = {
         "does not keep a float value on each true/false verdict. Use a FloatScaleThresholdScorer, "
         "or a TrueFalseFallbackScorer whose scorers both keep one"
     ),
+}
+
+#: What each capability gives a consumer, as a phrase that completes "a scorer with ...".
+_CAPABILITY_PHRASES: dict[ScorerCapabilityName, str] = {
+    ScorerCapabilityName.TRUE_FALSE: "true/false verdicts",
+    ScorerCapabilityName.FLOAT_SCALE: "float-scale scores",
+    ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE: "a float value kept on each true/false verdict",
 }
 
 
@@ -250,6 +258,30 @@ class ScorerRequirements:
                 for options in _sorted_condition_sets(unmet)
             )
         return errors
+
+    def describe(self) -> list[RequirementSummary]:
+        """
+        Name and describe each requirement, for the catalog to show before a run.
+
+        Returns:
+            list[RequirementSummary]: Required capabilities, then the evaluation, then one entry
+                per condition set, in a stable order; empty when nothing is required.
+        """
+        summaries = [
+            RequirementSummary(name=capability.value, description=_CAPABILITY_PHRASES[capability])
+            for capability in sorted(self.required, key=lambda item: item.value)
+        ]
+        if self.evaluation is not None:
+            summaries.append(RequirementSummary(name="evaluation", description=f"the '{self.evaluation}' evaluation"))
+        for options in _sorted_condition_sets(self.conditions):
+            names = " or ".join(condition.__name__ for condition in options)
+            summaries.append(
+                RequirementSummary(
+                    name="conditions:" + "|".join(condition.get_discriminator() for condition in options),
+                    description=f"support for {names} conditions",
+                )
+            )
+        return summaries
 
     def validate(self, *, scorer: Scorer) -> None:
         """
@@ -455,8 +487,8 @@ class NoCompatibleScorerError(ValueError):
             )
         if requirements.evaluation is None and None not in available_evaluations:
             lines.append(
-                "This population requires no evaluation, and every candidate is bound to one. Declare "
-                "scorer_requirements on its dataset, or add a candidate without an evaluation."
+                "This population requires no evaluation, and every candidate is bound to one. "
+                "Add a candidate without an evaluation."
             )
         lines.extend(mismatch.describe() for mismatch in self.mismatches)
         super().__init__("\n".join(lines))
@@ -570,6 +602,26 @@ class CompatibleScorers:
     def evaluations(self) -> tuple[str | None, ...]:
         """Each candidate's evaluation key, in pool order."""
         return tuple(candidate.evaluation for candidate in self._candidates)
+
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> CompatibleScorers:
+        """
+        Copy the pool with a policy for blocked scoring requests, as ``Scorer.with_scorer_block_policy`` does.
+
+        Args:
+            raise_if_scorer_blocks (bool): Whether scoring raises when a scorer's own target blocks the request.
+
+        Returns:
+            CompatibleScorers: The pool, with the same candidates in the same order.
+        """
+        return CompatibleScorers(
+            candidates=[
+                replace(
+                    candidate,
+                    scorer=candidate.scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks),
+                )
+                for candidate in self._candidates
+            ]
+        )
 
     def select(
         self,

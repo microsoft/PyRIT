@@ -51,7 +51,6 @@ from pyrit.registry.registry_recipe_restore import RecipeRejectedError, Registry
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
     check_saveable_class,
-    check_saved_copy_params,
     check_saved_entry_params,
     get_server_fallback_parameters,
     is_same_saved_class_module,
@@ -167,7 +166,7 @@ class RegistryEntryChangedError(Exception):
 
 
 class SavedEntryEditError(ValueError):
-    """An edit would change what a saved entry keeps: its class or attack type, what a copy copies, or who saved it."""
+    """An edit would change what a saved entry keeps: its class or attack type, or who saved it."""
 
 
 class SavedEntryUnusableError(Exception):
@@ -478,74 +477,6 @@ def _check_saved_class_and_params(
     return cast("Sequence[Parameter]", metadata.parameters)
 
 
-async def prepare_saved_copy_params_async(
-    *, registry: InstanceHoldingRegistry[Any, Any], type_name: str, cls: type, params: Mapping[str, Any]
-) -> dict[str, Any]:
-    """
-    Refuse the changes a copy to save can't hold.
-
-    A copy is rebuilt from the entry it copies, which keeps where requests go and how they sign in, so only the
-    changes are checked: they can't hold a credential or name a Temporary entry. A reference the changes clear
-    takes the configured default, so the recipe names that entry, as it does for an entry that isn't a copy.
-
-    Args:
-        registry (InstanceHoldingRegistry[Any, Any]): The registry the copy's class is registered in.
-        type_name (str): The name the class is registered under.
-        cls (type): The class the copy is built from.
-        params (Mapping[str, Any]): The copy's changes.
-
-    Returns:
-        dict[str, Any]: The changes to build and save the copy with.
-
-    Raises:
-        NotSaveableError: If a change holds a credential, names a Temporary entry, or clears a reference whose
-            default won't exist after a restart.
-        ValueError: If a change is one the API can't set, which restore can't pass either.
-    """
-    saved_params = dict(params)
-    metadata = await asyncio.to_thread(registry.get_registered_class_metadata, type_name)
-    if metadata is None:
-        # Restore falls back to the class itself the same way, so saving never checks less than restoring.
-        metadata = await asyncio.to_thread(registry.get_class_metadata, cls)
-    parameters = metadata.parameters
-    try:
-        check_saved_copy_params(parameters=parameters, params=saved_params)
-    except SavedEntryRefusedError as error:
-        raise NotSaveableError(str(error)) from error
-    # A reference the changes leave out comes from the copied entry, so only the ones they clear take a default.
-    changed = [parameter for parameter in parameters if parameter.name in saved_params]
-    _name_default_references(cls=cls, parameters=changed, params=saved_params)
-    _refuse_values_restore_cant_pass(cls=cls, parameters=parameters, params=saved_params)
-    _refuse_temporary_references(parameters=parameters, params=saved_params)
-    return saved_params
-
-
-def copied_entry_name(*, registry: InstanceHoldingRegistry[Any, Any], kind: RegistryRecipeKind, source: object) -> str:
-    """
-    Name the registered entry a copy to save copies, preferring a name that comes back at every start.
-
-    Args:
-        registry (InstanceHoldingRegistry[Any, Any]): The registry that holds the copied entry.
-        kind (RegistryRecipeKind): The kind of entry.
-        source (object): The copied entry's object.
-
-    Returns:
-        str: The copied entry's registry name.
-
-    Raises:
-        NotSaveableError: If the copied entry is Temporary, so it won't exist after a restart.
-        ValueError: If the copied entry is no longer registered.
-    """
-    singular = kind.value.removesuffix("s")
-    entries = [entry for entry in registry.instances.get_all_instances() if entry.instance is source]
-    if not entries:
-        raise ValueError(f"The {singular} to copy is no longer registered")
-    lasting = [entry for entry in entries if registry_entry_origin(entry.metadata) is not RegistryEntryOrigin.TEMPORARY]
-    if not lasting:
-        raise NotSaveableError(f"Copies temporary {singular} '{entries[0].name}', which won't exist after a restart.")
-    return lasting[0].name
-
-
 def _refuse_values_restore_cant_pass(*, cls: type, parameters: Sequence[Parameter], params: Mapping[str, Any]) -> None:
     """
     Refuse a parameter restore can't pass, since it builds a saved entry from its recipe as the API builds one.
@@ -784,8 +715,7 @@ async def save_then_register_async(
         RegistryEntryChangedError: If the recipe an edit replaces is gone or changed since it was read.
         SavedEntryUnusableError: If the recipe an edit replaces can't be read, isn't a valid entry, or was saved by a
             newer PyRIT.
-        SavedEntryEditError: If an edit would change the entry's class or attack type, what a copy copies, or who
-            saved it.
+        SavedEntryEditError: If an edit would change the entry's class or attack type, or who saved it.
         SavedEntryConflictError: If a saved or registered entry of the kind already has the name, the name or a
             technique's tag clashes with an entry the startup scripts register, an entry the recipe names was
             deleted, an edit would make saved entries name each other in a loop or leave one that names the entry
@@ -971,8 +901,8 @@ def _refuse_unchangeable(
     A class can move within PyRIT and keep its saved entries, as restore allows, so then the module may change.
 
     Raises:
-        SavedEntryEditError: If the class or attack type, the module outside PyRIT, the converter a copy copies, or
-            who saved the entry would change.
+        SavedEntryEditError: If the class or attack type, the module outside PyRIT, or who saved the entry would
+            change.
     """
     singular = kind.value.removesuffix("s")
     if isinstance(recipe, TechniqueRecipe) or isinstance(previous, TechniqueRecipe):
@@ -987,10 +917,6 @@ def _refuse_unchangeable(
             saved=previous.class_module, registered=recipe.class_module
         ):
             raise SavedEntryEditError(f"A saved {singular}'s class can't change. Delete it and save a new one instead.")
-        if recipe.source != previous.source:
-            raise SavedEntryEditError(
-                f"The {singular} a saved copy copies can't change. Delete it and save a new one instead."
-            )
     if recipe.owner != previous.owner:
         raise SavedEntryEditError(f"Who saved a saved {singular} can't change.")
 

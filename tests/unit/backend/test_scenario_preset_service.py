@@ -17,16 +17,15 @@ from pyrit.backend.services import (
 )
 from pyrit.backend.services import scenario_preset_service as preset_service_module
 from pyrit.models import (
-    DatasetSourceInput,
     Parameter,
     PresetIssue,
     PresetTechnique,
     ResolveScenarioPresetRequest,
-    ScenarioDatasetRequest,
     ScenarioPreset,
     ScenarioPresetLaunchDefaults,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupQuery,
 )
 from pyrit.models.catalog import RegisteredScenario
 from pyrit.models.component_spec import RegisteredComponentReference
@@ -192,11 +191,7 @@ class TestPresetCrud:
             author="Grace Hopper",
             description="Nightly smoke",
             techniques=["crescendo"],
-            datasets=ScenarioDatasetRequest(
-                sources=[DatasetSourceInput(name="harmbench", max_size=10)],
-                max_total=25,
-                filters={"harm_categories": ["violence"]},
-            ),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -470,11 +465,7 @@ class TestRunSizeEstimates:
     ) -> None:
         preset = _preset(
             techniques=["crescendo"],
-            datasets=ScenarioDatasetRequest(
-                sources=[DatasetSourceInput(name="harmbench", max_size=10)],
-                max_total=25,
-                filters={"harm_categories": ["violence"]},
-            ),
+            seed_groups=SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=25, harm_categories=["violence"]),
             include_baseline=True,
             scenario_params={"max_turns": 3},
         )
@@ -486,11 +477,7 @@ class TestRunSizeEstimates:
         assert estimate_call.kwargs["scenario_name"] == SCENARIO_NAME
         request = estimate_call.kwargs["request"]
         assert request.techniques == ["crescendo"]
-        assert request.datasets is not None
-        assert request.datasets.sources is not None
-        assert request.datasets.sources[0].name == "harmbench"
-        assert request.datasets.max_total == 25
-        assert request.datasets.filters == {"harm_categories": ["violence"]}
+        assert request.seed_groups == preset.seed_groups
         assert request.include_baseline is True
         assert request.scenario_params == {"max_turns": 3}
 
@@ -503,7 +490,7 @@ class TestRunSizeEstimates:
 
         request = scenario_service.estimate_scenario_run_size_async.call_args.kwargs["request"]
         assert request.techniques is None
-        assert request.datasets is None
+        assert request.seed_groups is None
         assert request.target_name is None
 
     async def test_estimates_are_off_by_default(

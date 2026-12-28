@@ -85,7 +85,7 @@ describe('TechniqueEditor changing a saved technique', () => {
     expect(screen.getByRole('combobox', { name: 'Attack type' })).toHaveValue('CallbackAttack')
     expect(screen.getByRole('combobox', { name: 'Attack type' })).toBeDisabled()
     expect(screen.queryByRole('textbox', { name: 'Registry name' })).not.toBeInTheDocument()
-    expect(screen.getByText(/A scan that changed its settings for one run can't be resumed/)).toBeVisible()
+    expect(screen.getByText(/A scan that changed this technique's settings for one run can't be resumed/)).toBeVisible()
     expect(saveButton()).toBeDisabled()
 
     await user.type(tags, ', slow')
@@ -141,7 +141,8 @@ describe('TechniqueEditor changing a saved technique', () => {
     expect(saveButton()).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Look again' }))
 
-    expect(await screen.findByText(/Also changed since you opened it: Adversarial seed prompt\./)).toBeVisible()
+    expect(await screen.findByText(/Someone else also changed Adversarial seed prompt; saving replaces their value\./))
+      .toBeVisible()
     expect(await textbox('Description')).toHaveValue('Second note')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     await user.click(saveButton())

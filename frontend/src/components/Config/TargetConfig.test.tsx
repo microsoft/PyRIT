@@ -35,22 +35,18 @@ jest.mock("./CreateTargetDialog", () => {
   const MockDialog = ({
     open,
     onClose,
-    onCreated,
-    savedName,
-    onSaved,
+    job,
   }: {
     open: boolean;
     onClose: () => void;
-    onCreated: () => void;
-    savedName?: string;
-    onSaved?: () => void;
+    job: { kind: "create"; onCreated: () => void } | { kind: "saved"; name: string; onSaved: () => void };
   }) => {
     if (!open) return null;
-    if (savedName) {
+    if (job.kind === "saved") {
       return (
-        <div role="dialog" aria-label={`Edit target '${savedName}'`}>
+        <div role="dialog" aria-label={`Edit target '${job.name}'`}>
           <button onClick={onClose}>Cancel</button>
-          <button onClick={onSaved}>Save Changes</button>
+          <button onClick={job.onSaved}>Save Changes</button>
         </div>
       );
     }
@@ -59,7 +55,7 @@ jest.mock("./CreateTargetDialog", () => {
         <button onClick={onClose} data-testid="dialog-close">
           Cancel
         </button>
-        <button onClick={onCreated} data-testid="dialog-create">
+        <button onClick={job.onCreated} data-testid="dialog-create">
           Create
         </button>
       </div>

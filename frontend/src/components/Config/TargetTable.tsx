@@ -515,7 +515,7 @@ export default function TargetTable({
                   />
                 </TableHeaderCell>
               )}
-              <TableHeaderCell style={{ width: '180px' }}>
+              <TableHeaderCell style={{ width: '280px' }}>
                 <Tooltip content={COLUMN_TOOLTIPS.registryName} relationship="description">
                   <span className={styles.helpHeader}>Registry Name</span>
                 </Tooltip>
@@ -533,7 +533,7 @@ export default function TargetTable({
                   <span className={styles.helpHeader}>Model</span>
                 </Tooltip>
               </TableHeaderCell>
-              <TableHeaderCell style={{ width: '450px' }}>
+              <TableHeaderCell style={{ width: '280px' }}>
                 <Tooltip content={COLUMN_TOOLTIPS.endpoint} relationship="description">
                   <span className={styles.helpHeader}>Endpoint</span>
                 </Tooltip>
@@ -652,10 +652,9 @@ export default function TargetTable({
                   <CapabilityCells target={target} />
                   <TableCell className={actionCellClassName}>
                     <div className={styles.rowActions}>
-                      {/* First, so Hide and Delete line up in every row, with or without it. */}
                       {onEditTarget && (
                         <EditEntryButton singular="target" name={target.target_registry_name} origin={target.origin}
-                          disabled={detecting}
+                          disabledReason={detecting ? "It can't be edited while capabilities are being detected." : undefined}
                           onEdit={(button) => { onEditTarget(target.target_registry_name, button) }} />
                       )}
                       <Tooltip

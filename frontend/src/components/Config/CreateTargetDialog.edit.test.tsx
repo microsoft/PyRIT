@@ -53,7 +53,7 @@ function recipe(params: Record<string, unknown>, extra: Partial<ComponentRecipe>
   return { schema_version: 1, class_module: 'pyrit.prompt_target', class_name: 'OpenAIChatTarget', params, ...extra }
 }
 
-// The form doesn't show headers or legacy, would split stop, and can't send a seed this large.
+// The form doesn't show headers or legacy, can't show stop as separate values, and can't send a seed this large.
 const SAVED = recipe({
   endpoint: 'http://localhost:11434/v1', model_name: 'llama', headers: '{}', stop: ['a, b'], legacy: { keep: null },
   seed: 2 ** 53,
@@ -79,8 +79,7 @@ const onSaved = jest.fn()
 function renderEdit(): void {
   render(
     <FluentProvider theme={webLightTheme}>
-      <CreateTargetDialog open savedName="chat" onSaved={onSaved} onClose={jest.fn()}
-        onCreated={() => { throw new Error('An edit must not register a target.') }}
+      <CreateTargetDialog open onClose={jest.fn()} job={{ kind: 'saved', name: 'chat', onSaved }}
         existingTargets={[
           makeTarget({ target_registry_name: 'first', model_name: 'llama' }),
           makeTarget({ target_registry_name: 'second', model_name: 'llama' }),
@@ -115,12 +114,18 @@ describe('CreateTargetDialog changing a saved target', () => {
     expect(modelName).toHaveValue('llama')
     expect(screen.getByRole('textbox', { name: 'Endpoint URL' })).toHaveValue('http://localhost:11434/v1')
     expect(screen.getByRole('radio', { name: /^No key/ })).toBeChecked()
-    expect(screen.getByRole('combobox', { name: 'Target Type' })).toBeDisabled()
+    // The type can't change, so the card says it, without a picker.
+    expect(screen.queryByRole('combobox', { name: 'Target Type' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Selected target details' })).toHaveTextContent('OpenAIChatTarget')
     // A saved target is shared and holds no key, and its name stays.
     for (const name of [/API key$/i, 'Only me']) expect(screen.queryByRole('radio', { name })).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Registry Name' })).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: 'Allow updates' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Headers')).not.toBeInTheDocument()
+    const stop = screen.getByLabelText('Stop')
+    expect(stop).toHaveValue('["a, b"]')
+    expect(stop).toHaveAttribute('readonly')
+    expect(stop).toHaveAccessibleDescription("This setting can't be changed here, so it stays as saved.")
     expect(saveButton()).toBeDisabled()
 
     await replaceText(user, modelName, 'llama3')
@@ -240,6 +245,7 @@ describe('CreateTargetDialog changing a saved target', () => {
     expect(screen.queryByText("This changes the target's identity")).not.toBeInTheDocument()
     expect(saveButton()).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Look again' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
 
     // What's typed while the file is read would be lost, so nothing can be, and the keyboard stays in the dialog.
     await user.type(await model(), 'typed late')
@@ -247,7 +253,7 @@ describe('CreateTargetDialog changing a saved target', () => {
     expect(screen.getByRole('radio', { name: /^No key/ })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveAttribute('aria-disabled', 'true')
     answer()
-    expect(await screen.findByText(/Also changed since you opened it: Model \/ Deployment Name\./)).toBeVisible()
+    expect(await screen.findByText(/Someone else also changed Model \/ Deployment Name; saving replaces their value\./)).toBeVisible()
     expect(await model()).toHaveValue('llama3')
     // The newer settings are checked on their own, so the confirmation for the same change is asked for again.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()

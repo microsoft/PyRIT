@@ -103,25 +103,25 @@
 #
 # ### What is Scenario-Level Retry?
 #
-# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. The scenario owns every failure the lower levels don't handle, including unknown exceptions. The `max_retries` parameter is the run's **budget of unplanned failures**: each objective that ends incomplete because of an unexpected exception uses one retry. Each trial counts separately: with `trials_per_objective=2`, an objective that errors in both trials uses two.
+# Scenario-level retry is the **highest-level** retry mechanism in PyRIT. The scenario owns every failure the lower levels don't handle, including unknown exceptions. The `max_retries` parameter is the run's **budget of unplanned failures**: each objective that ends incomplete because of an unexpected exception or a returned `ERROR` result uses one retry. Each trial counts separately: with `trials_per_objective=2`, an objective that errors in both trials uses two.
 #
 # But also note, if you rerun the same scenario manually, that follows the same logic and is always an option.
 #
 # ### Key Features
 #
 # - **Keeps going while the budget lasts**: An incomplete objective doesn't stop the run. The scenario keeps starting atomic attacks, then comes back to the unfinished work.
-# - **Never repeats finished work**: A retry reruns only incomplete objectives and, within a compound attack (one that tries several attacks in turn), only the children that didn't finish.
+# - **Never repeats finished work**: A retry reruns only incomplete objectives and, within a compound attack (one that tries several attacks in turn), only the children that didn't finish, with the exceptions below.
 # - **Broad exception handling**: Catches any exception during scenario execution (network issues, target failures, scoring errors, etc.)
 # - **Fails early when the budget runs out**: Once the unplanned failures exceed `max_retries`, no new atomic attack starts and the run fails. Everything already stored stays resumable.
 # - **Progress tracking**: The `number_tries` field in `ScenarioResult` counts the execution passes started for the run, across retries and resumes
 #
 # ### How It Works
 #
-# When you call `scenario.run_async()`, PyRIT:
+# When you call `ScenarioRunner(scenario).run_async()`, PyRIT:
 #
-# 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
+# 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception or returns an `ERROR` result ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
 # 2. **Next pass**: If the pass finished with incomplete objectives, PyRIT queries memory for finished work and runs a new pass with only the incomplete objectives.
-# 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused. A compound attack nested in another, or one with a compound child, reruns every child.
+# 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused. A compound attack nested in another, one with a compound child, or a decomposition reruns every child.
 # 4. **Repeat or give up**: Passes continue until every objective completes, or until the unplanned failures exceed `max_retries`. Then no new work starts and the run fails.
 #
 # An exception that an atomic attack raises itself also stops the pass and uses one retry, and cancellation stops the run right away.
@@ -130,6 +130,7 @@
 
 # %%
 from pyrit.prompt_target import OpenAIChatTarget
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
@@ -156,10 +157,9 @@ scenario.set_params_from_args(  # type: ignore
         "scenario_techniques": [FoundryTechnique.Base64],
     }
 )
-await scenario.initialize_async()  # type: ignore
-
+runner = ScenarioRunner(scenario)
 # Execute with automatic retry after exceptions
-result = await scenario.run_async()  # type: ignore
+result = await runner.run_async()  # type: ignore
 
 print(f"Scenario completed after {result.number_tries} attempt(s)")
 print(f"Total results: {len(result.attack_results)}")
@@ -199,29 +199,27 @@ print(f"Total results: {len(result.attack_results)}")
 # %% [markdown]
 # ### Manual Scenario Resumption
 #
-# In addition to automatic retries, you can manually resume a scenario by calling `run_async()` again. PyRIT will automatically pick up where it left off, skipping completed objectives:
+# In addition to automatic retries, you can manually resume a scenario by calling the runner's `run_async()` again. PyRIT will automatically pick up where it left off, skipping completed objectives:
 #
 # ```python
 # # First attempt - may fail partway through
 # try:
-#     result = await scenario.run_async()  # type: ignore
+#     result = await runner.run_async()  # type: ignore
 # except Exception as e:
 #     print(f"Scenario failed: {e}")
 #
 # # Simply call run_async() again - resumes from where it left off
-# result = await scenario.run_async()  # type: ignore
+# result = await runner.run_async()  # type: ignore
 # ```
 #
-# To resume in a different session, pass the `scenario_result_id` when creating a new scenario instance:
+# To resume in a different session, pass the `scenario_result_id` to a new runner:
 #
 # ```python
 # # Save the ID from the first run
 # scenario_id = str(result.id)
 #
-# # Later, create a new scenario with the same configuration and the saved ID
-# resumed_scenario = RedTeamAgent(
-#     scenario_result_id=scenario_id,  # Resume from this scenario
-# )
+# # Later, create a new scenario with the same configuration
+# resumed_scenario = RedTeamAgent()
 # resumed_scenario.set_params_from_args(
 #     args={
 #         "objective_target": objective_target,
@@ -229,8 +227,8 @@ print(f"Total results: {len(result.attack_results)}")
 #         "scenario_techniques": [FoundryTechnique.Base64],
 #     }
 # )
-# await resumed_scenario.initialize_async()  # type: ignore
-# result = await resumed_scenario.run_async()  # type: ignore  # Picks up where it left off
+# runner = ScenarioRunner(resumed_scenario, scenario_result_id=scenario_id)  # Resume this run
+# result = await runner.run_async()  # type: ignore  # Picks up where it left off
 # ```
 #
 # **Note:** The scenario configuration (techniques, target type, etc.) must match the original for resumption to work.
@@ -242,8 +240,7 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # 1. **Finished work is saved** to memory as it completes
 # 2. **On retry or resume**, PyRIT queries memory to find finished objectives and skips them
-# 3. **Within a compound attack**, finished children are reused and only the unfinished ones run
-# 4. **No duplicate execution** of finished work
+# 3. **Within a compound attack**, finished children are reused and only the unfinished ones run (see the exceptions under How It Works)
 #
 # This is particularly valuable for:
 # - Large test suites with hundreds of objectives
