@@ -1,15 +1,16 @@
 # CI/CD pipeline for the CoPyRIT GUI.
 #
-# App-only test deployment is the default. Infrastructure reconciliation is
-# explicit and leaves the running app unchanged before deploying new code.
-# Test deploys once a day from main, not on every merge; run it by hand to deploy sooner.
+# By default, a run deploys the app to test and then, after approval, to production.
+# Infrastructure reconciliation is explicit and leaves the running app unchanged
+# before deploying new code.
+# Main deploys once a day, not on every merge; run it by hand to deploy sooner.
 
 trigger: none
 pr: none
 
 schedules:
   - cron: '0 15 * * *'
-    displayName: 'Daily test deployment (07:00 PST / 08:00 PDT)'
+    displayName: 'Daily test and production deployment (07:00 PST / 08:00 PDT)'
     branches:
       include:
         - main
@@ -27,7 +28,7 @@ parameters:
   - name: deployToProd
     displayName: 'Deploy to production'
     type: boolean
-    default: false
+    default: true
 
 variables:
   azureServiceConnection: 'copyrit-gui-azure'
