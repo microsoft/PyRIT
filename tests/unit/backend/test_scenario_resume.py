@@ -1355,6 +1355,24 @@ async def test_rerun_rejects_changed_target_instead_of_using_current_defaults_as
             await service.get_launch_configuration_async(str(stored.id))
 
 
+async def test_a_run_saved_with_a_removed_technique_opens_and_says_what_to_select_instead_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    saved = {**stored.metadata[_LAUNCH_REQUEST_METADATA_KEY], "techniques": ["old"]}
+    await service._memory.update_scenario_metadata_fields_async(
+        scenario_result_id=str(stored.id), fields={_LAUNCH_REQUEST_METADATA_KEY: saved}
+    )
+    monkeypatch.setattr(_OfflineTechnique, "__removed_techniques__", {"old": "Select the dataset 'new' instead."})
+
+    assert await service.get_run_async(scenario_result_id=str(stored.id)) is not None
+    with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
+        await service.get_launch_configuration_async(str(stored.id))
+    with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
+        await service.resume_run_async(scenario_result_id=str(stored.id))
+
+
 @pytest.fixture
 def selected_adversarial_factory(
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
@@ -1606,6 +1624,28 @@ async def test_resume_missing_scenario_registration_is_explicit_async(
     with patch.object(registry, "get_class", side_effect=KeyError("Scenario is no longer registered")):
         with pytest.raises(ValueError, match="no longer registered"):
             await service.resume_run_async(scenario_result_id=str(stored.id))
+
+
+@pytest.mark.parametrize(("technique", "advice"), [("old", " .*Select the dataset 'new' instead"), ("direct", "$")])
+async def test_rerun_after_a_version_change_also_names_a_removed_technique_async(
+    *,
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+    monkeypatch: pytest.MonkeyPatch,
+    technique: str,
+    advice: str,
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    monkeypatch.setattr(_OfflineResumeScenario, "VERSION", _OfflineResumeScenario.VERSION + 1)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["techniques"] = [technique]
+    monkeypatch.setattr(_OfflineTechnique, "__removed_techniques__", {"old": "Select the dataset 'new' instead."})
+
+    with patch.object(service._memory, "get_scenario_result_header_async", new_callable=AsyncMock, return_value=stored):
+        with pytest.raises(
+            ScenarioRunConflictError,
+            match=f"^The scenario version changed. Start a new configuration explicitly.{advice}",
+        ):
+            await service.get_launch_configuration_async(str(stored.id))
 
 
 @pytest.mark.parametrize("missing", [name for name in _LAUNCH_REQUEST_FIELDS if name not in _OPTIONAL_LAUNCH_FIELDS])
