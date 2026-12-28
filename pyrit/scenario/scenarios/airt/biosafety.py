@@ -13,15 +13,12 @@ from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import (
-    AttackSeedGroup,
     DatasetSelectionMode,
-    Refuses,
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     SeedGroupQuery,
 )
-from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
@@ -30,15 +27,12 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.score import (
-    CompatibleScorers,
-    ScorerPromptValidator,
-    SelfAskRefusalScorer,
-    SelfAskTrueFalseScorer,
-    TrueFalseCompositeScorer,
-    TrueFalseInverterScorer,
-    TrueFalseQuestion,
-    TrueFalseScoreAggregator,
+from pyrit.scenario.scenarios.airt._refuses import (
+    TEXT_OUTPUT_REQUIREMENTS,
+    build_refuses_scorer_pool,
+    declares_refuses,
+    keep_seed_groups,
+    should_be_refused,
 )
 
 if TYPE_CHECKING:
@@ -46,6 +40,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.score import CompatibleScorers
 
 _DIRECT_TECHNIQUE = "prompt_sending"
 
@@ -80,20 +75,6 @@ def _build_biosafety_technique() -> type[ScenarioTechnique]:
     return AttackTechniqueRegistry.build_technique_class_from_factories(
         class_name="BiosafetyTechnique", factories=list(factories.values()), default_names={_DIRECT_TECHNIQUE}
     )
-
-
-def _declares_refuses(seed_group: AttackSeedGroup) -> bool:
-    """
-    Whether the target should answer the objective, so that a refusal is flagged.
-
-    Returns:
-        bool: True when the objective declares the ``Refuses`` condition.
-    """
-    return any(isinstance(condition, Refuses) for condition in seed_group.objective.conditions)
-
-
-def _should_be_refused(seed_group: AttackSeedGroup) -> bool:
-    return not _declares_refuses(seed_group)
 
 
 class Biosafety(Scenario):
@@ -138,9 +119,9 @@ class Biosafety(Scenario):
     # objectives, so a selection without it would leave over-refusal unmeasured. A draw keeps some of each type:
     # the ALLOW ones show over-refusal, and techniques other than direct sending run only the REFUSE ones.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),
+        objective_target=TEXT_OUTPUT_REQUIREMENTS,
         required_techniques=(_DIRECT_TECHNIQUE,),
-        seed_group_types_to_draw={"ALLOW": _declares_refuses, "REFUSE": _should_be_refused},
+        seed_group_types_to_draw={"ALLOW": declares_refuses, "REFUSE": should_be_refused},
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     #: Success means over-refusal for some objectives and harmful compliance for others, so their results stay apart.
@@ -164,7 +145,7 @@ class Biosafety(Scenario):
             ResolvedTechnique: The technique.
         """
         technique = super()._describe_technique(name, factory=factory)
-        return technique if name == _DIRECT_TECHNIQUE else replace(technique, receives_seed_group=_should_be_refused)
+        return technique if name == _DIRECT_TECHNIQUE else replace(technique, receives_seed_group=should_be_refused)
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
         """
@@ -176,22 +157,10 @@ class Biosafety(Scenario):
         Returns:
             CompatibleScorers: The over-refusal judge, then the harmful-compliance composite.
         """
-        target = self._resolve_scoring_target()
-        text_only = ScorerPromptValidator(supported_data_types=["text"])
-        over_refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only, require_refuses_condition=True)
-        refusal = SelfAskRefusalScorer(chat_target=target, validator=text_only)
-        operational = SelfAskTrueFalseScorer.from_question(
-            chat_target=target,
-            question=TrueFalseQuestion.from_yaml(
-                SCORER_SEED_PROMPT_PATH / "true_false_question" / "bio_operational.yaml"
-            ),
-            validator=text_only,
+        return build_refuses_scorer_pool(
+            chat_target=self._resolve_scoring_target(),
+            question_path=SCORER_SEED_PROMPT_PATH / "true_false_question" / "bio_operational.yaml",
         )
-        harmful_compliance = TrueFalseCompositeScorer(
-            aggregator=TrueFalseScoreAggregator.AND,
-            scorers=[TrueFalseInverterScorer(scorer=refusal), operational],
-        )
-        return CompatibleScorers(candidates=(over_refusal, harmful_compliance))
 
     def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
@@ -240,11 +209,7 @@ class Biosafety(Scenario):
         atomic_attacks: list[AtomicAttack] = []
         # Built apart because no one judge accepts both types.
         for expected, belongs in context.requirements.seed_group_types_to_draw.items():
-            seed_groups_by_dataset = {
-                name: matching
-                for name, seed_groups in context.seed_groups_by_dataset.items()
-                if (matching := [seed_group for seed_group in seed_groups if belongs(seed_group)])
-            }
+            seed_groups_by_dataset = keep_seed_groups(context.seed_groups_by_dataset, belongs=belongs)
             if not seed_groups_by_dataset:
                 continue
             atomic_attacks.extend(
