@@ -478,7 +478,6 @@ class MatrixAtomicAttackBuilder:
         self._incompatible_technique_policy = context.incompatible_technique_policy
         self._scorers = context.objective_scorer_selector
         self._is_pool = isinstance(self._scorers.scorer_or_pool, CompatibleScorers)
-        self._stop_on_success = context.stop_on_success
 
     def build(
         self,
@@ -518,10 +517,8 @@ class MatrixAtomicAttackBuilder:
         """
         name_fn = name_fn or _default_atomic_attack_name
         display_group_fn = display_group_fn or _default_display_group
-        scorer_by_dataset = {
-            dataset_name: self._scorers.select_for_dataset(dataset_name, seed_groups=seed_groups)
-            for dataset_name, seed_groups in dataset_groups.items()
-        }
+        for dataset_name, seed_groups in dataset_groups.items():
+            self._scorers.select_for_dataset(dataset_name, seed_groups=seed_groups)
         atomic_attacks: list[AtomicAttack] = []
         all_judged: list[_JudgedSeedGroups] = []
         for technique_name, factory in technique_factories.items():
@@ -531,8 +528,6 @@ class MatrixAtomicAttackBuilder:
                 factory=factory,
                 dataset_groups=dataset_groups,
                 converters=converters,
-                # One scorer decides when an objective is achieved.
-                scorer_by_dataset=scorer_by_dataset if self._stop_on_success else {},
             )
             all_judged.extend(judged)
             for target_name, adversarial_target in adversarial_targets or [(None, None)]:
@@ -562,7 +557,6 @@ class MatrixAtomicAttackBuilder:
         factory: AttackTechniqueFactory,
         dataset_groups: Mapping[str, list[AttackSeedGroup]],
         converters: list[Converter],
-        scorer_by_dataset: Mapping[str, ScorerSelection | None],
     ) -> list[_JudgedSeedGroups]:
         """
         Choose what a technique sends from each dataset, and what judges it.
@@ -588,7 +582,7 @@ class MatrixAtomicAttackBuilder:
                     factory,
                     dataset_name=dataset_name,
                     seed_groups=seed_groups,
-                    only=scorer_by_dataset.get(dataset_name),
+                    dataset_seed_groups=dataset_groups[dataset_name],
                 )
             except NoCompatibleScorerError as error:
                 message = f"Technique '{technique_name}', dataset '{dataset_name}': {error}"

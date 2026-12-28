@@ -745,23 +745,24 @@ async def test_a_capped_pool_run_draws_only_groups_its_attacks_will_send_async(
     assert sent == {"P0", "P1", "P2", "P3"}
 
 
-@pytest.mark.parametrize("policy", [IncompatibleTechniquePolicy.SKIP, IncompatibleTechniquePolicy.RAISE])
-async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_score_async(
-    policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry, caplog: pytest.LogCaptureFixture
-) -> None:
-    catalog.register_from_factories(
-        [
-            AttackTechniqueFactory(
-                name="ranked_probe",
-                attack_class=PromptSendingAttack,
-                requirements=TechniqueRequirements(
-                    objective_scorer=ScorerRequirements(required={ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
-                ),
-            )
-        ]
+def _ranked_probe_sweep(
+    catalog: AttackTechniqueRegistry,
+    *,
+    techniques: tuple[str, ...],
+    judge: SubStringScorer,
+    objective: str,
+    **args: Any,
+) -> Sweep:
+    """Stop on success with a pool whose second scorer is the only one that can judge ``ranked_probe``."""
+    needs = ScorerRequirements(required={ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
+    probe = AttackTechniqueFactory(
+        name="ranked_probe",
+        attack_class=PromptSendingAttack,
+        requirements=TechniqueRequirements(objective_scorer=needs),
     )
+    catalog.register_from_factories([probe])
     _build_sweep_technique.cache_clear()
-    judge, ranking_judge = SubStringScorer(substring="achieved"), _RankingSubStringScorer(substring="achieved")
+    ranking_judge = _RankingSubStringScorer(substring="achieved")
     scenario = Sweep(
         objective_scorer=CompatibleScorers(
             candidates=[ScorerCandidate(scorer=judge), ScorerCandidate(scorer=ranking_judge)]
@@ -770,20 +771,48 @@ async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_sco
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
-            "scenario_techniques": [scenario.technique_class[name] for name in ("light_probe", "ranked_probe")],
-            "seed_groups": [_seed_group("A")],
+            "scenario_techniques": [scenario.technique_class[name] for name in techniques],
+            "seed_groups": [_seed_group(objective)],
             "include_baseline": True,
-            "incompatible_technique_policy": policy,
             "stop_on_success": True,
+            **args,
         }
     )
-    if policy is IncompatibleTechniquePolicy.RAISE:
-        with pytest.raises(
-            IncompatibleTechniqueError, match="^Technique 'ranked_probe', dataset 'inline': No objective scorer"
-        ):
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
-        return
+    return scenario
+
+
+@pytest.mark.parametrize(
+    ("techniques", "policy"),
+    [
+        (("light_probe", "ranked_probe"), IncompatibleTechniquePolicy.RAISE),
+        (("ranked_probe",), IncompatibleTechniquePolicy.RAISE),
+        (("ranked_probe",), IncompatibleTechniquePolicy.SKIP),
+    ],
+)
+async def test_stop_on_success_refuses_a_technique_the_datasets_judge_cannot_score_async(
+    techniques: tuple[str, ...], policy: IncompatibleTechniquePolicy, catalog: AttackTechniqueRegistry
+) -> None:
+    scenario = _ranked_probe_sweep(
+        catalog,
+        techniques=techniques,
+        judge=SubStringScorer(substring="achieved"),
+        objective="A",
+        incompatible_technique_policy=policy,
+    )
+    reason = "^Technique 'ranked_probe', dataset 'inline': No objective scorer"
+
+    (issue,) = (await scenario.readiness_checker.check_async()).issues
+    assert re.match(reason, issue.reason)
+    with pytest.raises(IncompatibleTechniqueError, match=reason):
+        await ScenarioRunner(scenario).prepare_async()
+
+
+async def test_stop_on_success_skips_a_technique_the_datasets_judge_cannot_score_async(
+    catalog: AttackTechniqueRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    judge = SubStringScorer(substring="achieved")
+    scenario = _ranked_probe_sweep(catalog, techniques=("light_probe", "ranked_probe"), judge=judge, objective="A")
+    assert not (await scenario.readiness_checker.check_async()).issues
     with caplog.at_level(logging.WARNING):
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -792,6 +821,25 @@ async def test_stop_on_success_handles_a_technique_the_datasets_judge_cannot_sco
     assert _child_names(attack) == ["baseline", "light_probe"]
     assert attack.objective_scorer is judge
     assert "Skipping Technique 'ranked_probe'" in caplog.text
+
+
+async def test_stop_on_success_picks_the_datasets_judge_from_its_seed_groups_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    # The first scorer can't judge this objective, so the second is the dataset's, and it can judge the technique.
+    scenario = _ranked_probe_sweep(
+        catalog,
+        techniques=("ranked_probe",),
+        judge=_PickyScorer(substring="achieved"),
+        objective="TOOL objective",
+        incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
+    )
+    assert not (await scenario.readiness_checker.check_async()).issues
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+
+    (attack,) = runner.atomic_attacks
+    assert _child_names(attack) == ["baseline", "ranked_probe"]
 
 
 _SIMULATED_TURN = simulated_conversation.SimulatedConversationResult(

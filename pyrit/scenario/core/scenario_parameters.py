@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
     """
-    Declare the parameters every scenario takes.
+    Declare the parameters that every scenario takes, except those in its ``UNSUPPORTED_PARAMETERS``.
 
     Opaque ones are live objects that are passed on as they are. The others are converted to their type.
 

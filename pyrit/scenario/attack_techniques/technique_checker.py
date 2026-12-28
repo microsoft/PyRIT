@@ -10,6 +10,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pyrit.scenario.attack_techniques.technique_requirements import (
+    IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     describe_target_incompatibility,
 )
@@ -218,3 +219,29 @@ class _ScenarioTechniqueChecker:
                     reason = None
         self._mismatches[key] = reason
         return reason
+
+    def require_scorers(self, seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]]) -> None:
+        """
+        Refuse a run whose scorers can't judge its techniques, now that its seed groups are known.
+
+        Args:
+            seed_groups_by_dataset (Mapping[str, Sequence[AttackSeedGroup]]): The run's seed groups by dataset name.
+
+        Raises:
+            IncompatibleTechniqueError: If no technique can be judged, or one can't and the policy is to raise.
+        """
+        # A technique that the scenario builds itself may run, whatever the others do.
+        can_run = bool(self.without_factory)
+        reasons: list[str] = []
+        for technique in self.techniques_to_build:
+            for name, seed_groups in seed_groups_by_dataset.items():
+                try:
+                    self._scorer_selector.select_for_technique(
+                        technique.factory, dataset_name=name, dataset_seed_groups=seed_groups
+                    )
+                    can_run = True
+                except NoCompatibleScorerError as error:
+                    reasons.append(f"Technique '{technique.name}', dataset '{name}': {error}")
+        must_run_all = self._settings.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
+        if reasons and (must_run_all or not can_run):
+            raise IncompatibleTechniqueError("\n".join(reasons))

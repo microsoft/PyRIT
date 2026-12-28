@@ -42,6 +42,7 @@ class ObjectiveScorerSelector:
         *,
         requirements: ScorerRequirements,
         requirements_by_dataset: Mapping[str, ScorerRequirements] | None = None,
+        one_scorer_per_dataset: bool = False,
     ) -> None:
         """
         Prepare the choice for one run.
@@ -54,10 +55,12 @@ class ObjectiveScorerSelector:
                 ``context.requirements.objective_scorer``.
             requirements_by_dataset (Mapping[str, ScorerRequirements] | None): What some datasets need besides,
                 usually ``context.requirements.objective_scorer_by_dataset``.
+            one_scorer_per_dataset (bool): Whether each dataset's scorer must judge every technique.
         """
         self._get_scorer = get_scorer
         self._requirements = requirements
         self._requirements_by_dataset = requirements_by_dataset or {}
+        self._one_scorer_per_dataset = one_scorer_per_dataset
         self._has_no_scorer = False
 
     @property
@@ -116,7 +119,7 @@ class ObjectiveScorerSelector:
         *,
         dataset_name: str,
         seed_groups: Sequence[AttackSeedGroup] = (),
-        only: ScorerSelection | None = None,
+        dataset_seed_groups: Sequence[AttackSeedGroup] = (),
     ) -> ScorerSelection | None:
         """
         Choose the first scorer that can judge what a technique does with a dataset.
@@ -126,7 +129,8 @@ class ObjectiveScorerSelector:
             dataset_name (str): The dataset.
             seed_groups (Sequence[AttackSeedGroup]): Its seed groups that the technique runs, as they are stored.
                 Without them, only requirements are checked.
-            only (ScorerSelection | None): The one choice allowed, when other techniques already use it.
+            dataset_seed_groups (Sequence[AttackSeedGroup]): All of the dataset's seed groups, which decide its scorer
+                when it has only one. Without them, any scorer might be the one.
 
         Returns:
             ScorerSelection | None: The choice.
@@ -136,7 +140,14 @@ class ObjectiveScorerSelector:
         """
         if self._pool is None:
             return None
-        pool = self._pool if only is None else CompatibleScorers(candidates=[only.candidate])
+        pool, only = self._pool, None
+        if self._one_scorer_per_dataset and dataset_seed_groups and len(pool.candidates) > 1:
+            only = pool.select(
+                requirements=self._get_requirements(dataset_name),
+                scorable_type=MessageScorable,
+                expectations=[group.scoring_expectation for group in dataset_seed_groups],
+            )
+            pool = CompatibleScorers(candidates=[only.candidate])
         selection = pool.select(
             requirements=ScorerRequirements.combine(
                 self._get_requirements(dataset_name),

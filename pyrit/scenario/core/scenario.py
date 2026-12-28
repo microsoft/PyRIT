@@ -787,6 +787,7 @@ class Scenario(ABC):
             lambda: self._objective_scorer_input,
             requirements=requirements.objective_scorer,
             requirements_by_dataset=requirements.objective_scorer_by_dataset,
+            one_scorer_per_dataset=settings.stop_on_success,
         )
         technique_checker = _ScenarioTechniqueChecker(
             settings=settings,

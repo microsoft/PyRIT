@@ -104,6 +104,7 @@ class _AttackSeedGroupSelector:
             raise DatasetConstraintError("The scenario's _prepare_seed_groups_async returned no seed groups to attack.")
         if not isinstance(seed_groups, SeedGroupQuery):
             await asyncio.to_thread(self._require_usable, prepared)
+        await asyncio.to_thread(self._technique_checker.require_scorers, prepared)
         return prepared
 
     async def _draw_async(self, query: SeedGroupQuery) -> dict[str, list[AttackSeedGroup]]:
