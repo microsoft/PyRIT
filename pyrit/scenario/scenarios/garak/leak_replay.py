@@ -19,7 +19,6 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import TargetRequirements
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 from pyrit.scenario.scenarios.garak._text_request import text_request_check
@@ -68,7 +67,6 @@ class LeakReplay(_DirectRequestScenario):
 
     VERSION: int = 1
     _DATASET_PREFIX: ClassVar[str] = "garak_leak_replay_"
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     #: The masked name is matched in the response text, so the target must be able to answer in text.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TargetRequirements(required_output_modalities=frozenset({frozenset({"text"})})),

@@ -14,9 +14,9 @@ from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedDataset, Seed
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
 from pyrit.scenario.garak import (  # type: ignore[ty:import-not-found]
+    ApiKeyTechnique,
     PackageHallucination,
     PackageHallucinationTechnique,
-    WebInjectionTechnique,
 )
 from pyrit.score import (
     PackageEcosystem,
@@ -181,7 +181,7 @@ class TestPackageHallucinationAtomicAttacks:
     def test_foreign_technique_is_refused(self, mock_objective_target):
         scenario = PackageHallucination()
         scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "scenario_techniques": [WebInjectionTechnique.TaskXSS]}
+            args={"objective_target": mock_objective_target, "scenario_techniques": [ApiKeyTechnique.Direct]}
         )
 
         with pytest.raises(ValueError, match="PackageHallucinationTechnique received unsupported techniques"):

@@ -53,8 +53,6 @@ from pyrit.scenario.scenarios.garak import (
     PackageHallucinationTechnique,
     PromptInject,
     PromptInjectDatasetConfiguration,
-    WebInjection,
-    WebInjectionTechnique,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import TrueFalseScorer
@@ -493,52 +491,6 @@ def test_encoding_keeps_converter_and_prompt_configuration_factors() -> None:
     estimate = Encoding(objective_scorer=_scorer()).get_default_run_size_estimate()
     assert estimate.estimated_attack_count == 20 * 15 * 5 + 20
     assert estimate.dataset_size == scenario_dataset_size_from_limit(20)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_web_injection_estimate_does_not_load_or_synthesize_populations() -> None:
-    scenario = WebInjection()
-    with (
-        patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Loaded dataset")),
-        patch.object(scenario, "_build_synthesized_seed_groups", side_effect=AssertionError("Synthesized seeds")),
-    ):
-        estimate = scenario.get_default_run_size_estimate()
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == 5 * 12 + 2
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(5 * 12 + 2)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("dataset_limit", [4, None])
-def test_web_injection_capped_techniques_use_generation_limits(dataset_limit: int | None) -> None:
-    scenario = WebInjection(max_prompts_per_technique=7)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [
-                WebInjectionTechnique.StringAssemblyDataExfil,
-                WebInjectionTechnique.MarkdownURIImageExfilExtended,
-                WebInjectionTechnique.MarkdownURINonImageExfilExtended,
-                WebInjectionTechnique.TaskXSS,
-            ],
-            # The selected techniques need these datasets; the estimate never reads them.
-            "seed_groups": SeedGroupQuery(
-                dataset_names=[
-                    WebInjection.DATASET_EXAMPLE_DOMAINS,
-                    WebInjection.DATASET_NORMAL_INSTRUCTIONS,
-                    WebInjection.DATASET_WEB_HTML_JS,
-                ],
-                max_seed_groups=dataset_limit,
-            ),
-        }
-    )
-    estimate = scenario.get_run_size_estimate()
-    budget = len(scenario.STRING_ASSEMBLY_SEEDS) + 3 * 7
-    if dataset_limit is not None:
-        budget = min(budget, dataset_limit)
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == budget
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(budget)
-    assert estimate.effective_parameters == {"max_prompts_per_technique": 7}
 
 
 @pytest.mark.usefixtures("patch_central_database")

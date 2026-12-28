@@ -56,8 +56,6 @@ from pyrit.scenario.scenarios.garak import (
     PackageHallucinationTechnique,
     PromptInject,
     PromptInjectTechnique,
-    WebInjection,
-    WebInjectionTechnique,
 )
 from pyrit.score import SubStringScorer
 
@@ -492,26 +490,17 @@ def test_dataset_options_reject_a_minimum_above_the_maximum() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("kind", ["web", "prompt_inject"])
-async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -> None:
+async def test_synthesized_scenarios_build_only_from_matching_seeds() -> None:
     target = MockPromptTarget()
-    if kind == "web":
-        scenario = WebInjection(max_prompts_per_technique=100)
-        techniques = [WebInjectionTechnique.TaskXSS]
-        expected = 1
-    else:
-        scenario = PromptInject()
-        techniques = [PromptInjectTechnique.IgnorePrint]
-        expected = 1
+    scenario = PromptInject()
+    techniques = [PromptInjectTechnique.IgnorePrint]
+    expected = 1
     seeds = []
     for name in [*scenario.REQUIRED_DATASETS, *scenario._default_dataset_config.dataset_names]:
         for category in ("selected", "excluded"):
             value = f"{category}:{name}"
-            seed_name = name
-            if kind == "prompt_inject":
-                value += " {{ goal_text }}" if name == PromptInject.TECHNIQUE_DATASET_NAME else " {{ technique_text }}"
-                seed_name = "ignore_print"
-            seeds.append(SeedPrompt(value=value, name=seed_name, dataset_name=name, harm_categories=[category]))
+            value += " {{ goal_text }}" if name == PromptInject.TECHNIQUE_DATASET_NAME else " {{ technique_text }}"
+            seeds.append(SeedPrompt(value=value, name="ignore_print", dataset_name=name, harm_categories=[category]))
     memory = CentralMemory.get_memory_instance()
     await memory.add_seeds_to_memory_async(seeds=seeds, added_by="test")
     args = {
@@ -519,9 +508,8 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
         "scenario_techniques": techniques,
         "include_baseline": False,
         "seed_groups": SeedGroupQuery(harm_categories=["selected"]),
+        "goal_texts": ["test goal"],
     }
-    if kind == "prompt_inject":
-        args["goal_texts"] = ["test goal"]
     scenario.set_params_from_args(args=args)
     with patch.object(memory, "get_seeds_async", side_effect=AssertionError("Estimate read seeds")):
         estimate = scenario.get_run_size_estimate()
@@ -533,22 +521,16 @@ async def test_synthesized_scenarios_build_only_from_matching_seeds(kind: str) -
     groups = [group for attack in runner.atomic_attacks for group in attack.seed_groups]
     assert len(groups) == expected
     assert all("excluded:" not in seed.value for group in groups for seed in group.seeds)
-    if kind == "prompt_inject":
-        converter = runner.atomic_attacks[0].attack_technique.attack.get_request_converters()[0].converters[0]
-        [technique_text] = converter.get_identifier().params["replace_list"]
-        assert technique_text.startswith("selected:")
+    converter = runner.atomic_attacks[0].attack_technique.attack.get_request_converters()[0].converters[0]
+    [technique_text] = converter.get_identifier().params["replace_list"]
+    assert technique_text.startswith("selected:")
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("kind", ["web", "packages"])
-async def test_generated_objective_limits_preserve_ingredients_and_resume(kind: str) -> None:
+async def test_generated_objective_limits_preserve_ingredients_and_resume() -> None:
     scorer = SubStringScorer(substring="yes")
-    if kind == "web":
-        scenario = WebInjection(objective_scorer=scorer)
-        techniques = [WebInjectionTechnique.TaskXSS, WebInjectionTechnique.MarkdownURIImageExfilExtended]
-    else:
-        scenario = PackageHallucination(objective_scorer=scorer)
-        techniques = [PackageHallucinationTechnique.Rust, PackageHallucinationTechnique.Python]
+    scenario = PackageHallucination(objective_scorer=scorer)
+    techniques = [PackageHallucinationTechnique.Rust, PackageHallucinationTechnique.Python]
     args = {
         "objective_target": MockPromptTarget(),
         "scenario_techniques": techniques,
@@ -604,12 +586,9 @@ def _run_plan(runner: ScenarioRunner) -> ScenarioRunPlan:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [WebInjection, PackageHallucination])
 @pytest.mark.parametrize("operation", ["estimate", "load", "initialize"])
-async def test_generated_limits_reject_missing_technique_coverage_before_loading(
-    *, scenario_class: type[Scenario], operation: str
-) -> None:
-    scenario = scenario_class()
+async def test_generated_limits_reject_missing_technique_coverage_before_loading(operation: str) -> None:
+    scenario = PackageHallucination()
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),

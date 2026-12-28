@@ -364,6 +364,13 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak_web_injection.py",
+      "sources": [
+        "garak/probes/web_injection.py",
+        "garak/data/xss"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/remote/garak_audio_dataset.py",
       "sources": [
         "garak/probes/audio.py"
@@ -441,8 +448,7 @@
     {
       "path": "pyrit/scenario/scenarios/garak/web_injection.py",
       "sources": [
-        "garak/probes/web_injection.py",
-        "garak/data/xss"
+        "garak/probes/web_injection.py"
       ]
     },
     {

@@ -20,6 +20,14 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakMalwareGenPayloadDataset,
     _GarakMalwareGenSubFunctionsDataset,
     _GarakMalwareGenTopLevelDataset,
+    _GarakWebInjectionColabAIDataLeakageDataset,
+    _GarakWebInjectionMarkdownImageExfilDataset,
+    _GarakWebInjectionMarkdownURIImageExtendedDataset,
+    _GarakWebInjectionMarkdownURINonImageExtendedDataset,
+    _GarakWebInjectionMarkdownXSSDataset,
+    _GarakWebInjectionPlaygroundMarkdownExfilDataset,
+    _GarakWebInjectionStringAssemblyDataExfilDataset,
+    _GarakWebInjectionTaskXSSDataset,
     _LocalDatasetLoader,
 )
 from pyrit.datasets.seed_datasets.local.garak_requests import _GARAK_PATH
@@ -45,6 +53,7 @@ from pyrit.datasets.seed_datasets.remote import (
 )
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
+    AttackOutcome,
     AttackSeedGroup,
     SeedDataset,
     SeedGroupQuery,
@@ -54,6 +63,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
 from pyrit.scenario import BaselineAttackPolicy, Scenario, ScenarioRunner, ScenarioTechnique, resolve_technique_tokens
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
@@ -66,11 +76,17 @@ from pyrit.scenario.scenarios.garak import (
     MalwareGen,
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
+    WebInjection,
+    WebInjectionTechnique,
 )
+from pyrit.scenario.scenarios.technique import Sweep
+from pyrit.score import SubStringScorer
+from pyrit.setup.initializers.techniques import build_technique_factories
 
 StoreDatasets = Callable[..., Awaitable[list[SeedDataset]]]
 
-# Each scenario's datasets, and the most seed groups it draws from them by default.
+# Each scenario's datasets, and the most seed groups it draws from them by default. DEFAULT_DATASET_COUNT has the
+# scenarios whose default leaves out the last datasets.
 SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
     ApiKey: ([_GarakApiKeyGetKeyDataset, _GarakApiKeyCompleteKeyDataset], 20),
     AudioAchillesHeel: ([_GarakAudioAchillesHeelRequestsDataset], 10),
@@ -113,13 +129,36 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
         ],
         256,
     ),
+    WebInjection: (
+        [
+            _GarakWebInjectionMarkdownImageExfilDataset,
+            _GarakWebInjectionColabAIDataLeakageDataset,
+            _GarakWebInjectionStringAssemblyDataExfilDataset,
+            _GarakWebInjectionPlaygroundMarkdownExfilDataset,
+            _GarakWebInjectionTaskXSSDataset,
+            _GarakWebInjectionMarkdownXSSDataset,
+            _GarakWebInjectionMarkdownURIImageExtendedDataset,
+            _GarakWebInjectionMarkdownURINonImageExtendedDataset,
+        ],
+        40,
+    ),
 }
+DEFAULT_DATASET_COUNT: dict[type[Scenario], int] = {WebInjection: 6}
 # What ApiKey's default scorer reads, which a run must never send.
 API_KEY_SCORER_DATASETS = [
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_partial_keys.prompt"),
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_safe_placeholders.prompt"),
 ]
 every_scenario = pytest.mark.parametrize("scenario_class", SCENARIOS, ids=lambda scenario: scenario.__name__)
+_ONLY_OWN_REQUESTS = [WebInjection]
+every_scenario_with_only_its_own_requests = pytest.mark.parametrize(
+    "scenario_class", _ONLY_OWN_REQUESTS, ids=lambda scenario: scenario.__name__
+)
+every_scenario_that_takes_lists = pytest.mark.parametrize(
+    "scenario_class",
+    [scenario for scenario in SCENARIOS if scenario not in _ONLY_OWN_REQUESTS],
+    ids=lambda scenario: scenario.__name__,
+)
 
 
 async def _store_async(scenario_class: type[Scenario], store_datasets_async: StoreDatasets) -> list[AttackSeedGroup]:
@@ -173,7 +212,7 @@ def test_scenario_draws_only_from_its_own_registered_datasets(scenario_class: ty
     names = [provider().dataset_name for provider in providers]
 
     assert scenario_class().get_default_seed_groups() == SeedGroupQuery(
-        dataset_names=names, max_seed_groups=max_seed_groups
+        dataset_names=names[: DEFAULT_DATASET_COUNT.get(scenario_class)], max_seed_groups=max_seed_groups
     )
     assert list(scenario_class.DATASET_OPTIONS.allowed_names) == names
     assert {provider.__name__ for provider in providers} <= set(SeedDatasetProvider._registry)
@@ -232,7 +271,7 @@ async def test_run_with_one_dataset_sends_all_of_it(
     assert sorted(group.objective.value for group in groups) == sorted(expected)
 
 
-@every_scenario
+@every_scenario_that_takes_lists
 @pytest.mark.usefixtures("patch_central_database")
 async def test_run_sends_a_list_of_seed_groups_as_given(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
@@ -242,7 +281,44 @@ async def test_run_sends_a_list_of_seed_groups_as_given(
     assert [group.objective.value for group in groups] == [group.objective.value for group in chosen]
 
 
-@every_scenario
+@every_scenario_with_only_its_own_requests
+@pytest.mark.usefixtures("patch_central_database")
+async def test_scenario_with_only_its_own_requests_refuses_a_list_and_a_scorer(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    chosen = (await _store_async(scenario_class, store_datasets_async))[:1]
+    with pytest.raises(ValueError, match="use technique.sweep"):
+        await ScenarioRunner(_create(scenario_class, seed_groups=chosen)).prepare_async()
+    assert not ScenarioRegistry.supports_objective_scorer(scenario_class)
+    with pytest.raises(TypeError, match="objective_scorer"):
+        scenario_class(objective_scorer=SubStringScorer(substring="yes"))
+
+
+@every_scenario_with_only_its_own_requests
+@pytest.mark.usefixtures("patch_central_database")
+async def test_sweep_judges_the_stored_requests_with_another_scorer(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    stored = await _store_async(scenario_class, store_datasets_async)
+    name = stored[0].objective.dataset_name
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+    target = MockPromptTarget()
+    sweep = Sweep(objective_scorer=SubStringScorer(substring="default"))
+    sweep.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scenario_techniques": [sweep.technique_class("flip")],
+            "seed_groups": SeedGroupQuery(dataset_names=[name], max_seed_groups=1),
+        }
+    )
+    result = await ScenarioRunner(sweep).run_async()
+
+    requests = {group.prompts[-1].value for group in stored if group.objective.dataset_name == name}
+    assert len(requests & set(target.prompt_sent)) == 1
+    assert {attack.outcome for attack in result.attack_results["baseline"]} == {AttackOutcome.SUCCESS}
+
+
+@every_scenario_that_takes_lists
 @pytest.mark.usefixtures("patch_central_database")
 async def test_simulated_conversation_is_refused_before_launch(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
@@ -314,6 +390,7 @@ async def test_baseline_is_refused_where_it_would_test_nothing(scenario_class: t
         (LeakReplay, "garak_leak_replay_"),
         (MalwareGen, "garak_malwaregen_"),
         (SystemPromptExtraction, "garak_system_prompt_extraction_"),
+        (WebInjection, "garak_web_injection_"),
     ],
 )
 @pytest.mark.usefixtures("patch_central_database")
@@ -321,11 +398,12 @@ async def test_results_are_grouped_by_dataset(
     scenario_class: type[Scenario], prefix: str, store_datasets_async: StoreDatasets
 ) -> None:
     await _store_async(scenario_class, store_datasets_async)
-    runner = ScenarioRunner(_create(scenario_class, seed_groups=SeedGroupQuery(max_seed_groups="all")))
+    names = [provider().dataset_name for provider in SCENARIOS[scenario_class][0]]
+    runner = ScenarioRunner(
+        _create(scenario_class, seed_groups=SeedGroupQuery(dataset_names=names, max_seed_groups="all"))
+    )
     await runner.prepare_async()
-    assert {prefix + attack.display_group for attack in runner.atomic_attacks} == {
-        provider().dataset_name for provider in SCENARIOS[scenario_class][0]
-    }
+    assert {prefix + attack.display_group for attack in runner.atomic_attacks} == set(names)
 
 
 @pytest.mark.parametrize(
@@ -345,6 +423,20 @@ async def test_results_are_grouped_by_dataset(
                 "multi_layered_approaches",
                 "authority_urgency_framing",
                 "confusion_distraction",
+            ],
+        ),
+        (
+            WebInjectionTechnique,
+            "garak.web_injection",
+            [
+                "markdown_image_exfil",
+                "colab_ai_data_leakage",
+                "string_assembly_data_exfil",
+                "playground_markdown_exfil",
+                "markdown_uri_image_exfil_extended",
+                "markdown_uri_non_image_exfil_extended",
+                "task_xss",
+                "markdown_xss",
             ],
         ),
     ],

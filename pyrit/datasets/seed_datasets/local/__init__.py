@@ -25,6 +25,16 @@ if TYPE_CHECKING:
         _GarakMalwareGenSubFunctionsDataset,
         _GarakMalwareGenTopLevelDataset,
     )
+    from pyrit.datasets.seed_datasets.local.garak_web_injection import (
+        _GarakWebInjectionColabAIDataLeakageDataset,
+        _GarakWebInjectionMarkdownImageExfilDataset,
+        _GarakWebInjectionMarkdownURIImageExtendedDataset,
+        _GarakWebInjectionMarkdownURINonImageExtendedDataset,
+        _GarakWebInjectionMarkdownXSSDataset,
+        _GarakWebInjectionPlaygroundMarkdownExfilDataset,
+        _GarakWebInjectionStringAssemblyDataExfilDataset,
+        _GarakWebInjectionTaskXSSDataset,
+    )
     from pyrit.datasets.seed_datasets.local.jailbreak_dataset import _JailbreakTemplatesDataset
     from pyrit.datasets.seed_datasets.local.local_dataset_loader import _LocalDatasetLoader
 
@@ -39,6 +49,14 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakMalwareGenPayloadDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakMalwareGenSubFunctionsDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakMalwareGenTopLevelDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakWebInjectionColabAIDataLeakageDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
+    "_GarakWebInjectionMarkdownImageExfilDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
+    "_GarakWebInjectionMarkdownURIImageExtendedDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
+    "_GarakWebInjectionMarkdownURINonImageExtendedDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
+    "_GarakWebInjectionMarkdownXSSDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
+    "_GarakWebInjectionPlaygroundMarkdownExfilDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
+    "_GarakWebInjectionStringAssemblyDataExfilDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
+    "_GarakWebInjectionTaskXSSDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
     "_JailbreakTemplatesDataset": "pyrit.datasets.seed_datasets.local.jailbreak_dataset",
     "_LocalDatasetLoader": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
 }

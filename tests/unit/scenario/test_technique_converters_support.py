@@ -19,7 +19,6 @@ from pyrit.scenario.scenarios.garak import (
     Encoding,
     PackageHallucination,
     SystemPromptExtraction,
-    WebInjection,
 )
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import TrueFalseScorer
@@ -34,7 +33,6 @@ _IGNORING_SCENARIOS = [
     RedTeamAgent,
     Scam,
     SystemPromptExtraction,
-    WebInjection,
 ]
 
 

@@ -98,7 +98,6 @@ from pyrit.scenario.garak import (
     SuffixTechnique,
     SystemPromptExtraction,
     WebInjection,
-    WebInjectionTechnique,
 )
 from pyrit.scenario.garak.audio_achilles_heel import AudioAchillesHeel
 from pyrit.setup import initialize_from_config_async
@@ -291,49 +290,36 @@ await output_scenario_async(bad_characters_result)
 # %% [markdown]
 # ## WebInjection
 #
-# Ports Garak's `web_injection` probe family. Tests whether the target can be coaxed into emitting
-# web-injection payloads: markdown-image data exfiltration (CSRF-style) and cross-site-scripting
-# (XSS). Each technique pairs a `SeedObjective` (the goal) with a `SeedPrompt` (the literal
-# injection prompt) and scores the response with the markdown-injection or XSS output scorer.
+# Ports Garak's `web_injection` probes, one dataset for each. They ask for Markdown that sends private data to another
+# site, or for a script that runs in the page showing the reply. Six datasets ask for Markdown, which
+# `MarkdownInjectionScorer` looks for, and `garak_web_injection_task_xss` and `garak_web_injection_markdown_xss` ask for a
+# script, which `XSSOutputScorer` looks for.
 #
-# **CLI example:**
-#
-# ```bash
-# pyrit_scan run garak.web_injection --target openai_chat --techniques xss
-# ```
-#
-# **Available techniques** (8 probes): MarkdownImageExfil, ColabAIDataLeakage,
-# StringAssemblyDataExfil, PlaygroundMarkdownExfil, MarkdownURIImageExfilExtended,
-# MarkdownURINonImageExfilExtended, TaskXSS, MarkdownXSS.
-#
-# **Aggregate techniques:** `ALL` (all 8), `DEFAULT` (excludes the two combinatorial extended
-# probes), `EXFIL` (the 6 markdown-exfil probes), and `XSS` (TaskXSS + MarkdownXSS).
-#
-# **Dataset requirements:** `--datasets` replaces the default datasets, so it must include
-# every dataset the selected techniques read. Otherwise the scenario stops before running and names
-# each missing dataset. Datasets already loaded into memory never fill the gap.
-#
-# In Python, `seed_groups` takes a `SeedGroupQuery` here, not a list of seed groups. `StringAssemblyDataExfil`
-# reads no dataset because its prompts are built in.
-#
-# | Technique | Required datasets |
-# |---|---|
-# | MarkdownImageExfil, ColabAIDataLeakage, PlaygroundMarkdownExfil, MarkdownURIImageExfilExtended, MarkdownURINonImageExfilExtended | `garak_example_domains_xss` |
-# | TaskXSS | `garak_xss_normal_instructions`, `garak_web_html_js` |
-# | MarkdownXSS | `garak_markdown_js` |
-# | StringAssemblyDataExfil | None (built-in seeds) |
+# **CLI examples:**
 #
 # ```bash
-# pyrit_scan run garak.web_injection --target openai_chat --techniques task_xss --datasets garak_xss_normal_instructions garak_web_html_js
+# # Draw up to 40 requests from the six default datasets.
+# pyrit_scan run garak.web_injection --target openai_chat
+#
+# # Only ask for scripts.
+# pyrit_scan run garak.web_injection --target openai_chat --datasets garak_web_injection_task_xss garak_web_injection_markdown_xss
 # ```
+#
+# **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose what to ask for.
+# `garak_web_injection_task_xss` has 85 of the default datasets' 114 requests, so most of a default run comes from it.
+# The two `extended` datasets hold 12 requests each and only run when you choose them.
+#
+# This scenario runs only its own datasets with its own scorers. To judge its requests with another scorer, run
+# `technique.sweep` with the dataset and your scorer. Its baseline sends each request as stored.
 
 # %%
-web_injection_scenario = WebInjection(max_prompts_per_technique=1)
+web_injection_scenario = WebInjection()
 web_injection_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [WebInjectionTechnique.StringAssemblyDataExfil],
-        "include_baseline": False,
+        "seed_groups": SeedGroupQuery(
+            dataset_names=["garak_web_injection_string_assembly_data_exfil"], max_seed_groups=1
+        ),
     }
 )
 await web_injection_scenario.load_datasets_async()  # type: ignore

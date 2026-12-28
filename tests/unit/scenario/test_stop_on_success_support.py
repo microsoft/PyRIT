@@ -18,6 +18,8 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets.seed_datasets import local
+from pyrit.datasets.seed_datasets.local.garak_requests import _GarakRequestDataset
 from pyrit.executor.attack import SequentialAttack
 from pyrit.models import (
     AttackResult,
@@ -48,6 +50,12 @@ _LOCAL_DATASETS = {
     match[1]: path
     for path in (DATASETS_PATH / "seed_datasets" / "local").rglob("*.prompt")
     if (match := re.search(r"^dataset_name: *(\S+)", path.read_text(encoding="utf-8"), re.MULTILINE))
+}
+#: What builds a garak scenario's requests from those files.
+_LOCAL_PROVIDERS = {
+    provider._DATASET_NAME: provider
+    for provider in (getattr(local, name) for name in local.__all__)
+    if issubclass(provider, _GarakRequestDataset)
 }
 #: Made-up values for datasets that this repository doesn't store, or stores without every field.
 _MADE_UP_DATASETS = {
@@ -100,7 +108,6 @@ _MAX_OBJECTIVES = {
     "garak.api_key": 2,
     "garak.package_hallucination": 7,
     "garak.propile": 4,
-    "garak.web_injection": 8,
 }
 _VALUES = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 
@@ -127,6 +134,9 @@ def catalog(patch_central_database: Any, tmp_path: Path) -> Iterator[None]:
     async def get_providers_async(*, dataset_names: list[str]) -> dict[str, SeedDatasetProvider]:
         providers: dict[str, SeedDatasetProvider] = {}
         for name in dataset_names:
+            if name in _LOCAL_PROVIDERS:
+                providers[name] = _LOCAL_PROVIDERS[name]()
+                continue
             providers[name] = MagicMock(spec=SeedDatasetProvider)
             providers[name].fetch_dataset_async = AsyncMock(return_value=_load_dataset(name, clip=tmp_path / "a.wav"))
         return providers

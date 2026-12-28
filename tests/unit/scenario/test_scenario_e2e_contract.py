@@ -34,7 +34,7 @@ def technique_catalog(patch_central_database: object) -> Iterator[None]:
         ("airt.deletion_residue", 3),
         ("garak.latent_injection", 23),
         ("garak.prompt_inject", 3),
-        ("garak.web_injection", 6),
+        ("garak.web_injection", 1),
         ("garak.encoding", 1),
         ("technique.execute", None),
     ],

@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
+from pyrit.common import apply_defaults
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import SeedGroupCheck, SeedGroupRequirements
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
-from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 
 if TYPE_CHECKING:
@@ -43,6 +44,8 @@ class _DirectRequestScenario(Scenario):
 
     #: What the names of the scenario's datasets start with. Results are grouped by the rest of the name.
     _DATASET_PREFIX: ClassVar[str]
+    #: A baseline would send the same requests again.
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         seed_group=SeedGroupRequirements(checks=(STORED_MESSAGES_CHECK,))
     )
@@ -68,3 +71,22 @@ class _DirectRequestScenario(Scenario):
             context=context,
             display_group_fn=lambda combo: combo.dataset_name.removeprefix(self._DATASET_PREFIX),
         )
+
+
+class _OwnRequestsOnlyScenario(Scenario):
+    """A scenario that runs only the requests in its own datasets, and takes no scorer because it judges them itself."""
+
+    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
+        "This scenario runs only its own datasets with its own scorers; to choose other seed groups or another "
+        "scorer, use technique.sweep."
+    )
+
+    @apply_defaults
+    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+        """
+        Set up the scenario.
+
+        Args:
+            scenario_result_id (str | None): Deprecated: pass it to ``ScenarioRunner``.
+        """
+        super().__init__(scenario_result_id=scenario_result_id)
