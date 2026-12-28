@@ -28,8 +28,9 @@ export default function EditEntryButton({ singular, name, origin, onEdit }: Edit
   const restoreFocusTarget = useRestoreFocusTarget()
   if (!origin) return null
   const reason = origin === 'saved' ? undefined : NOT_SAVED_REASONS[origin]
+  // Beside the button, since above it the tooltip would cover the button of the row above.
   return (
-    <Tooltip relationship="description" content={reason ?? 'Change its saved settings.'}>
+    <Tooltip relationship="description" positioning="before" content={reason ?? 'Change its saved settings.'}>
       <Button
         {...restoreFocusTarget}
         className={styles.button}
