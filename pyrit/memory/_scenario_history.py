@@ -9,6 +9,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
+from typing import cast as typing_cast
 
 from sqlalchemy import String, and_, case, cast, func, or_, select
 
@@ -61,15 +62,18 @@ def latest_scenario_activity() -> ColumnElement[datetime]:
         (latest_attempt_timestamp > ScenarioResultEntry.timestamp, latest_attempt_timestamp),
         else_=ScenarioResultEntry.timestamp,
     )
-    return case(
-        (
-            and_(
-                ScenarioResultEntry.scenario_run_state.in_(("COMPLETED", "FAILED", "CANCELLED")),
-                ScenarioResultEntry.completion_time > latest_activity,
+    return typing_cast(
+        "ColumnElement[datetime]",
+        case(
+            (
+                and_(
+                    ScenarioResultEntry.scenario_run_state.in_(("COMPLETED", "FAILED", "CANCELLED")),
+                    ScenarioResultEntry.completion_time > latest_activity,
+                ),
+                ScenarioResultEntry.completion_time,
             ),
-            ScenarioResultEntry.completion_time,
+            else_=latest_activity,
         ),
-        else_=latest_activity,
     )
 
 

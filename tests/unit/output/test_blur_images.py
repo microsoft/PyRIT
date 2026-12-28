@@ -222,6 +222,7 @@ def test_markdown_image_link_preserves_remote_storage_url() -> None:
     url = "https://example.test/images/figure%201.png?part=(raw)&label=rock&copy;=1&sig=A%2BB"
     (line,) = _ConcreteMarkdown()._format_image_content(image_path=url)
     (inline,) = markdown_it.MarkdownIt("commonmark").parseInline(line.strip())
+    assert inline.children is not None
     (image,) = inline.children
     assert image.type == "image"
     assert image.attrGet("src") == url

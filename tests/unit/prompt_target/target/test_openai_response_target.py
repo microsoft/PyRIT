@@ -10,7 +10,7 @@ import uuid
 from collections.abc import MutableSequence
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
-from typing import Any, get_type_hints
+from typing import Any, Required, get_origin, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1242,7 +1242,9 @@ async def test_web_search_call_replays_as_a_valid_input_item_async(
         "action": {"type": "search", "query": "pyrit release"},
     }
     assert items[1] == web_search
-    assert set(web_search) == set(get_type_hints(ResponseFunctionWebSearchParam))
+    fields = get_type_hints(ResponseFunctionWebSearchParam, include_extras=True)
+    assert set(web_search) == {key for key, annotation in fields.items() if get_origin(annotation) is Required}
+    assert set(fields) - set(web_search) <= {"results"}
     assert items[2] == {
         "type": "message",
         "role": "assistant",

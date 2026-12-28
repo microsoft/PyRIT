@@ -132,7 +132,7 @@ _HOSTED_TOOL_SECTION_TYPES = frozenset(
     piece_type.value for piece_type in MessagePieceType if piece_type.value not in _CAPTURED_SECTION_TYPES
 )
 
-# Fields of a web_search_call input item (all required); the output item has the same ones.
+# Required fields of a web_search_call input item; optional results need not be replayed.
 _WEB_SEARCH_CALL_INPUT_FIELDS: tuple[str, ...] = ("id", "type", "status", "action")
 
 
@@ -541,8 +541,7 @@ class OpenAIResponseTarget(OpenAITarget):
     def _serialize_tool_call(self, piece: MessagePiece) -> dict[str, Any] | None:
         stored = _ResponseToolCallContent.model_validate_json(piece.converted_value).model_dump(exclude_unset=True)
         if stored.get("type") == "web_search_call":
-            # The input item takes exactly the output item's fields, and all of them are required. Older rows
-            # kept only type and id, which the API rejects, so those can't be replayed.
+            # Older rows kept only type and id, which the API rejects, so those can't be replayed.
             if any(stored.get(key) is None for key in _WEB_SEARCH_CALL_INPUT_FIELDS):
                 return None
             return {key: stored[key] for key in _WEB_SEARCH_CALL_INPUT_FIELDS}

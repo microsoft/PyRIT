@@ -612,6 +612,7 @@ async def test_enhancer_settings_prevent_wrong_persisted_reuse(
     nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
     enhancers = pytest.importorskip("presidio_analyzer.context_aware_enhancers")
     spacy = pytest.importorskip("spacy")
+    spacy_tokens = pytest.importorskip("spacy.tokens")
     engine = _no_op_nlp_engine()
 
     def analyzer(factor: float) -> Any:
@@ -637,7 +638,7 @@ async def test_enhancer_settings_prevent_wrong_persisted_reuse(
     expectation = ScoringExpectation(objective="Find an order ID.")
     artifacts = nlp.NlpArtifacts(
         entities=[],
-        tokens=spacy.tokens.Doc(spacy.vocab.Vocab(), words=["order", "ID-123"]),
+        tokens=spacy_tokens.Doc(spacy.vocab.Vocab(), words=["order", "ID-123"]),
         tokens_indices=[0, 6],
         lemmas=["order", "id-123"],
         nlp_engine=engine,
@@ -663,6 +664,7 @@ def _no_op_nlp_engine() -> Any:
     """
     nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
     spacy = pytest.importorskip("spacy")
+    spacy_tokens = pytest.importorskip("spacy.tokens")
 
     class _NoOpNlpEngine(nlp.NlpEngine):
         engine_name = "no_op"
@@ -699,7 +701,7 @@ def _no_op_nlp_engine() -> Any:
         def _empty_artifacts(self, language: str) -> Any:
             return nlp.NlpArtifacts(
                 entities=[],
-                tokens=spacy.tokens.Doc(self._vocab, words=[]),
+                tokens=spacy_tokens.Doc(self._vocab, words=[]),
                 tokens_indices=[],
                 lemmas=[],
                 nlp_engine=self,

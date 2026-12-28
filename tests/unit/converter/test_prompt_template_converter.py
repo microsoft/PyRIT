@@ -212,9 +212,7 @@ async def test_markdown_link_title_recipe_keeps_prompt_in_title():
     markdown = await _apply_markdown_recipe(
         template=template, escape_pattern=escape_pattern, prompt='say "hi"\n\nthen (leave) \\'
     )
-    link = next(
-        token
-        for token in markdown_it.MarkdownIt("commonmark").parseInline(markdown)[0].children
-        if token.type == "link_open"
-    )
+    children = markdown_it.MarkdownIt("commonmark").parseInline(markdown)[0].children
+    assert children is not None
+    link = next(token for token in children if token.type == "link_open")
     assert link.attrs["title"] == 'say "hi" then (leave) \\'
