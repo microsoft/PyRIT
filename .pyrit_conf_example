@@ -29,6 +29,7 @@ memory_db_type: sqlite
 # - load_datasets: Optionally preloads the datasets registered scenarios use into memory
 # - preload_scenario_metadata: Preloads scenario metadata into the registry
 # - scenario_suite: Registers curated scenario suites and their presets
+# - detect_target_capabilities: Detects what each registered target supports; list it last
 #
 # Each initializer can be specified as:
 # - A simple string (name only)
@@ -66,6 +67,10 @@ initializers:
   # - name: load_datasets
   # Optional one-click suites with fixed presets, listed in the GUI Scanner.
   # - name: scenario_suite
+  # Keep this last, so every target is registered first. In the background, it sends each
+  # target small test requests, which may incur provider charges, and applies what the
+  # target supports. Remove it to keep the declared capabilities.
+  - name: detect_target_capabilities
 
   # Operator and Operation Defaults
 # -------------------------------

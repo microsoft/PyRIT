@@ -177,6 +177,10 @@ class PromptTarget(Identifiable):
     # The target a copy reports its health into, so its registered source reflects the copy's requests.
     _health_source: "PromptTarget | None" = None
     _credential_generation: int = 0
+    # Why the latest capability detection of this target failed, or None when it didn't.
+    _capability_detection_error: str | None = None
+    # The configuration before detection first changed it, or None when detection hasn't.
+    _configuration_before_detection: TargetConfiguration | None = None
 
     # Class-level default configuration for this target type.
     #
@@ -850,6 +854,24 @@ class PromptTarget(Identifiable):
         """
         return self._health_owner()._health
 
+    @property
+    def capability_detection_error(self) -> str | None:
+        """
+        Why the latest capability detection of this target failed, or None when it didn't.
+
+        The target keeps the capabilities it had. Applying capabilities or changing the credentials forgets it.
+        """
+        return self._capability_detection_error
+
+    def record_capability_detection_error(self, *, reason: str) -> None:
+        """
+        Record that detecting this target's capabilities failed.
+
+        Args:
+            reason (str): Why it failed, without credentials.
+        """
+        self._capability_detection_error = reason
+
     def _record_health(self, *, health: TargetHealth, generation: int) -> None:
         """
         Record what a request or a health check showed, unless the credentials changed since it started.
@@ -919,6 +941,7 @@ class PromptTarget(Identifiable):
         self._health_source = None
         self._credential_generation += 1
         self._health = None
+        self._capability_detection_error = None
         # A health check of the old credentials doesn't answer for the new ones.
         self._health_probe = None
 
@@ -1521,6 +1544,32 @@ class PromptTarget(Identifiable):
             policy=self._configuration.policy,
             normalizer_overrides=self._configuration.normalizer_overrides,
         )
+        self._capability_detection_error = None
+
+    @property
+    def declared_configuration(self) -> TargetConfiguration:
+        """
+        The configuration this target had before automatic detection changed its capabilities.
+
+        It's the same each time the target is built, whether or not detection has run.
+        """
+        return self._configuration_before_detection or self._configuration
+
+    @property
+    def capabilities_before_detection(self) -> TargetCapabilities:
+        """The capabilities this target had before automatic detection, or its current ones when it hasn't run."""
+        before = self._configuration_before_detection
+        return before.capabilities if before is not None else self.capabilities
+
+    def apply_detected_capabilities(self, *, capabilities: TargetCapabilities) -> None:
+        """
+        Apply what automatic detection found, keeping ``declared_configuration``.
+
+        Args:
+            capabilities (TargetCapabilities): The detected capabilities.
+        """
+        self._configuration_before_detection = self.declared_configuration
+        self.apply_capabilities(capabilities=capabilities)
 
     @classmethod
     def _mask_unimplemented_capabilities(cls, *, capabilities: TargetCapabilities) -> TargetCapabilities:

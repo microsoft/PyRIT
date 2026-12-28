@@ -78,7 +78,9 @@ class RoundRobinTarget(PromptTarget):
                 policy, and normalization pipeline). This configuration must include
                 supporting editable history and multi-turn conversations. The round-robin
                 adopts this shared configuration so its pipeline matches what the inner
-                targets expect. Must contain at least two entries.
+                targets expect. Must contain at least two entries. Targets are compared as
+                they were declared, so automatic detection doesn't change which ones can be
+                combined; the round-robin then supports what every detected target supports.
             weights: Optional relative integer weights for each target. When
                 provided, must be the same length as ``targets`` with all values
                 > 0. For example, ``weights=[2, 1]`` sends roughly twice as many
@@ -128,8 +130,12 @@ class RoundRobinTarget(PromptTarget):
         self._targets = targets
         # The first target's configuration is representative since we've validated they are all identical.
         super().__init__(
-            custom_configuration=targets[0].configuration,
+            custom_configuration=targets[0].declared_configuration,
         )
+        if any(target.configuration is not target.declared_configuration for target in targets):
+            self.apply_detected_capabilities(
+                capabilities=self.aggregate_capabilities(child_capabilities=[target.capabilities for target in targets])
+            )
 
         # Validate that the adopted capabilities meet chat target requirements
         # (multi-turn + editable history).
@@ -325,6 +331,30 @@ class RoundRobinTarget(PromptTarget):
         """
         return _combine_inner_target_health([target.health for target in self._targets])
 
+    @property
+    def capability_detection_error(self) -> str | None:
+        """
+        Why the latest detection failed, here or for an inner target, or None when none did.
+
+        An inner target's error is read from it, so it's gone once that target is detected or its credentials change.
+        """
+        if self._capability_detection_error is not None:
+            return self._capability_detection_error
+        for number, target in enumerate(self._targets, start=1):
+            if target.capability_detection_error is not None:
+                return f"Inner target {number}: {target.capability_detection_error}"
+        return None
+
+    def record_capability_detection_error(self, *, reason: str) -> None:
+        """
+        Record why the latest detection failed, or only forget an earlier reason when an inner target has its own.
+
+        Args:
+            reason (str): Why it failed, without credentials.
+        """
+        inner_failed = any(target.capability_detection_error is not None for target in self._targets)
+        self._capability_detection_error = None if inner_failed else reason
+
     def _record_health(self, *, health: TargetHealth, generation: int) -> None:
         """Record nothing: a round robin's health comes from its inner targets, which record their own requests."""
 
@@ -485,9 +515,9 @@ def _validate_configuration_consistency(targets: list[PromptTarget]) -> None:
     Raises:
         ValueError: If any inner target has a different configuration.
     """
-    reference = targets[0].configuration.as_identifier_params()
+    reference = targets[0].declared_configuration.as_identifier_params()
     for i, t in enumerate(targets[1:], start=1):
-        other = t.configuration.as_identifier_params()
+        other = t.declared_configuration.as_identifier_params()
         if other != reference:
             raise ValueError(
                 f"All inner targets must have identical configurations (capabilities, "

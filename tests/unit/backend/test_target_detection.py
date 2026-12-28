@@ -53,7 +53,11 @@ from pyrit.prompt_target import (
     RoundRobinTarget,
     TargetConfiguration,
 )
-from pyrit.prompt_target.common.discover_target_capabilities import DEFAULT_TEST_ASSETS, CapabilityDiscoveryError
+from pyrit.prompt_target.common.discover_target_capabilities import (
+    DEFAULT_TEST_ASSETS,
+    CapabilityDiscoveryError,
+    exclusive_detection_async,
+)
 from pyrit.registry import TargetRegistry
 from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY
 from unit.async_utils import TEST_WATCHDOG_SECONDS
@@ -396,6 +400,68 @@ async def test_detection_probes_and_updates_the_live_target(
     assert not target.closed
 
 
+async def test_detection_reuses_the_result_of_the_startup_detection_it_waited_for_async(
+    detection_service: tuple[TargetService, _DetectableTarget],
+) -> None:
+    service, target = detection_service
+    discover = AsyncMock()
+
+    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", discover):
+        async with exclusive_detection_async(targets=[target]):
+            click = asyncio.create_task(
+                service.detect_capabilities_async(
+                    target_registry_name="test-target", expected_hash=target.get_identifier().hash
+                )
+            )
+            await asyncio.sleep(0)
+            target.apply_detected_capabilities(
+                capabilities=target.capabilities.model_copy(update={"supports_json_output": True})
+            )
+        result = await asyncio.wait_for(click, timeout=TEST_WATCHDOG_SECONDS)
+
+    assert result.capabilities.supports_json_output
+    discover.assert_not_awaited()
+    assert not service._detecting
+
+
+async def test_timeout_while_waiting_for_another_detection_is_not_recorded_as_a_failure_async(
+    detection_service: tuple[TargetService, _DetectableTarget],
+) -> None:
+    service, target = detection_service
+
+    with patch.object(service, "DETECTION_TIMEOUT_SECONDS", 0.01):
+        async with exclusive_detection_async(targets=[target]):
+            with pytest.raises(FileExistsError, match="still running"):
+                await service.detect_capabilities_async(
+                    target_registry_name="test-target", expected_hash=target.get_identifier().hash
+                )
+
+    assert target.capability_detection_error is None
+    assert not service._detecting
+
+
+async def test_child_failure_is_recorded_on_the_child_and_read_through_the_parent_async(
+    composite_detection: tuple[TargetService, RoundRobinTarget],
+) -> None:
+    service, parent = composite_detection
+    first, second = parent.inner_targets
+
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        if target is second:
+            raise CapabilityDiscoveryError("Connection failed")
+        return target.capabilities
+
+    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async):
+        with pytest.raises(CapabilityDiscoveryError):
+            await service.detect_capabilities_async(
+                target_registry_name="round-robin", expected_hash=parent.get_identifier().hash
+            )
+
+    assert first.capability_detection_error is None
+    assert second.capability_detection_error == "Connection failed"
+    assert parent.capability_detection_error == "Inner target 2: Connection failed"
+
+
 async def test_detection_returns_the_origin_of_the_registered_target(
     detection_service: tuple[TargetService, _DetectableTarget],
 ) -> None:
@@ -535,6 +601,12 @@ async def test_detection_failure_keeps_the_source_unchanged(
                 target_registry_name="test-target", expected_hash=target.get_identifier().hash
             )
     assert target.configuration is original
+    instance = await service.get_target_async(target_registry_name="test-target")
+    assert instance is not None
+    assert instance.capability_detection_error == (str(error) or "Detection timed out.")
+
+    target.apply_capabilities(capabilities=target.capabilities)
+    assert target.capability_detection_error is None
     assert probes == [target]
     assert not service._detecting
 

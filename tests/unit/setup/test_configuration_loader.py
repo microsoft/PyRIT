@@ -383,7 +383,7 @@ silent: true
         initializer_names = [initializer.name for initializer in config._initializer_configs]
         example_text = example_path.read_text(encoding="utf-8")
 
-        assert initializer_names == ["target", "converter", "scorer", "technique"]
+        assert initializer_names == ["target", "converter", "scorer", "technique", "detect_target_capabilities"]
         assert "# - name: load_datasets" in example_text
         assert "several minutes" in example_text
         assert "provider credentials" in example_text

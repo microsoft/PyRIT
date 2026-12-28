@@ -608,6 +608,22 @@ describe('TargetTable', () => {
     expect(defaultProps.onSetDefaultAdversarialTarget).toHaveBeenCalledWith(sampleTargets[0])
   })
 
+  it.each([
+    ['a target that answers', HEALTHY, true],
+    ['a target with no health', null, true],
+    ['a target whose credentials are rejected', CREDENTIALS_REJECTED, false],
+    ['a target that is unhealthy for another reason', NOT_FOUND, false],
+  ])('should mark failed capability detection for %s only when its health does not explain it', (_, health, shown) => {
+    const target = makeTarget({ target_registry_name: 'broken', target_type: 'OpenAIChatTarget', health })
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[{ ...target, capability_detection_error: 'HTTP 500' }]} />
+      </TestWrapper>
+    )
+
+    expect(screen.queryAllByRole('img', { name: 'Capability detection failed: HTTP 500' })).toHaveLength(shown ? 1 : 0)
+  })
+
   it('should show dash when model_name or endpoint is null', () => {
     render(
       <TestWrapper>

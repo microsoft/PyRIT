@@ -47,11 +47,12 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable, Generator, Iterable, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Protocol
+from weakref import WeakKeyDictionary
 
 from pyrit.common import get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
@@ -82,6 +83,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_PROBE_TIMEOUT_SECONDS: float = 30.0
 DEFAULT_PROBE_RETRY_BACKOFF_SECONDS: float = 0.1
 MAX_PROBE_RETRY_BACKOFF_SECONDS: float = 1.0
+# How long automatic detection may spend on one registered target, across all of its requests.
+DETECTION_TIMEOUT_SECONDS: float = 240.0
+# Held while automatic detection checks or changes a target.
+_DETECTION_LOCKS: WeakKeyDictionary[PromptTarget, asyncio.Lock] = WeakKeyDictionary()
 
 # Longest error message a failed check reports, so a provider's full response body
 # does not flood the result.
@@ -917,7 +922,7 @@ _CAPABILITY_PROBES: dict[CapabilityName, _CapabilityProbe] = {
 }
 
 
-def _supports_chat_probes(target: PromptTarget) -> bool:
+def supports_capability_probes(target: PromptTarget) -> bool:
     """
     Check whether the adapter transmits the features exercised by chat probes.
 
@@ -1154,7 +1159,7 @@ async def _discover_input_modalities_async(
         if tool_modalities:
             for include_text in sorted({"text" in combo for combo in tool_modalities}):
                 combinations = {combo for combo in tool_modalities if ("text" in combo) == include_text}
-                can_probe = _supports_chat_probes(target)
+                can_probe = supports_capability_probes(target)
                 if can_probe and await _probe_tool_calls_async(
                     target=target, timeout_s=per_probe_timeout_s, retries=retries, include_text=include_text
                 ):
@@ -1217,13 +1222,18 @@ async def _check_control_request_async(
         CapabilityDiscoveryError: No declared input produced a successful control request.
     """
     combinations = sorted(
-        target.capabilities.input_modalities,
+        # Tool history needs a whole conversation, so its own probe checks it.
+        target.capabilities.input_modalities - TOOL_CALL_INPUT_MODALITIES,
         key=lambda combination: (combination != frozenset({"text"}), len(combination), sorted(combination)),
     )
     assets = test_assets if test_assets is not None else DEFAULT_TEST_ASSETS
-    failures: list[str] = []
+    # Inputs that failed for the same reason are reported together, so a broken deployment gives one reason.
+    inputs_by_failure: dict[tuple[str, str], list[str]] = {}
     with _permissive_configuration(target=target):
         for combination in combinations:
+            input_name = str(sorted(combination))
+            label = f"Control request {input_name}"
+            failures: list[str] = []
             try:
                 message = await asyncio.to_thread(
                     _create_test_message,
@@ -1233,21 +1243,96 @@ async def _check_control_request_async(
                 )
             except (FileNotFoundError, ValueError) as exc:
                 logger.info("Cannot prepare control input %s: %s", sorted(combination), exc)
-                failures.append(f"Could not prepare {sorted(combination)}: {_describe_error(exc)}")
+                inputs_by_failure.setdefault(("Could not prepare", _describe_error(exc)), []).append(input_name)
                 continue
             if await _send_and_check_async(
                 target=target,
                 message=message,
                 timeout_s=timeout_s,
                 retries=retries,
-                label=f"Control request {sorted(combination)}",
+                label=label,
                 failures=failures,
             ):
                 return
-    reasons = "; ".join(failures) if failures else "the target declares no input types"
+            for failure in failures:
+                reason = failure.removeprefix(f"{label}: ")
+                inputs_by_failure.setdefault(("Control request", reason), []).append(input_name)
+    reasons = (
+        "; ".join(f"{step} {', '.join(inputs)}: {reason}" for (step, reason), inputs in inputs_by_failure.items())
+        or "the target declares no input types"
+    )
     raise CapabilityDiscoveryError(
         f"No declared input passed a control request ({reasons}); capabilities were not changed."
     )
+
+
+@contextmanager
+def record_detection_failure(*, target: PromptTarget) -> Generator[None, None, None]:
+    """
+    Record on a target why detecting its capabilities inside this block failed, then raise the error again.
+
+    Nothing is recorded when the target or its credentials changed during detection, since the error doesn't
+    describe it anymore. Finishing without an error clears an earlier one.
+
+    Args:
+        target (PromptTarget): The target whose capabilities are detected.
+
+    Yields:
+        None: The block that detects them.
+
+    Raises:
+        FileExistsError: The target changed, which isn't a failure to record.
+        Exception: Any other error from the block, after recording it.
+    """
+    # A round robin's requests use its inner targets' credentials.
+    credential_owners = [target, *getattr(target, "inner_targets", [])]
+    generations = [owner._credential_generation for owner in credential_owners]
+    try:
+        yield
+        target._capability_detection_error = None
+    except FileExistsError:
+        raise
+    except Exception as error:
+        if [owner._credential_generation for owner in credential_owners] == generations:
+            if isinstance(error, TimeoutError):
+                reason = "Detection timed out."
+            elif isinstance(error, (CapabilityDiscoveryError, ValueError)):
+                reason = _redact_secrets(str(error), secrets=target._credential_values())
+            else:
+                reason = _describe_error(error, secrets=target._credential_values())
+            target.record_capability_detection_error(reason=reason)
+        raise
+
+
+@asynccontextmanager
+async def exclusive_detection_async(*, targets: Sequence[PromptTarget]) -> AsyncGenerator[None, None]:
+    """
+    Let one automatic detection at a time check and change these targets, waiting for any that is running.
+
+    Args:
+        targets (Sequence[PromptTarget]): The targets to check or change.
+
+    Yields:
+        None: The block that has the targets to itself.
+    """
+    async with AsyncExitStack() as stack:
+        for target in targets:
+            await stack.enter_async_context(_DETECTION_LOCKS.setdefault(target, asyncio.Lock()))
+        yield
+
+
+def get_detection_input_modalities() -> set[frozenset[PromptDataType]]:
+    """
+    Return every input combination that automatic detection checks, whether or not a target declares it.
+
+    Returns:
+        set[frozenset[PromptDataType]]: Text, each probe asset alone and with text, and tool history.
+    """
+    modalities: set[frozenset[PromptDataType]] = {frozenset({"text"})}
+    for modality in DEFAULT_TEST_ASSETS:
+        modalities.update({frozenset({modality}), frozenset({"text", modality})})
+    modalities.update(TOOL_CALL_INPUT_MODALITIES)
+    return modalities
 
 
 async def discover_target_capabilities_async(
@@ -1389,7 +1474,7 @@ async def _discover_target_capabilities_async(
         declared where probing is unavailable or out of scope.
     """
     capabilities_to_probe = list(capabilities) if capabilities is not None else None
-    if _RAISE_ON_PROBE_ERROR.get() and not _supports_chat_probes(target):
+    if _RAISE_ON_PROBE_ERROR.get() and not supports_capability_probes(target):
         logger.info("Retaining declared capabilities for %s: no verified chat probes.", type(target).__name__)
         capabilities_to_probe = []
         test_modalities = set()

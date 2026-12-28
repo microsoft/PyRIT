@@ -116,6 +116,7 @@ async def _execute_initializers_async(
         Exception: If an initializer's validation or initialization fails.
     """
     # Import here to avoid circular imports
+    from pyrit.setup.capability_detection import defer_capability_detection
     from pyrit.setup.pyrit_initializer import PyRITInitializer
 
     # Validate all initializers first
@@ -125,6 +126,17 @@ async def _execute_initializers_async(
                 f"All initializers must be PyRITInitializer instances. Got {type(initializer).__name__}: {initializer}"
             )
 
+    # Detection covers the targets that later initializers register too.
+    with defer_capability_detection() as start_detection:
+        await _run_validated_initializers_async(
+            initializers=initializers, raise_on_initializer_error=raise_on_initializer_error
+        )
+        start_detection()
+
+
+async def _run_validated_initializers_async(
+    *, initializers: Sequence["PyRITInitializer"], raise_on_initializer_error: bool
+) -> None:
     for initializer in initializers:
         logger.info(f"Executing initializer: {type(initializer).__name__}")
         logger.debug(f"Description: {initializer.description}")

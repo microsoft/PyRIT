@@ -92,6 +92,13 @@ class TargetInstance(BaseModel):
             "target's credentials change"
         ),
     )
+    capability_detection_error: str | None = Field(
+        None,
+        description=(
+            "Why the latest capability detection failed, so the target kept the capabilities it had. Null when it "
+            "didn't fail, and after the target's credentials change"
+        ),
+    )
     origin: RegistryEntryOrigin | None = Field(
         None,
         description=(

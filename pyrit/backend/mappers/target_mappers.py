@@ -96,6 +96,7 @@ def target_object_to_instance(
         private=private,
         allow_credential_updates=allow_credential_updates,
         health=target_obj.health,
+        capability_detection_error=target_obj.capability_detection_error,
         origin=origin,
     )
 

@@ -106,6 +106,7 @@ Most users should enable the following initializers. These are what the `.pyrit_
 | `converter` | Curated core converter presets | Recommended when attaching registered converters to techniques |
 | `scorer` | Scorers (refusal, content safety, harm-category, Likert, etc.) into the `ScorerRegistry` | Recommended for automated scoring and `pyrit_scan` evaluations |
 | `technique` | Attack techniques into the `AttackTechniqueRegistry` | Recommended for scenarios that select registered techniques |
+| `detect_target_capabilities` | Nothing new; it updates what each registered target supports | Recommended when endpoints may support more or less than PyRIT declares for them |
 
 The `converter` initializer registers a curated set of text, LLM, audio, and image converter presets. The
 LLM-backed presets use the registered `adversarial_chat` target and are skipped when that target is not available.
@@ -136,7 +137,14 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
+  - name: detect_target_capabilities
 ```
+
+#### Target Capability Detection
+
+`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. List it last, so every target is registered first. It doesn't delay startup: in the background, it sends each target small test requests, one target at a time, and applies what the target supports. On `pyrit_backend`, it starts after saved targets are restored, so it checks those too.
+
+The requests can incur provider charges each time PyRIT starts. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets. A short-lived process may exit before detection finishes.
 
 #### Optional Dataset Preload
 
@@ -542,6 +550,8 @@ initializers:
   # Preloading can take several minutes and may require network access,
   # provider credentials, accepted dataset licenses, and a larger startup_timeout.
   # - name: load_datasets
+  # Keep this last. It sends each target small test requests in the background, which may incur charges.
+  - name: detect_target_capabilities
 
 # Custom initialization scripts (optional)
 # Omit or set to null for no scripts; [] to explicitly load nothing

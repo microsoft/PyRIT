@@ -115,6 +115,10 @@ export const useTargetTableStyles = makeStyles({
     color: tokens.colorStatusDangerForeground1,
     fontSize: tokens.fontSizeBase400,
   },
+  detectionFailedIcon: {
+    color: tokens.colorStatusWarningForeground3,
+    fontSize: tokens.fontSizeBase400,
+  },
   credentialsHelp: {
     maxWidth: '20rem',
     overflowWrap: 'anywhere',

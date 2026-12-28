@@ -179,7 +179,7 @@ async def test_strict_discovery_treats_request_rejection_as_unsupported(status_c
 
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         result = await discover_target_capabilities_async(
             target=target,
@@ -222,7 +222,7 @@ async def _discover_with_image_error_async(*, target: PromptTarget, error: Excep
 
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         result = await discover_target_capabilities_async(
             target=target,
@@ -396,6 +396,35 @@ async def test_strict_discovery_reports_why_no_control_request_passed(error: Exc
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_refused_probes_are_not_logged_as_warnings(caplog: pytest.LogCaptureFixture) -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    error = openai.BadRequestError(
+        "Unsupported",
+        response=httpx.Response(400, request=httpx.Request("POST", "https://api.example.test/v1")),
+        body=None,
+    )
+    with patch.object(target._client.chat.completions, "create", AsyncMock(side_effect=error)) as create:
+        with patch.object(target._async_client.chat.completions, "create", create), caplog.at_level("DEBUG"):
+            await discover_target_capabilities_async(target=target, retries=0)
+    refusals = [record for record in caplog.records if "BadRequestError request_id" in record.getMessage()]
+    assert refusals
+    assert {record.levelname for record in refusals} == {"DEBUG"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_strict_discovery_reports_a_reason_shared_by_several_inputs_once() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    error = _openai_status_error(openai.NotFoundError, 404, "No endpoints found")
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error) as send:
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert send.await_count > 1
+    assert str(raised.value).count("No endpoints found") == 1
+    assert "function_call" not in str(raised.value)
+    assert "Control request ['text'], [" in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_strict_discovery_names_the_capability_and_the_failed_turn() -> None:
     target = MockPromptTarget()
     sends = 0
@@ -410,7 +439,7 @@ async def test_strict_discovery_names_the_capability_and_the_failed_turn() -> No
 
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         with pytest.raises(CapabilityDiscoveryError) as raised:
             await discover_target_capabilities_async(
@@ -437,7 +466,7 @@ async def test_strict_discovery_reports_the_database_error_that_blocked_a_probe(
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, return_value=_ok_response()),
         patch.object(target._memory, "add_conversation_to_memory_async", new_callable=AsyncMock, side_effect=error),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         with pytest.raises(CapabilityDiscoveryError) as raised:
             await discover_target_capabilities_async(
@@ -713,7 +742,9 @@ class TestFileTypeDiscovery:
         _, send_async = _accept_file_suffixes(".pdf", ".txt")
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
         ):
             result = await discover_target_capabilities_async(
                 target=target,
@@ -743,7 +774,9 @@ class TestFileTypeDiscovery:
         _, send_async = _accept_file_suffixes(*accepted_suffixes)
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
         ):
             result = await discover_target_capabilities_async(
                 target=target, capabilities=[], raise_on_error=raise_on_error, retries=0
@@ -774,7 +807,9 @@ class TestFileTypeDiscovery:
 
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
         ):
             if raise_on_error:
                 with pytest.raises(CapabilityDiscoveryError):

@@ -357,6 +357,39 @@ def test_configuration_adopted_from_inner_targets():
 
 
 @pytest.mark.usefixtures("patch_central_database")
+def test_detection_does_not_change_which_targets_can_be_combined():
+    """Targets are compared as declared, so a saved round robin can be rebuilt before detection runs again."""
+    same, also_same, different = MockPromptTarget(), MockPromptTarget(), MockPromptTarget()
+    declared = same.capabilities
+    json_schema = declared.model_copy(update={"supports_json_schema": True})
+    different._configuration = TargetConfiguration(capabilities=json_schema)
+    same.apply_detected_capabilities(capabilities=json_schema)
+
+    rr = RoundRobinTarget(targets=[same, also_same])
+    assert rr.capabilities == rr.aggregate_capabilities(child_capabilities=[json_schema, declared])
+    assert rr.declared_configuration.capabilities == declared
+    assert same.configuration.as_identifier_params() == different.configuration.as_identifier_params()
+    with pytest.raises(ValueError, match="identical configurations"):
+        RoundRobinTarget(targets=[same, different])
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_inner_detection_error_replaces_an_earlier_one_of_the_round_robin():
+    """The latest failure is shown, and it's gone once the inner target works again."""
+    first, second = MockPromptTarget(), MockPromptTarget()
+    rr = RoundRobinTarget(targets=[first, second])
+    rr.record_capability_detection_error(reason="Detection timed out.")
+    assert rr.capability_detection_error == "Detection timed out."
+
+    first.record_capability_detection_error(reason="HTTP 500")
+    rr.record_capability_detection_error(reason="Child 1 failed")
+    assert rr.capability_detection_error == "Inner target 1: HTTP 500"
+
+    first.apply_detected_capabilities(capabilities=first.capabilities)
+    assert rr.capability_detection_error is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_init_rejects_mismatched_capabilities():
     """Targets with different capabilities are rejected."""
     t1 = MockPromptTarget()
