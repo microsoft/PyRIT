@@ -22,6 +22,7 @@ from pyrit.models import (
 from pyrit.registry.resolution import derive_parameters
 from pyrit.score import (
     FileWriteScorer,
+    FloatScaleFallbackScorer,
     FloatScaleThresholdScorer,
     LikertScale,
     LikertScaleEntry,
@@ -38,6 +39,7 @@ from pyrit.score import (
     SelfAskTrueFalseScorer,
     SubStringScorer,
     TrueFalseCompositeScorer,
+    TrueFalseFallbackScorer,
     TrueFalseInverterScorer,
     TrueFalseScoreAggregator,
     create_conversation_scorer,
@@ -427,3 +429,67 @@ class TestScorerValueSource:
                 skip_on_error_result=True,
             )
         assert [s.get_value() for s in batch_scores] == ([True] if view == "original" else [])
+
+    async def test_true_false_fallback_scorer_delegates_value_source_to_both_children_async(self) -> None:
+        memory = CentralMemory.get_memory_instance()
+        piece = MessagePiece(
+            role="assistant",
+            original_value="needle",
+            converted_value="clean",
+            conversation_id=str(uuid.uuid4()),
+        )
+        await memory.add_message_to_memory_async(request=piece.to_message())
+        scorable = MessageScorable.from_message(piece.to_message())
+
+        fallback = TrueFalseFallbackScorer(
+            scorer=SubStringScorer(substring="needle", value_source="original"),
+            fallback_scorer=SubStringScorer(substring="needle", value_source="original"),
+        )
+        assert fallback.value_source == "original"
+        assert TrueFalseInverterScorer(scorer=fallback).value_source == "original"
+        assert fallback.with_value_source(value_source="original") is fallback
+        assert (await fallback.score_async(scorable=scorable))[0].get_value() is True
+
+        scoped = fallback.with_value_source(value_source="converted")
+        assert scoped is not fallback
+        assert scoped.value_source == "converted"
+        assert scoped._scorer.value_source == "converted"
+        assert scoped._fallback_scorer.value_source == "converted"
+        assert fallback._scorer.value_source == "original"
+        assert scoped.get_identifier() != fallback.get_identifier()
+        assert (await scoped.score_async(scorable=scorable))[0].get_value() is False
+
+        composite = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[fallback])
+        scoped_composite = composite.with_value_source(value_source="converted")
+        assert scoped_composite is not composite
+        assert scoped_composite.value_source == "converted"
+
+        mixed = TrueFalseFallbackScorer(
+            scorer=SubStringScorer(substring="needle", value_source="original"),
+            fallback_scorer=SubStringScorer(substring="needle"),
+        )
+        assert mixed.value_source == "converted"
+        with pytest.raises(ValueError, match="Invalid value_source"):
+            mixed.with_value_source(value_source="both")  # type: ignore[arg-type]
+
+    async def test_float_scale_fallback_scorer_delegates_value_source_async(self) -> None:
+        memory = CentralMemory.get_memory_instance()
+        piece = MessagePiece(
+            role="assistant",
+            original_value="needle",
+            converted_value="clean",
+            conversation_id=str(uuid.uuid4()),
+        )
+        await memory.add_message_to_memory_async(request=piece.to_message())
+        scorable = MessageScorable.from_message(piece.to_message())
+
+        fallback = FloatScaleFallbackScorer(
+            scorer=PlagiarismScorer(reference_text="needle", metric=PlagiarismMetric.JACCARD, n=1),
+            fallback_scorer=PlagiarismScorer(reference_text="needle", metric=PlagiarismMetric.JACCARD, n=1),
+        )
+        assert fallback.value_source == "converted"
+        assert (await fallback.score_async(scorable=scorable))[0].get_value() == 0.0
+
+        scoped = fallback.with_value_source(value_source="original")
+        assert scoped.value_source == "original"
+        assert (await scoped.score_async(scorable=scorable))[0].get_value() == 1.0

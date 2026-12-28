@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import copy
 from abc import abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Self, cast
 
 from pyrit.models import (
     ComponentIdentifier,
@@ -18,6 +19,7 @@ from pyrit.models import (
 from pyrit.score.observation.execution import _merge_observation_ids
 from pyrit.score.scorer import (
     Scorer,
+    ScoringValueSource,
     SnapshotParticipation,
     _child_snapshot_participation,
     _participates_in_snapshot,
@@ -89,6 +91,37 @@ class _FallbackScorer(Scorer):
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
         """Return both children for shared condition validation."""
         return (self._scorer, self._fallback_scorer)
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """
+        Piece representation evaluated by both children.
+
+        Returns:
+            ScoringValueSource: The ``value_source`` the children share, or ``"converted"`` when they differ.
+        """
+        sources = {self._scorer.value_source, self._fallback_scorer.value_source}
+        return next(iter(sources)) if len(sources) == 1 else "converted"
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Apply ``value_source`` to both the primary and fallback scorers.
+
+        Args:
+            value_source (ScoringValueSource): Piece representation to score.
+
+        Returns:
+            Self: ``self`` when neither child changed, otherwise a copy wrapping the updated children.
+        """
+        scoped_primary = self._scorer.with_value_source(value_source=value_source)
+        scoped_fallback = self._fallback_scorer.with_value_source(value_source=value_source)
+        if scoped_primary is self._scorer and scoped_fallback is self._fallback_scorer:
+            return self
+        scoped = copy.copy(self)
+        scoped._scorer = scoped_primary
+        scoped._fallback_scorer = scoped_fallback
+        scoped._identifier = None
+        return scoped
 
     async def _filter_matching_scores_by_snapshot_async(
         self,
