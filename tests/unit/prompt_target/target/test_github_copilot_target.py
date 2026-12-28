@@ -1915,7 +1915,7 @@ async def test_normalizer_handles_sdk_turn_events_async(
 
     request.side_effect = send_events_async
     conversation_id = str(uuid4())
-    target = GitHubCopilotTarget(model_name="gpt-5-mini", response_timeout_seconds=1.0)
+    target = GitHubCopilotTarget(model_name="gpt-5-mini", response_timeout_seconds=TEST_WATCHDOG_SECONDS)
     send = _send_normalized_async(
         target=target,
         original_value="Reply exactly HELLO.",

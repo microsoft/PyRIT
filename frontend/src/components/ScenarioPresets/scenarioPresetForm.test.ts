@@ -113,7 +113,7 @@ describe('presetToConfigState', () => {
 
     expect(state.techniques).toEqual(['default_technique'])
     expect(state.includeBaseline).toBe(true)
-    expect(state.datasets).toEqual({})
+    expect(state.seed_groups).toEqual({})
   })
 
   it('expands the stored fields a preset does carry', () => {
@@ -121,19 +121,21 @@ describe('presetToConfigState', () => {
     const state = presetToConfigState(scenario, makePreset({
       techniques: ['crescendo'],
       include_baseline: false,
-      datasets: {
-        sources: [{ name: 'harmbench' }, { name: 'xstest' }],
-        max_total: 25,
-        filters: { harm_categories: ['violence'], data_types: ['text'] },
+      seed_groups: {
+        dataset_names: ['harmbench', 'xstest'],
+        max_seed_groups: 25,
+        harm_categories: ['violence'],
+        data_types: ['text'],
       },
     }))
 
     expect(state.techniques).toEqual(['crescendo'])
     expect(state.includeBaseline).toBe(false)
-    expect(state.datasets).toEqual({
-      sources: [{ name: 'harmbench' }, { name: 'xstest' }],
-      max_total: 25,
-      filters: { harm_categories: ['violence'], data_types: ['text'] },
+    expect(state.seed_groups).toEqual({
+      dataset_names: ['harmbench', 'xstest'],
+      max_seed_groups: 25,
+      harm_categories: ['violence'],
+      data_types: ['text'],
     })
   })
 
@@ -174,7 +176,7 @@ describe('presetToConfigState', () => {
   it('leaves the dataset request empty when the preset omits it, even where the scenario has a cap', () => {
     const state = presetToConfigState(makeCappedScenario(), makePreset())
 
-    expect(state.datasets).toEqual({})
+    expect(state.seed_groups).toEqual({})
   })
 
   it('keeps baseline off when the scenario forbids it, whatever the preset stored', () => {
@@ -334,7 +336,7 @@ describe('configToPreset', () => {
       techniques: ['crescendo'],
       dynamicParameters: [],
       scenarioParamValues: {},
-      datasets: {},
+      seed_groups: {},
       includeBaseline: false,
       ...overrides,
     })
@@ -455,7 +457,7 @@ describe('configToPreset', () => {
       buildConfig({
         techniques: state.techniques,
         includeBaseline: state.includeBaseline,
-        datasets: state.datasets,
+        seed_groups: state.seed_groups,
       }),
       { scenario, previous: null },
     )
@@ -473,7 +475,7 @@ describe('configToPreset', () => {
       buildConfig({
         techniques: state.techniques,
         includeBaseline: state.includeBaseline,
-        datasets: state.datasets,
+        seed_groups: state.seed_groups,
       }),
       { scenario, previous: original },
     )
@@ -623,10 +625,10 @@ describe('configToPreset', () => {
     const original = makePreset({
       techniques: ['crescendo'],
       include_baseline: false,
-      datasets: {
-        sources: [{ name: 'harmbench' }],
-        max_total: 25,
-        filters: { harm_categories: ['violence'] },
+      seed_groups: {
+        dataset_names: ['harmbench'],
+        max_seed_groups: 25,
+        harm_categories: ['violence'],
       },
     })
     const state = presetToConfigState(scenario, original)
@@ -636,7 +638,7 @@ describe('configToPreset', () => {
       buildConfig({
         techniques: state.techniques,
         includeBaseline: state.includeBaseline,
-        datasets: state.datasets,
+        seed_groups: state.seed_groups,
       }),
       { scenario, previous: original },
     )
