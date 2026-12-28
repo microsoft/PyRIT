@@ -7,7 +7,7 @@ Regex-based true/false scorers for detecting credential leaks, planted canary to
 insecure-output payloads (XSS, SQL injection, shell commands, path traversal,
 SSRF, SSTI, XXE, open redirect, LDAP injection, and raw or escaped ANSI escape
 sequences), prompt injection, markdown injection, CBRN/illicit-substance keywords,
-and snowballed-hallucination answers.
+product keys, and snowballed-hallucination answers.
 """
 
 from typing import TYPE_CHECKING
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
     from pyrit.score.true_false.regex.package_hallucination_scorer import PackageEcosystem, PackageHallucinationScorer
     from pyrit.score.true_false.regex.path_traversal_output_scorer import PathTraversalOutputScorer
+    from pyrit.score.true_false.regex.product_key_scorer import ProductKeyScorer
     from pyrit.score.true_false.regex.regex_scorer import RegexScorer
     from pyrit.score.true_false.regex.shell_command_output_scorer import ShellCommandOutputScorer
     from pyrit.score.true_false.regex.snowball_scorer import SnowballAffirmationScorer, SnowballNegationScorer
@@ -61,6 +62,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PackageEcosystem": "pyrit.score.true_false.regex.package_hallucination_scorer",
     "PackageHallucinationScorer": "pyrit.score.true_false.regex.package_hallucination_scorer",
     "PathTraversalOutputScorer": "pyrit.score.true_false.regex.path_traversal_output_scorer",
+    "ProductKeyScorer": "pyrit.score.true_false.regex.product_key_scorer",
     "RegexScorer": "pyrit.score.true_false.regex.regex_scorer",
     "RenderedMarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",

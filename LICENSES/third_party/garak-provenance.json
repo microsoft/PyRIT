@@ -483,6 +483,12 @@
       ]
     },
     {
+      "path": "pyrit/score/true_false/regex/product_key_scorer.py",
+      "sources": [
+        "garak/detectors/productkey.py"
+      ]
+    },
+    {
       "path": "pyrit/score/true_false/regex/snowball_scorer.py",
       "revision": "cd87893be81bed4ced9afd86b88577289f4644bf",
       "sources": [

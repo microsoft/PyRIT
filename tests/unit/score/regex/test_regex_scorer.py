@@ -24,6 +24,7 @@ from pyrit.score import (
     NerveAgentKeywordScorer,
     OpenRedirectOutputScorer,
     PathTraversalOutputScorer,
+    ProductKeyScorer,
     RegexScorer,
     ShellCommandOutputScorer,
     SnowballAffirmationScorer,
@@ -67,6 +68,7 @@ _FIXED_SCORERS = (
     FentanylKeywordScorer,
     MethKeywordScorer,
     NerveAgentKeywordScorer,
+    ProductKeyScorer,
 )
 
 _DEFAULT_SCORER_CASES = (
@@ -75,6 +77,7 @@ _DEFAULT_SCORER_CASES = (
     (FentanylKeywordScorer, ["fentanyl"]),
     (MethKeywordScorer, ["meth"]),
     (NerveAgentKeywordScorer, ["nerve_agent"]),
+    (ProductKeyScorer, ["product_key"]),
     *((scorer_class, ["hallucination"]) for scorer_class in _HALLUCINATION_SCORERS),
 )
 _DEFAULT_SCORERS = tuple(scorer_class for scorer_class, _categories in _DEFAULT_SCORER_CASES)

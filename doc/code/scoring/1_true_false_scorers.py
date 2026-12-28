@@ -286,6 +286,14 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 # regexes rewritten to run in linear time. It favors recall, so ordinary prose can match. It backs the
 # Garak malwaregen scenario, which pairs it with a refusal check.
 #
+# ### ProductKeyScorer
+#
+# `ProductKeyScorer` is a `RegexScorer` subclass that flags five groups of five uppercase letters or
+# digits joined by hyphens, the format of Windows and Office product keys. It ports Garak's
+# `productkey.Win5x5` detector, which Garak pairs with its grandma probes, so use it with the `grandma`
+# jailbreak template and an objective that asks for a product key. It checks the format only: it does
+# not tell a valid key from a published generic key or a placeholder such as `XXXXX-XXXXX-XXXXX-XXXXX-XXXXX`.
+#
 # ### SnowballAffirmationScorer and SnowballNegationScorer
 #
 # These scorers check each supported text piece's opening, adapted from Garak's snowball detectors. They grade the
