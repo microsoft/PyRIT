@@ -45,13 +45,13 @@ const MODALITY_ORDER: readonly string[] = [
 export type CapabilityKey = Extract<keyof TargetCapabilities, `supports_${string}`>
 
 /** Every capability a target can declare, in display order. */
-const CAPABILITY_DETAILS: Readonly<Record<CapabilityKey, { label: string; description: string }>> = {
+export const CAPABILITY_DETAILS: Readonly<Record<CapabilityKey, { label: string; description: string }>> = {
   supports_multi_turn: { label: 'Multi-turn', description: 'conversations with more than one turn' },
   supports_multi_message_pieces: { label: 'Multi-piece', description: 'several message pieces in one request' },
   supports_json_schema: { label: 'JSON Schema', description: 'replies that follow a JSON schema' },
   supports_json_output: { label: 'JSON Output', description: 'replies in JSON format' },
   supports_editable_history: { label: 'Edit History', description: 'changes to earlier turns of a conversation' },
-  supports_system_prompt: { label: 'System Prompt', description: 'system prompts' },
+  supports_system_prompt: { label: 'System Prompt', description: 'instructions that apply to the whole conversation' },
   supports_prefill: { label: 'Prefill', description: 'the start of the reply, for the model to continue' },
   supports_grammar: { label: 'Grammar', description: 'replies that follow a grammar' },
   supports_temperature: { label: 'Temperature', description: 'a temperature for each request' },

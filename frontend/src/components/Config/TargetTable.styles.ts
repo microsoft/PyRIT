@@ -76,10 +76,9 @@ export const useTargetTableStyles = makeStyles({
     display: 'block',
     color: tokens.colorNeutralForeground3,
   },
-  // Two rows of seven icons.
+  // Two lines of tags.
   capabilitiesCell: {
     width: '190px',
-    textAlign: 'center',
   },
   modalityCell: {
     width: '90px',

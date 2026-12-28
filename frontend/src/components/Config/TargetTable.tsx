@@ -47,7 +47,7 @@ import {
   targetUnderlyingModelName,
 } from '@/utils/targetIdentity'
 
-import CapabilityIcons from './CapabilityIcons'
+import CapabilityTags from './CapabilityTags'
 import {
   DEFAULT_TARGET_FILTERS,
   TARGET_ACCOUNT_LABELS,
@@ -82,7 +82,7 @@ const COLUMN_TOOLTIPS = {
   endpoint: 'API endpoint URL the target sends requests to',
   inputs: 'Modalities the target accepts as input',
   outputs: 'Modalities the target can produce as output',
-  capabilities: 'Features the target supports. The ones it does not support are gray.',
+  capabilities: 'Main features the target supports, gray when it does not. Hover over or select "more" for all of them.',
 } as const
 
 /** Render a row of modality icons; falls back to "—" when empty. Given file types, the file icon names them on hover. */
@@ -274,7 +274,7 @@ function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, d
             <ModalityCell modalities={inner.capabilities?.supported_output_modalities} />
           </TableCell>
           <TableCell className={styles.capabilitiesCell}>
-            <CapabilityIcons capabilities={inner.capabilities} />
+            <CapabilityTags capabilities={inner.capabilities} />
           </TableCell>
           <TableCell className={mergeClasses(styles.actionCell, detectionVisible && styles.actionCellBeforeDetection)} />
           {detectionVisible && <TableCell className={styles.detectionCell} />}
@@ -617,7 +617,7 @@ export default function TargetTable({
                     <ModalityCell modalities={target.capabilities?.supported_output_modalities} />
                   </TableCell>
                   <TableCell className={styles.capabilitiesCell}>
-                    <CapabilityIcons capabilities={target.capabilities} />
+                    <CapabilityTags capabilities={target.capabilities} />
                   </TableCell>
                   <TableCell className={actionCellClassName}>
                     <div className={styles.rowActions}>

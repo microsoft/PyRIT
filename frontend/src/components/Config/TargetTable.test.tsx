@@ -616,7 +616,24 @@ describe('TargetTable', () => {
     expect(dashes).toHaveLength(5)
   })
 
-  it('should show every capability, saying which ones the target does not support', () => {
+  it('should tag the main capabilities and gray out the ones the target does not support', () => {
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], { supports_system_prompt: true, supports_json_output: false }),
+        ]} />
+      </TestWrapper>
+    )
+
+    const supported = screen.getByRole('img', { name: 'System Prompt: supports instructions that apply to the whole conversation' })
+    const unsupported = screen.getByRole('img', { name: 'JSON Output: does not support replies in JSON format' })
+    expect(supported).toHaveTextContent('System prompt')
+    expect(getComputedStyle(supported).color).toBe(tokens.colorNeutralForeground1)
+    expect(getComputedStyle(unsupported).color).toBe(tokens.colorNeutralForegroundDisabled)
+  })
+
+  it('should list every capability by name when the pointer reaches the button, and keep the list open on click', async () => {
+    const user = userEvent.setup()
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} targets={[
@@ -625,11 +642,41 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    expect(screen.getAllByLabelText(/: (supports|does not support) /)).toHaveLength(CAPABILITIES.length)
-    const supported = screen.getByLabelText(/^Web Search: supports searching the web while it answers/)
-    const unsupported = screen.getByLabelText('Log Probabilities: does not support the log probability of each token in a reply')
-    expect(getComputedStyle(unsupported).color).toBe(tokens.colorNeutralForegroundDisabled)
-    expect(getComputedStyle(supported).color).toBe(tokens.colorNeutralForeground2)
+    // The web search capability has no tag of its own, so the button counts it.
+    const button = screen.getByRole('button', { name: /^\+\d+ more: .*Web Search/ })
+    await user.hover(button)
+    const list = await screen.findByLabelText('All capabilities')
+    await user.click(button)
+
+    expect(list).toBeInTheDocument()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(CAPABILITIES.length)
+    const [supported, unsupported] = within(list).getAllByRole('list')
+    expect(supported).toHaveTextContent('Web Search:')
+    expect(unsupported).toHaveTextContent('Log Probabilities:')
+  })
+
+  it('should open the capability list with the keyboard and close it with Escape or by moving on', async () => {
+    const user = userEvent.setup()
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], { supports_web_search: true }),
+        ]} />
+      </TestWrapper>
+    )
+    const button = screen.getByRole('button', { name: /^\+\d+ more: / })
+    act(() => button.focus())
+
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('All capabilities')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument())
+    expect(button).toHaveFocus()
+
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('All capabilities')).toBeInTheDocument()
+    await user.tab()
+    await waitFor(() => expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument())
   })
 
   it('should render modality icons with tooltips for inputs and outputs', () => {
