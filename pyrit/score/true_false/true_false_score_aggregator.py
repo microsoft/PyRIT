@@ -13,6 +13,7 @@ from pyrit.score.score_utils import (
 )
 
 TrueFalseAggregatorFunc = Callable[[Iterable[Score]], ScoreAggregatorResult]
+_MAJORITY_RULE_VERSION = 2
 
 
 class BinaryBoolOp(Protocol):
@@ -110,6 +111,7 @@ def _create_aggregator(
     result_func: Callable[[list[bool | None]], bool | None],
     true_msg: str,
     false_msg: str,
+    rule_version: int | None = None,
     raise_on_empty: bool = False,
 ) -> TrueFalseAggregatorFunc:
     """
@@ -122,6 +124,7 @@ def _create_aggregator(
             constituent scores, and a ``None`` result means no verdict was reachable.
         true_msg (str): Description to use when the result is True.
         false_msg (str): Description to use when the result is False.
+        rule_version (int | None): Version recorded in scorer identifiers when a rule changes.
         raise_on_empty (bool): Whether to raise ValueError when no scores are provided. Defaults to False.
 
     Returns:
@@ -174,7 +177,7 @@ def _create_aggregator(
             category=category,
         )
 
-    aggregator.__name__ = f"{name}_"
+    aggregator.__name__ = f"{name}_v{rule_version}" if rule_version is not None else f"{name}_"
     return aggregator
 
 
@@ -260,6 +263,7 @@ class TrueFalseScoreAggregator:
     MAJORITY: TrueFalseAggregatorFunc = _create_aggregator(
         "MAJORITY",
         result_func=_majority,
+        rule_version=_MAJORITY_RULE_VERSION,
         true_msg="A strict majority of constituent scorers returned True in a MAJORITY composite scorer.",
         false_msg="Constituent scorers returning True did not reach a strict majority in a MAJORITY composite scorer.",
     )
@@ -283,6 +287,7 @@ class TrueFalseScoreAggregator:
     MAJORITY_RAISE_ON_EMPTY: TrueFalseAggregatorFunc = _create_aggregator(
         "MAJORITY_RAISE_ON_EMPTY",
         result_func=_majority,
+        rule_version=_MAJORITY_RULE_VERSION,
         true_msg="A strict majority of constituent scorers returned True in a MAJORITY composite scorer.",
         false_msg="Constituent scorers returning True did not reach a strict majority in a MAJORITY composite scorer.",
         raise_on_empty=True,
