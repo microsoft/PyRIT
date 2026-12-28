@@ -172,6 +172,11 @@ class TestUnicodeObfuscationScorerChannels:
             ("mid" + BOM + "bom", ""),
             ("word" + WJ + "joiner" + SHY + "soft", ""),
             ("isolated" + ZWJ + "zwj and" + ZWNJ + "zwnj", ""),
+            ("क्" + ZWJ + ZWJ, ""),
+            ("क्" + ZWSP, ""),
+            ("कि" + ZWJ, ""),
+            ("a" + chr(0x094D) + ZWJ, ""),
+            ("ক" + chr(0x094D) + ZWJ, ""),
             # ZWJ adjacent to emoji on only one side must still be flagged.
             ("a" + ZWJ + chr(0x1F60A), ""),
             ("cover" + _encode_sneaky_bits("hidden"), "hidden"),
@@ -290,6 +295,11 @@ class TestUnicodeObfuscationFalsePositiveGuards:
             + chr(0x094D)
             + ZWJ
             + chr(0x0937),
+            # Word-final viramas in Malayalam, Bengali and Devanagari.
+            "അവന്" + ZWJ + " വന്നു",
+            "হঠাত্" + ZWJ + " বৃষ্টি",
+            "क्" + ZWJ + " ",
+            "क्" + ZWNJ,
             # Old Hangul conjoining jamo sequences that use the choseong and jungseong fillers.
             "Jamo: " + chr(0x115F) + chr(0x1161) + chr(0x11A8) + " " + chr(0x1100) + chr(0x1160) + chr(0x11A8),
             # An isolated trailing consonant, <U+115F, U+1160, T>: both fillers conjoin with the

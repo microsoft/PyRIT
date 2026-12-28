@@ -759,6 +759,11 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
                 next_script = _char_script(next_ch) if next_ch else None
                 if prev_script in _JOINER_SCRIPTS or next_script in _JOINER_SCRIPTS:
                     continue
+                # A word-final virama (combining class 9) separates the joiner from its base letter.
+                if idx >= 2 and unicodedata.combining(prev_ch) == 9:
+                    script = _char_script(text[idx - 2])
+                    if script in _JOINER_SCRIPTS and unicodedata.name(prev_ch, "").startswith(f"{script} "):
+                        continue
                 suspicious_count += 1
 
         if sneaky_bits:
