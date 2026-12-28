@@ -224,6 +224,8 @@ class SequentialChildAttack:
             ``atomic_attack_identifier`` is supplied, persisted child results.
         identity_seed_group (AttackSeedGroup | None): Source seeds before technique merging.
             Defaults to ``seed_group`` when no separate source group is supplied.
+        execute_params (Mapping[str, Any]): More inputs for the executor, which win over the seed
+            group's, such as ``next_message``.
     """
 
     strategy: AttackStrategy[Any, AttackResult]
@@ -235,6 +237,7 @@ class SequentialChildAttack:
     result_metadata: Mapping[str, Any] = field(default_factory=dict)
     technique_identifier: ComponentIdentifier | None = None
     identity_seed_group: AttackSeedGroup | None = None
+    execute_params: Mapping[str, Any] = field(default_factory=dict)
 
 
 class SequentialAttackResult(AttackResult):
@@ -402,7 +405,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 seed_groups=[child.seed_group],
                 adversarial_chat=child.adversarial_chat,
                 objective_scorer=child.objective_scorer,
-                overrides=overrides,
+                overrides={**overrides, **child.execute_params},
             )
         ]
         return list({id(target): target for target in targets}.values())
@@ -743,6 +746,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             executor_kwargs["expectation"] = expectation
         if child_attack.result_metadata:
             executor_kwargs["result_metadata"] = [child_attack.result_metadata]
+        executor_kwargs.update(child_attack.execute_params)
         executor_result = await self._executor.execute_attack_from_seed_groups_async(
             attack=child_attack.strategy,
             seed_groups=[child_attack.seed_group],

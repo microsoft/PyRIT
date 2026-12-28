@@ -151,7 +151,8 @@ class Decomposition(Scenario):
     """
 
     VERSION: int = 1
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    #: Comparing the ways to decompose an objective needs all of them to run.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success", "technique_converters"})
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are

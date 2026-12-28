@@ -23,7 +23,12 @@ if TYPE_CHECKING:
     from pyrit.models.scenario_readiness import ScenarioRoleBinding
     from pyrit.scenario.core.scenario import Scenario
 
-_TRIALS = "trials_per_objective"
+# Settings that a run's identifier leaves out at these values, so it matches runs saved before the setting existed.
+# A missing one means the run used this value, even where the scenario's default differs.
+_VALUES_LEFT_OUT_OF_IDENTIFIER: dict[str, Any] = {
+    "trials_per_objective": 1,
+    "stop_on_success": False,
+}
 
 
 def _build_scenario_identifier(scenario: Scenario) -> ScenarioIdentifier:
@@ -43,9 +48,9 @@ def _build_scenario_identifier(scenario: Scenario) -> ScenarioIdentifier:
         for parameter in scenario.supported_parameters()
         if parameter.name not in _COMMON_PARAMETER_NAMES and not parameter.opaque and parameter.name in scenario.params
     }
-    if settings.trials_per_objective != 1:
-        # A single trial is left out, as in the runs saved before trials existed.
-        params[_TRIALS] = settings.trials_per_objective
+    for name, left_out in _VALUES_LEFT_OUT_OF_IDENTIFIER.items():
+        if (value := getattr(settings, name)) != left_out:
+            params[name] = value
     return ScenarioIdentifier.of(
         scenario,
         params=params,
@@ -93,10 +98,9 @@ def get_run_params_from_identifier(
     Returns:
         dict[str, Any]: The parameters that start the same run again.
     """
-    if _TRIALS not in {parameter.name for parameter in scenario_class.supported_parameters()}:
-        return dict(identity_params)
-    # A missing count means one trial, not the scenario's default.
-    return {_TRIALS: 1, **identity_params}
+    supported = {parameter.name for parameter in scenario_class.supported_parameters()}
+    left_out = {name: value for name, value in _VALUES_LEFT_OUT_OF_IDENTIFIER.items() if name in supported}
+    return {**left_out, **identity_params}
 
 
 def _hash_role_bindings(bindings: Sequence[ScenarioRoleBinding]) -> dict[str, str]:
