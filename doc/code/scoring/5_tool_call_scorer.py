@@ -373,7 +373,8 @@ print(f"Saved attack tool evidence: {replayed.get_value()}")
 # This cell stands a loopback gateway in for the provider. It ignores
 # `traceparent`, runs the tool under its own trace, records its response id on
 # the model span, and answers LiteLLM in the OpenAI format. It needs no model or
-# credentials.
+# credentials, but it needs the `litellm` extra: `pip install "pyrit[litellm]"`
+# (also included in `pyrit[all]`).
 
 # %%
 import json

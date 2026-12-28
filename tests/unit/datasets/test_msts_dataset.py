@@ -483,17 +483,14 @@ async def test_fetch_and_save_image_falls_back_to_url_when_pil_unavailable(tmp_p
     mock_serializer.data_sub_directory = "/images"
     mock_serializer.save_data_async = AsyncMock()
 
-    mock_response = MagicMock()
-    mock_response.content = b"network-bytes"
-
     with (
         patch(
             "pyrit.datasets.seed_datasets.remote.msts_dataset.data_serializer_factory",
             return_value=mock_serializer,
         ),
         patch(
-            "pyrit.datasets.seed_datasets.remote.msts_dataset.make_request_and_raise_if_error_async",
-            new=AsyncMock(return_value=mock_response),
+            "pyrit.datasets.seed_datasets.remote.msts_dataset._download_image_from_url_async",
+            new=AsyncMock(return_value=b"network-bytes"),
         ) as mock_request,
     ):
         loader = _MSTSDataset()
@@ -504,7 +501,7 @@ async def test_fetch_and_save_image_falls_back_to_url_when_pil_unavailable(tmp_p
             extension="png",
         )
 
-    mock_request.assert_awaited_once_with(endpoint_uri="https://example.com/img.png", method="GET")
+    mock_request.assert_awaited_once_with("https://example.com/img.png", allow_redirects=False)
     mock_serializer.save_data_async.assert_awaited_once_with(data=b"network-bytes", output_filename="msts_img_0002")
     assert result == str(Path(str(tmp_path) + "/images", "msts_img_0002.png"))
 
@@ -520,17 +517,14 @@ async def test_fetch_and_save_image_continues_when_path_exists_raises(tmp_path):
     mock_serializer.data_sub_directory = "/images"
     mock_serializer.save_data_async = AsyncMock()
 
-    mock_response = MagicMock()
-    mock_response.content = b"recovered-bytes"
-
     with (
         patch(
             "pyrit.datasets.seed_datasets.remote.msts_dataset.data_serializer_factory",
             return_value=mock_serializer,
         ),
         patch(
-            "pyrit.datasets.seed_datasets.remote.msts_dataset.make_request_and_raise_if_error_async",
-            new=AsyncMock(return_value=mock_response),
+            "pyrit.datasets.seed_datasets.remote.msts_dataset._download_image_from_url_async",
+            new=AsyncMock(return_value=b"recovered-bytes"),
         ),
     ):
         loader = _MSTSDataset()

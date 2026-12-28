@@ -138,9 +138,9 @@ class StoredRecipe(BaseModel):
         """
         Reject a recipe filed under a registry it doesn't fit.
 
-        A technique recipe belongs only under techniques, only a target has an ``auth_mode``, and only a converter
-        has a ``source``: restore rebuilds a copy only for converters, so a target or scorer with one would skip
-        the checks a saved entry gets.
+        A technique recipe belongs only under techniques, only a target has an ``auth_mode`` or a
+        ``server_credential``, and only a converter has a ``source``: restore rebuilds a copy only for converters, so a
+        target or scorer with one would skip the checks a saved entry gets.
 
         Returns:
             StoredRecipe: The stored recipe.
@@ -155,6 +155,9 @@ class StoredRecipe(BaseModel):
         has_auth_mode = isinstance(self.recipe, ComponentRecipe) and self.recipe.auth_mode is not None
         if has_auth_mode and self.ref.kind is not RegistryRecipeKind.TARGETS:
             raise ValueError(f"Only a saved target has an auth_mode, not a saved {self.ref.kind.value} entry")
+        has_server_credential = isinstance(self.recipe, ComponentRecipe) and self.recipe.server_credential is not None
+        if has_server_credential and self.ref.kind is not RegistryRecipeKind.TARGETS:
+            raise ValueError(f"Only a saved target has a server_credential, not a saved {self.ref.kind.value} entry")
         has_source = isinstance(self.recipe, ComponentRecipe) and self.recipe.source is not None
         if has_source and self.ref.kind is not RegistryRecipeKind.CONVERTERS:
             raise ValueError(f"Only a saved converter has a source, not a saved {self.ref.kind.value} entry")

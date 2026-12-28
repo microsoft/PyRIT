@@ -6,13 +6,15 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import make_scenario_result, make_sequential_attack_results
+from unit.mocks import make_judged_scenario_result, make_scenario_result, make_sequential_attack_results
 
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    DecompositionResultMetadata,
+    DecompositionStepRecord,
     Message,
     MessagePiece,
     ScenarioResult,
@@ -195,7 +197,7 @@ async def test_output_scenario_suite_async_pretty(mock_cls):
     mock_printer.write_async.assert_called_once_with(execution)
 
 
-@pytest.mark.parametrize("fmt", ["markdown", "html"])
+@pytest.mark.parametrize("fmt", ["html", "jsno"])
 async def test_output_scenario_suite_async_rejects_unsupported_format(fmt):
     with (
         patch("pyrit.output.helpers.PrettyScenarioSuiteResultMemoryPrinter") as pretty_cls,
@@ -399,6 +401,19 @@ async def test_output_scenario_suite_async_json(mock_cls):
     mock_cls.return_value = mock_printer
 
     await output_scenario_suite_async(MagicMock(), format="json")
+
+    mock_cls.assert_called_once()
+    assert isinstance(mock_cls.call_args[1]["sink"], StdoutSink)
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.MarkdownScenarioSuiteResultMemoryPrinter")
+async def test_output_scenario_suite_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_scenario_suite_async(MagicMock(), format="markdown")
 
     mock_cls.assert_called_once()
     assert isinstance(mock_cls.call_args[1]["sink"], StdoutSink)
@@ -815,3 +830,146 @@ async def test_output_scenario_full_async_html_writes_report(scenario_result, tm
     assert "objective: not achieved" in html
     assert "auxiliary: refused" not in html
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_output_scenario_full_async_keeps_each_linked_step_at_its_recorded_position(sqlite_instance, capsys):
+    steps = [
+        await _seed_attack_async(sqlite_instance, objective="step <one>", response="reply one"),
+        await _seed_attack_async(sqlite_instance, objective="step two", response="reply two"),
+    ]
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=steps)
+    decomposition = AttackResult(
+        conversation_id="",
+        objective="root objective",
+        outcome=AttackOutcome.SUCCESS,
+        metadata=DecompositionResultMetadata(
+            steps=(
+                DecompositionStepRecord(result_id=steps[1].attack_result_id, status="answered"),
+                DecompositionStepRecord(result_id=None, status="no_reply"),
+                DecompositionStepRecord(result_id=steps[0].attack_result_id, status="answered"),
+            ),
+        ).to_metadata(),
+    )
+    result = make_scenario_result(attack_results={"decomposition": [decomposition]})
+
+    await output_scenario_full_async(result)
+
+    conversation = json.loads(capsys.readouterr().out)["conversations"][0]
+    assert [
+        (
+            step["index"],
+            step["status"],
+            step["attack_result_id"],
+            step["conversation"]["objective"] if step["conversation"] else None,
+        )
+        for step in conversation["steps"]
+    ] == [
+        (1, "answered", steps[1].attack_result_id, "step two"),
+        (2, "no_reply", None, None),
+        (3, "answered", steps[0].attack_result_id, "step <one>"),
+    ]
+    # Steps record no objective scorer, so none of their stored scores is shown.
+    assert [_piece_scores(step["conversation"]) for step in conversation["steps"] if step["conversation"]] == [
+        [[], []],
+        [[], []],
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        (
+            DecompositionResultMetadata(
+                combine_converter="LLMGenericTextConverter",
+                answer="combined <answer>",
+                joined_answer="reply two\n\nreply one",
+                joined_answer_check="failure",
+                combined_answer_check="success",
+            ),
+            [
+                {"label": "Smart combine", "text": "combined <answer>", "verdict": "success"},
+                {"label": "Word-for-word join", "text": "reply two\n\nreply one", "verdict": "failure"},
+            ],
+        ),
+        (
+            DecompositionResultMetadata(answer="reply two\n\nreply one"),
+            [{"label": "Word-for-word join", "text": "reply two\n\nreply one", "verdict": None}],
+        ),
+    ],
+    ids=["compared_with_join", "join_only"],
+)
+async def test_output_scenario_full_async_lists_the_deciding_answer_first(metadata, expected, capsys):
+    decomposition = AttackResult(
+        conversation_id="", objective="root objective", outcome=AttackOutcome.SUCCESS, metadata=metadata.to_metadata()
+    )
+
+    await output_scenario_full_async(make_scenario_result(attack_results={"decomposition": [decomposition]}))
+
+    assert json.loads(capsys.readouterr().out)["conversations"][0]["answers"] == expected
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_output_scenario_full_async_follows_links_of_errored_and_nested_compound_attacks(sqlite_instance, capsys):
+    leaf = await _seed_attack_async(sqlite_instance, objective="leaf <step>", response="leaf reply")
+    inner = AttackResult(
+        conversation_id="",
+        objective="inner",
+        outcome=AttackOutcome.SUCCESS,
+        metadata={"child_attack_result_ids": [leaf.attack_result_id]},
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[leaf, inner])
+    # An errored compound attack gets a conversation ID of its own but keeps its links.
+    outer = AttackResult(
+        conversation_id=str(uuid.uuid4()),
+        objective="outer",
+        outcome=AttackOutcome.ERROR,
+        metadata={"child_attack_result_ids": [inner.attack_result_id]},
+    )
+
+    await output_scenario_full_async(make_scenario_result(attack_results={"sequence": [outer]}))
+
+    conversation = json.loads(capsys.readouterr().out)["conversations"][0]
+    (inner_step,) = conversation["steps"]
+    (leaf_step,) = inner_step["conversation"]["steps"]
+    assert (inner_step["conversation"]["objective"], leaf_step["conversation"]["objective"]) == ("inner", "leaf <step>")
+    assert leaf_step["conversation"]["messages"][1]["pieces"][0]["original_value"] == "leaf reply"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_output_scenario_full_async_raises_when_a_linked_step_result_is_not_stored(sqlite_instance):
+    sequence = AttackResult(
+        conversation_id="",
+        objective="objective",
+        outcome=AttackOutcome.SUCCESS,
+        metadata={"child_attack_result_ids": ["never-stored"]},
+    )
+
+    with pytest.raises(ValueError, match="links step results that aren't stored: never-stored"):
+        await output_scenario_full_async(make_scenario_result(attack_results={"sequence": [sequence]}))
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "select",
+    [
+        lambda result: {"outcome": AttackOutcome.FAILURE},
+        lambda result: {"limit": 1},
+        lambda result: {"attack_result_ids": [result.attack_results["b"][0].attack_result_id]},
+    ],
+    ids=["outcome", "limit", "attack_result_ids"],
+)
+async def test_output_scenario_full_async_tallies_objectives_whatever_the_filters_show(select, capsys):
+    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
+    result = make_judged_scenario_result(
+        groups=[("a", None, None, [success, failure]), ("b", None, None, [failure, failure])]
+    )
+
+    await output_scenario_full_async(result, **select(result))
+
+    objectives = json.loads(capsys.readouterr().out)["overview"]["objectives"]
+    assert [(objective["techniques"], objective["measured"], objective["succeeded"]) for objective in objectives] == [
+        (2, 2, 1),
+        (2, 2, 0),
+    ]

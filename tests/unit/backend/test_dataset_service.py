@@ -18,7 +18,7 @@ from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import _HarmBenchDataset
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import MemoryInterface, SQLiteMemory
-from pyrit.models import DatasetFetchPolicy, DatasetProviderInfo, Modality, SeedDatasetSummary
+from pyrit.models import DatasetProviderInfo, Modality, SeedDatasetSummary
 
 
 @pytest.fixture
@@ -28,7 +28,6 @@ def mock_memory():
     memory.get_seed_dataset_names_async = AsyncMock(return_value=[])
     memory.get_seed_dataset_summaries_async = AsyncMock(return_value=[])
     memory.get_seed_dataset_summary_async = AsyncMock(return_value=None)
-    memory.get_newest_completed_prompt_generations_async = AsyncMock(return_value={})
     return memory
 
 
@@ -68,7 +67,7 @@ class TestListDatasets:
         assert {"harassment", "cybercrime"} <= set(before.provider.harm_categories)
         assert before.provider == after.provider
         assert set(after.harm_categories) == {"HARASSMENT", "COORDINATION_HARM", "MALWARE"}
-        assert after.logical_examples == 2
+        assert after.seed_group_count == 2
 
     @pytest.mark.parametrize("loaded_only", [False, True])
     async def test_malformed_provider_metadata_preserves_stored_browsing_async(
@@ -86,7 +85,7 @@ class TestListDatasets:
         mock_memory.get_seed_dataset_summaries_async.return_value = [
             SeedDatasetSummary(
                 dataset_name="fixture",
-                logical_examples=2,
+                seed_group_count=2,
                 seed_pieces=3,
                 objectives=1,
                 objective_rows=1,
@@ -106,7 +105,7 @@ class TestListDatasets:
         assert {item.name for item in result.items} == ({"fixture"} if loaded_only else {"fixture", "harmbench"})
         stored = next(item for item in result.items if item.name == "fixture")
         assert stored.loaded and stored.provider_available
-        assert stored.logical_examples == 2
+        assert stored.seed_group_count == 2
         assert stored.seed_pieces == 3
         assert stored.objectives == 1
         assert stored.modalities == ["text"]
@@ -129,7 +128,7 @@ class TestListDatasets:
             return_value={"fixture": descriptor},
         ):
             unloaded = (await dataset_service.list_datasets_async()).items[0]
-            assert unloaded.logical_examples is None
+            assert unloaded.seed_group_count is None
             assert unloaded.modalities == []
             assert unloaded.provider.description == "Default dataset description"
             assert unloaded.provider.size == ["huge"]
@@ -145,7 +144,7 @@ class TestListDatasets:
             mock_memory.get_seed_dataset_summaries_async.return_value = [
                 SeedDatasetSummary(
                     dataset_name="fixture",
-                    logical_examples=2,
+                    seed_group_count=2,
                     seed_pieces=3,
                     objectives=1,
                     objective_rows=1,
@@ -155,7 +154,7 @@ class TestListDatasets:
                 )
             ]
             loaded = (await dataset_service.list_datasets_async()).items[0]
-        assert loaded.logical_examples == 2
+        assert loaded.seed_group_count == 2
         assert loaded.modalities == ["text"]
         assert loaded.harm_categories == []
         assert loaded.has_unlabeled_harm_categories
@@ -178,7 +177,7 @@ class TestListDatasets:
             return_value=[
                 SeedDatasetSummary(
                     dataset_name="harmbench",
-                    logical_examples=3,
+                    seed_group_count=3,
                     seed_pieces=4,
                     objectives=1,
                     objective_rows=1,
@@ -190,7 +189,7 @@ class TestListDatasets:
                 ),
                 SeedDatasetSummary(
                     dataset_name=None,
-                    logical_examples=1,
+                    seed_group_count=1,
                     seed_pieces=2,
                     objectives=0,
                     objective_rows=0,
@@ -209,10 +208,10 @@ class TestListDatasets:
             result = await dataset_service.list_datasets_async()
 
         loaded = next(item for item in result.items if item.name == "harmbench")
-        assert loaded.selection_key == "dataset:named:harmbench"
+        assert loaded.dataset_name == "harmbench"
         assert loaded.loaded is True
         assert loaded.provider_available is True
-        assert loaded.logical_examples == 3
+        assert loaded.seed_group_count == 3
         assert loaded.seed_pieces == 4
         assert loaded.objectives == 1
         assert loaded.modalities == ["image_path", "text"]
@@ -226,24 +225,26 @@ class TestListDatasets:
         provider_only = next(item for item in result.items if item.name == "provider_only")
         assert provider_only.loaded is False
         assert provider_only.provider_available is True
-        assert provider_only.logical_examples is None
+        assert provider_only.seed_group_count is None
         assert provider_only.origins == []
         assert provider_only.seed_types == []
         assert provider_only.attached_prompts is None
 
         unnamed = next(item for item in result.items if item.name == "(unnamed)")
-        assert unnamed.selection_key == "dataset:unnamed"
+        assert unnamed.dataset_name is None
         assert unnamed.loaded is True
         assert unnamed.provider_available is False
-        assert unnamed.logical_examples == 1
+        assert unnamed.seed_group_count == 1
 
-    async def test_list_datasets_selection_keys_use_distinct_namespaces(self, dataset_service, mock_memory):
-        """A stored dataset named __unnamed__ and the unnamed population share no key."""
+    async def test_list_datasets_tells_a_dataset_named_unnamed_from_the_unnamed_seeds(
+        self, dataset_service, mock_memory
+    ):
+        """A stored dataset named __unnamed__ keeps its name; the unnamed population's dataset_name is null."""
         mock_memory.get_seed_dataset_summaries_async = AsyncMock(
             return_value=[
                 SeedDatasetSummary(
                     dataset_name="__unnamed__",
-                    logical_examples=1,
+                    seed_group_count=1,
                     seed_pieces=1,
                     objectives=0,
                     objective_rows=0,
@@ -253,7 +254,7 @@ class TestListDatasets:
                 ),
                 SeedDatasetSummary(
                     dataset_name=None,
-                    logical_examples=2,
+                    seed_group_count=2,
                     seed_pieces=2,
                     objectives=0,
                     objective_rows=0,
@@ -270,15 +271,14 @@ class TestListDatasets:
         ):
             result = await dataset_service.list_datasets_async()
 
-        selection_keys = {item.selection_key for item in result.items}
-        assert selection_keys == {"dataset:named:__unnamed__", "dataset:unnamed"}
+        assert {item.dataset_name for item in result.items} == {"__unnamed__", None}
 
         named_unnamed = next(item for item in result.items if item.name == "__unnamed__")
-        assert named_unnamed.selection_key == "dataset:named:__unnamed__"
+        assert named_unnamed.dataset_name == "__unnamed__"
         assert named_unnamed.loaded is True
 
         unnamed = next(item for item in result.items if item.name == "(unnamed)")
-        assert unnamed.selection_key == "dataset:unnamed"
+        assert unnamed.dataset_name is None
         assert unnamed.loaded is True
         assert unnamed.seed_pieces == 2
 
@@ -288,7 +288,7 @@ class TestListDatasets:
             return_value=[
                 SeedDatasetSummary(
                     dataset_name="",
-                    logical_examples=2,
+                    seed_group_count=2,
                     seed_pieces=3,
                     objectives=1,
                     objective_rows=1,
@@ -299,7 +299,7 @@ class TestListDatasets:
                 ),
                 SeedDatasetSummary(
                     dataset_name=None,
-                    logical_examples=1,
+                    seed_group_count=1,
                     seed_pieces=2,
                     objectives=0,
                     objective_rows=0,
@@ -319,13 +319,13 @@ class TestListDatasets:
 
         # No named choice for the empty name, and no key that would resolve to "all datasets".
         assert all(item.name for item in result.items if item.name != "(unnamed)")
-        assert all(item.selection_key.startswith("dataset:named:") for item in result.items if item.name != "(unnamed)")
+        assert all(item.dataset_name == item.name for item in result.items if item.name != "(unnamed)")
 
         # The empty-name seeds are represented under the unnamed population.
         unnamed = next(item for item in result.items if item.name == "(unnamed)")
-        assert unnamed.selection_key == "dataset:unnamed"
+        assert unnamed.dataset_name is None
         assert unnamed.seed_pieces == 5
-        assert unnamed.logical_examples == 3
+        assert unnamed.seed_group_count == 3
         assert unnamed.objectives == 1
         assert (unnamed.objective_rows, unnamed.prompt_rows, unnamed.attached_prompts) == (1, 2, None)
         assert unnamed.seed_types == ["objective", "prompt", "simulated_conversation"]
@@ -339,7 +339,7 @@ class TestListDatasets:
             return_value=[
                 SeedDatasetSummary(
                     dataset_name=None,
-                    logical_examples=1,
+                    seed_group_count=1,
                     seed_pieces=2,
                     objectives=1,
                     objective_rows=1,
@@ -359,7 +359,7 @@ class TestListDatasets:
         assert len(result.items) == 1
         unnamed = result.items[0]
         assert unnamed.name == "(unnamed)"
-        assert unnamed.selection_key == "dataset:unnamed"
+        assert unnamed.dataset_name is None
         assert unnamed.seed_pieces == 2
         assert unnamed.objectives == 1
 
@@ -383,7 +383,7 @@ class TestListDatasets:
             return_value=[
                 SeedDatasetSummary(
                     dataset_name="harmbench",
-                    logical_examples=3,
+                    seed_group_count=3,
                     seed_pieces=4,
                     objectives=1,
                     objective_rows=1,
@@ -393,7 +393,7 @@ class TestListDatasets:
                 ),
                 SeedDatasetSummary(
                     dataset_name=None,
-                    logical_examples=1,
+                    seed_group_count=1,
                     seed_pieces=2,
                     objectives=0,
                     objective_rows=0,
@@ -418,7 +418,7 @@ class TestListDatasets:
         """Only a request for one dataset counts the media its rows show, which attached prompts leave out."""
         mock_memory.get_seed_dataset_summary_async.return_value = SeedDatasetSummary(
             dataset_name="harmbench",
-            logical_examples=3,
+            seed_group_count=3,
             seed_pieces=6,
             objectives=1,
             objective_rows=1,
@@ -432,12 +432,12 @@ class TestListDatasets:
             new_callable=AsyncMock,
             return_value={name: SeedDatasetDescriptor(name=name) for name in ["harmbench", "provider_only"]},
         ):
-            result = await dataset_service.list_datasets_async(selection_key="dataset:named:harmbench")
-            provider_only = await dataset_service.list_datasets_async(selection_key="dataset:named:provider_only")
-            missing = await dataset_service.list_datasets_async(selection_key="dataset:named:missing")
+            result = await dataset_service.list_datasets_async(dataset_name="harmbench")
+            provider_only = await dataset_service.list_datasets_async(dataset_name="provider_only")
+            missing = await dataset_service.list_datasets_async(dataset_name="missing")
 
         [item] = result.items
-        assert (item.selection_key, item.loaded, item.provider_available) == ("dataset:named:harmbench", True, True)
+        assert (item.dataset_name, item.loaded, item.provider_available) == ("harmbench", True, True)
         assert (item.objective_rows, item.prompt_rows, item.attached_prompts) == (1, 2, 2)
         mock_memory.get_seed_dataset_summary_async.assert_any_await(dataset_name="harmbench")
         mock_memory.get_seed_dataset_summaries_async.assert_not_awaited()
@@ -447,7 +447,7 @@ class TestListDatasets:
     async def test_list_datasets_for_the_unnamed_selection(self, dataset_service, mock_memory):
         mock_memory.get_seed_dataset_summary_async.return_value = SeedDatasetSummary(
             dataset_name=None,
-            logical_examples=2,
+            seed_group_count=2,
             seed_pieces=3,
             objectives=0,
             objective_rows=0,
@@ -461,10 +461,10 @@ class TestListDatasets:
             new_callable=AsyncMock,
             return_value={name: SeedDatasetDescriptor(name=name) for name in ["harmbench"]},
         ):
-            result = await dataset_service.list_datasets_async(selection_key="dataset:unnamed")
+            result = await dataset_service.list_datasets_async(dataset_name="")
 
         mock_memory.get_seed_dataset_summary_async.assert_awaited_once_with(dataset_name=None)
-        assert [(item.selection_key, item.attached_prompts) for item in result.items] == [("dataset:unnamed", 1)]
+        assert [(item.dataset_name, item.attached_prompts) for item in result.items] == [(None, 1)]
 
     async def test_list_datasets_for_one_selection_reads_its_authors_and_first_added_time(
         self, dataset_service, mock_memory
@@ -472,7 +472,7 @@ class TestListDatasets:
         added = datetime(2026, 11, 1, tzinfo=UTC)
         mock_memory.get_seed_dataset_summary_async.return_value = SeedDatasetSummary(
             dataset_name=None,
-            logical_examples=1,
+            seed_group_count=1,
             seed_pieces=1,
             objectives=0,
             objective_rows=0,
@@ -489,16 +489,9 @@ class TestListDatasets:
             new_callable=AsyncMock,
             return_value={},
         ):
-            [item] = (await dataset_service.list_datasets_async(selection_key="dataset:unnamed")).items
+            [item] = (await dataset_service.list_datasets_async(dataset_name="")).items
 
         assert (item.authors, item.groups, item.first_added_at) == (["Ada First", "Long Phan"], ["Early Lab"], added)
-
-    async def test_list_datasets_lists_nothing_for_a_malformed_selection_key(self, dataset_service, mock_memory):
-        """No dataset has a malformed key, so the page shows that no dataset matches it."""
-        result = await dataset_service.list_datasets_async(selection_key="harmbench")
-
-        assert result.items == []
-        mock_memory.get_seed_dataset_summary_async.assert_not_awaited()
 
     async def test_list_datasets_empty(self, dataset_service):
         with patch(
@@ -515,10 +508,11 @@ class TestListDatasets:
 class TestLoadDataset:
     """Tests for DatasetService.load_dataset_async."""
 
-    async def test_loads_a_named_dataset_only_if_missing(self, dataset_service, mock_memory):
+    @pytest.mark.parametrize("reload", [False, True])
+    async def test_loads_a_named_dataset(self, dataset_service, mock_memory, reload):
         mock_memory.get_seed_dataset_summary_async.return_value = SeedDatasetSummary(
             dataset_name="harmbench",
-            logical_examples=1,
+            seed_group_count=1,
             seed_pieces=1,
             objectives=1,
             objective_rows=1,
@@ -528,31 +522,29 @@ class TestLoadDataset:
             inline_media=0,
         )
         with (
-            patch(
-                "pyrit.backend.services.dataset_service.DatasetConfiguration.prepare_async", new_callable=AsyncMock
-            ) as prepare,
+            patch("pyrit.backend.services.dataset_service.load_datasets_async", new_callable=AsyncMock) as load,
             patch(
                 "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async",
                 new_callable=AsyncMock,
                 return_value={"harmbench": SeedDatasetDescriptor(name="harmbench")},
             ),
         ):
-            loaded = await dataset_service.load_dataset_async(selection_key="dataset:named:harmbench")
+            loaded = await dataset_service.load_dataset_async(dataset_name="harmbench", reload=reload)
 
-        prepare.assert_awaited_once_with(fetch=DatasetFetchPolicy.IF_MISSING)
+        load.assert_awaited_once_with(names=["harmbench"], reload=reload, memory=mock_memory)
         # The loaded dataset's page shows it at once, so its attached prompts are counted.
         assert (loaded.name, loaded.loaded, loaded.objective_rows, loaded.attached_prompts) == ("harmbench", True, 1, 0)
         mock_memory.get_seed_dataset_summary_async.assert_awaited_once_with(dataset_name="harmbench")
 
     async def test_rejects_the_unnamed_population(self, dataset_service):
         with pytest.raises(DatasetAPIException) as raised:
-            await dataset_service.load_dataset_async(selection_key="dataset:unnamed")
+            await dataset_service.load_dataset_async(dataset_name="")
 
         assert raised.value.status_code == 400
 
     async def test_reports_a_dataset_still_missing_after_loading(self, dataset_service):
         with (
-            patch("pyrit.backend.services.dataset_service.DatasetConfiguration.prepare_async", new_callable=AsyncMock),
+            patch("pyrit.backend.services.dataset_service.load_datasets_async", new_callable=AsyncMock),
             patch(
                 "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async",
                 new_callable=AsyncMock,
@@ -560,7 +552,7 @@ class TestLoadDataset:
             ),
             pytest.raises(DatasetAPIException) as raised,
         ):
-            await dataset_service.load_dataset_async(selection_key="dataset:named:harmbench")
+            await dataset_service.load_dataset_async(dataset_name="harmbench")
 
         assert raised.value.status_code == 502
 

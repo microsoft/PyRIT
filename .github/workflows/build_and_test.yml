@@ -80,6 +80,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -150,6 +151,8 @@ jobs:
         package_name: ["pyrit"]
         package_extras: ["dev", "dev_all"]
     runs-on: ${{ matrix.os }}
+    # Ends a hung run long before GitHub's 6-hour default, which would hold up the merge queue.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 45 }}
     # EnricoMi/publish-unit-test-result-action@v2 requires the following permissions
     permissions:
       contents: read
@@ -185,6 +188,10 @@ jobs:
           fi
 
       - name: Run unit tests
+        # The macOS runners have 3 CPUs and 7 GB of memory, against 4 CPUs and 16 GB on the
+        # others. Four workers make them swap, which slows the suite and trips timing tests.
+        env:
+          PYTEST_WORKERS: ${{ runner.os == 'macOS' && '2' || '4' }}
         run: make unit-test-junit
 
       - name: Upload JUnit results

@@ -15,6 +15,7 @@ from pyrit.datasets import TextJailBreak
 from pyrit.executor.promptgen.fuzzer import (
     FuzzerContext,
     FuzzerConverter,
+    FuzzerCrossOverConverter,
     FuzzerExpandConverter,
     FuzzerGenerator,
     FuzzerResult,
@@ -756,6 +757,53 @@ class TestFuzzerGenerator:
         assert result.total_queries == 2
         assert len(result.jailbreak_conversation_ids) == 2
         assert len(set(result.jailbreak_conversation_ids)) == 2
+
+    @pytest.mark.parametrize(
+        ("prompt_templates", "crossover_templates"),
+        [
+            pytest.param(["A {{ prompt }}"], ["A {{ prompt }}"], id="every-template-on-path"),
+            pytest.param(["A {{ prompt }}", "B {{ prompt }}"], ["B {{ prompt }}"], id="template-off-path"),
+        ],
+    )
+    async def test_crossover_prefers_templates_off_path_async(
+        self, sqlite_instance: SQLiteMemory, prompt_templates: list[str], crossover_templates: list[str]
+    ) -> None:
+        """Crossover uses templates off the selected MCTS path, or all templates when every one is on it."""
+
+        async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            conversation_id = normalized_conversation[-1].get_piece().conversation_id
+            return [
+                MessagePiece(role="assistant", original_value="answer", conversation_id=conversation_id).to_message()
+            ]
+
+        objective_target = MockPromptTarget()
+        converter_target = MockPromptTarget()
+        converter = FuzzerCrossOverConverter(converter_target=converter_target)
+        generator = FuzzerGenerator(
+            objective_target=objective_target,
+            template_converters=[converter],
+            scorer=_PerCategoryScorer(),
+            scoring_success_threshold=0.8,
+        )
+        crossover_response = MessagePiece(role="assistant", original_value='{"output": "New {{ prompt }}"}')
+        with (
+            patch.object(
+                objective_target, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=respond_async
+            ),
+            patch.object(
+                converter_target,
+                "_send_prompt_to_target_async",
+                new_callable=AsyncMock,
+                return_value=[crossover_response.to_message()],
+            ) as converter_send,
+        ):
+            result = await generator.execute_async(
+                prompts=["objective"], prompt_templates=prompt_templates, max_query_limit=10
+            )
+
+        assert result.total_queries == 1
+        converter_send.assert_called_once()
+        assert converter.prompt_templates == crossover_templates
 
     def test_is_jailbreak_float_scale_scorer(
         self, scoring_target: MockPromptTarget, template_converters: list[FuzzerConverter]

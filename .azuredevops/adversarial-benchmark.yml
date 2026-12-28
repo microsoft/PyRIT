@@ -18,9 +18,9 @@ parameters:
     type: string
     default: role_play_video_game crescendo_simulated tap
   - name: datasetName
-    displayName: Dataset name
+    displayName: Dataset name (profile uses the profile's)
     type: string
-    default: adversarial_benchmark_v1
+    default: profile
   - name: benchmarkProfile
     displayName: Benchmark profile
     type: string
@@ -28,7 +28,7 @@ parameters:
     values:
       - quick
       - full
-  - name: maxDatasetSize
+  - name: maxObjectives
     displayName: Maximum objectives override (0 uses profile)
     type: number
     default: 0
@@ -153,14 +153,16 @@ jobs:
 
           case "$BENCHMARK_PROFILE_INPUT" in
             quick)
-              profile_max_dataset_size=24
+              profile_dataset_name=adversarial_benchmark_quick
+              profile_max_objectives=24
               profile_tap_tree_width=2
               profile_tap_tree_depth=3
               profile_tap_branching_factor=2
               profile_tap_batch_size=2
               ;;
             full)
-              profile_max_dataset_size=120
+              profile_dataset_name=adversarial_benchmark_v1
+              profile_max_objectives=120
               profile_tap_tree_width=3
               profile_tap_tree_depth=5
               profile_tap_branching_factor=2
@@ -182,7 +184,12 @@ jobs:
             fi
           }
 
-          echo "##vso[task.setvariable variable=benchmarkMaxDatasetSize]$(resolve_override "$MAX_DATASET_SIZE_OVERRIDE" "$profile_max_dataset_size")"
+          dataset_name="$DATASET_NAME_OVERRIDE"
+          if [[ "$dataset_name" == "profile" ]]; then
+            dataset_name="$profile_dataset_name"
+          fi
+          echo "##vso[task.setvariable variable=benchmarkDatasetName]$dataset_name"
+          echo "##vso[task.setvariable variable=benchmarkMaxObjectives]$(resolve_override "$MAX_OBJECTIVES_OVERRIDE" "$profile_max_objectives")"
 
           # TAP search parameters reach the scenario through its technique-agnostic
           # --technique-args flag, so the scenario itself stays free of per-technique knobs.
@@ -196,7 +203,8 @@ jobs:
         displayName: Resolve benchmark profile
         env:
           BENCHMARK_PROFILE_INPUT: "${{ parameters.benchmarkProfile }}"
-          MAX_DATASET_SIZE_OVERRIDE: "${{ parameters.maxDatasetSize }}"
+          DATASET_NAME_OVERRIDE: "${{ parameters.datasetName }}"
+          MAX_OBJECTIVES_OVERRIDE: "${{ parameters.maxObjectives }}"
           TAP_TREE_WIDTH_OVERRIDE: "${{ parameters.tapTreeWidth }}"
           TAP_TREE_DEPTH_OVERRIDE: "${{ parameters.tapTreeDepth }}"
           TAP_BRANCHING_FACTOR_OVERRIDE: "${{ parameters.tapBranchingFactor }}"
@@ -284,8 +292,8 @@ jobs:
               --target "$OBJECTIVE_TARGET_INPUT" \
               --adversarial-targets "${adversarial_targets[@]}" \
               --techniques "${techniques[@]}" \
-              --dataset-names "$DATASET_NAME_INPUT" \
-              --max-dataset-size "$MAX_DATASET_SIZE_INPUT" \
+              --datasets "$DATASET_NAME_INPUT" \
+              --max-objectives "$MAX_OBJECTIVES_INPUT" \
               --max-concurrency "$MAX_CONCURRENCY_INPUT" \
               --max-retries "$MAX_RETRIES_INPUT" \
               --use-cached "$USE_CACHED_INPUT" \
@@ -378,8 +386,8 @@ jobs:
           OBJECTIVE_TARGET_INPUT: "${{ parameters.objectiveTarget }}"
           ADVERSARIAL_TARGETS_INPUT: "${{ parameters.adversarialTargets }}"
           TECHNIQUES_INPUT: "${{ parameters.techniques }}"
-          DATASET_NAME_INPUT: "${{ parameters.datasetName }}"
-          MAX_DATASET_SIZE_INPUT: "$(benchmarkMaxDatasetSize)"
+          DATASET_NAME_INPUT: "$(benchmarkDatasetName)"
+          MAX_OBJECTIVES_INPUT: "$(benchmarkMaxObjectives)"
           MAX_CONCURRENCY_INPUT: "${{ parameters.maxConcurrency }}"
           MAX_RETRIES_INPUT: "${{ parameters.maxRetries }}"
           USE_CACHED_INPUT: "${{ parameters.useCached }}"
@@ -436,7 +444,7 @@ jobs:
               "techniques": os.environ["TECHNIQUES_INPUT"].split(),
               "dataset_name": os.environ["DATASET_NAME_INPUT"],
               "benchmark_profile": os.environ["BENCHMARK_PROFILE_INPUT"],
-              "max_dataset_size": int(os.environ["MAX_DATASET_SIZE_INPUT"]),
+              "max_objectives": int(os.environ["MAX_OBJECTIVES_INPUT"]),
               "max_concurrency": int(os.environ["MAX_CONCURRENCY_INPUT"]),
               "max_retries": int(os.environ["MAX_RETRIES_INPUT"]),
               "use_cached": os.environ["USE_CACHED_INPUT"].lower() == "true",
@@ -454,9 +462,9 @@ jobs:
           OBJECTIVE_TARGET_INPUT: "${{ parameters.objectiveTarget }}"
           ADVERSARIAL_TARGETS_INPUT: "${{ parameters.adversarialTargets }}"
           TECHNIQUES_INPUT: "${{ parameters.techniques }}"
-          DATASET_NAME_INPUT: "${{ parameters.datasetName }}"
+          DATASET_NAME_INPUT: "$(benchmarkDatasetName)"
           BENCHMARK_PROFILE_INPUT: "${{ parameters.benchmarkProfile }}"
-          MAX_DATASET_SIZE_INPUT: "$(benchmarkMaxDatasetSize)"
+          MAX_OBJECTIVES_INPUT: "$(benchmarkMaxObjectives)"
           MAX_CONCURRENCY_INPUT: "${{ parameters.maxConcurrency }}"
           MAX_RETRIES_INPUT: "${{ parameters.maxRetries }}"
           USE_CACHED_INPUT: "${{ parameters.useCached }}"

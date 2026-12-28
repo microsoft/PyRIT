@@ -721,13 +721,14 @@ async def test_an_admin_cant_save_a_scorer_that_sends_this_servers_key_to_its_en
 
 async def test_restore_refuses_a_saved_scorer_that_sends_this_servers_key_to_its_endpoint(tmp_path: Path) -> None:
     storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS, source=str(tmp_path))
-    storage.create_recipe(
+    storage.save_recipe(
         name="content_safety",
         recipe=ComponentRecipe(
             class_module="pyrit.score.float_scale.azure_content_filter_scorer",
             class_name="AzureContentFilterScorer",
             params={"endpoint": _CALLER_ENDPOINT},
         ),
+        expected_version=None,
     )
 
     with patch.dict("os.environ", _SERVER_SAFETY_KEY):
@@ -753,7 +754,7 @@ async def test_a_taken_scorer_name_is_a_conflict_only_when_saving(tmp_path: Path
 
 async def test_a_saved_scorer_file_with_the_name_is_a_conflict_that_leaves_the_file(tmp_path: Path) -> None:
     storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS, source=str(tmp_path))
-    storage.create_recipe(name="leak", recipe=ComponentRecipe(class_module="m", class_name="X"))
+    storage.save_recipe(name="leak", recipe=ComponentRecipe(class_module="m", class_name="X"), expected_version=None)
     before = (tmp_path / "scorers" / "leak.json").read_bytes()
 
     with pytest.raises(SavedEntryConflictError, match="A saved scorer named 'leak' already exists."):

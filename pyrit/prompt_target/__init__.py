@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     )
     from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS, TargetRequirements
     from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig
+    from pyrit.prompt_target.common.tool_copy import copy_target_with_tools, get_tool_copy_refusal
     from pyrit.prompt_target.common.tool_provider import (
         FunctionTool,
         Tool,
@@ -147,8 +148,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "check_target_health_async": "pyrit.prompt_target.common.target_health",
     "collect_tools_async": "pyrit.prompt_target.common.tool_provider",
     "configure_target_health_checks": "pyrit.prompt_target.common.target_health",
+    "copy_target_with_tools": "pyrit.prompt_target.common.tool_copy",
     "ensure_targets_healthy_async": "pyrit.prompt_target.common.target_health",
     "get_known_capabilities": "pyrit.prompt_target.common.target_capabilities",
+    "get_tool_copy_refusal": "pyrit.prompt_target.common.tool_copy",
     "health_checkpoint": "pyrit.prompt_target.common.target_health",
     "target_health_checks_enabled": "pyrit.prompt_target.common.target_health",
     "tool": "pyrit.prompt_target.common.tool_provider",

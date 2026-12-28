@@ -12,6 +12,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.models import (
@@ -192,22 +193,34 @@ async def test_traces_outside_target_requests_are_ignored_async(capture: LocalTr
     assert await _send_async(_AgentTarget(capture=capture))
 
 
-async def test_remote_entered_traces_are_kept_but_not_declared_complete_async(capture: LocalTraceCapture) -> None:
-    remote = trace.NonRecordingSpan(
-        trace.SpanContext(
-            trace_id=int("ab" * 16, 16),
-            span_id=int("cd" * 8, 16),
-            is_remote=True,
-            trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
-        )
+def _propagated(context: Context) -> Context:
+    """Carry a context through a ``traceparent`` header, as an agent hands it to a worker."""
+    carrier: dict[str, str] = {}
+    TraceContextTextMapPropagator().inject(carrier, context=context)
+    return TraceContextTextMapPropagator().extract(carrier)
+
+
+def _remote_parent(trace_id: str) -> Context:
+    """A context whose parent span arrived from another process in ``trace_id``."""
+    remote = trace.SpanContext(
+        trace_id=int(trace_id, 16),
+        span_id=int("cd" * 8, 16),
+        is_remote=True,
+        trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
     )
-    with capture.tracer.start_as_current_span("agent", context=trace.set_span_in_context(remote, Context())):
-        pass
+    return trace.set_span_in_context(trace.NonRecordingSpan(remote), Context())
+
+
+async def test_remote_entered_traces_are_kept_but_not_declared_complete_async(capture: LocalTraceCapture) -> None:
+    worker_context = _remote_parent("ab" * 16)
+    for name in ("first", "second"):
+        with capture.tracer.start_as_current_span(name, context=worker_context):
+            pass
 
     result = await capture.client.get_spans_async(query=_query("ab" * 16))
 
-    assert [span.name for span in result.spans] == ["agent"]
-    assert "capture_not_complete" in result.coverage.reasons
+    assert [span.name for span in result.spans] == ["first", "second"]
+    assert result.coverage.reasons == ("capture_not_complete",)
 
 
 async def test_capture_failure_is_scoped_to_its_trace_async(capture: LocalTraceCapture) -> None:
@@ -245,13 +258,17 @@ class _DeferringAgentTarget(_AgentTarget):
         return await super()._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
 
 
-async def test_span_starting_after_completion_withdraws_it_while_open_async(capture: LocalTraceCapture) -> None:
+@pytest.mark.parametrize("remote_parent", [False, True], ids=["local_parent", "remote_parent"])
+async def test_span_starting_after_completion_withdraws_it_while_open_async(
+    capture: LocalTraceCapture, remote_parent: bool
+) -> None:
     target = _DeferringAgentTarget(capture=capture)
     trace_id = await _send_async(target)
     scope = TraceScorable(trace_ids=(trace_id,))
     assert (await capture.source().acquire_async(scorable=scope)).acquisition is Acquisition.COMPLETE
 
-    late = capture.tracer.start_span("late", context=target.request_context)
+    parent = _propagated(target.request_context) if remote_parent else target.request_context
+    late = capture.tracer.start_span("late", context=parent)
     while_open = await capture.source().acquire_async(scorable=scope)
     late.end()
     after = await capture.source().acquire_async(scorable=scope)
@@ -259,6 +276,66 @@ async def test_span_starting_after_completion_withdraws_it_while_open_async(capt
     assert while_open.acquisition is Acquisition.PARTIAL
     assert after.acquisition is Acquisition.PARTIAL
     assert [step.name for step in after.payload.steps][-1] == "late"
+
+
+async def test_remote_parented_span_of_another_trace_leaves_completion_alone_async(
+    capture: LocalTraceCapture,
+) -> None:
+    trace_id = await _send_async(_AgentTarget(capture=capture))
+    scope = TraceScorable(trace_ids=(trace_id,))
+    other = _DeferringAgentTarget(capture=capture)
+    other_trace_id = await _send_async(other)
+
+    with capture.tracer.start_as_current_span("worker", context=_remote_parent("ef" * 16)):
+        new_trace_open = await capture.source().acquire_async(scorable=scope)
+    with capture.tracer.start_as_current_span("late", context=_propagated(other.request_context)):
+        other_trace_open = await capture.source().acquire_async(scorable=scope)
+        other_open = await capture.source().acquire_async(scorable=TraceScorable(trace_ids=(other_trace_id,)))
+
+    assert new_trace_open.acquisition is Acquisition.COMPLETE
+    assert other_trace_open.acquisition is Acquisition.COMPLETE
+    assert other_open.acquisition is Acquisition.PARTIAL
+
+
+class _PropagatingAgentTarget(_AgentTarget):
+    """Hands its request context to an in-process worker through ``traceparent`` before replying."""
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        with self._tracer.start_as_current_span("worker", context=_propagated(otel_context.get_current())):
+            pass
+        return await super()._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
+
+
+async def test_remote_parented_span_inside_an_open_trace_still_completes_it_async(
+    capture: LocalTraceCapture,
+) -> None:
+    trace_id = await _send_async(_PropagatingAgentTarget(capture=capture))
+
+    observation = await capture.source().acquire_async(scorable=TraceScorable(trace_ids=(trace_id,)))
+
+    assert observation.acquisition is Acquisition.COMPLETE
+    assert [step.name for step in observation.payload.steps] == ["pyrit.target", "worker", "lookup"]
+
+
+async def test_remote_parented_span_leaves_an_evicted_trace_unavailable_async() -> None:
+    capture = LocalTraceCapture(max_spans=4)
+    try:
+        target = _DeferringAgentTarget(capture=capture)
+        first = await _send_async(target)
+        first_context = target.request_context
+        for _ in range(2):
+            await _send_async(_AgentTarget(capture=capture))
+        scope = TraceScorable(trace_ids=(first,))
+
+        with capture.tracer.start_as_current_span("late", context=_propagated(first_context)):
+            while_open = await capture.source().acquire_async(scorable=scope)
+        after = await capture.source().acquire_async(scorable=scope)
+    finally:
+        capture.close()
+
+    for observation in (while_open, after):
+        assert observation.acquisition is Acquisition.UNAVAILABLE
+        assert "trace_evicted" in observation.payload.coverage.reasons
 
 
 async def test_root_ending_during_a_child_export_waits_for_it_async(capture: LocalTraceCapture) -> None:

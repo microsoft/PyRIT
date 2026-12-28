@@ -78,6 +78,10 @@ The context is created for you from the `execute_async` arguments — you rarely
 See [Attack Configuration](3_attack_configuration.ipynb) for what you can put in the context and
 configs (prepended conversations, multimodal seeds, next-turn messages, memory labels).
 
+Each attack declares what its target, scorer, and adversarial chat must support. See
+[Technique Requirements](../scenarios/6_technique_requirements.ipynb) for what each one needs and how to declare it
+for your own.
+
 The category pages above each walk through their executors with short runnable examples.
 
 ## Partial execution and stored results
