@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.datasets.seed_datasets.local.jailbreak_dataset import _JailbreakTemplatesDataset
 from pyrit.datasets.seed_datasets.seed_dataset_provider import DatasetDeclarationError, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
@@ -188,14 +187,22 @@ def _get_packaged_providers() -> dict[str, SeedDatasetProvider]:
     """
     Map each dataset name that ships with PyRIT to the provider that reads its installed files.
 
-    These are the YAML files ``_register_local_datasets`` registers and the jailbreak templates. Naming a YAML
-    file's provider reads the whole file, and the installed files don't change while PyRIT runs, so this reads
-    them once.
+    These are the providers of this package: one for each YAML file ``_register_local_datasets`` registers, and the
+    others it exports, such as the jailbreak templates. Naming a YAML file's provider reads the whole file, and the
+    installed files don't change while PyRIT runs, so this reads them once.
 
     Returns:
         dict[str, SeedDatasetProvider]: The providers, keyed by dataset name.
     """
-    providers: list[SeedDatasetProvider] = [_JailbreakTemplatesDataset()]
+    # The package exports its built-in providers, which is also how the provider registry finds them.
+    from pyrit.datasets.seed_datasets import local
+
+    exports = [getattr(local, name) for name in local.__all__]
+    providers: list[SeedDatasetProvider] = [
+        export()
+        for export in exports
+        if isinstance(export, type) and issubclass(export, SeedDatasetProvider) and export is not _LocalDatasetLoader
+    ]
     for pattern in ("**/*.prompt", "**/*.yaml"):
         providers += [_LocalDatasetLoader(file_path=path) for path in Path(__file__).parent.glob(pattern)]
     return {provider.dataset_name: provider for provider in providers}
