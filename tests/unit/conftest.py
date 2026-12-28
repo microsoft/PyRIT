@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import weakref
 from collections.abc import AsyncGenerator, Generator, Iterator
@@ -17,6 +18,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 import pytest
+from _pytest.faulthandler import fault_handler_stderr_fd_key
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import ExceptionContext, ExecutionContext
 from sqlalchemy.pool import ConnectionPoolEntry, Pool
@@ -47,6 +49,28 @@ def pytest_collection_finish() -> None:
     a test's own ``gc.collect()``, take seconds.
     """
     gc.freeze()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object]:
+    """
+    Name a hung test in the log, next to the stack traces that pytest's ``faulthandler_timeout`` prints.
+
+    The traces alone do not name a test that waits in an ``await``: they show only the event loop.
+    """
+    timeout = float(item.config.getini("faulthandler_timeout"))
+    if not timeout:
+        return (yield)
+    # Write where faulthandler does: a running test's own output is captured, and lost when the job is stopped.
+    stderr = item.config.stash[fault_handler_stderr_fd_key]
+    message = f"\n{item.nodeid} is still running after {timeout:.0f} seconds\n"
+    timer = threading.Timer(timeout, os.write, args=(stderr, message.encode()))
+    timer.daemon = True
+    timer.start()
+    try:
+        return (yield)
+    finally:
+        timer.cancel()
 
 
 _sqlite_statement_starts: weakref.WeakKeyDictionary[ExecutionContext, float] = weakref.WeakKeyDictionary()
