@@ -30,6 +30,7 @@ from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Leakage, RapidRespon
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
+from tests.unit.mocks import get_judging_scorer
 
 ScenarioT = TypeVar("ScenarioT", bound=Scenario)
 
@@ -168,7 +169,7 @@ async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scena
     seen = set()
     for attack in runner.atomic_attacks:
         dataset = next(name for name in expected if name in attack.atomic_attack_name)
-        assert attack._objective_scorer is expected[dataset], attack.atomic_attack_name
+        assert get_judging_scorer(attack) is expected[dataset], attack.atomic_attack_name
         assert attack.objective_scorer_binding is not None
         seen.add((dataset, attack.group_kind is ScenarioRunPlanGroupKind.BASELINE))
     assert seen == {(dataset, is_baseline) for dataset in expected for is_baseline in (True, False)}
@@ -183,7 +184,7 @@ class TestRapidResponseScorerPool:
             target=objective_target,
         )
 
-        scorers = {attack.atomic_attack_name: attack._objective_scorer for attack in runner.atomic_attacks}
+        scorers = {attack.atomic_attack_name: get_judging_scorer(attack) for attack in runner.atomic_attacks}
         assert scorers == {
             "baseline_airt_hate": hate,
             "baseline_airt_violence": violence,
@@ -420,7 +421,7 @@ class TestRapidResponseScorerPool:
         pool = CompatibleScorers(candidates=[*_pool(*judges).candidates, general])
         runner = await _initialize(RapidResponse(objective_scorer=pool), target=objective_target)
         assert runner.atomic_attacks
-        assert all(attack._objective_scorer is general for attack in runner.atomic_attacks)
+        assert all(get_judging_scorer(attack) is general for attack in runner.atomic_attacks)
 
     async def test_a_scenario_evaluation_no_candidate_carries_fails_at_configuration(self, objective_target, judges):
         with (

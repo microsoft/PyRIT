@@ -86,7 +86,7 @@ result = await ScenarioRunner(scenario).run_async()
 `await runner.prepare_async()` builds and saves the run without sending anything, and
 `ScenarioRunner(scenario, scenario_result_id=...)` resumes one.
 
-`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective`.
+`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
 
 `trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
 included, that many times. The runner copies each one per trial (`_trial_{n}` name suffix, the same
@@ -343,12 +343,17 @@ building, such as a random sample, in `context.run_metadata`, which the run save
 the stored planned population before builders check compatibility. Saved adaptive
 choices must identify the full technique, including its prompts, not only its inner attack.
 
-### Trying techniques until one succeeds
+### Stopping on success
 
-`build_first_success_atomic_attacks_async(context=context)` builds one attack per objective, which tries the baseline
-and then each selected technique until one succeeds. It takes the same `context` as the default build, so switching is
-one call. Return `estimate_first_success_atomic_attacks(...)` from `_estimate_one_trial` too, or the launch form counts
-the wrong number of attacks. `Sweep` does both when `stop_on_success` is set.
+Every scenario offers `stop_on_success`, with no code of its own. The runner takes the attacks that the scenario built,
+joins those on the same objective into one attack that tries them in order, and groups the results by dataset. So build
+every attempt, in the order to try them, from the seed groups in `context.seed_groups_by_dataset` or copies that keep
+their objective. `_estimate_one_trial` counts every attempt too.
+
+Add `stop_on_success` to `UNSUPPORTED_PARAMETERS` when the scenario:
+- needs every attempt, such as to compare them,
+- judges the attempts at one objective with different scorers, or
+- reports objectives of one dataset separately because success means something else for each.
 
 ### The default build
 

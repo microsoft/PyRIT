@@ -392,12 +392,13 @@ class Encoding(Scenario):
         # (``standard_b64encode`` is byte-identical to the default ``b64encode``; ``b2a_base64``
         # only appends a trailing newline). We keep the default encoding plus the url-safe alphabet,
         # which is a genuinely distinct representation.
-        # Filter to only include selected techniques
-        selected_encoding_names = {s.value for s in context.scenario_techniques}
+        # Keep only the selected techniques, in the order they were selected
+        variants = self._converter_variants()
         converters_with_encodings = [
             (conv, name, variant_slug)
-            for conv, name, variant_slug in self._converter_variants()
-            if name in selected_encoding_names
+            for technique in context.scenario_techniques
+            for conv, name, variant_slug in variants
+            if name == technique.value
         ]
 
         atomic_attacks = []

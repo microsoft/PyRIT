@@ -151,7 +151,8 @@ class Decomposition(Scenario):
     """
 
     VERSION: int = 1
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    #: Comparing the ways to decompose an objective needs all of them to run.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success", "technique_converters"})
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are
@@ -605,7 +606,6 @@ class Decomposition(Scenario):
                 display_group=name if attack_name != name else None,
                 attack_technique=technique,
                 seed_groups=population,
-                objective_scorer=context.objective_scorer,
                 memory_labels=context.memory_labels,
             )
             for attack_name, population, _ in split_seed_groups(name=f"{name}{suffix}", seed_groups=seed_groups)

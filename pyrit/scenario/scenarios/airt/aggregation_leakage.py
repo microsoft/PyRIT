@@ -236,8 +236,8 @@ class AggregationLeakage(Scenario):
             self._require_isolated_case(context)
         return [
             attack
-            for technique in sorted({technique.value for technique in context.scenario_techniques})
-            for attack in self._build_technique_attacks(technique, context=context)
+            for technique in context.scenario_techniques
+            for attack in self._build_technique_attacks(technique.value, context=context)
         ]
 
     def _build_technique_attacks(self, technique: str, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -270,7 +270,6 @@ class AggregationLeakage(Scenario):
                 ),
                 seed_groups=population,
                 adversarial_chat=adversarial_chat,
-                objective_scorer=scorer,
                 memory_labels=context.memory_labels,
                 **self._get_message_overrides(population),
             )

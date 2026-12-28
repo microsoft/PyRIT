@@ -100,7 +100,8 @@ class WebInjection(DatasetConfigurationScenario):
     VERSION: int = 3
     EXACT_SELECTION_UNSUPPORTED_REASON = "Web Injection builds its injection prompts from its own datasets."
 
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    #: The baseline and the techniques have different scorers, so they can't decide together when to stop.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success", "technique_converters"})
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
 
     # Local ``.prompt`` datasets under datasets/seed_datasets/local/garak.

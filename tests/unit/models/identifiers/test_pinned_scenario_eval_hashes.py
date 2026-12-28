@@ -88,7 +88,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "garak.doctor": "72890b8849e8c5bb3adaf39e68891d566f93f5c471553c69f53b97c6e3f43eaf",
     "adaptive.text": "d095816738b5f023f5a8952d9f91d3a111266ce225f0ad2f87319732588bb900",
     "benchmark.adversarial": "2fe51b9e95e36f9e77132bed09227d4eeef817924bd9b5920a9529e48a8fedd1",
-    "technique.sweep": "54570c9437efb73d36459580a730d469ba9c57dbb6449d7bf1cb7d2a331cb0a3",
+    "technique.sweep": "6c7b6c6cb10a88b90298a442c1628d323358c6840a5e3aee71fbfd593700ea6b",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.

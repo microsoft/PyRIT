@@ -10,7 +10,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Collection, Iterator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1589,12 +1589,23 @@ class TestScenarioServiceListScenarios:
             second_waiting.set()
             return await acquire()
 
+        wait = asyncio.wait
+
+        async def wait_after_first_started_async(
+            tasks: set[asyncio.Task[Any]], *, timeout: float
+        ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
+            """Start the first limit only once its slow part runs. An estimate whose limit ends sooner never starts."""
+            await asyncio.wait_for(first_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
+            return await wait(tasks, timeout=timeout)
+
         second_task = None
         with patch("pyrit.backend.services.scenario_service._DEFAULT_ESTIMATE_TIMEOUT_SECONDS", 10):
             try:
-                with patch("pyrit.backend.services.scenario_service._DEFAULT_ESTIMATE_TIMEOUT_SECONDS", 0.02):
+                with (
+                    patch("pyrit.backend.services.scenario_service._DEFAULT_ESTIMATE_TIMEOUT_SECONDS", 0.02),
+                    patch("pyrit.backend.services.scenario_service.asyncio.wait", new=wait_after_first_started_async),
+                ):
                     first_result = await service._get_default_run_size_estimate_async(metadata=first_metadata)
-                await asyncio.wait_for(first_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
 
                 with patch.object(service._estimate_semaphore, "acquire", side_effect=acquire_second_async):
                     second_task = asyncio.create_task(
