@@ -809,6 +809,7 @@ class Scenario(ABC):
             requirements=requirements,
             technique_checker=technique_checker,
             checker=seed_group_checker,
+            scorer_selector=scorer_selector,
             prepare_seed_groups_async=self._prepare_seed_groups_async,
             memory=self._memory,
         )

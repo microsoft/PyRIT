@@ -16,6 +16,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
 )
 from pyrit.scenario.datasets._attack_seed_group_drawer import _AttackSeedGroupDrawer
 from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME, DatasetConstraintError
+from pyrit.score import NoCompatibleScorerError
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
     from pyrit.models import AttackSeedGroup, SeedGroupDrawReport
     from pyrit.scenario.attack_techniques.technique_checker import _ScenarioTechniqueChecker
+    from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
     from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
     from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
@@ -54,6 +56,7 @@ class _AttackSeedGroupSelector:
         requirements: ScenarioRequirements,
         technique_checker: _ScenarioTechniqueChecker,
         checker: _AttackSeedGroupChecker,
+        scorer_selector: ObjectiveScorerSelector,
         prepare_seed_groups_async: _PrepareSeedGroups,
         memory: MemoryInterface,
     ) -> None:
@@ -66,6 +69,7 @@ class _AttackSeedGroupSelector:
             technique_checker (_ScenarioTechniqueChecker): Says which of the selected techniques can run. A draw
                 keeps a seed group for each.
             checker (_AttackSeedGroupChecker): Says which seed groups the run can use.
+            scorer_selector (ObjectiveScorerSelector): Says which scorer judges a dataset and its techniques.
             prepare_seed_groups_async (_PrepareSeedGroups): The scenario's changes to the chosen seed groups.
             memory (MemoryInterface): Where the datasets are stored.
         """
@@ -73,6 +77,7 @@ class _AttackSeedGroupSelector:
         self._requirements = requirements
         self._technique_checker = technique_checker
         self._checker = checker
+        self._scorer_selector = scorer_selector
         self._prepare_seed_groups_async = prepare_seed_groups_async
         self._memory = memory
         self.draw_report: SeedGroupDrawReport | None = None
@@ -92,7 +97,9 @@ class _AttackSeedGroupSelector:
 
         Raises:
             DatasetConstraintError: If the run can use none of a query's seed groups, or not all of a list's.
-            IncompatibleTechniqueError: If a selected technique that must run has none it can use.
+            IncompatibleTechniqueError: If a selected technique that must run has none it can use, or no scorer that
+                can judge it.
+            ValueError: If a dataset must have one scorer, and none can judge all of it.
         """
         seed_groups = self._settings.seed_groups
         if isinstance(seed_groups, SeedGroupQuery):
@@ -104,7 +111,7 @@ class _AttackSeedGroupSelector:
             raise DatasetConstraintError("The scenario's _prepare_seed_groups_async returned no seed groups to attack.")
         if not isinstance(seed_groups, SeedGroupQuery):
             await asyncio.to_thread(self._require_usable, prepared)
-        await asyncio.to_thread(self._technique_checker.require_scorers, prepared)
+        await asyncio.to_thread(self._require_scorers, prepared)
         return prepared
 
     async def _draw_async(self, query: SeedGroupQuery) -> dict[str, list[AttackSeedGroup]]:
@@ -147,6 +154,35 @@ class _AttackSeedGroupSelector:
         self._require_techniques_to_run(unused=unused)
         if unused:
             logger.warning(f"The run leaves out {', '.join(unused)}, which can't use any of its seed groups.")
+
+    def _require_scorers(self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+        if not self._scorer_selector.limits_techniques:
+            return  # The technique checker has found each technique a scorer.
+        # A technique that the scenario builds itself may run, whatever the others do.
+        can_run = bool(self._technique_checker.without_factory)
+        problems: list[str] = []
+        for dataset_name, seed_groups in seed_groups_by_dataset.items():
+            self._scorer_selector.select_for_dataset(dataset_name, seed_groups=seed_groups)
+            usable_by = [
+                self._checker.check(group, dataset_name=dataset_name).compatible_techniques for group in seed_groups
+            ]
+            for technique in self._technique_checker.techniques:
+                usable = [group for group, names in zip(seed_groups, usable_by, strict=True) if technique.name in names]
+                if not usable:
+                    continue
+                try:
+                    self._scorer_selector.select_for_technique(
+                        technique.factory,
+                        dataset_name=dataset_name,
+                        seed_groups=usable,
+                        dataset_seed_groups=seed_groups,
+                    )
+                    can_run = True
+                except NoCompatibleScorerError as error:
+                    problems.append(f"Technique '{technique.name}', dataset '{dataset_name}': {error}")
+        must_run_all = self._settings.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
+        if problems and (must_run_all or not can_run):
+            raise IncompatibleTechniqueError("\n".join(problems))
 
     def _require_techniques_to_run(self, *, unused: Collection[str]) -> None:
         if unused and self._settings.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:

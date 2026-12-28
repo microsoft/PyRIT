@@ -823,6 +823,65 @@ async def test_stop_on_success_skips_a_technique_the_datasets_judge_cannot_score
     assert "Skipping Technique 'ranked_probe'" in caplog.text
 
 
+async def test_stop_on_success_readiness_ignores_a_dataset_the_draw_left_empty_async(
+    catalog: AttackTechniqueRegistry, sqlite_instance: SQLiteMemory
+) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=name, dataset_name=name) for name in ("first", "second")], added_by="test"
+    )
+    scenario = _ranked_probe_sweep(
+        catalog,
+        techniques=("ranked_probe",),
+        judge=SubStringScorer(substring="achieved"),
+        objective="A",
+        seed_groups=SeedGroupQuery(dataset_names=["first", "second"], max_seed_groups=1),
+    )
+
+    (issue,) = (await scenario.readiness_checker.check_async()).issues
+    assert "Technique 'ranked_probe'" in issue.reason
+
+
+async def test_stop_on_success_readiness_ignores_a_technique_without_seed_groups_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    # `prompted_probe` can be judged, but it has nothing to send, so no technique can run.
+    _register_prompted_probe(catalog)
+    scenario = _ranked_probe_sweep(
+        catalog,
+        techniques=("prompted_probe", "ranked_probe"),
+        judge=SubStringScorer(substring="achieved"),
+        objective="A",
+    )
+
+    (issue,) = (await scenario.readiness_checker.check_async()).issues
+    assert "Technique 'ranked_probe'" in issue.reason
+
+
+async def test_stop_on_success_readiness_reports_a_dataset_no_single_judge_can_score_async(
+    catalog: AttackTechniqueRegistry,
+) -> None:
+    class _ToolScorer(_RankingSubStringScorer):
+        def _validate_expectation(self, *, expectation: ScoringExpectation | None) -> None:
+            if expectation is not None and not expectation.objective.startswith("TOOL"):
+                raise ExpectationMismatchError("Only judges TOOL objectives.", scorer_name="_ToolScorer")
+            super()._validate_expectation(expectation=expectation)
+
+    judges = [_PickyScorer(substring="achieved"), _ToolScorer(substring="achieved")]
+    scenario = Sweep(objective_scorer=CompatibleScorers(candidates=[ScorerCandidate(scorer=judge) for judge in judges]))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scenario_techniques": [scenario.technique_class["light_probe"]],
+            "seed_groups": [_seed_group("TOOL objective"), _seed_group("plain")],
+            "stop_on_success": True,
+        }
+    )
+
+    (issue,) = (await scenario.readiness_checker.check_async()).issues
+    assert issue.reason.startswith("No objective scorer can judge dataset 'inline'")
+    assert "Technique" not in issue.reason
+
+
 async def test_stop_on_success_picks_the_datasets_judge_from_its_seed_groups_async(
     catalog: AttackTechniqueRegistry,
 ) -> None:

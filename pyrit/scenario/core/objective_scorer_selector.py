@@ -85,6 +85,11 @@ class ObjectiveScorerSelector:
             return CompatibleScorers.from_scorer(cast("TrueFalseScorer", scorer))
         return None
 
+    @property
+    def limits_techniques(self) -> bool:
+        """Whether each dataset has one scorer out of several, so a technique that needs another one can't run."""
+        return self._one_scorer_per_dataset and self._pool is not None and len(self._pool.candidates) > 1
+
     def select_for_dataset(
         self, dataset_name: str, *, seed_groups: Sequence[AttackSeedGroup] = ()
     ) -> ScorerSelection | None:
@@ -141,7 +146,7 @@ class ObjectiveScorerSelector:
         if self._pool is None:
             return None
         pool, only = self._pool, None
-        if self._one_scorer_per_dataset and dataset_seed_groups and len(pool.candidates) > 1:
+        if self.limits_techniques and dataset_seed_groups:
             only = pool.select(
                 requirements=self._get_requirements(dataset_name),
                 scorable_type=MessageScorable,
