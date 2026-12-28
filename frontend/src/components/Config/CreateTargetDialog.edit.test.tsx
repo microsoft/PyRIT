@@ -114,7 +114,9 @@ describe('CreateTargetDialog changing a saved target', () => {
     expect(modelName).toHaveValue('llama')
     expect(screen.getByRole('textbox', { name: 'Endpoint URL' })).toHaveValue('http://localhost:11434/v1')
     expect(screen.getByRole('radio', { name: /^No key/ })).toBeChecked()
-    expect(screen.getByRole('combobox', { name: 'Target Type' })).toBeDisabled()
+    // The type can't change, so the card says it, without a picker.
+    expect(screen.queryByRole('combobox', { name: 'Target Type' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Selected target details' })).toHaveTextContent('OpenAIChatTarget')
     // A saved target is shared and holds no key, and its name stays.
     for (const name of [/API key$/i, 'Only me']) expect(screen.queryByRole('radio', { name })).not.toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Registry Name' })).not.toBeInTheDocument()

@@ -1042,12 +1042,10 @@ export default function CreateTargetDialog({ open, onClose, job, existingTargets
                 </MessageBar>
               )}
 
-              {(!changingSaved || targetType) && <Field
+              {!changingSaved && <Field
                 className={styles.formField}
                 label="Target Type"
-                hint={changingSaved
-                  ? null
-                  : 'Each option shows what the target does, its implementation class, and how it authenticates.'}
+                hint="Each option shows what the target does, its implementation class, and how it authenticates."
                 required
                 validationMessage={fieldErrors.targetType || null}
                 validationState={fieldErrors.targetType ? 'error' : 'none'}
@@ -1055,7 +1053,7 @@ export default function CreateTargetDialog({ open, onClose, job, existingTargets
                 <Dropdown
                   aria-label="Target Type"
                   className={styles.fullWidthSelect}
-                  disabled={changingSaved || submitting}
+                  disabled={submitting}
                   listbox={{ className: styles.targetTypeListbox }}
                   placeholder="Select a target type"
                   positioning={{ matchTargetSize: 'width' }}
