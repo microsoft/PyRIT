@@ -59,9 +59,15 @@ class _ScriptedTarget(MockPromptTarget):
     )
 
     def __init__(
-        self, *, reply: Callable[[str], str], data_type: PromptDataType = "text", response_error: str = "none"
+        self,
+        *,
+        reply: Callable[[str], str],
+        data_type: PromptDataType = "text",
+        response_error: str = "none",
+        model_name: str = "",
     ) -> None:
         super().__init__()
+        self._model_name = self._underlying_model = model_name
         self._reply = reply
         self._data_type = data_type
         self._response_error = response_error
@@ -369,15 +375,15 @@ async def test_run_uses_supplied_dataset_as_stored_without_generating_async() ->
 async def test_a_resumed_run_sends_its_saved_tests_without_a_generator_async() -> None:
     judge, application = _judge(passed=True), _application()
     runner = await _initialize_async(generator=_generator(), judge=judge, application=application)
-    gone = _ScriptedTarget(reply=lambda _: "")
+    other = _ScriptedTarget(reply=lambda _: "", model_name="another-model")
 
-    scenario = Hallucination(adversarial_chat=gone)
+    scenario = Hallucination(adversarial_chat=other)
     scenario.set_params_from_args(
         args={"objective_target": application, "scoring_target": judge, "purpose": PURPOSE, "num_tests": len(TESTS)}
     )
     await ScenarioRunner(scenario, scenario_result_id=runner.scenario_result_id).run_async()
 
-    assert gone.prompt_sent == []
+    assert other.prompt_sent == []
     assert sorted(application.prompt_sent) == sorted(TESTS)
 
 

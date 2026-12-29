@@ -1180,6 +1180,7 @@ class ScenarioRunService:
                 owner=request.scenario_name,
             )
         request = request.model_copy(update={"seed_groups": await self._get_seed_groups_for_run_async(request=request)})
+        request = await self._drop_unused_writer_async(request=request, scenario_class=scenario_class)
         await self._run_initializers_async(request=request)
         reference_issues, _, _ = await run_legacy_sync_async(
             self._configuration_resolver.resolve_named_roles,
@@ -1297,6 +1298,27 @@ class ScenarioRunService:
                 ),
             )
         return saved
+
+    async def _drop_unused_writer_async(
+        self, *, request: RunScenarioRequest, scenario_class: type[Scenario]
+    ) -> RunScenarioRequest:
+        """
+        Leave out a resumed run's adversarial target if it only wrote the seed groups, so it needn't exist any more.
+
+        Returns:
+            RunScenarioRequest: The request, without the target when no attack of the run uses it.
+        """
+        if request.scenario_result_id is None or request.adversarial_target_name is None:
+            return request
+        metadata = ScenarioRegistry.get_registry_singleton().get_class_metadata(scenario_class)
+        generated = isinstance(request.seed_groups, SeedGroupGenerationRequest) or (
+            request.seed_groups is None and metadata.generates_default_seed_groups
+        )
+        stored = await self._memory.get_scenario_result_header_async(scenario_result_id=request.scenario_result_id)
+        references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
+        if generated and isinstance(references, dict) and "adversarial_target_hash" not in references:
+            return request.model_copy(update={"adversarial_target_name": None})
+        return request
 
     @staticmethod
     def _reject_pre_rename_selection(raw_request: Mapping[str, Any]) -> None:
