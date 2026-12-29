@@ -154,6 +154,13 @@ class _ScenarioTechniqueChecker:
         raises = self._settings.incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE
         return self.techniques if raises else self.runnable
 
+    @property
+    def needs_adversarial_chat(self) -> bool:
+        """Whether the scenario, or a technique the run is built with, uses the run's adversarial chat."""
+        if self._uses_default_adversarial_chat is not None:
+            return self._uses_default_adversarial_chat
+        return any(technique.uses_default_adversarial_target for technique in self.techniques_to_build)
+
     @cached_property
     def adversarial_chat(self) -> PromptTarget | None:
         """
@@ -164,10 +171,7 @@ class _ScenarioTechniqueChecker:
         """
         chat = self._supplied_adversarial_chat
         if chat is None:
-            needs_chat = self._uses_default_adversarial_chat
-            if needs_chat is None:
-                needs_chat = any(technique.uses_default_adversarial_target for technique in self.techniques_to_build)
-            if not needs_chat:
+            if not self.needs_adversarial_chat:
                 return None
             chat = get_default_adversarial_target()
         validate_default_adversarial_target(chat)

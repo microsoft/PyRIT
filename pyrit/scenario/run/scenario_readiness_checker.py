@@ -342,6 +342,9 @@ class ScenarioReadinessChecker:
             return
         if chat is None:
             return
+        generates = isinstance(self._settings.seed_groups, SeedGroupGenerator)
+        if generates and not self._technique_checker.needs_adversarial_chat:
+            return  # It can only have written the seed groups, so a resumed run may have another one, or none.
         readiness.add_binding(
             role="adversarial_target", component=self._scenario_name, identifier=chat.get_identifier()
         )

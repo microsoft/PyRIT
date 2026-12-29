@@ -65,8 +65,8 @@ class _DirectScenario(Scenario):
         )
     )
 
-    def __init__(self) -> None:
-        super().__init__(objective_scorer=SubStringScorer(substring="yes"))
+    def __init__(self, *, adversarial_chat: MockPromptTarget | None = None) -> None:
+        super().__init__(objective_scorer=SubStringScorer(substring="yes"), adversarial_chat=adversarial_chat)
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
@@ -223,6 +223,22 @@ async def test_a_resumed_run_sends_the_seed_groups_it_wrote_without_its_generato
 
     assert generator.calls == 1
     assert sorted(target.prompt_sent) == ["first", "second"]
+
+
+@pytest.mark.parametrize(
+    ("seed_groups", "recorded"),
+    [
+        (_Generator(SeedObjective(value="first")), False),
+        ([AttackSeedGroup(seeds=[SeedObjective(value="first")])], True),
+    ],
+)
+def test_a_chat_that_only_writes_the_seed_groups_is_not_recorded(seed_groups: object, recorded: bool) -> None:
+    scenario = _DirectScenario(adversarial_chat=MockPromptTarget())
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
+
+    bindings = scenario.readiness_checker.require_targets_and_scorers()
+
+    assert ("adversarial_target" in {binding.role for binding in bindings}) is recorded
 
 
 async def test_a_scan_takes_one_generator() -> None:

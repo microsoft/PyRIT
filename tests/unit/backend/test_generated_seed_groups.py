@@ -277,6 +277,26 @@ async def test_a_scan_needs_its_adversarial_target_to_resume_when_an_attack_uses
     assert "adversarial_target (writer)" in resumed.json()["detail"]
 
 
+async def test_a_default_target_that_cannot_write_leaves_the_catalog_and_other_writers_working(
+    client: AsyncClient,
+) -> None:
+    targets = TargetRegistry.get_registry_singleton().instances
+    targets.unregister("adversarial_chat")
+    targets.register(
+        MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=TargetCapabilities())),
+        name="adversarial_chat",
+    )
+
+    catalog = await client.get(CATALOG)
+    body = _body("promptfoo.hallucination", adversarial_target_name="writer", **PROMPTFOO)
+    run_url = await _launch_offline_async(client, {**body, "scoring_target_name": "writer"})
+    resumed = await _finish_async(client, await client.post(f"{run_url}/resume"))
+
+    assert catalog.status_code == 200, catalog.text
+    assert "promptfoo.hallucination" in [scenario["scenario_name"] for scenario in catalog.json()["items"]]
+    assert resumed["status"] == "COMPLETED", resumed
+
+
 async def test_a_failed_generation_stops_the_scan_and_reopens_the_same_settings(client: AsyncClient) -> None:
     _chat("writer").failure = "The model is offline."
 

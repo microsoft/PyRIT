@@ -9,14 +9,14 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
-from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider, SeedGroupGenerator
+from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError, get_default_adversarial_target
+from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,
@@ -114,7 +114,6 @@ class PromptfooScenario(Scenario):
             scenario_result_id=scenario_result_id,
             adversarial_chat=adversarial_chat,
         )
-        self._test_writer = adversarial_chat
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
@@ -147,9 +146,9 @@ class PromptfooScenario(Scenario):
 
     def _get_test_writer(self) -> PromptTarget | None:
         try:
-            return self._test_writer or get_default_adversarial_target()
-        except TargetRoleConfigurationError:
-            return None  # Readiness reports the missing adversarial target.
+            return self._supplied_adversarial_chat or get_default_adversarial_target()
+        except ValueError:
+            return None  # None is registered, or it can't hold a conversation. Readiness reports it.
 
     @property
     def uses_default_adversarial_target(self) -> bool:
@@ -206,14 +205,6 @@ class PromptfooScenario(Scenario):
         )
 
     def _validate_runtime_configuration(self) -> None:
-        # A target that only writes the tests isn't one the attacks use, so a resumed run doesn't need the same one.
-        factories = self._get_technique_factories()
-        only_writes = isinstance(self.settings.seed_groups, SeedGroupGenerator) and not any(
-            factories[name].uses_default_adversarial_target
-            for name in self.settings.technique_names
-            if name in factories
-        )
-        self._supplied_adversarial_chat = None if only_writes else self._test_writer
         purpose = self.params.get("purpose")
         if isinstance(purpose, str) and not purpose.strip():
             raise ValueError("purpose must describe the application under test.")
