@@ -460,7 +460,7 @@ class TestSetupFrontend:
     def test_frontend_exists_mounts_static(self, tmp_path: Path) -> None:
         """Test that setup_frontend mounts StaticFiles when frontend exists."""
         mock_frontend_path = MagicMock()
-        mock_frontend_path.exists.return_value = True
+        mock_frontend_path.__truediv__.return_value.is_file.return_value = True
         mock_frontend_path.__str__ = lambda self: str(tmp_path)
 
         with (
@@ -486,10 +486,12 @@ class TestSetupFrontend:
     def test_frontend_missing_warns_but_continues(self) -> None:
         """Test that setup_frontend warns but does not exit when frontend is missing."""
         mock_frontend_path = MagicMock()
-        mock_frontend_path.exists.return_value = False
+        mock_frontend_path.__truediv__.return_value.is_file.return_value = False
         mock_frontend_path.__str__ = lambda self: "/nonexistent/frontend"
 
+        api = FastAPI()
         with (
+            patch("pyrit.backend.main.app", api),
             patch("pyrit.backend.main.DEV_MODE", False),
             patch("pyrit.backend.main.Path") as mock_path_cls,
             patch("builtins.print") as mock_print,
@@ -503,6 +505,28 @@ class TestSetupFrontend:
             # Verify warning was printed
             printed = " ".join(str(c) for c in mock_print.call_args_list)
             assert "warning" in printed.lower()
+
+        with TestClient(api) as client:
+            response = client.get("/")
+            assert response.status_code == 200
+            assert "python -m build_scripts.prepare_package" in response.text
+            assert client.get("/api/unknown").status_code == 404
+            assert client.get("/unknown").status_code == 404
+
+    def test_startup_notice_falls_back_to_ascii_when_stdout_rejects_emoji(self) -> None:
+        """Multi-worker children on Windows can get a strict cp1252 stdout; emoji must not abort startup."""
+        from pyrit.backend.main import _print_startup_notice
+
+        printed: list[str] = []
+
+        def strict_cp1252_print(message: str, flush: bool = False) -> None:
+            printed.append(message)
+            message.encode("cp1252")
+
+        with patch("builtins.print", side_effect=strict_cp1252_print):
+            _print_startup_notice("⚠️ WARNING: Frontend not found!")
+
+        assert printed == ["⚠️ WARNING: Frontend not found!", "?? WARNING: Frontend not found!"]
 
 
 @pytest.fixture

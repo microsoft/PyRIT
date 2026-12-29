@@ -207,6 +207,28 @@ class TestCompositeEvaluationOrder:
         )
         assert outer_first.get_identifier().eval_hash != outer_second.get_identifier().eval_hash
 
+    @pytest.mark.parametrize(
+        "aggregator, legacy_name",
+        [
+            (TrueFalseScoreAggregator.MAJORITY, "MAJORITY_"),
+            (TrueFalseScoreAggregator.MAJORITY_RAISE_ON_EMPTY, "MAJORITY_RAISE_ON_EMPTY_"),
+        ],
+    )
+    def test_three_valued_majority_does_not_reuse_legacy_scores_or_metrics(
+        self, *, aggregator: TrueFalseAggregatorFunc, legacy_name: str
+    ) -> None:
+        children = [SubStringScorer(substring=value) for value in ("a", "b", "c")]
+        current = TrueFalseCompositeScorer(aggregator=aggregator, scorers=children).get_identifier()
+        legacy = ComponentIdentifier(
+            class_name=current.class_name,
+            class_module=current.class_module,
+            params={**current.params, "score_aggregator": legacy_name},
+            children=current.children,
+        )
+
+        assert current.hash != legacy.hash
+        assert current.eval_hash != ScorerEvaluationIdentifier(legacy).eval_hash
+
     def test_legacy_identifiers_are_not_inferred_from_aggregator_names(self) -> None:
         a, b = [SubStringScorer(substring=value) for value in ("a", "b")]
         current = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.OR, scorers=[a, b]).get_identifier()

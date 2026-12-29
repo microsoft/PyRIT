@@ -29,13 +29,15 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pyrit.common import print_deprecation_message
 from pyrit.executor.attack import (
     SequenceCompletionPolicy,
     SequentialAttack,
     SequentialChildAttack,
 )
 from pyrit.models import AtomicAttackEvaluationIdentifier, AtomicAttackIdentifier, AttackResult
-from pyrit.scenario.core.technique_requirements import (
+from pyrit.scenario.attack_techniques.atomic_attack import resolve_simulated_conversation_chat
+from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     TechniqueRequirements,
@@ -48,7 +50,7 @@ if TYPE_CHECKING:
     from pyrit.executor.attack import AttackScoringConfig, AttackStrategy
     from pyrit.models import AttackSeedGroup, AttackTechniqueSeedGroup, ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
-    from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.scenarios.adaptive.selectors import TechniqueSelector
     from pyrit.score import TrueFalseScorer
 
@@ -101,13 +103,14 @@ class TechniqueBundle:
 
     def validate_group(self, seed_group: AttackSeedGroup) -> None:
         """
-        Check group prompts before candidate selection.
+        Check that the technique can send the group, before candidate selection.
 
         Raises:
-            IncompatibleTechniqueError: If a concrete attack cannot bind the group's prompts.
+            IncompatibleTechniqueError: If the factory's technique can't send the group, or a concrete
+                attack cannot bind the group's prompts.
         """
         if self.factory is not None:
-            self.factory.validate_group_adversarial_prompts(seed_group)
+            self.factory.validate_group(seed_group)
         elif seed_group.adversarial_prompts is not None:
             raise IncompatibleTechniqueError("Group adversarial prompts require a technique factory.")
 
@@ -118,8 +121,8 @@ class TechniqueBundle:
         Returns:
             TechniqueBundle: The concrete technique and its full behavioral identity.
         """
-        await asyncio.to_thread(self.validate_group, seed_group)
         if self.factory is None:
+            self.validate_group(seed_group)
             return self
         assert self.attack_scoring_config is not None
         technique = await asyncio.to_thread(
@@ -179,8 +182,8 @@ class AdaptiveTechniqueDispatcher:
             techniques (dict[str, TechniqueBundle]): Mapping from
                 technique eval hash to its bundle. Must be non-empty.
             selector (TechniqueSelector): Stateless technique selector.
-            objective_scorer (TrueFalseScorer | None): Scorer forwarded
-                to inner attacks that generate simulated conversations.
+            objective_scorer (TrueFalseScorer | None): Deprecated and unused.
+                Each bundle's attack has its own scoring configuration.
             max_attempts_per_objective (int): Maximum attempts per
                 objective; must be >= 1. Defaults to 3.
             scenario_result_id (str | None): Passed to the selector to
@@ -193,6 +196,12 @@ class AdaptiveTechniqueDispatcher:
             ValueError: If ``techniques`` is empty or
                 ``max_attempts_per_objective`` < 1.
         """
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item="AdaptiveTechniqueDispatcher(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         if not techniques:
             raise ValueError("techniques must contain at least one attack technique")
         if max_attempts_per_objective < 1:
@@ -200,7 +209,6 @@ class AdaptiveTechniqueDispatcher:
         self._objective_target = objective_target
         self._techniques = techniques
         self._selector = selector
-        self._objective_scorer = objective_scorer
         self._max_attempts = max_attempts_per_objective
         self._scenario_result_id = scenario_result_id
         self._incompatible_technique_policy = incompatible_technique_policy
@@ -363,8 +371,9 @@ class AdaptiveTechniqueDispatcher:
                 SequentialChildAttack(
                     strategy=bundle.attack,
                     seed_group=prepared.seed_group,
-                    adversarial_chat=bundle.adversarial_chat,
-                    objective_scorer=self._objective_scorer,
+                    adversarial_chat=resolve_simulated_conversation_chat(
+                        bundle.adversarial_chat, seed_groups=[prepared.seed_group]
+                    ),
                     memory_labels={ADAPTIVE_ATTEMPT_LABEL: str(attempt_idx + 1)},
                     atomic_attack_identifier=identifier,
                     result_metadata=metadata,
