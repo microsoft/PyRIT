@@ -139,6 +139,12 @@ describe('scenario launch requests', () => {
       expect(run.request.prepare_in_background).toBe(true)
     })
 
+    it('needs at least one seed group', () => {
+      const result = buildRunRequest(makeInput({ seedGroupList: [] }))
+
+      expect(result).toEqual({ ok: false, problems: [{ field: 'datasets', message: 'Add at least one seed group.' }] })
+    })
+
     it('ignores a dataset table error that the seed groups replaced', () => {
       const result = buildEstimateRequest(makeInput({
         seedGroupList,

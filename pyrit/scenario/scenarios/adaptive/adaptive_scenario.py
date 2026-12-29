@@ -32,6 +32,7 @@ from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack, name_ob
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_baseline_atomic_attacks
 from pyrit.scenario.attack_techniques.technique_requirements import (
+    OBJECTIVE_ONLY,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     check_target_compatibility,
@@ -377,7 +378,12 @@ class AdaptiveScenario(Scenario):
             )
             atomic = AtomicAttack(
                 atomic_attack_name=atomic_attack_name,
-                attack_technique=AttackTechnique(attack=attack, adversarial_prompts=seed_group.adversarial_prompts),
+                attack_technique=AttackTechnique(
+                    attack=attack,
+                    # Each attempt generates the simulated conversation it sends.
+                    requirements=OBJECTIVE_ONLY if seed_group.has_simulated_conversation else None,
+                    adversarial_prompts=seed_group.adversarial_prompts,
+                ),
                 seed_groups=[seed_group],
                 memory_labels=dict(context.memory_labels),
                 display_group=dataset_name,

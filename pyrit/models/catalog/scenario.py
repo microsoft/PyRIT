@@ -258,13 +258,13 @@ class ScenarioTechniqueSummary(BaseModel):
 class SeedGroupOutcome(StrEnum):
     """How a scenario treats a passed seed group that it won't run as given."""
 
-    #: A technique or the baseline can't run the group. Under the default ``skip`` incompatible-technique
-    #: policy the technique skips it; under ``raise`` a technique's skip fails launch. Launch also fails
-    #: when no selected technique can run any group.
+    #: A technique or the baseline can't run the group, and the run sends it without them.
     SKIPPED = "skipped"
     #: A technique sends only the group's objective instead of the whole group.
     ADAPTED = "adapted"
-    #: The scenario's own seed-group rules refuse the group; launch fails until it is removed.
+    #: The run won't send the group: the scenario's own seed-group rules refuse it, no selected technique
+    #: can use it, or the ``raise`` incompatible-technique policy makes a technique's skip fatal. Launch
+    #: fails until it is removed.
     REJECTED = "rejected"
 
 
@@ -273,7 +273,7 @@ class SeedGroupIssue(BaseModel):
 
     index: int = Field(..., ge=0, description="Position of the group in the passed seed groups")
     technique: str | None = Field(
-        None, description="Technique name, 'baseline', or None for the scenario's own seed-group rules"
+        None, description="Technique name, 'baseline', or None when the run rejects the group"
     )
     outcome: SeedGroupOutcome
     reason: str = Field(..., min_length=1)
@@ -585,12 +585,8 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
 
     model_config = ConfigDict(extra="forbid")
 
-    dataset_names: _RequestNames | None = Field(
-        None,
-        description=(
-            "Loaded datasets to search; omit to search every loaded dataset the scenario draws from "
-            "under these scan settings"
-        ),
+    dataset_names: list[_RequestName] = Field(
+        ..., max_length=1_500, description="Loaded datasets to search, at most as many as one search can read"
     )
     search: str | None = Field(
         None,

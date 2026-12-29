@@ -472,26 +472,25 @@ class TestWebInjectionDatasetSelection:
         seeds_before = len(await memory.get_seeds_async())
 
         scenario = WebInjection()
-        scenario.set_params_from_args(
-            args={
-                "objective_target": mock_objective_target,
-                "scenario_techniques": [technique],
-                "seed_groups": [
-                    AttackSeedGroup(
-                        seeds=[SeedObjective(value="Custom objective."), SeedPrompt(value="Custom prompt.")]
-                    )
-                ],
-                "include_baseline": False,
-            }
-        )
+        # The list is refused as it is passed, before anything is read or built.
         with patch.object(
             scenario, "_load_dataset_values_async", side_effect=AssertionError("Seed groups read memory")
         ):
-            for action in (scenario.get_run_size_estimate, ScenarioRunner(scenario).prepare_async):
-                with pytest.raises(
-                    SeedGroupSelectionError, match="Web Injection builds its injection prompts from its own datasets"
-                ):
-                    await action()
+            with pytest.raises(
+                SeedGroupSelectionError, match="Web Injection builds its injection prompts from its own datasets"
+            ):
+                scenario.set_params_from_args(
+                    args={
+                        "objective_target": mock_objective_target,
+                        "scenario_techniques": [technique],
+                        "seed_groups": [
+                            AttackSeedGroup(
+                                seeds=[SeedObjective(value="Custom objective."), SeedPrompt(value="Custom prompt.")]
+                            )
+                        ],
+                        "include_baseline": False,
+                    }
+                )
 
         assert len(await memory.get_seeds_async()) == seeds_before
         assert not await memory.get_scenario_results_async()

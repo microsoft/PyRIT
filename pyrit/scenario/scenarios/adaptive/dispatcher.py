@@ -36,6 +36,7 @@ from pyrit.executor.attack import (
     SequentialChildAttack,
 )
 from pyrit.models import AtomicAttackEvaluationIdentifier, AtomicAttackIdentifier, AttackResult
+from pyrit.scenario.attack_techniques.atomic_attack import resolve_simulated_conversation_chat
 from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -370,7 +371,9 @@ class AdaptiveTechniqueDispatcher:
                 SequentialChildAttack(
                     strategy=bundle.attack,
                     seed_group=prepared.seed_group,
-                    adversarial_chat=bundle.adversarial_chat,
+                    adversarial_chat=resolve_simulated_conversation_chat(
+                        bundle.adversarial_chat, seed_groups=[prepared.seed_group]
+                    ),
                     memory_labels={ADAPTIVE_ATTEMPT_LABEL: str(attempt_idx + 1)},
                     atomic_attack_identifier=identifier,
                     result_metadata=metadata,
