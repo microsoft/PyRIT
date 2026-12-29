@@ -432,7 +432,7 @@ describe('ExactSeedGroupList', () => {
     )
     const { rerender } = render(form([]))
     const toggle = screen.getByRole('button', { name: 'Seed groups (11)', expanded: true })
-    for (const blocked of [rows.slice(0, 1), rows.slice(0, 2)]) {
+    for (const blocked of [rows.slice(0, 1), rows.slice(1, 2), rows.slice(0, 2)]) {
       await user.click(toggle)
       expect(toggle).toHaveAttribute('aria-expanded', 'false')
       rerender(form(blocked))

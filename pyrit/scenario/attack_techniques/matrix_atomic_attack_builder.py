@@ -317,7 +317,7 @@ def filter_technique_seed_groups(
 def _separate_simulated_conversations(
     *, name: str, seed_groups: Sequence[AttackSeedGroup]
 ) -> list[tuple[str, list[AttackSeedGroup]]]:
-    # An attack's hash includes the chat that writes simulated conversations, so the other seed groups run apart.
+    # An attack's hash can include the chat that writes simulated conversations, so the other seed groups run apart.
     simulated = [group for group in seed_groups if group.has_simulated_conversation]
     others = [group for group in seed_groups if not group.has_simulated_conversation]
     if not simulated or not others:

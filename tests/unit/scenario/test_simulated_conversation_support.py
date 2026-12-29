@@ -10,9 +10,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.executor.attack import SequentialAttack
+from pyrit.executor.attack import SequentialAttack, SimulatedConversationResult
 from pyrit.executor.attack.multi_turn import simulated_conversation
-from pyrit.executor.attack.multi_turn.simulated_conversation import SimulatedConversationResult
 from pyrit.executor.promptgen import (
     GeneratedStep,
     ObjectiveDecompositionGenerator,
@@ -96,13 +95,13 @@ def _configure(scenario: Scenario, *, seed_groups: SeedGroupQuery | list[AttackS
 
 
 def _sweep(
-    technique: str, *, seed_groups: SeedGroupQuery | list[AttackSeedGroup], include_baseline: bool = True
+    *techniques: str, seed_groups: SeedGroupQuery | list[AttackSeedGroup], include_baseline: bool = True
 ) -> Scenario:
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
     return _configure(
         scenario,
         seed_groups=seed_groups,
-        scenario_techniques=[scenario.technique_class(technique)],
+        scenario_techniques=[scenario.technique_class(name) for name in techniques],
         include_baseline=include_baseline,
     )
 
@@ -238,8 +237,11 @@ async def test_without_a_chat_a_list_is_refused_and_a_draw_skips_the_seed_group(
     assert "No adversarial chat is registered" in drawn.seed_group_draw.text
 
 
-async def test_without_a_chat_a_technique_that_sends_only_the_objective_still_runs() -> None:
-    scenario = _sweep("many_shot", seed_groups=[_simulated_group()], include_baseline=False)
+@pytest.mark.parametrize(
+    "techniques", [("many_shot",), ("many_shot", "flip")], ids=["alone", "beside_a_technique_that_skips_it"]
+)
+async def test_without_a_chat_a_technique_that_sends_only_the_objective_still_runs(techniques: tuple[str, ...]) -> None:
+    scenario = _sweep(*techniques, seed_groups=[_simulated_group()], include_baseline=False)
 
     assert (await scenario.readiness_checker.check_async()).issues == []
     await ScenarioRunner(scenario).prepare_async()

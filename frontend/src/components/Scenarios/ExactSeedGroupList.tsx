@@ -97,11 +97,13 @@ export default function ExactSeedGroupList({
   const collapsible = seedGroups.length > SHORT_LIST_LENGTH
   if (!collapsible && !expanded) setExpanded(true)
   // A row says why it keeps the scan from launching, so a collapsed list opens when another row does.
-  const blockingRows = seedGroups.filter(({ key }) => problems.get(key)?.some((problem) => problem.blocksLaunch)).length
-  const [knownBlockingRows, setKnownBlockingRows] = useState(blockingRows)
-  if (blockingRows !== knownBlockingRows) {
-    setKnownBlockingRows(blockingRows)
-    if (blockingRows > knownBlockingRows) setExpanded(true)
+  const blockingKeys = seedGroups.map(({ key }) => key)
+    .filter((key) => problems.get(key)?.some((problem) => problem.blocksLaunch))
+  const [knownBlockingKeys, setKnownBlockingKeys] = useState(blockingKeys)
+  const hasNewBlockingRow = blockingKeys.some((key) => !knownBlockingKeys.includes(key))
+  if (hasNewBlockingRow || blockingKeys.length !== knownBlockingKeys.length) {
+    setKnownBlockingKeys(blockingKeys)
+    if (hasNewBlockingRow) setExpanded(true)
   }
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 

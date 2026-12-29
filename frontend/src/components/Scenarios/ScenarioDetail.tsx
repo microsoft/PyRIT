@@ -1500,7 +1500,8 @@ function ScenarioLaunchForm({
             estimateState={estimateState}
             readiness={{
               checking: readiness.state === 'loading',
-              failure: readiness.state === 'error' ? readiness : null,
+              // A rejection is already one of the issues, worded as the form words it.
+              failure: readiness.state === 'error' && readinessRetryable(readiness) ? readiness : null,
               // The kept list is the last answer's; the preview lists only what the current answer found.
               issues: launchRequestResult.ok || readiness.state === 'loading'
                 ? [] : launchRequestResult.problems.map((problem) => problem.message),
