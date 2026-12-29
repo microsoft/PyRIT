@@ -261,9 +261,6 @@ groups.
   scenario has no default datasets and can't run without one, so clients mark the selection required
   instead of checking the scenario name.
 
-`DatasetConfigurationScenario`, which builds its requests from a `DatasetAttackConfiguration`, is temporary, so don't
-write a new scenario with it.
-
 ### Resume
 
 Resume keeps the seed groups stored when the run was planned, so a later change to a dataset doesn't

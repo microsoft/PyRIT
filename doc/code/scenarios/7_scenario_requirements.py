@@ -189,11 +189,7 @@ print("Ready:", readiness.ready)
 print(readiness.seed_group_draw.text)
 
 # %% [markdown]
-# For now, there are two limits:
-#
-# - **A few of garak's scenarios** stop the run if any seed group in the datasets you picked doesn't fit. They should
-#   skip it, as the others do.
-# - **`pyrit_scan` and `pyrit_shell`** report problems only when the run launches.
+# For now, there is one limit: **`pyrit_scan` and `pyrit_shell`** report problems only when the run launches.
 #
 # ## Before you add a requirement
 #

@@ -17,8 +17,9 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
 )
+from pyrit.scenario.core.scenario_settings import INLINE_DATASET_NAME
 from pyrit.scenario.datasets._attack_seed_group_drawer import _AttackSeedGroupDrawer, get_most_common_skip_reasons
-from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME, DatasetConstraintError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError
 from pyrit.score import NoCompatibleScorerError
 
 if TYPE_CHECKING:

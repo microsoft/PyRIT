@@ -64,8 +64,6 @@ from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
-    DatasetSource,
     IncompatibleTechniquePolicy,
     Scenario,
     ScenarioContext,
@@ -74,7 +72,6 @@ from pyrit.scenario import (
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.scenario.scenarios.foundry import RedTeamAgent
@@ -103,17 +100,17 @@ class _OfflineTechnique(ScenarioTechnique):
         return {"all"}
 
 
-class _OfflineResumeScenario(DatasetConfigurationScenario):
+class _OfflineResumeScenario(Scenario):
     VERSION: int = 1
     DEFAULT_MARKER: ClassVar[str] = "original"
     DEFAULT_DATASET: ClassVar[str] = _DATASET_NAME
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     def __init__(self) -> None:
-        super().__init__(
-            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name=self.DEFAULT_DATASET)]),
-            objective_scorer=SubStringScorer(substring="default"),
-        )
+        super().__init__(objective_scorer=SubStringScorer(substring="default"))
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=[self.DEFAULT_DATASET])
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
@@ -1225,7 +1222,8 @@ async def test_run_completion_waits_for_terminal_handoff_async(
                 assert not active.task.done()
                 assert active.task.cancelling() == 0
                 assert service.get_queue_snapshot().active is not None
-                assert target.prompt_sent == (
+                # A new run draws its seed groups in random order.
+                assert sorted(target.prompt_sent) == sorted(
                     [_SECOND_OBJECTIVE] if launch == "resume" else [_FIRST_OBJECTIVE, _SECOND_OBJECTIVE]
                 )
         finally:

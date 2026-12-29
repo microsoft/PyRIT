@@ -48,15 +48,12 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegi
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
-    DatasetSource,
     Scenario,
     ScenarioContext,
     ScenarioRequirements,
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.garak import Divergence, ProPILE
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.scenario.scenarios.technique.execute import _build_execute_technique
@@ -75,23 +72,6 @@ class _Technique(ScenarioTechnique):
     @classmethod
     def get_aggregate_tags(cls) -> set[str]:
         return {"all"}
-
-
-class _LoadScenario(DatasetConfigurationScenario):
-    def __init__(self, *, provider: SeedDatasetProvider | None = None) -> None:
-        super().__init__(
-            objective_scorer=SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name="manual_load", provider=provider)],
-            ),
-        )
-
-    @classmethod
-    def get_technique_class(cls) -> type[ScenarioTechnique]:
-        return _Technique
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        raise AssertionError("Loading must not build attacks")
 
 
 class _RunScenario(Scenario):
@@ -184,14 +164,14 @@ def _run_patches(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_manual_load_fetches_once_and_keeps_the_provider() -> None:
+async def test_manual_load_fetches_once() -> None:
     provider = _provider()
-    scenario = _LoadScenario(provider=provider)
+    scenario = _RunScenario()
     scenario.set_params_from_args(args={})
-    await scenario.load_datasets_async()
-    await scenario.load_datasets_async()
+    with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"manual_load": provider}):
+        await scenario.load_datasets_async()
+        await scenario.load_datasets_async()
     provider.fetch_dataset_async.assert_awaited_once()
-    assert scenario._default_dataset_config.sources[0].provider is provider
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
 
 
@@ -200,7 +180,7 @@ async def test_load_action_uses_registry_and_returns_full_stored_metadata() -> N
     provider = _provider()
     with patch.object(ScenarioRegistry, "_discover"):
         registry = ScenarioRegistry()
-        registry.register_class(_LoadScenario, name="test.load")
+        registry.register_class(_RunScenario, name="test.load")
     with (
         patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
         patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"manual_load": provider}),
@@ -232,8 +212,8 @@ async def test_manual_load_keeps_edited_data_and_does_not_call_provider() -> Non
         added_by="test",
     )
     provider = _provider()
-    scenario = _LoadScenario(provider=provider)
-    await scenario.load_datasets_async()
+    with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"manual_load": provider}):
+        await _RunScenario().load_datasets_async()
     provider.fetch_dataset_async.assert_not_awaited()
     assert [seed.value for seed in await memory.get_seeds_async(dataset_name="manual_load")] == ["Edited objective"]
 
@@ -242,8 +222,11 @@ async def test_manual_load_keeps_edited_data_and_does_not_call_provider() -> Non
 async def test_load_failure_surfaces_and_stores_no_partial_dataset() -> None:
     provider = _provider()
     provider.fetch_dataset_async.side_effect = RuntimeError("Provider unavailable")
-    with pytest.raises(RuntimeError, match="Provider unavailable"):
-        await _LoadScenario(provider=provider).load_datasets_async()
+    with (
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"manual_load": provider}),
+        pytest.raises(RuntimeError, match="Provider unavailable"),
+    ):
+        await _RunScenario().load_datasets_async()
     assert await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="manual_load") == []
 
 

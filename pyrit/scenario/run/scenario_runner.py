@@ -31,7 +31,7 @@ from pyrit.registry import RegistryMetadata
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniqueError
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
-from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError, MissingDatasetError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError, MissingDatasetError
 from pyrit.scenario.run._scenario_run_operation import resolve_run_operation_async
 from pyrit.scenario.run._scenario_run_pass import _ScenarioRunPass
 from pyrit.scenario.run._scenario_run_plan import (

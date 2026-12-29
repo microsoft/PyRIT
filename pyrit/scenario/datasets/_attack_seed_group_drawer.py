@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from pyrit.models import AttackSeedGroup, SeedGroupDrawDatasetReport, SeedGroupDrawReport, SeedGroupDrawSkipReason
 from pyrit.models.seeds.seed_record import _build_seed
-from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError
 
 if TYPE_CHECKING:
     import uuid

@@ -4,7 +4,6 @@
 """Inline seed groups all run, in order, and meet techniques the way dataset groups do."""
 
 import logging
-import random
 import re
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
@@ -34,11 +33,9 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
-    INLINE_DATASET_NAME,
     AtomicAttack,
     AttackTechnique,
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -166,51 +163,6 @@ def _planned(runner: ScenarioRunner) -> list[list[tuple[str, int]]]:
         [(group.objective.value, len(group.prompts)) for group in attack.seed_groups]
         for attack in runner.atomic_attacks
     ]
-
-
-async def test_inline_seed_groups_all_run_in_order_by_default() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES])
-
-    with patch.object(random, "sample", side_effect=AssertionError("an uncapped population is never sampled")):
-        grouped = await config.get_attack_groups_by_dataset_async()
-        repeated = [await config.get_attack_seed_groups_async() for _ in range(3)]
-
-    assert config.max_total == "all"
-    assert {name: [group.objective.value for group in groups] for name, groups in grouped.items()} == {
-        INLINE_DATASET_NAME: VALUES
-    }
-    assert all([group.objective.value for group in groups] == VALUES for groups in repeated)
-
-
-async def test_inline_seeds_all_run_by_default() -> None:
-    config = DatasetAttackConfiguration(seeds=[SeedObjective(value=value) for value in VALUES])
-
-    groups = await config.get_attack_seed_groups_async()
-
-    assert config.max_total == "all"
-    assert sorted(group.objective.value for group in groups) == VALUES
-
-
-async def test_max_total_caps_inline_seed_groups() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES], max_total=3)
-
-    groups = await config.get_attack_seed_groups_async()
-
-    assert len(groups) == 3
-    assert {group.objective.value for group in groups} <= set(VALUES)
-    assert config.get_size_budget() == BoundedDatasetSize(value=3)
-
-
-@pytest.mark.parametrize(
-    "config",
-    [
-        DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES]),
-        DatasetAttackConfiguration(seeds=[SeedObjective(value=value) for value in VALUES]),
-    ],
-    ids=["seed_groups", "seeds"],
-)
-def test_size_budget_counts_every_inline_group(config: DatasetAttackConfiguration) -> None:
-    assert config.get_size_budget() == BoundedDatasetSize(value=7)
 
 
 @pytest.mark.usefixtures("patch_central_database")

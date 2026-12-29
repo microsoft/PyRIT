@@ -12,7 +12,6 @@ from pyrit.models import (
     BoundedDatasetSize,
     DatasetLimitInput,
     DatasetLimitState,
-    IndeterminateDatasetSize,
     ScenarioDatasetSizeCap,
     ScenarioDatasetSummary,
     ScenarioRunSizeComponent,
@@ -27,7 +26,7 @@ from pyrit.scenario.core.scenario_settings import _get_selection_problem
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from pyrit.models import ScenarioDatasetOptions, ScenarioDatasetSizeEstimate
+    from pyrit.models import ScenarioDatasetOptions
     from pyrit.models.dataset_limit import ResolvedDatasetLimit
     from pyrit.scenario.core.scenario_settings import ScenarioSeedGroups, ScenarioSettings
 
@@ -67,43 +66,10 @@ def estimate_run_size(
     if problem := _get_selection_problem(seed_groups, options=options, required_datasets=required_datasets):
         return ScenarioRunSizeEstimate.unavailable(note=problem)
     maximum = settings.max_seed_groups
-    return estimate_from_seed_group_count(
-        scenario_dataset_size_from_limit(maximum),
-        estimate_one_trial=estimate_one_trial,
-        settings=settings,
-        datasets=_describe_datasets(seed_groups),
-        maximum=describe_maximum(maximum, options=options),
-    )
-
-
-def estimate_from_seed_group_count(
-    size: ScenarioDatasetSizeEstimate,
-    *,
-    estimate_one_trial: Callable[[int], ScenarioRunSizeEstimate],
-    settings: ScenarioSettings,
-    datasets: Sequence[ScenarioDatasetSummary],
-    maximum: DatasetLimitInput,
-) -> ScenarioRunSizeEstimate:
-    """
-    Estimate a whole run once the number of seed groups is known.
-
-    Args:
-        size (ScenarioDatasetSizeEstimate): The most seed groups the run keeps, or why nobody knows.
-        estimate_one_trial (Callable[[int], ScenarioRunSizeEstimate]): The scenario's estimate, given that count.
-        settings (ScenarioSettings): The run's settings.
-        datasets (Sequence[ScenarioDatasetSummary]): The datasets the seed groups come from. A scenario that builds
-            its own seed groups describes them in its estimate instead.
-        maximum (DatasetLimitInput): The maximum the launch form shows.
-
-    Returns:
-        ScenarioRunSizeEstimate: The estimate.
-    """
+    limit = _describe_maximum(maximum, options=options)
+    size = scenario_dataset_size_from_limit(maximum)
     if not isinstance(size, BoundedDatasetSize):
-        return ScenarioRunSizeEstimate.unavailable(
-            dataset_size=size,
-            dataset_limit=maximum,
-            note=size.detail if isinstance(size, IndeterminateDatasetSize) else _NO_LIMIT_NOTE,
-        )
+        return ScenarioRunSizeEstimate.unavailable(dataset_size=size, dataset_limit=limit, note=_NO_LIMIT_NOTE)
     estimate = estimate_one_trial(size.value)
     if settings.stop_on_success:
         estimate = _count_objectives(estimate, seed_group_count=size.value)
@@ -118,21 +84,14 @@ def estimate_from_seed_group_count(
         }
     if estimate.status is not ScenarioRunSizeEstimateStatus.Unavailable:
         values["note"] = _SOURCE_NOTE + (estimate.note or "")
-    values |= {"datasets": estimate.datasets or list(datasets), "dataset_size": size, "dataset_limit": maximum}
+    values |= {"dataset_size": size, "dataset_limit": limit}
+    # A scenario that builds its own seed groups describes them in its estimate.
+    values["datasets"] = estimate.datasets or _describe_datasets(seed_groups)
     return ScenarioRunSizeEstimate.model_validate(values)
 
 
-def describe_maximum(maximum: ResolvedDatasetLimit, *, options: ScenarioDatasetOptions) -> DatasetLimitInput:
-    """
-    Describe a run's maximum for the launch form.
-
-    Args:
-        maximum (ResolvedDatasetLimit): The maximum.
-        options (ScenarioDatasetOptions): Whether the scenario takes one.
-
-    Returns:
-        DatasetLimitInput: The description.
-    """
+def _describe_maximum(maximum: ResolvedDatasetLimit, *, options: ScenarioDatasetOptions) -> DatasetLimitInput:
+    # For the launch form.
     if not options.total_limit:
         return DatasetLimitInput(state=DatasetLimitState.NotApplicable)
     return DatasetLimitInput() if maximum == "all" else DatasetLimitInput(state=DatasetLimitState.Value, value=maximum)

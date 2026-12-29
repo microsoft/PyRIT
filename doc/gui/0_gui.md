@@ -163,7 +163,7 @@ Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
 
 **Browse datasets** in the Datasets section header opens the dataset catalog in a
-new tab. **Reset datasets** returns the datasets and the per-dataset limit to the
+new tab. **Reset datasets** returns the datasets and the maximum to the
 scenario's defaults, and appears once you change them, except for a scenario
 that offers only the datasets it can use. To open a scanner with
 datasets already selected, add one `dataset` parameter per name, for example

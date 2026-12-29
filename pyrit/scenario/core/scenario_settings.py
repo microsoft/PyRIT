@@ -17,7 +17,7 @@ from pyrit.models import (
     SeedGroupQuery,
 )
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME, DatasetConstraintError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from pyrit.models.dataset_limit import ResolvedDatasetLimit
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
+
+#: The dataset name that results are filed under when a seed group comes from no dataset.
+INLINE_DATASET_NAME = "inline"
 
 
 @dataclass(frozen=True)

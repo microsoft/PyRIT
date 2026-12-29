@@ -59,7 +59,7 @@ from pyrit.scenario.core.scenario_settings import ScenarioSettings, _describe_se
 from pyrit.scenario.core.scenario_target_defaults import get_default_scorer_target
 from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario.datasets.dataset_errors import MissingDatasetError
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.run._run_size_estimate import estimate_run_size
 from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
