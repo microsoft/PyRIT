@@ -554,6 +554,16 @@ async def test_output_scorer_async_markdown(mock_cls):
     mock_printer.write_async.assert_awaited_once_with(scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH")
 
 
+@patch("pyrit.common.is_in_ipython_session", return_value=True)
+@patch("pyrit.output.scorer.markdown.MarkdownScorerMemoryPrinter")
+async def test_output_scorer_async_markdown_renders_in_notebooks_by_default(mock_cls, _mock_ipython):
+    mock_cls.return_value.write_async = AsyncMock()
+
+    await output_scorer_async(scorer_identifier=MagicMock(), format="markdown")
+
+    assert isinstance(mock_cls.call_args.kwargs["sink"], IPythonMarkdownSink)
+
+
 @patch("pyrit.output.helpers.JsonConversationMemoryPrinter")
 async def test_output_conversation_async_json(mock_cls):
     mock_printer = MagicMock()
