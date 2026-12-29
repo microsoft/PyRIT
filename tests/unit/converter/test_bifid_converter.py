@@ -104,6 +104,12 @@ async def test_bifid_converter_negative_period_raises():
         BifidConverter(period=-1)
 
 
+@pytest.mark.parametrize("bad_period", [2.5, 0.0, True, False, "5"])
+def test_bifid_converter_rejects_non_int_and_bool_period(bad_period):
+    with pytest.raises(ValueError, match="non-negative integer"):
+        BifidConverter(period=bad_period)  # type: ignore[arg-type]
+
+
 async def test_bifid_converter_rejects_non_text_input():
     converter = BifidConverter()
     with pytest.raises(ValueError):

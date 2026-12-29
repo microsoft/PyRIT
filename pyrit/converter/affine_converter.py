@@ -49,8 +49,12 @@ class AffineConverter(Converter):
                 a description of the cipher, and an example encoded using the cipher.
 
         Raises:
-            ValueError: If ``a`` is not coprime to 26.
+            ValueError: If ``a`` or ``b`` is not an integer, or if ``a`` is not coprime to 26.
         """
+        if isinstance(a, bool) or not isinstance(a, int):
+            raise ValueError(f"Affine multiplier 'a' must be an integer. Got {a!r}.")
+        if isinstance(b, bool) or not isinstance(b, int):
+            raise ValueError(f"Affine shift 'b' must be an integer. Got {b!r}.")
         if math.gcd(a, 26) != 1:
             raise ValueError(
                 f"Affine multiplier 'a'={a} is invalid; it must be coprime to 26 "

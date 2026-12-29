@@ -101,6 +101,18 @@ def test_affine_converter_invalid_multiplier_thirteen():
         AffineConverter(a=13, b=3)
 
 
+@pytest.mark.parametrize("bad_a", [5.0, 2.5, True, False, "5"])
+def test_affine_converter_rejects_non_int_and_bool_a(bad_a):
+    with pytest.raises(ValueError, match="must be an integer"):
+        AffineConverter(a=bad_a, b=8)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad_b", [2.5, 8.0, True, False, "8"])
+def test_affine_converter_rejects_non_int_and_bool_b(bad_b):
+    with pytest.raises(ValueError, match="must be an integer"):
+        AffineConverter(a=5, b=bad_b)  # type: ignore[arg-type]
+
+
 async def test_affine_converter_empty():
     converter = AffineConverter(a=5, b=8)
     result = await converter.convert_async(prompt="", input_type="text")

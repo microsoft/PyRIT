@@ -62,10 +62,10 @@ class BifidConverter(Converter):
                 blocks of that many letters, fractionating each independently.
 
         Raises:
-            ValueError: If ``period`` is negative.
+            ValueError: If ``period`` is not a non-negative integer.
         """
-        if period < 0:
-            raise ValueError("Bifid period must be a non-negative integer.")
+        if isinstance(period, bool) or not isinstance(period, int) or period < 0:
+            raise ValueError(f"Bifid period must be a non-negative integer. Got {period!r}.")
 
         self.key = key
         self.period = period
