@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import ExifTags, Image
 
 from pyrit.converter import (
     AddImageTextConverter,
@@ -66,6 +66,23 @@ def test_scale_16_bit_to_8_bit_keeps_a_transparent_color_key(tmp_path: Path) -> 
     assert np.asarray(scaled).tolist() == [[[GRAY_8_BIT, 0], [GRAY_8_BIT, 255]]]
 
 
+def test_scale_16_bit_to_8_bit_keeps_the_metadata(tmp_path: Path) -> None:
+    path = tmp_path / "metadata16.png"
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    Image.fromarray(np.array([[0, GRAY_16_BIT]], dtype=np.uint16)).save(
+        path, exif=exif, icc_profile=b"profile", transparency=0
+    )
+
+    with Image.open(path) as image:
+        scaled = scale_16_bit_to_8_bit(image)
+
+    assert scaled.getexif()[ExifTags.Base.Orientation] == 6
+    assert scaled.info["icc_profile"] == b"profile"
+    # The color key is now an alpha channel.
+    assert "transparency" not in scaled.info
+
+
 @pytest.mark.parametrize("mode", ["1", "L", "LA", "P", "RGB", "RGBA", "CMYK", "I", "F"])
 def test_scale_16_bit_to_8_bit_returns_other_modes_unchanged(mode: str) -> None:
     image = Image.new(mode, (2, 2))
@@ -112,6 +129,18 @@ async def test_16_bit_image_keeps_its_gray_level_in_8_bit_transforms_async(
     result = await converter.convert_async(prompt=gray_16_bit_path, input_type="image_path")
 
     assert _gray_level(result.output_text) == pytest.approx(GRAY_8_BIT, abs=3)
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+async def test_16_bit_png_keeps_its_icc_profile_in_8_bit_transforms_async(tmp_path: Path) -> None:
+    path = tmp_path / "icc16.png"
+    Image.fromarray(np.full((64, 64), GRAY_16_BIT, dtype=np.uint16)).save(path, icc_profile=b"profile")
+
+    result = await ImageBlurConverter(output_format="PNG").convert_async(prompt=str(path), input_type="image_path")
+
+    with Image.open(result.output_text) as output:
+        assert output.mode == "RGB"
+        assert output.info["icc_profile"] == b"profile"
 
 
 @pytest.mark.usefixtures("sqlite_instance")

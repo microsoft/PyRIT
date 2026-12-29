@@ -28,8 +28,10 @@ def scale_16_bit_to_8_bit(image: Image.Image) -> Image.Image:
 
     pixels = np.asarray(image)
     scaled = Image.fromarray(np.rint(pixels / 257).astype(np.uint8))
+    # Keep the metadata, such as EXIF and the ICC profile, as Pillow's own conversion does.
+    scaled.info = image.info.copy()
     # The color key is a 16-bit level, so match it before several levels share one 8-bit level.
-    transparent_level = image.info.get("transparency")
+    transparent_level = scaled.info.pop("transparency", None)
     if isinstance(transparent_level, int):
         scaled.putalpha(Image.fromarray(np.where(pixels == transparent_level, 0, 255).astype(np.uint8)))
     return scaled
