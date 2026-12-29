@@ -485,6 +485,8 @@ async def test_an_empty_list_of_seed_groups_is_refused_async(required: list[str]
     await _store_async("word list", count=1)
     scenario = _ReadsDatasets()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": []})
+    if not required:
+        assert scenario.get_run_size_estimate().note == "seed_groups needs at least one seed group."
     with pytest.raises(DatasetConstraintError, match="at least one seed group"):
         await ScenarioRunner(scenario).prepare_async()
 
