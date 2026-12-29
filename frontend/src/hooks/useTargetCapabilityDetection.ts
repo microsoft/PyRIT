@@ -58,7 +58,8 @@ export function useTargetCapabilityDetection({
   onTargetDetected,
 }: {
   generation: string
-  onTargetDetected?: (updated: TargetInstance, previous: TargetInstance) => void
+  /** Called after each success. `requested` is false for a detection that wasn't started on this page. */
+  onTargetDetected?: (updated: TargetInstance, previous: TargetInstance, requested: boolean) => void
 }): TargetCapabilityDetection {
   const [state, setState] = useState<DetectionState>(() => emptyState(generation))
   const active = useRef<Lifetime>({ generation, valid: true, polling: false, pending: new Map() })
@@ -100,7 +101,7 @@ export function useTargetCapabilityDetection({
     } else if (current.capability_detection_error) {
       setResult(lifetime, name, { state: 'Failed', requested, error: current.capability_detection_error }, current)
     } else {
-      callback.current?.(current, target)
+      callback.current?.(current, target, requested)
       setResult(lifetime, name, { state: 'Saved', requested }, current)
     }
   }, [setResult])
@@ -155,6 +156,7 @@ export function useTargetCapabilityDetection({
         report(lifetime, { target, requested: true }, started)
       } catch (error: unknown) {
         if (!lifetime.valid) return
+        lifetime.pending.delete(target.target_registry_name)
         setResult(lifetime, target.target_registry_name, {
           state: 'Failed', requested: true, error: toApiError(error).detail,
         })

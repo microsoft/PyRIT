@@ -62,7 +62,7 @@ describe('useTargetCapabilityDetection', () => {
     serve(detectedFirst, checking(second))
     await pollAsync()
     expect(states()).toEqual({ first: 'Saved', second: 'Checking...' })
-    expect(onTargetDetected.mock.calls).toEqual([[detectedFirst, first]])
+    expect(onTargetDetected.mock.calls).toEqual([[detectedFirst, first, true]])
     expect(result.current.detectedTargets.first).toBe(detectedFirst)
 
     serve(detectedFirst, { ...second, capability_detection_error: 'Provider unavailable' })
@@ -100,7 +100,7 @@ describe('useTargetCapabilityDetection', () => {
     serve(detectedFirst, second)
     await pollAsync()
     expect(states()).toEqual({ first: 'Saved' })
-    expect(onTargetDetected).toHaveBeenCalledWith(detectedFirst, checking(first))
+    expect(onTargetDetected).toHaveBeenCalledWith(detectedFirst, checking(first), false)
     expect(detectCapabilities).not.toHaveBeenCalled()
   })
 
@@ -119,6 +119,18 @@ describe('useTargetCapabilityDetection', () => {
     expect(states()).toEqual({ first: 'Waiting', second: 'Saved' })
     await pollAsync()
     expect(states()).toEqual({ first: 'Checking...', second: 'Saved' })
+  })
+
+  it('should keep the failure of a start while the server still checks that target', async () => {
+    const { result } = renderDetection()
+    serve(checking(first))
+    await act(async () => { result.current.follow([checking(first)]) })
+    detectCapabilities.mockRejectedValueOnce(new Error('Request failed'))
+
+    await act(async () => { void result.current.start([first]) })
+    await pollAsync()
+
+    expect(result.current.results.first).toEqual({ state: 'Failed', requested: true, error: 'Request failed' })
   })
 
   it('should keep following through a failed read', async () => {

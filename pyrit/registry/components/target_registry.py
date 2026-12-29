@@ -76,15 +76,13 @@ class _CapabilityDetection:
 
     Attributes:
         name: The registered name of the target.
-        declared: Inner targets of a round robin to use as they are, without checking them.
-        queued_first: Inner targets of a round robin that have a detection of their own ahead of this one.
+        queued_first: The detections that a round robin's inner targets already have ahead of this one.
         before: What the target looked like when its checks started, to tell whether it changed since.
         error: Why detection failed.
     """
 
     name: str
-    declared: frozenset[PromptTarget]
-    queued_first: frozenset[PromptTarget]
+    queued_first: Mapping[PromptTarget, _CapabilityDetection]
     before: tuple[object, ...] | None = None
     error: Exception | None = None
 
@@ -277,9 +275,8 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         detections: dict[PromptTarget, _CapabilityDetection] = {}
         for target in sorted(names, key=lambda target: isinstance(target, RoundRobinTarget)):
             sources = target.inner_targets if isinstance(target, RoundRobinTarget) else [target]
-            unsupported = frozenset(source for source in sources if not supports_capability_probes(source))
-            if len(unsupported) < len(set(sources)):
-                detections[target] = self._queue_detection(name=names[target], target=target, declared=unsupported)
+            if any(supports_capability_probes(source) for source in sources):
+                detections[target] = self._queue_detection(name=names[target], target=target)
         for target in detections:
             await self._detections.wait_async(target)
         failed = sum(detection.error is not None for detection in detections.values())
@@ -295,9 +292,7 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         # One at a time, so a target is never checked twice at once and a round robin comes after its inner targets.
         return BackgroundJobs(name="Capability detections", max_running=1)
 
-    def _queue_detection(
-        self, *, name: str, target: PromptTarget, declared: frozenset[PromptTarget] = frozenset()
-    ) -> _CapabilityDetection:
+    def _queue_detection(self, *, name: str, target: PromptTarget) -> _CapabilityDetection:
         from pyrit.prompt_target import RoundRobinTarget
 
         queued = self._detections.get(target)
@@ -308,8 +303,9 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             raise ValueError("Capability detection is not supported for this composite target type.")
         detection = _CapabilityDetection(
             name=name,
-            declared=declared,
-            queued_first=frozenset(inner for inner in inner_targets if self._detections.get(inner) is not None),
+            queued_first={
+                inner: ahead for inner in inner_targets if (ahead := self._detections.get(inner)) is not None
+            },
         )
         with self._detections.reserve(target):
             self._detections.start(
@@ -369,9 +365,11 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         )
 
         label = f"Child {number} ({type(inner).__name__})"
-        if inner in detection.queued_first and inner.capability_detection_error is not None:
-            raise CapabilityDiscoveryError(f"{label}: {inner.capability_detection_error}")
-        if inner in detection.queued_first or inner in detection.declared:
+        own = detection.queued_first.get(inner)
+        if own is not None:
+            # Not the inner target's recorded error, because new credentials clear that.
+            if own.error is not None:
+                raise CapabilityDiscoveryError(f"{label}: {describe_detection_failure(target=inner, error=own.error)}")
             return inner.capabilities
         generations = get_credential_generations(inner)
         try:

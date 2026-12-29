@@ -59,7 +59,6 @@ export default function TargetConfig({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
-  const detecting = detection.running
   const detectionRef = useRef(detection)
   useEffect(() => { detectionRef.current = detection }, [detection])
   const pending = useRef(false)
@@ -115,7 +114,7 @@ export default function TargetConfig({
   const fetchTargets = useCallback(() => {
     setRefetchCount(c => c + 1)
   }, [])
-  useAutoRefresh(() => { if (!pending.current) fetchTargets() }, ready && !loading && !detecting)
+  useAutoRefresh(() => { if (!pending.current) fetchTargets() }, ready && !loading)
 
   useEffect(() => {
     if (focusRestore) newTargetButton.current?.focus()
@@ -153,7 +152,6 @@ export default function TargetConfig({
             appearance="primary"
             icon={<AddRegular />}
             onClick={() => setDialogOpen(true)}
-            disabled={detecting}
           >
             New Target
           </Button>

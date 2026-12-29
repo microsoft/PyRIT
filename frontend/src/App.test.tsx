@@ -449,6 +449,11 @@ jest.mock("./components/Config/TargetConfig", () => {
             defaultAdversarialTarget, makeTarget({ target_registry_name: "second_target" }),
           ]);
         }}>Detect capabilities</button>
+        <button onClick={() => {
+          if (defaultAdversarialTarget) detection.follow([
+            { ...defaultAdversarialTarget, capability_detection_state: "checking" },
+          ]);
+        }}>Show startup detection</button>
         <button
           onClick={() => {
             const target = makeTarget({
@@ -832,6 +837,35 @@ describe("App", () => {
     await user.click(screen.getByTestId("nav-chat"));
     expect(await screen.findByTestId("active-target-name")).toHaveTextContent("test_target");
     expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false");
+  });
+
+  it("keeps the saved adversarial default when a detection from startup finishes", async () => {
+    const user = userEvent.setup();
+    renderApp("/registry/targets");
+    await user.click(await screen.findByRole("button", { name: "Set detection targets" }));
+    const saved = readUserPreferences("local").targets.adversarial;
+    expect(saved?.registryName).toBe("test_target");
+    const target = makeTarget({
+      target_registry_name: "test_target",
+      capabilities: {
+        supports_multi_turn: false, supports_system_prompt: true,
+        supports_json_schema: false, supports_json_output: false,
+        supported_input_modalities: ["text"], supported_output_modalities: ["text"],
+      },
+    });
+    jest.mocked(targetsApi.listTargets).mockResolvedValueOnce({
+      items: [target], pagination: { limit: 200, has_more: false },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Show startup detection" }));
+
+    await waitFor(() => {
+      const results = JSON.parse(screen.getByLabelText("Detection results").textContent!);
+      expect(results.test_target).toEqual({ state: "Saved", requested: false });
+    });
+    expect(readUserPreferences("local").targets.adversarial).toEqual(saved);
+    await user.click(screen.getByTestId("nav-chat"));
+    expect(await screen.findByLabelText("Active target multi-turn")).toHaveTextContent("false");
   });
 
   it("shows the spinner and moves the current view as soon as a screen that is still loading is opened", async () => {

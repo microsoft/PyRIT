@@ -352,9 +352,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   }
   const capabilityDetection = useTargetCapabilityDetection({
     generation,
-    onTargetDetected: (updated, previous) => {
+    onTargetDetected: (updated, previous, requested) => {
       registry.rememberTarget(updated)
-      if (sameTarget(targetDefaults.adversarialTarget, previous)) {
+      // Startup's detections must not change what the user saved.
+      if (requested && sameTarget(targetDefaults.adversarialTarget, previous)) {
         targetDefaults.setDefault('adversarial', updated.capabilities?.supports_multi_turn ? updated : null)
       }
     },

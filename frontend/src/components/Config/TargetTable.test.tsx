@@ -178,7 +178,7 @@ describe('TargetTable', () => {
     expect(await screen.findByText('Saved')).toBeInTheDocument()
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
     expect(detectCapabilities).toHaveBeenCalledWith(sampleTargets[1])
-    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1])
+    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1], true)
   })
 
   it('should detect only selected shown targets after hiding and filtering rows', async () => {
@@ -236,7 +236,7 @@ describe('TargetTable', () => {
     rerender(<TestWrapper><TargetTable {...props} onTargetDetected={latestCallback} /></TestWrapper>)
     await act(async () => { finish(sampleTargets[0]) })
     expect(firstCallback).not.toHaveBeenCalled()
-    expect(latestCallback).toHaveBeenCalledWith(sampleTargets[0], sampleTargets[0])
+    expect(latestCallback).toHaveBeenCalledWith(sampleTargets[0], sampleTargets[0], true)
   })
 
   it('should restore progress and the original selection when the table remounts during detection', async () => {
@@ -265,7 +265,7 @@ describe('TargetTable', () => {
     }
     await act(async () => finish(sampleTargets[1]))
     expect(screen.getByText('Saved')).toBeInTheDocument()
-    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1])
+    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1], true)
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
   })
 

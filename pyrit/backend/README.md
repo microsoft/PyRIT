@@ -85,7 +85,7 @@ its database collation.
   time, and one that is already queued isn't queued again. Read the target to follow
   `capability_detection_state` (`waiting`, `checking`, or null). When it's null again, the
   result is applied, or `capability_detection_error` says why the target kept its
-  capabilities. A target's checks can take up to four minutes and don't affect concurrent
+  capabilities. Shutting down or applying configuration stops the checks and records neither. A target's checks can take up to four minutes and don't affect concurrent
   requests. Changes last only for the current backend session. An unsupported composite
   target returns 400, an unknown target 404, and a changed target 409.
   Checks send provider requests and can incur charges. Request acceptance does
@@ -93,7 +93,8 @@ its database collation.
   Shared target discovery first requires a successful control request with a
   declared input. A failed control request is inconclusive, not evidence that
   features are unsupported, and leaves the target unchanged.
-  For round-robin targets, each child is checked the same way. The parent
+  For round-robin targets, each child is checked the same way, except that one already
+  queued on its own is checked only then. The parent
   reports shared input combinations and feature support, and all possible outputs.
   Only the selected parent is updated, after every child check succeeds; child
   configuration and round-robin rotation stay unchanged. The four-minute deadline

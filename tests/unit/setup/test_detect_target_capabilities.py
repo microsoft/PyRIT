@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.auth import caller_principal_scope
 from pyrit.models import TargetCapabilities
 from pyrit.prompt_target import PromptTarget, RoundRobinTarget
 from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError
@@ -86,7 +87,9 @@ async def test_targets_without_checks_and_private_targets_are_sent_nothing_async
     registry.instances.register(MockPromptTarget(), name="no_checks")
     registry.instances.register(_ProbedTarget(), name="private", metadata=owner_metadata("someone", private=True))
 
-    assert await _detect_async(_discover()) == []
+    # The owner's own code can see the private target, but this still leaves it to them to detect.
+    with caller_principal_scope("someone"):
+        assert await _detect_async(_discover()) == []
 
 
 async def test_round_robin_combines_its_inner_targets_without_checking_them_again_async(
@@ -146,6 +149,56 @@ async def test_round_robin_is_left_alone_after_a_registered_inner_target_failed_
     assert await _detect_async(_discover(change)) == [first, second]
     assert not first.capabilities.supports_multi_turn
     assert round_robin.capabilities == declared
+
+
+async def test_round_robin_does_not_trust_an_inner_target_whose_failure_was_cleared_async(
+    registry: TargetRegistry,
+) -> None:
+    first, second = _ProbedTarget(id="first"), _ProbedTarget(id="second")
+    round_robin = RoundRobinTarget(targets=[first, second])
+    declared = round_robin.configuration
+    registry.instances.register(first, name="first")
+    registry.instances.register(second, name="second")
+    registry.instances.register(round_robin, name="round_robin")
+
+    def change(target: PromptTarget) -> dict[str, bool]:
+        if target is first:
+            raise CapabilityDiscoveryError("bad key")
+        first._reset_credential_status()
+        return {"supports_json_output": True}
+
+    await _detect_async(_discover(change))
+
+    assert first.capability_detection_error is None
+    assert round_robin.configuration is declared
+    assert round_robin.capability_detection_error == "Child 1 (_ProbedTarget): bad key"
+
+
+async def test_checking_a_round_robin_clears_an_inner_targets_old_error_async(registry: TargetRegistry) -> None:
+    first, second = _ProbedTarget(id="first"), _ProbedTarget(id="second")
+    round_robin = RoundRobinTarget(targets=[first, second])
+    registry.instances.register(round_robin, name="round_robin")
+    second.record_capability_detection_error(reason="unavailable")
+    assert round_robin.capability_detection_error == "Inner target 2: unavailable"
+
+    await _detect_async(_discover())
+
+    assert second.capability_detection_error is None
+    assert round_robin.capability_detection_error is None
+
+
+async def test_result_is_dropped_when_the_target_is_replaced_during_its_check_async(registry: TargetRegistry) -> None:
+    target, replacement = _ProbedTarget(id="target"), _ProbedTarget(id="replacement")
+    registry.instances.register(target, name="target")
+
+    def replace(_: PromptTarget) -> dict[str, bool]:
+        registry.instances.unregister("target")
+        registry.instances.register(replacement, name="target")
+        return {"supports_json_output": True}
+
+    assert await _detect_async(_discover(replace)) == [target]
+    assert not target.capabilities.supports_json_output
+    assert not replacement.capabilities.supports_json_output
 
 
 async def test_target_deleted_while_it_waits_is_sent_nothing_async(registry: TargetRegistry) -> None:
