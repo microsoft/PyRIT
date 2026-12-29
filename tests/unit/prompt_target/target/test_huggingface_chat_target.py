@@ -992,6 +992,7 @@ def test_identifier_excludes_none_generation_params():
     assert "do_sample" not in identifier.params
     assert "repetition_penalty" not in identifier.params
     assert "random_seed" not in identifier.params
+    assert "response_template" not in identifier.params
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
@@ -1308,11 +1309,14 @@ async def _target_generating(
     decoded_text: str,
     tokenizer_eos_token_id: int = _EOS_TOKEN_ID,
     prompt_token_ids: list[int] = _PROMPT_TOKEN_IDS,
+    response_template: dict[str, Any] | None = None,
 ) -> HuggingFaceChatTarget:
     """Build a target whose model returns the prompt followed by ``new_token_ids``."""
     import torch  # type: ignore[ty:import-not-found]
 
-    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False, max_new_tokens=3)
+    target = HuggingFaceChatTarget(
+        model_id="test_model", use_cuda=False, max_new_tokens=3, response_template=response_template
+    )
     await target.load_model_and_tokenizer_async()
     target.model.generation_config.eos_token_id = _EOS_TOKEN_ID
     target.model.generation_config.to_dict.return_value = {"eos_token_id": _EOS_TOKEN_ID}
@@ -1695,7 +1699,12 @@ _GPT_OSS_ANSWER = f"{_GPT_OSS_THOUGHT}<|start|>assistant<|channel|>final<|messag
 
 
 async def _target_with_response_template_async(
-    *, reply: str, shipped: bool, finished: bool = True, spelled_out: str = ""
+    *,
+    reply: str,
+    shipped: bool,
+    finished: bool = True,
+    spelled_out: str = "",
+    response_template: dict[str, Any] | None = None,
 ) -> HuggingFaceChatTarget:
     """Build a target with a real tokenizer that replies with ``reply``, then ``spelled_out`` as ordinary tokens."""
     import torch  # type: ignore[ty:import-not-found]
@@ -1718,7 +1727,7 @@ async def _target_with_response_template_async(
     )
     tokenizer.response_template = _SHIPPED_RESPONSE_TEMPLATE if shipped else None
 
-    target = await _target_generating(new_token_ids=[], decoded_text="")
+    target = await _target_generating(new_token_ids=[], decoded_text="", response_template=response_template)
     target.tokenizer = tokenizer
     target.model.config.model_type = "gpt_oss"
     reply_ids = torch.tensor([tokenizer.encode(reply) + ordinary_ids])
@@ -1757,6 +1766,7 @@ async def _target_with_response_template_async(
             None,
             "We thinkSorry.",
         ),
+        (False, "<|channel|>analysis to=run<|message|>{}<|call|>", None, "to=run{}<|call|>"),
     ],
     ids=[
         "shipped",
@@ -1768,6 +1778,7 @@ async def _target_with_response_template_async(
         "gpt-oss-commentary-first",
         "gpt-oss-tool-call",
         "gpt-oss-unfinished-header",
+        "gpt-oss-analysis-tool-call",
     ],
 )
 async def test_response_template_keeps_reasoning_out_of_response_async(
@@ -1827,8 +1838,9 @@ async def test_response_template_reply_truncated_before_answer_is_empty_async(re
         (True, "[THINK]Is", " it? No.[/THINK]Sorry.<|end|>", "it? No.", "Sorry."),
         # The answer has already begun, so scorers must see what the delimiters enclose.
         (True, "Write ", "[THINK]it[/THINK] last.<|end|>", None, "it last."),
+        (False, "Code: <", "html> <b><|return|>", None, "html> <b>"),
     ],
-    ids=["answer", "inside-reasoning", "quoted-in-answer"],
+    ids=["answer", "inside-reasoning", "quoted-in-answer", "ends-like-a-delimiter"],
 )
 async def test_response_template_continues_prefill_async(
     shipped: bool, prefill: str, reply: str, reasoning: str | None, answer: str
@@ -1856,6 +1868,36 @@ async def test_response_template_ignores_spelled_out_control_token_async() -> No
     response = await target.send_prompt_async(message=_user_message("Hello"))
 
     assert response[0].message_pieces[0].converted_value == "Write <|end|> last."
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize("shipped", [True, False], ids=["over-shipped", "over-gpt-oss"])
+async def test_response_template_argument_is_used_first_async(shipped: bool) -> None:
+    response_template = {
+        "start_anchor": "<|start|>assistant",
+        "fields": {"reasoning_content": {"open": "(", "close": ")"}, "content": {"close": "<|end|>"}},
+    }
+    target = await _target_with_response_template_async(
+        reply="(plan)Sorry.<|end|>", shipped=shipped, response_template=response_template
+    )
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    piece = response[0].message_pieces[0]
+    assert piece.converted_value == "Sorry."
+    assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) == ReasoningContentMetadata(
+        content="plan"
+    )
+    assert target.get_identifier().params["response_template"] == response_template
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("response_template", [{}, {"start_anchor": "<|start|>", "fields": {"content": {"end": "."}}}])
+def test_malformed_response_template_raises(response_template: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="fields|unknown keys"):
+        HuggingFaceChatTarget(model_id="test_model", use_cuda=False, response_template=response_template)
 
 
 @pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
