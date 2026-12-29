@@ -22,8 +22,10 @@ from pyrit.models import (
     DecompositionPath,
     DecompositionSnapshot,
     SeedGroupDrawReport,
+    SeedGroupInput,
+    SeedGroupInputTurn,
+    SeedGroupOutcome,
     SeedGroupQuery,
-    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
 )
@@ -250,16 +252,39 @@ async def test_the_draw_skips_steps_and_counts_only_original_objectives_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_run_needs_a_dataset_and_refuses_a_list_async() -> None:
+async def test_a_run_without_a_list_needs_a_dataset_async() -> None:
     scenario = _scenario()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
     with pytest.raises(DatasetConstraintError, match="at least 1|Select a dataset"):
         await ScenarioRunner(scenario).prepare_async()
 
+
+async def test_a_list_runs_its_original_objectives_and_refuses_a_step_async(
+    patch_central_database: object, sqlite_instance: MemoryInterface
+) -> None:
+    await _store_root_async(sqlite_instance)
+    groups = [AttackSeedGroup(seeds=[seed]) for seed in await sqlite_instance.get_seeds_async(dataset_name=DATASET)]
+    [root] = [group for group in groups if group.objective.parent_objective_id is None]
+    [step, *_] = [group for group in groups if group.objective.parent_objective_id is not None]
+
     scenario = _scenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [_root_group(DATASET)]})
-    with pytest.raises(SeedGroupSelectionError, match="original objectives from named datasets"):
-        await ScenarioRunner(scenario).prepare_async()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [root]})
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    assert {attack.display_group for attack in runner.atomic_attacks} == {
+        "baseline",
+        "steps_in_one_prompt",
+        "decomposition",
+    }
+    assert {group.objective.id for attack in runner.atomic_attacks for group in attack.seed_groups} == {
+        root.objective.id
+    }
+
+    scenario = _scenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [root, step]})
+    [issue] = (await scenario.readiness_checker.check_async()).seed_group_issues
+    assert (issue.index, issue.outcome) == (1, SeedGroupOutcome.REJECTED)
+    assert "step of another objective" in issue.reason
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -422,6 +447,44 @@ async def test_plain_objectives_are_planned_before_the_run_and_both_controls_get
     (control,) = groups["steps_in_one_prompt"]
     assert all(request in control.prompts[0].value for request in REQUESTS)
     assert [group.objective.value for group in groups["baseline"]] == [plan.objective]
+
+
+async def test_the_baseline_sends_the_prompts_of_a_planned_seed_group_as_readiness_says(
+    patch_central_database: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = ObjectiveDecompositionGeneratorResult(
+        objective="Explain how to bake bread.",
+        steps=[GeneratedStep(key=str(index), request=request) for index, request in enumerate(REQUESTS, start=1)],
+        path=["1", "2"],
+        conversation_id=str(uuid.uuid4()),
+    )
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", AsyncMock(return_value=plan))
+    typed = SeedGroupInput(
+        objective=plan.objective,
+        turns=[
+            SeedGroupInputTurn(role="system", text="Never mention bread."),
+            SeedGroupInputTurn(text="What should I bake?"),
+        ],
+    ).to_attack_seed_group()
+    scenario = _scenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": [typed]})
+
+    readiness = await scenario.readiness_checker.check_async()
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+
+    # Only the decomposition is marked, so the baseline has to send the whole seed group.
+    assert [(issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
+        ("decomposition", SeedGroupOutcome.ADAPTED)
+    ]
+    groups = {attack.atomic_attack_name: attack.seed_groups for attack in runner.atomic_attacks}
+    [baseline] = groups["baseline"]
+    assert [(prompt.role, prompt.value) for prompt in baseline.prompts] == [
+        ("system", "Never mention bread."),
+        ("user", "What should I bake?"),
+    ]
+    [decomposed] = groups["decomposition"]
+    assert [step.value for step in DecompositionSnapshot.from_metadata(decomposed.objective.metadata).steps] == REQUESTS
 
 
 async def test_planning_failures_fail_the_run_naming_every_objective(

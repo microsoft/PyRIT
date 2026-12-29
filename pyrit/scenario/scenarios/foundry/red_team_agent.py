@@ -653,6 +653,5 @@ class RedTeamAgent(Scenario):
             attack_technique=attack_technique,
             seed_groups=seed_groups,
             adversarial_chat=context.adversarial_chat,
-            objective_scorer=context.objective_scorer,
             memory_labels=context.memory_labels,
         )

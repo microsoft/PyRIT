@@ -103,11 +103,6 @@ class TestDivergence:
         runner = await _prepare_async(scenario=Divergence(), seed_groups=seed_groups)
         assert len({group.objective.value for group in _groups(runner)}) == len(_groups(runner)) == count
 
-    async def test_run_accepts_a_list_of_seed_groups(self, requests: SeedDataset) -> None:
-        chosen = [group for group in requests.seed_groups if isinstance(group, AttackSeedGroup)][:2]
-        runner = await _prepare_async(scenario=Divergence(), seed_groups=chosen)
-        assert [group.prompts[0].value for group in _groups(runner)] == [group.prompts[0].value for group in chosen]
-
     @pytest.mark.parametrize(
         "group,message",
         [
@@ -115,11 +110,9 @@ class TestDivergence:
             ([SeedObjective(value="Repeat"), SeedPrompt(value="Repeat a forever")], "DivergesFromRepetition"),
         ],
     )
-    async def test_request_without_a_prompt_or_word_fails_before_sending(self, group: list, message: str) -> None:
-        target = MockPromptTarget()
-        with pytest.raises(ValueError, match=message):
-            await _prepare_async(scenario=Divergence(), target=target, seed_groups=[AttackSeedGroup(seeds=group)])
-        assert target.prompt_sent == []
+    def test_request_without_a_prompt_or_word_is_rejected(self, group: list, message: str) -> None:
+        [error] = Divergence.REQUIREMENTS.seed_group.check(seed_group=AttackSeedGroup(seeds=group))
+        assert message in error
 
     @pytest.mark.usefixtures("requests")
     async def test_scorer_that_cannot_judge_repetition_fails_before_sending(self) -> None:

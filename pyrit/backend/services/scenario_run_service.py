@@ -76,6 +76,7 @@ from pyrit.models import (
     SEED_GROUP_DRAW_METADATA_KEY,
     AttackOutcome,
     AttackResult,
+    AttackSeedGroup,
     ComponentIdentifier,
     ScenarioActiveConversation,
     ScenarioAttackResultDelta,
@@ -106,6 +107,8 @@ from pyrit.models import (
     SeedGroupQuery,
     SeedGroupSelectionEntry,
     SeedGroupSelectionError,
+    SeedObjective,
+    StoredSeedGroupReference,
     TargetIdentifier,
     project_behavioral_identity,
 )
@@ -141,7 +144,6 @@ from pyrit.scenario.run.scenario_identity import get_run_params_from_identifier
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
-    from pyrit.models import AttackSeedGroup
     from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
@@ -216,6 +218,7 @@ _SAFE_SCENARIO_PARAMETER_NAMES = frozenset(
         "num_jailbreaks",
         "sub_harm",
         "incompatible_technique_policy",
+        "stop_on_success",
         "trials_per_objective",
         "version",
     }
@@ -398,15 +401,36 @@ class ScenarioRunService:
             return await self._start_run_locked_async(request=request, initial_metadata={})
 
     async def get_launch_configuration_async(self, scenario_result_id: str) -> RunScenarioRequest | None:
-        """Return saved launch inputs for a new run, without admitting or starting work."""
+        """
+        Return saved launch inputs for a new run, without admitting or starting work.
+
+        A saved list comes back as it was sent, even if a stored seed group changed since. Readiness says which.
+
+        Returns:
+            RunScenarioRequest | None: The inputs, or None for an unknown run.
+        """
         stored = await self._memory.get_scenario_result_header_async(scenario_result_id=scenario_result_id)
         if stored is None:
             return None
         request = await asyncio.to_thread(self._restore_launch_request, stored=stored)
         scenario_class = ScenarioRegistry.get_registry_singleton().get_class(request.scenario_name)
         seed_groups = await self._configuration_resolver.resolve_seed_groups_async(
-            scenario_class=scenario_class, seed_groups=request.seed_groups, memory=self._memory, inspect_only=True
+            scenario_class=scenario_class,
+            seed_groups=request.seed_groups,
+            memory=self._memory,
+            scenario_result_id=str(stored.id),
+            inspect_only=True,
         )
+        if isinstance(seed_groups, list) and not seed_groups:
+            # A run that stopped before its seed groups were planned has none stored. Its scorers and targets
+            # depend only on which datasets its list names, so the rows aren't read: one that changed or was
+            # deleted is for readiness to mark in the form.
+            assert isinstance(request.seed_groups, list)
+            names = {
+                entry.dataset_name if isinstance(entry, StoredSeedGroupReference) else None
+                for entry in request.seed_groups
+            }
+            seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="unread", dataset_name=name)]) for name in names]
         await asyncio.to_thread(
             self._validate_rerun_references, stored=stored, request=request, seed_groups=seed_groups
         )
@@ -420,7 +444,7 @@ class ScenarioRunService:
         *,
         stored: ScenarioResult,
         request: RunScenarioRequest,
-        seed_groups: "SeedGroupQuery | list[AttackSeedGroup] | None",
+        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None,
     ) -> None:
         """Do not silently substitute changed runtime defaults for saved components."""
         registry = ScenarioRegistry.get_registry_singleton()
@@ -825,6 +849,11 @@ class ScenarioRunService:
             "scenario_techniques" in declared_names and request.techniques is None and identifier.techniques is None
         ) or ("seed_groups" in declared_names and seed_groups is None and identifier.datasets is None):
             raise ScenarioRunConflictError("The saved scenario identity is missing techniques or datasets.")
+        techniques = request.techniques
+        if techniques is None and "scenario_techniques" in declared_names and identifier.techniques is not None:
+            # The identity sorts the names, but a run that stops on success depends on the order it tries them in.
+            order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
+            techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
         return request.model_copy(
             update={
                 "seed_groups": seed_groups,
@@ -832,9 +861,7 @@ class ScenarioRunService:
                 "initializers": None,
                 "initializer_args": None,
                 "scenario_params": custom_params,
-                "techniques": request.techniques
-                if request.techniques is not None or "scenario_techniques" not in declared_names
-                else identifier.techniques,
+                "techniques": techniques,
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
             },

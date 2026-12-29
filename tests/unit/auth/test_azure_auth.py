@@ -271,6 +271,7 @@ class TestIsAzureOpenAIEndpoint:
         [
             "https://my-resource.openai.azure.com",
             "https://my-resource.openai.azure.com/openai/deployments/gpt-4o",
+            "https://my-resource.openai.azure.com:443/openai/v1?api-version=1",
             "https://my-project.ai.azure.com",
             "https://my-project.services.ai.azure.com",
             "https://my-resource.cognitiveservices.azure.com",
@@ -289,6 +290,17 @@ class TestIsAzureOpenAIEndpoint:
             "https://openai.com",
             "https://api.openai.com/v1",
             "https://my-resource.notazure.com",
+            "http://my-resource.openai.azure.com",
+            "//my-resource.openai.azure.com",
+            "https://user:password@my-resource.openai.azure.com",
+            "https://my-resource.openai.azure.com:8443",
+            "https://my-resource.openai.azure.com:",
+            "https://my-resource.openai.azure.com:bad",
+            "https://[my-resource.openai.azure.com",
+            "https://.openai.azure.com",
+            "https://my-resource..openai.azure.com",
+            "https://my-resource\t.openai.azure.com",
+            "https://-my-resource.openai.azure.com",
             # Suffix-injection / spoofing: the real suffix is only a substring, not the host suffix.
             "https://evil.openai.azure.com.attacker.com",
             "https://openai.azure.com.attacker.com",
@@ -322,6 +334,7 @@ class TestIsAzureMLEndpoint:
         [
             "https://my-endpoint.inference.ml.azure.com",
             "https://my-endpoint.inference.ml.azure.com/score",
+            "https://my-endpoint.region.inference.ml.azure.com:443/score",
             "https://MY-ENDPOINT.Inference.ML.Azure.Com",  # case-insensitive
         ],
     )
@@ -336,6 +349,11 @@ class TestIsAzureMLEndpoint:
             "https://my-resource.openai.azure.com",
             "https://my-endpoint.inference.ml.azure.com.attacker.com",  # suffix injection
             "https://myinference.ml.azure.com",
+            "http://my-endpoint.inference.ml.azure.com",
+            "https://@my-endpoint.inference.ml.azure.com",
+            "https://my-endpoint.inference.ml.azure.com:8443",
+            "https://my-endpoint.inference.ml.azure.com:65536",
+            "https://my-endpoint..inference.ml.azure.com",
         ],
     )
     def test_rejects_invalid_or_spoofed_endpoints(self, endpoint: str | None) -> None:

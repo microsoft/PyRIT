@@ -158,7 +158,8 @@ class Scenario(ABC):
     #: Datasets every run reads in full to build its attacks, besides the ones it draws seed groups from.
     REQUIRED_DATASETS: ClassVar[Sequence[str]] = ()
 
-    #: Why the scenario can't run a list of seed groups the user picked, in one short sentence. None when it can.
+    #: Why the scenario can't run a list of seed groups the user picked, in one short sentence. None when it can,
+    #: and then it must accept some seed group the user types.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = None
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
@@ -402,6 +403,9 @@ class Scenario(ABC):
         scorer from ``context``: the runner has already chosen and checked them. The techniques are all the selected
         ones, so leave out what can't run.
 
+        Build every attempt at an objective, in the order to try them. When the run stops on success, the runner joins
+        them and stops at the first that succeeds.
+
         Args:
             context (ScenarioContext): What the run sends, and where.
 
@@ -585,15 +589,19 @@ class Scenario(ABC):
         Raises:
             ValueError: If a parameter is unknown, missing, or can't be converted to its type, or the scenario already
                 has a runner.
+            SeedGroupSelectionError: If the scenario can't run a list of seed groups.
         """
         self._require_no_runner()
+        reason = self.get_exact_selection_unsupported_reason()
         for replaced in ("dataset_config", "dataset_overrides"):
             if args.get(replaced) is not None:
                 raise ValueError(
                     f"'{replaced}' was replaced by 'seed_groups'. Pass a query, such as seed_groups="
-                    "SeedGroupQuery(dataset_names=['airt_hate'], harm_categories=['hate'], max_seed_groups=20), "
-                    "or a list of AttackSeedGroup."
+                    "SeedGroupQuery(dataset_names=['airt_hate'], harm_categories=['hate'], max_seed_groups=20)"
+                    + (", or a list of AttackSeedGroup." if reason is None else f". {reason}")
                 )
+        if isinstance(args.get("seed_groups"), (list, tuple)) and reason is not None:
+            raise SeedGroupSelectionError(code="unsupported", detail=reason)
         declared = self.supported_parameters()
         if any(parameter.name == "version" for parameter in declared):
             raise ValueError(
@@ -784,6 +792,7 @@ class Scenario(ABC):
             lambda: self._objective_scorer_input,
             requirements=requirements.objective_scorer,
             requirements_by_dataset=requirements.objective_scorer_by_dataset,
+            one_scorer_per_dataset=settings.stop_on_success,
         )
         technique_checker = _ScenarioTechniqueChecker(
             settings=settings,
@@ -805,6 +814,7 @@ class Scenario(ABC):
             requirements=requirements,
             technique_checker=technique_checker,
             checker=seed_group_checker,
+            scorer_selector=scorer_selector,
             prepare_seed_groups_async=self._prepare_seed_groups_async,
             memory=self._memory,
         )
@@ -868,6 +878,7 @@ class Scenario(ABC):
             incompatible_technique_policy=IncompatibleTechniquePolicy(
                 params.get("incompatible_technique_policy") or self.INCOMPATIBLE_TECHNIQUE_POLICY
             ),
+            stop_on_success=params.get("stop_on_success", False),
             trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
             max_retries=params.get("max_retries", 0),
@@ -898,9 +909,6 @@ class Scenario(ABC):
         return False
 
     def _resolve_seed_groups(self, requested: Any) -> SeedGroupQuery | Sequence[AttackSeedGroup]:
-        reason = self.get_exact_selection_unsupported_reason()
-        if isinstance(requested, (list, tuple)) and reason is not None:
-            raise SeedGroupSelectionError(code="unsupported", detail=reason)
         return _resolve_seed_groups(
             requested,
             default=self.get_default_seed_groups(),

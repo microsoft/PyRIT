@@ -177,7 +177,7 @@ class DatasetConfigurationScenario(Scenario):
         estimate = estimate_from_seed_group_count(
             budget,
             estimate_one_trial=lambda count: self._estimate_one_trial(seed_group_count=count),
-            trials=self.settings.trials_per_objective,
+            settings=self.settings,
             datasets=self._describe_datasets(),
             maximum=describe_maximum(maximum, options=options),
         )
