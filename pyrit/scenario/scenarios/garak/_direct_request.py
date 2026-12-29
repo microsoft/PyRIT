@@ -90,3 +90,5 @@ class _OwnRequestsOnlyScenario(Scenario):
             scenario_result_id (str | None): Deprecated: pass it to ``ScenarioRunner``.
         """
         super().__init__(scenario_result_id=scenario_result_id)
+        # A scorer registered for every scenario doesn't apply, because this one judges its requests itself.
+        self._supplied_objective_scorer = self._configured_objective_scorer = None
