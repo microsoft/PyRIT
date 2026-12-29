@@ -411,7 +411,7 @@ describe('ScenarioRunPage', () => {
       await user.click(screen.getByRole('button', { name: 'Close attack details' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
-      await user.click(screen.getByRole('button', { name: 'First objective' }))
+      await user.click(await screen.findByRole('button', { name: 'First objective' }))
       const dialog = within(await screen.findByRole('dialog'))
       for (const definition of definitions) {
         expect(dialog.getByText(definition.label, { exact: true })).toBeInTheDocument()
