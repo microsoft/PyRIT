@@ -45,6 +45,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     prepare_seed_group,
     validate_request_converters,
 )
+from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -55,6 +56,28 @@ if TYPE_CHECKING:
     from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_simulated_conversation_chat(
+    adversarial_chat: PromptTarget | None, *, seed_groups: Iterable[AttackSeedGroup]
+) -> PromptTarget | None:
+    """
+    Get the chat that writes the seed groups' simulated conversations.
+
+    Args:
+        adversarial_chat (PromptTarget | None): The technique's chat, which is used if there is one.
+        seed_groups (Iterable[AttackSeedGroup]): The prepared seed groups.
+
+    Returns:
+        PromptTarget | None: The technique's chat, or the default one when it has none and a seed group has a
+            simulated conversation.
+
+    Raises:
+        ValueError: If the default chat is needed, and it is missing or can't hold a conversation.
+    """
+    if adversarial_chat is None and any(group.has_simulated_conversation for group in seed_groups):
+        return get_default_adversarial_target()
+    return adversarial_chat
 
 
 def simulated_conversation_chat_eval_hash(
@@ -255,10 +278,10 @@ class AtomicAttack:
             )
             for group in seed_groups
         }
-        self._adversarial_chat = adversarial_chat
+        execution_groups = [prepared.seed_group for prepared in self._prepared_seed_groups.values()]
+        self._adversarial_chat = resolve_simulated_conversation_chat(adversarial_chat, seed_groups=execution_groups)
         self._simulated_conversation_adversarial_chat_eval_hash = simulated_conversation_chat_eval_hash(
-            adversarial_chat=adversarial_chat,
-            seed_groups=(prepared.seed_group for prepared in self._prepared_seed_groups.values()),
+            adversarial_chat=self._adversarial_chat, seed_groups=execution_groups
         )
         self._objective_scorer_selection = objective_scorer_selection
         self._objective_scorer_binding = (

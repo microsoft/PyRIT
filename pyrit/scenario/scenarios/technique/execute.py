@@ -83,7 +83,10 @@ class Execute(Scenario):
     """
 
     VERSION: int = 2
-    EXACT_SELECTION_UNSUPPORTED_REASON = "Execute runs one free-text objective, not a list of seed groups."
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Execute runs one objective from its own parameters; to run a list of seed groups with one technique, use "
+        "technique.sweep."
+    )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.FIXED, total_limit=False, supports_overrides=False

@@ -26,4 +26,6 @@ export const useScenarioDatasetTableStyles = makeStyles({
     border: 0,
   },
   button: { ...mobileTouchTarget },
+  // Lines the chevron up with the text of the table below.
+  listToggle: { alignSelf: 'flex-start', paddingLeft: tokens.spacingHorizontalS, ...mobileTouchTarget },
 })

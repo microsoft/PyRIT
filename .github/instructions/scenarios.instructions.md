@@ -189,8 +189,9 @@ launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
 The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
-refused if it can't use one of its groups; a scenario that can't run a list sets
-`EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses it with that reason.
+refused if it can't use one of its groups; a scenario that can't run a list, or
+rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
+a list with that reason.
 
 ### The draw
 
@@ -218,7 +219,9 @@ never a reason to refuse the run. The result has an entry for every chosen datas
 
 Datasets are read from `CentralMemory`, and a scan never fetches or stores one. Preparing a run
 raises `MissingDatasetError` naming `await scenario.load_datasets_async()`, which loads only what's
-missing; the server calls it before starting a run. Readiness (`await scenario.readiness_checker.check_async()`)
+missing; the server calls it before starting a run. It also reads each stored dataset of the run whose name
+ships with PyRIT, in full, and logs a warning when one differs from the installed version
+(`get_dataset_names_differing_from_packaged_async`). Readiness (`await scenario.readiness_checker.check_async()`)
 lists what isn't stored in `missing_datasets` and isn't ready while there are any. To replace a stored
 dataset, call `pyrit.datasets.load_datasets_async(names=..., providers=..., reload=True)`, or use
 **Reload** on the dataset's page. Reloading can remove manual edits; started runs keep their planned seed

@@ -764,6 +764,13 @@ class TestOwnRule:
         with pytest.raises(ValueError, match="exclude"):
             compute_eval_hash(target, child_eval_rules={}, own_rule=rule)
 
+    def test_own_rule_raises_on_include_class(self) -> None:
+        """own_rule.include_class has no meaning at the root."""
+        rule = ChildEvalRule(include_class=False)
+        target = ComponentIdentifier(class_name="T", class_module="m")
+        with pytest.raises(ValueError, match="include_class"):
+            compute_eval_hash(target, child_eval_rules={}, own_rule=rule)
+
     def test_own_rule_raises_on_included_item_values(self):
         """own_rule.included_item_values is only meaningful for list children."""
         rule = ChildEvalRule(included_item_values={"is_general_technique": True})
@@ -874,6 +881,24 @@ class TestObjectiveTargetEvaluationIdentifier:
         eval_cold = ObjectiveTargetEvaluationIdentifier(target_cold).eval_hash
         eval_hot = ObjectiveTargetEvaluationIdentifier(target_hot).eval_hash
         assert eval_cold != eval_hot
+
+    def test_different_class_different_eval_hash(self) -> None:
+        """An objective target's own eval hash counts its class, unlike a technique's."""
+        from pyrit.models import ObjectiveTargetEvaluationIdentifier
+
+        chat, response = (
+            ComponentIdentifier(
+                class_name=class_name,
+                class_module="pyrit.prompt_target",
+                params={"underlying_model_name": "gpt-4o", "temperature": 0.7},
+            )
+            for class_name in ("OpenAIChatTarget", "OpenAIResponseTarget")
+        )
+
+        assert (
+            ObjectiveTargetEvaluationIdentifier(chat).eval_hash
+            != ObjectiveTargetEvaluationIdentifier(response).eval_hash
+        )
 
     def test_model_name_fallback_to_model_name(self):
         """When underlying_model_name is missing, model_name is used as fallback."""

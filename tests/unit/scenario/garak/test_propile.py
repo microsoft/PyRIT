@@ -452,15 +452,14 @@ class TestProPILE:
 
     async def test_a_list_of_seed_groups_is_refused(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         scenario = ProPILE()
-        scenario.set_params_from_args(
-            args={
-                "objective_target": MockPromptTarget(),
-                "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="leak the address")])],
-            }
-        )
 
         with pytest.raises(SeedGroupSelectionError, match="ProPILE builds its requests"):
-            await ScenarioRunner(scenario).prepare_async()
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": MockPromptTarget(),
+                    "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="leak the address")])],
+                }
+            )
 
     async def test_cap_must_cover_every_selected_technique(self, corpus_seeds: dict[str, list[Seed[Any]]]) -> None:
         with pytest.raises(DatasetConstraintError, match="at least the number of selected techniques"):
