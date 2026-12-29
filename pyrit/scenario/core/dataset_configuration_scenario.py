@@ -14,7 +14,7 @@ import asyncio
 import logging
 from collections import Counter
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pyrit.models import (
     BoundedDatasetSize,
@@ -36,7 +36,6 @@ from pyrit.scenario.datasets.dataset_configuration import (
     DatasetSource,
     get_datasets_to_load,
 )
-from pyrit.scenario.datasets.dataset_sampling import sample_with_coverage
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets, _may_meet_requirements
 from pyrit.scenario.run._run_size_estimate import describe_maximum, estimate_from_seed_group_count
 from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
@@ -47,7 +46,6 @@ if TYPE_CHECKING:
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.models import AttackSeedGroup, PromptDataType, ScenarioDatasetSizeEstimate, SeedDatasetGroupProfile
     from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
-    from pyrit.scenario.datasets.required_data import ScenarioRequiredData
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +70,6 @@ class DatasetConfigurationScenario(Scenario):
         self._default_dataset_config = default_dataset_config
         #: What the run reads: the default, with what the run's query changes.
         self._dataset_config = default_dataset_config
-        #: The run's ``get_required_data``, with the filters that apply to it.
-        self._required_data: ScenarioRequiredData | None = None
         self._checker: _AttackSeedGroupChecker | None = None
 
     # ----- For the scenarios to override -----
@@ -82,27 +78,13 @@ class DatasetConfigurationScenario(Scenario):
         # Override it when the default depends on the parameters.
         return self._default_dataset_config
 
-    def get_required_data(self) -> ScenarioRequiredData | None:
-        """
-        Return how to read ``REQUIRED_DATASETS``.
-
-        Returns:
-            ScenarioRequiredData | None: The datasets with their checks, or None when there are none.
-        """
-        return None
-
     def _get_seed_group_budget(self) -> ScenarioDatasetSizeEstimate:
         # The most seed groups a run can have, before its maximum.
         return self._dataset_config.get_size_budget()
 
-    def _get_required_seed_group_types(self) -> list[str]:
-        # What a sample must keep at least one seed group of each of, as keys of _build_seed_groups_async.
-        return []
-
     def _get_dataset_providers(self) -> dict[str, SeedDatasetProvider]:
         # What loads some datasets, instead of the registered provider with their name.
-        required = self._required_data.sources if self._required_data is not None else ()
-        return get_datasets_to_load([*required, *self._dataset_config._get_named_sources()])[1]
+        return get_datasets_to_load(self._dataset_config._get_named_sources())[1]
 
     async def _build_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         """
@@ -146,18 +128,10 @@ class DatasetConfigurationScenario(Scenario):
         if isinstance(requested, SeedGroupQuery) and isinstance(resolved, SeedGroupQuery):
             config = _apply_query(config, query=resolved, replaces_limits=requested.max_seed_groups is not None)
         self._dataset_config = config
-        self._required_data = self.get_required_data()
-        if self._required_data is not None and not config.dataset_names:
-            # The configuration then only limits what the scenario builds, so its filters are for the required data.
-            self._required_data = self._required_data.with_filters(config.filters)
         return _to_query(config) if isinstance(resolved, SeedGroupQuery) else resolved
 
     def _validate_runtime_configuration(self) -> None:
         self._dataset_config.validate_configuration()
-        maximum = self._dataset_config.max_total
-        minimum = max(1, len(self._get_required_seed_group_types()))
-        if maximum != "all" and maximum < minimum:
-            raise ValueError(f"Select at least {minimum} objectives, or select fewer techniques.")
 
     def get_run_size_estimate(self) -> ScenarioRunSizeEstimate:
         """
@@ -190,14 +164,11 @@ class DatasetConfigurationScenario(Scenario):
             }
         )
 
-    def _describe_datasets(
-        self, *, dataset_type: Literal["dataset", "synthesized"] = "dataset"
-    ) -> list[ScenarioDatasetSummary]:
-        # For an estimate: each dataset, or each group of seed groups the scenario builds, with its limits.
+    def _describe_datasets(self) -> list[ScenarioDatasetSummary]:
+        # For an estimate: each dataset with its limits.
         return [
             ScenarioDatasetSummary(
                 name=name,
-                kind=dataset_type,
                 configured_caps=[
                     ScenarioDatasetSizeCap(label=label, count=count, configured_on=owner, dataset_name=name)
                     for label, count, owner in limits
@@ -213,7 +184,6 @@ class DatasetConfigurationScenario(Scenario):
         self._checker = components.seed_group_checker
         seed_group_selector = _ConfiguredSeedGroupSelector(self)
         datasets = _ConfiguredDatasets(
-            self._dataset_config,
             settings=self.settings,
             required_datasets=self.get_required_datasets(),
             defaults=self.get_default_dataset_settings(),
@@ -242,14 +212,6 @@ class DatasetConfigurationScenario(Scenario):
 
     async def _select_seed_groups_async(self, *, apply_sampling: bool) -> dict[str, list[AttackSeedGroup]]:
         seed_groups = await self._build_seed_groups_async(apply_sampling=apply_sampling)
-        maximum = self._dataset_config.max_total
-        if apply_sampling and maximum != "all" and sum(map(len, seed_groups.values())) > maximum:
-            seed_groups = sample_with_coverage(
-                groups_by_dataset=seed_groups,
-                cap=maximum,
-                required_keys=self._get_required_seed_group_types(),
-                key=lambda name, _: name,
-            )
         await asyncio.to_thread(self._require_requirements, seed_groups)
         return seed_groups
 
@@ -312,22 +274,9 @@ class _ConfiguredSeedGroupSelector(_AttackSeedGroupSelector):
 class _ConfiguredDatasets(ScenarioDatasets):
     """Says which datasets a scenario can use when its configuration reads them."""
 
-    def __init__(self, config: DatasetAttackConfiguration, **datasets: Any) -> None:
-        super().__init__(**datasets)
-        # The stored facts describe a dataset before such a configuration makes other seed groups of it.
-        self._makes_seed_groups = type(config) is not DatasetAttackConfiguration
-
-    def _get_selection_problem(self) -> str | None:
-        # The scenario can build every seed group from the datasets it always reads.
-        if self._required and not self._options.min_selected:
-            return None
-        return super()._get_selection_problem()
-
     def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
         # Without a draw, one seed group that doesn't meet the requirements refuses the run.
-        return self._makes_seed_groups or all(
-            _may_meet_requirements(self._requirements, profile=profile) for profile in profiles
-        )
+        return all(_may_meet_requirements(self._requirements, profile=profile) for profile in profiles)
 
 
 def _to_query(config: DatasetAttackConfiguration) -> SeedGroupQuery:

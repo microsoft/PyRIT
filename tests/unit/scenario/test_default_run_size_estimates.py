@@ -31,7 +31,6 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegi
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
-    CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     Scenario,
     ScenarioContext,
@@ -256,16 +255,6 @@ def test_estimate_expands_aggregate_and_applies_combined_cap_once() -> None:
     assert estimate.estimated_attack_count == 6
     assert estimate.dataset_size == scenario_dataset_size_from_limit(3)
     assert all(dataset.configured_caps[0].configured_on == "configuration" for dataset in estimate.datasets)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_estimate_combines_independent_child_limits() -> None:
-    children = [DatasetAttackConfiguration(dataset_names=[name]) for name in ("one", "two")]
-    scenario = _MatrixEstimateScenario(config=CompoundDatasetAttackConfiguration(configurations=children))
-    scenario.set_params_from_args(args={"include_baseline": False})
-    estimate = scenario.get_run_size_estimate()
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(10)
-    assert estimate.estimated_attack_count == 20
 
 
 @pytest.mark.usefixtures("patch_central_database")

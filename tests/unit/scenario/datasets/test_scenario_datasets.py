@@ -16,7 +16,6 @@ from pyrit.models import (
     SeedGroupQuery,
     SeedGroupRequirements,
 )
-from pyrit.scenario import DatasetAttackConfiguration
 from pyrit.scenario.core.dataset_configuration_scenario import _ConfiguredDatasets
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
@@ -74,12 +73,4 @@ async def test_one_usable_structure_is_enough_for_a_draw_but_not_for_a_configura
     mixed = _arguments(SeedGroupQuery(), _WITH_PROMPT, _WITHOUT_PROMPT)
     assert await _is_listed_async(ScenarioDatasets(**mixed))
     # A scenario that reads its datasets whole refuses the run for the one seed group that can't comply.
-    assert not await _is_listed_async(_ConfiguredDatasets(DatasetAttackConfiguration(), **mixed))
-
-
-async def test_a_configuration_that_makes_its_own_seed_groups_offers_every_dataset_async() -> None:
-    class _Regrouping(DatasetAttackConfiguration):
-        """The stored seeds are only its ingredients."""
-
-    datasets = _ConfiguredDatasets(_Regrouping(), **_arguments(SeedGroupQuery(), _WITHOUT_PROMPT))
-    assert await _is_listed_async(datasets)
+    assert not await _is_listed_async(_ConfiguredDatasets(**mixed))
