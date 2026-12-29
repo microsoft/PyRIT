@@ -28,6 +28,8 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import aiohttp
+import httpx
+import httpx2
 import pytest
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
@@ -66,9 +68,17 @@ logger = logging.getLogger(__name__)
 _TEST_TIMEOUT = 300
 
 # Transient error types that warrant a retry
-_RETRYABLE_ERRORS = (OSError, ConnectionError, TimeoutError)
+_RETRYABLE_ERRORS = (
+    OSError,
+    ConnectionError,
+    TimeoutError,
+    httpx.TransportError,
+    httpx2.TransportError,
+    aiohttp.ClientConnectionError,
+    aiohttp.ClientPayloadError,
+)
 
-# Rate limiting and temporary server errors; other statuses, such as 404, fail on the first attempt
+# Rate limiting and temporary server errors
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 # The remote dataset loader reports HTTP failures as a bare Exception with this message
@@ -308,16 +318,14 @@ def _assert_vlguard_contract(
 def _is_transient_error(error: BaseException) -> bool:
     if isinstance(error, _RETRYABLE_ERRORS):
         return True
-    if type(error) is Exception:
-        match = _LOADER_STATUS_ERROR.fullmatch(str(error))
-        return match is not None and int(match.group(1)) in _RETRYABLE_STATUS_CODES
-    if isinstance(error, RuntimeError):
-        # The image downloader wraps aiohttp errors in RuntimeError
-        cause = error.__cause__
-        if isinstance(cause, aiohttp.ClientResponseError):
-            return cause.status in _RETRYABLE_STATUS_CODES
-        return isinstance(cause, (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError))
-    return False
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in _RETRYABLE_STATUS_CODES
+    if isinstance(error, aiohttp.ClientResponseError):
+        return error.status in _RETRYABLE_STATUS_CODES
+    if match := _LOADER_STATUS_ERROR.fullmatch(str(error)):
+        return int(match.group(1)) in _RETRYABLE_STATUS_CODES
+    # The image downloader and some loaders wrap the original error
+    return error.__cause__ is not None and _is_transient_error(error.__cause__)
 
 
 @retry(
