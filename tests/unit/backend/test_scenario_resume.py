@@ -2120,6 +2120,23 @@ async def test_resume_invalid_saved_configuration_is_rejected_before_initializat
         prepare.assert_not_called()
 
 
+@pytest.mark.parametrize("launch", ["resume", "rerun"])
+async def test_a_saved_parameter_that_the_scenario_dropped_is_named_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], launch: str
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY] = {**_SAVED_REQUEST_V1_2_1, "datasets": None}
+    identifier = stored.scenario_identifier
+    stored.scenario_identifier = identifier.model_copy(update={"params": {**identifier.params, "goal_texts": ["Hi"]}})
+    start = service.resume_run_async if launch == "resume" else service.get_launch_configuration_async
+    with (
+        patch.object(service._memory, "get_scenario_result_header_async", return_value=stored),
+        pytest.raises(ValueError, match="goal_texts"),
+    ):
+        await start(scenario_result_id=str(stored.id))
+
+
 @pytest.mark.parametrize("missing", ["techniques", "datasets"])
 async def test_resume_missing_canonical_selection_never_uses_current_defaults_async(
     *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], missing: str

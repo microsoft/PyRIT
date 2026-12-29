@@ -55,6 +55,8 @@ def build_request(
                         "id": uuid.UUID(int=first_id + position),
                         "prompt_group_id": None,
                         "description": None,
+                        # The text is final. A payload such as ``{{...}}`` is for the target to read, not to render.
+                        "is_jinja_template": False,
                     },
                     deep=True,
                 )

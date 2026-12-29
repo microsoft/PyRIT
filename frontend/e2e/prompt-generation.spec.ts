@@ -180,7 +180,7 @@ test('generates a reviewed ASSERT dataset, opens its scenario preselected, and l
   // With nothing selected, a selectable scenario shows only its picker.
   await expect(page.getByRole('combobox', { name: 'Add dataset', exact: true })).toBeVisible({ timeout: CATALOG_TIMEOUT_MS })
   await expect(selected).toHaveCount(0)
-  await expect(page.getByText('This scenario has no named datasets.')).toHaveCount(0)
+  await expect(page.getByText('This run uses no named datasets.')).toHaveCount(0)
   const estimating = page.waitForResponse((response: Response) =>
     apiPath(response) === `/api/scenarios/catalog/${FOLLOW_UP_SCENARIO}/estimate`
     && JSON.stringify(response.request().postDataJSON()?.seed_groups?.dataset_names ?? []) === JSON.stringify([name]))

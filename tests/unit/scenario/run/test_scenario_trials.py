@@ -33,7 +33,7 @@ from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.run._scenario_run_progress import drop_finished_objectives_async
 from pyrit.scenario.run.scenario_identity import _build_scenario_identifier, get_run_params_from_identifier
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive, TextAdaptive
-from pyrit.scenario.scenarios.garak import WebInjection
+from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.score import SubStringScorer
 
 _OBJECTIVES = ("first objective", "second objective")
@@ -193,8 +193,8 @@ class _FiveTrialScenario(_MatrixScenario):
         # A missing count is one trial even where the class default is more.
         (_FiveTrialScenario, {}, {"trials_per_objective": 1, "stop_on_success": False}),
         (_MatrixScenario, {"stop_on_success": True}, {"trials_per_objective": 1, "stop_on_success": True}),
-        # WebInjection offers trials, but not stop_on_success.
-        (WebInjection, {}, {"trials_per_objective": 1}),
+        # AdversarialBenchmark offers trials, but not stop_on_success.
+        (AdversarialBenchmark, {}, {"trials_per_objective": 1}),
         # Scenarios that don't offer either get neither.
         (TextAdaptive, {"marker": "saved"}, {"marker": "saved"}),
     ],

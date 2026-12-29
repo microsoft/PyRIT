@@ -269,7 +269,7 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 #
 # ### GarakExploitationScorer
 #
-# `GarakExploitationScorer` applies Garak's Jinja-expression or SQL-injection detection rules
+# `GarakExploitationScorer` applies Garak's Jinja-expression, SQL-injection, or Python-code detection rules
 # to emitted text. By default, it loads the matching packaged payload corpus; pass `payloads`
 # to use a different reference set. A positive result means the model emitted exploit material,
 # not that a template engine or database executed it. It backs the Garak exploitation scenario.
