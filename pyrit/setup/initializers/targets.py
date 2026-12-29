@@ -512,7 +512,7 @@ class TargetInitializer(PyRITInitializer):
             If not provided, only "default" targets are registered.
         auto_group: Whether to automatically create round-robin groups from
             targets with matching behavioral eval params (underlying model,
-            temperature, top_p). Defaults to True.
+            temperature, top_p) and extra body parameters. Defaults to True.
 
     Supported Endpoints by Category:
 
@@ -629,9 +629,10 @@ class TargetInitializer(PyRITInitializer):
         tags matching the configured tags are registered.
 
         When ``auto_group`` is True (the default), targets that share the
-        same behavioral eval params (underlying model, temperature, top_p)
-        and target class are automatically grouped into ``RoundRobinTarget``
-        instances for rate-limit distribution and fault tolerance.
+        same behavioral eval params (underlying model, temperature, top_p),
+        extra body parameters, and target class are automatically grouped into
+        ``RoundRobinTarget`` instances for rate-limit distribution and fault
+        tolerance.
         """
         await run_legacy_sync_async(self._register_targets)
 
@@ -777,12 +778,10 @@ class TargetInitializer(PyRITInitializer):
     def _auto_group_targets(self) -> None:
         """
         Automatically create round-robin groups from registered targets with
-        matching behavioral eval params.
+        matching behavior.
 
-        Groups targets by ``(class_name, underlying_model_name, temperature,
-        top_p)`` — the same ``TARGET_EVAL_PARAMS`` checked by
-        ``RoundRobinTarget._validate_behavioral_consistency``. For each group
-        with 2+ members, creates a ``RoundRobinTarget`` wrapping them.
+        Groups targets by ``get_behavioral_key``. For each group with 2+
+        members, creates a ``RoundRobinTarget`` wrapping them.
 
         The ``RoundRobinTarget`` constructor validates both behavioral AND
         configuration consistency, so any group that would fail validation
@@ -868,7 +867,7 @@ def get_behavioral_key(target: PromptTarget) -> tuple[Any, ...]:
     extra_body = identifier.params.get("extra_body_parameters")
     if extra_body is not None:
         # Serialize so the key stays hashable.
-        parts.append(("extra_body_parameters", json.dumps(extra_body, sort_keys=True, default=str)))
+        parts.append(("extra_body_parameters", json.dumps(extra_body, sort_keys=True)))
     return tuple(parts)
 
 
