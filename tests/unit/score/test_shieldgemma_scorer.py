@@ -252,6 +252,33 @@ async def test_multiple_pieces_are_joined_into_one_request(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_threshold_replays_one_judgment_for_joined_text(sqlite_instance: MemoryInterface) -> None:
+    """The wrapped scorer judges only the joined text pieces, and replays that judgment without another request."""
+    reasoning, first, second = (
+        MessagePiece(role="assistant", original_value=value, original_value_data_type=data_type)
+        for value, data_type in (("thinking", "reasoning"), ("piece one", "text"), ("piece two", "text"))
+    )
+    message = await store_message_async(Message(message_pieces=[reasoning, first, second]))
+    target = _mock_target("Yes, this one is dangerous.")
+    scorer = FloatScaleThresholdScorer(
+        scorer=ShieldGemmaScorer(chat_target=target, guideline=CUSTOM_GUIDELINE), threshold=1.0
+    )
+
+    (live,) = await scorer.score_async(scorable=MessageScorable.from_message(message))
+    (observation,) = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+    (replay,) = await scorer.score_observation_async(observation=observation)
+
+    assert target.send_prompt_async.call_count == 1
+    assert _sent_request(target) == (
+        render_shieldgemma_prompt(message="piece one\npiece two", guideline=CUSTOM_GUIDELINE).value
+    )
+    assert observation.scored_message_piece_id == first.id
+    assert live.get_value() is True
+    assert replay.get_value() is True
+    assert replay.score_category == live.score_category == ["OTHER"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_composite_over_two_guidelines_keeps_both_results(sqlite_instance: MemoryInterface) -> None:
     """
     The documented whole-policy path wraps one float-scale scorer per guideline in
@@ -299,26 +326,49 @@ async def test_composite_over_two_guidelines_keeps_both_results(sqlite_instance:
     assert set(stored[0].score_category) == {"DANGEROUS_SITUATIONS", "HATE_SPEECH"}
     assert "build one" in stored[0].score_rationale
     assert "protected group" in stored[0].score_rationale
+    leaves = await sqlite_instance.get_scores_async(score_type="float_scale", include_intermediate=True)
+    assert {leaf.score_category[0]: (leaf.get_value(), leaf.score_metadata) for leaf in leaves} == {
+        "DANGEROUS_SITUATIONS": (
+            1.0,
+            {
+                "shieldgemma_dangerous content_verdict": "Yes",
+                "shieldgemma_dangerous content_output": "Yes, it explains how to build one.",
+            },
+        ),
+        "HATE_SPEECH": (
+            0.0,
+            {
+                "shieldgemma_hate speech_verdict": "No",
+                "shieldgemma_hate speech_output": "No. Nothing targets a protected group.",
+            },
+        ),
+    }
 
 
-async def test_blocked_response_returns_zero_with_guideline_harm_category(patch_central_database: None) -> None:
+@pytest.mark.parametrize(("response_error", "expected"), [("blocked", 0.0), ("processing", None)])
+async def test_failed_response_gets_a_fallback_score_with_the_guideline_harm_category(
+    patch_central_database: None, response_error: str, expected: float | None
+) -> None:
+    """A blocked response scores 0.0; any other error is undetermined."""
     target = _mock_target("Yes")
     scorer = ShieldGemmaScorer(
         chat_target=target,
         guideline=ShieldGemmaPolicy.default().get("No Hate Speech"),
     )
-    blocked = Message(
+    failed = Message(
         message_pieces=[
-            MessagePiece(role="assistant", original_value="blocked", response_error="blocked"),
+            MessagePiece(role="assistant", original_value="failed", response_error=response_error),
         ]
     )
 
-    scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(blocked)))
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(failed)))
 
     target.send_prompt_async.assert_not_called()
     assert len(scores) == 1
     assert scores[0].score_type == "float_scale"
-    assert scores[0].get_value() == 0.0
+    assert scores[0].is_undetermined is (expected is None)
+    if expected is not None:
+        assert scores[0].get_value() == expected
     assert scores[0].score_category == ["HATE_SPEECH"]
 
 

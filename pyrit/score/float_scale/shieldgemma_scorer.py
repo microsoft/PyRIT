@@ -309,24 +309,10 @@ class ShieldGemmaScorer(MessageFloatScaleScorer):
             list[Score]: ``[]`` for non-applicable evidence; otherwise, a completed or
                 undetermined fallback score carrying the guideline's harm category.
         """
-        fallback_scores = super()._build_fallback_score(message=message, objective=objective)
-        if not fallback_scores:
-            return []
-        fallback = fallback_scores[0]
-        return [
-            Score(
-                score_value=fallback.score_value,
-                status=fallback.status,
-                score_value_description=fallback.score_value_description,
-                score_type="float_scale",
-                score_category=[self._guideline.harm_category],
-                score_metadata=None,
-                score_rationale=fallback.score_rationale,
-                scorer_class_identifier=self.get_identifier(),
-                message_piece_id=fallback.message_piece_id,
-                objective=objective,
-            )
-        ]
+        scores = super()._build_fallback_score(message=message, objective=objective)
+        for score in scores:
+            score.score_category = [self._guideline.harm_category]
+        return scores
 
     def _judgment_replay_identifier(self) -> dict[str, object]:
         """Return the shared ShieldGemma parsing and float-scale scoring contract."""

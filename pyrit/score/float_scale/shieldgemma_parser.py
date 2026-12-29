@@ -50,11 +50,9 @@ def parse_shieldgemma_response(
         guideline_name (str | None): The guideline the response was judging. It namespaces the
             metadata keys, so composing one scorer per guideline keeps every child's result.
             Defaults to None.
-        scope (str | None): Extra namespace for the metadata keys, used by the scorer to carry
-            the scored piece's id. A message can hold several text pieces, each scored
-            separately and then aggregated, and the aggregate merges child metadata
-            last-writer-wins, so without this every piece would overwrite the previous one.
-            Defaults to None.
+        scope (str | None): Extra namespace for the metadata keys, for callers that parse several
+            responses under one guideline and combine their metadata. ``ShieldGemmaScorer`` judges
+            a message once and does not set it. Defaults to None.
 
     Returns:
         dict[str, Any]: A score dictionary containing ``score_value``, ``rationale``,
