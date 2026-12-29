@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.common import reset_default_values, set_default_value
 from pyrit.datasets import (
     SeedDatasetProvider,
     get_dataset_names_differing_from_packaged_async,
@@ -322,6 +323,16 @@ async def test_every_seed_has_its_origin_and_no_description_of_another_dataset(
 
 @every_scenario
 @pytest.mark.usefixtures("patch_central_database", "garak_downloads")
+async def test_loading_a_dataset_logs_no_errors(
+    scenario_class: type[Scenario], caplog: pytest.LogCaptureFixture
+) -> None:
+    providers = {provider().dataset_name: provider() for provider in SCENARIOS[scenario_class][0]}
+    await load_datasets_async(names=list(providers), providers=providers)
+    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == []
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database", "garak_downloads")
 async def test_a_loaded_dataset_is_the_same_as_the_installed_one(scenario_class: type[Scenario]) -> None:
     providers = {provider().dataset_name: provider() for provider in SCENARIOS[scenario_class][0]}
     await load_datasets_async(names=list(providers), providers=providers)
@@ -380,6 +391,23 @@ async def test_scenario_with_only_its_own_requests_refuses_a_list_and_a_scorer(
     assert not ScenarioRegistry.supports_objective_scorer(scenario_class)
     with pytest.raises(TypeError, match="objective_scorer"):
         scenario_class(objective_scorer=SubStringScorer(substring="yes"))
+
+
+@every_scenario_with_only_its_own_requests
+@pytest.mark.usefixtures("patch_central_database")
+async def test_scorer_registered_for_every_scenario_does_not_replace_the_scenarios_own(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    await _store_async(scenario_class, store_datasets_async)
+    set_default_value(class_type=Scenario, parameter_name="objective_scorer", value=SubStringScorer(substring="yes"))
+    try:
+        scenario = _create(scenario_class)
+    finally:
+        reset_default_values()
+    expected = _create(scenario_class)
+    for run in (scenario, expected):
+        await ScenarioRunner(run).prepare_async()
+    assert scenario._objective_scorer_input.get_identifier() == expected._objective_scorer_input.get_identifier()
 
 
 @every_scenario_with_only_its_own_requests
