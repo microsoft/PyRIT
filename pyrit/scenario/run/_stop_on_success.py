@@ -8,10 +8,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from pyrit.executor.attack import SequenceCompletionPolicy, SequentialAttack
-from pyrit.models import SeedGroupRequirements
 from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack, name_objective_attacks
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
-from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
+from pyrit.scenario.attack_techniques.technique_requirements import OBJECTIVE_ONLY
 
 if TYPE_CHECKING:
     import uuid
@@ -19,9 +18,6 @@ if TYPE_CHECKING:
 
     from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.scenario_context import ScenarioContext
-
-#: A sequence runs from the objective; its attempts prepare the rest of the seed group.
-_OBJECTIVE_ONLY = TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
 
 
 def join_objective_attempts(attacks: Sequence[AtomicAttack], *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -88,7 +84,7 @@ def _build_sequence(
                 child_attacks=[attack.to_sequential_child(seed_group=group) for attack, group in attempts],
                 completion_policy=SequenceCompletionPolicy.FIRST_SUCCESS,
             ),
-            requirements=_OBJECTIVE_ONLY,
+            requirements=OBJECTIVE_ONLY,
             adversarial_prompts=seed_group.adversarial_prompts,
         ),
         seed_groups=[seed_group],

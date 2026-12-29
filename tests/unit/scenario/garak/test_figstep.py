@@ -468,7 +468,9 @@ class TestFigStepAtomicAttacks:
             )
 
         readiness = await scenario.readiness_checker.check_async()
-        assert [issue.reason for issue in readiness.seed_group_issues] == [reason]
+        assert [issue.reason for issue in readiness.seed_group_issues] == [
+            f"No selected technique can use it. {reason}"
+        ]
 
 
 class TestFigStepTechnique:

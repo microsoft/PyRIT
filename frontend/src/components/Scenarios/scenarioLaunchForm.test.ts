@@ -20,8 +20,9 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     adversarialTargetName: '',
     selectedTechniques: ['a'],
     baselineChecked: false,
+    seedGroupTab: 'random',
     seedGroupEdits: {},
-    seedGroupList: null,
+    exactSeedGroups: [],
     datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
@@ -182,20 +183,25 @@ describe('scenario launch form', () => {
         ...(datasetNames ? { datasetNames } : {}),
       })
 
-    it('keeps them unchanged until the scan returns to datasets', () => {
+    it('opens on their tab, and each tab keeps its choices while the other is open', () => {
       const initial = initialForm({})
 
-      expect(initial.seedGroupList).toEqual(selection)
-      expect(initial.seedGroupEdits).toEqual({})
-      const next = reduce(initial, [{ type: 'useDatasets' }])
-      expect(next.seedGroupList).toBeNull()
-      expect(next.seedGroupEdits).toEqual({})
+      expect(initial.seedGroupTab).toBe('exact')
+      expect(initial.exactSeedGroups.map(({ entry }) => entry)).toEqual(selection)
+      const next = reduce(initial, [
+        { type: 'setSeedGroupTab', tab: 'random' },
+        { type: 'setSeedGroupEdits', edits: { max_seed_groups: 3 } },
+        { type: 'setSeedGroupTab', tab: 'exact' },
+        { type: 'changeExactSeedGroups', change: (seedGroups) => seedGroups.slice(1) },
+      ])
+      expect(next.exactSeedGroups).toEqual(initial.exactSeedGroups.slice(1))
+      expect(next.seedGroupEdits).toEqual({ max_seed_groups: 3 })
     })
 
-    it('replaces them with datasets a link names', () => {
+    it('opens on the datasets a link names', () => {
       const initial = initialForm({}, ['linked'])
 
-      expect(initial.seedGroupList).toBeNull()
+      expect(initial.seedGroupTab).toBe('random')
       expect(initial.seedGroupEdits).toEqual({ dataset_names: ['linked'] })
     })
   })

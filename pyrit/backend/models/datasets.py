@@ -92,6 +92,9 @@ class CompatibleDatasetListResponse(DatasetListResponse):
     incompatible_dataset_names: list[str] = Field(
         default_factory=list, description="Stored datasets left out because the scenario can't run them"
     )
+    searchable_dataset_names: list[str] = Field(
+        default_factory=list, description="The offered datasets to search for seed groups an exact list can hold"
+    )
 
 
 class DatasetLoadRequest(BaseModel):
@@ -294,13 +297,6 @@ class SeedGroupListResponse(BaseModel):
 class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
     """A page of stored seed groups found for a scenario, marked with the issues an exact list of them reports."""
 
-    dataset_names: list[str] = Field(
-        ...,
-        description=(
-            "The datasets searched, in catalog order: the requested ones, or else every loaded dataset "
-            "the scenario draws from under these scan settings"
-        ),
-    )
     seed_group_issues: list[SeedGroupIssue] = Field(
         default_factory=list,
         description=(
