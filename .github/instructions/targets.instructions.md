@@ -4,7 +4,7 @@ applyTo: "pyrit/prompt_target/**"
 
 # Prompt Target Development Guidelines
 
-**Responsibility**: A prompt target is "the thing we're sending the prompt to" — often an LLM, but it can be any endpoint (e.g. a storage account for cross-domain prompt injection). Targets use `message_normalizer` together with `TargetConfiguration` to transform `Message`s into the format the target supports.
+**Responsibility**: A prompt target is "the thing we're sending the prompt to" — often an LLM, but it can be any endpoint (e.g. a storage account for cross-domain prompt injection). A target turns each prepared `Message` into its API's request. It declares what it supports in its `TargetConfiguration`, and message normalizers, not the target, work around what's missing.
 
 **Does not own** (see [framework.md](../../doc/code/framework.md)): what to send or what to do with the response. A target sends a prepared `Message` and returns a response; it must not convert prompts (converters), score (scorers), or manage the conversation / decide the next turn (attacks). Flag such bleed in review.
 
@@ -75,6 +75,9 @@ def __init__(self, endpoint: str, api_key: str) -> None: ...  # missing *
 
 ## Configuration and Capabilities
 
+Capabilities describe the target, never how callers use it. See
+[Target Capabilities](../../doc/code/targets/6_1_target_capabilities.ipynb), including how to add one.
+
 - Set ``_DEFAULT_CONFIGURATION`` at the class level when your target's
   capabilities differ from the base defaults (multi-turn support, non-text
   modalities, JSON-mode responses, etc.).
@@ -95,14 +98,17 @@ include parameters that affect target behaviour:
 
 ```python
 def _build_identifier(self) -> ComponentIdentifier:
-    return self._create_identifier(
-        params={"endpoint": self._endpoint, "model_name": self._model_name},
-    )
+    return self._create_identifier(params={"temperature": self._temperature, "top_p": self._top_p})
 ```
 
-Include: endpoint, model_name, deployment identifiers, custom headers that
+The base class adds the endpoint and the model names.
+
+Include: generation settings, deployment identifiers, custom headers that
 affect routing.
 Exclude: API keys, retry counts, logging config, timeouts.
+
+The evaluation hash counts only the fields that ``TargetIdentifier`` declares.
+See [Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
 
 ## Exports
 

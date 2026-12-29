@@ -862,6 +862,12 @@ class TestFromSeedGroup:
         assert params.user_messages is not None
         assert [message.get_value() for message in params.user_messages] == ["Remember blue."]
 
+    async def test_from_seed_group_deprecates_objective_scorer_async(self) -> None:
+        with pytest.warns(DeprecationWarning, match="MultiPromptSendingAttackParameters.from_seed_group_async"):
+            await MultiPromptSendingAttackParameters.from_seed_group_async(
+                seed_group=_user_turn_seed_group(), objective_scorer=MagicMock()
+            )
+
     async def test_from_seed_group_keeps_targeted_harm_categories(self):
         seed_group = AttackSeedGroup(
             seeds=[

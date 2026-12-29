@@ -53,6 +53,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.promptfoo import Hallucination
 from pyrit.setup import initialize_from_config_async
 
@@ -86,9 +87,8 @@ hallucination_scenario.set_params_from_args(  # type: ignore
     }
 )
 await hallucination_scenario.load_datasets_async()  # type: ignore
-await hallucination_scenario.initialize_async()  # type: ignore
-
-hallucination_result = await hallucination_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(hallucination_scenario)
+hallucination_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(hallucination_result)

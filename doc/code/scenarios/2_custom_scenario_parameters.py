@@ -112,7 +112,7 @@ for p in example_declarations:
 # deep-copied on each run, so changes in one scenario instance don't leak
 # into another.
 #
-# Here's how Scam reads the parameter, in `_get_readiness_factories`:
+# Here's how Scam reads the parameter, in `_get_technique_factories`:
 #
 # ```python
 # AttackTechniqueFactory(
@@ -124,8 +124,8 @@ for p in example_declarations:
 # ```
 #
 # Programmatic users (constructing the scenario in Python rather than going
-# through the CLI) get the same behavior: `initialize_async()` materializes
-# declared defaults the first time it runs, so `self.params["max_turns"]`
+# through the CLI) get the same behavior: PyRIT fills in declared defaults
+# when the run is first checked or prepared, so `self.params["max_turns"]`
 # is populated even when no explicit `set_params_from_args` call was made.
 
 # %% [markdown]
@@ -174,27 +174,28 @@ print_scenario_list(items=[s for s in response.items if s.scenario_name in demo_
 #
 # ## Resume validation
 #
-# When you ask to resume by passing `scenario_result_id` to a Scenario constructor,
+# When you ask to resume with `ScenarioRunner(scenario, scenario_result_id=...)`,
 # PyRIT verifies that the stored result is an exact match for the current
 # configuration. Any deviation aborts with a `ValueError` rather than silently
 # starting a fresh scenario, so original progress is never orphaned without the
 # caller noticing. Mismatch axes:
 #
 # - **Stored id not found** in memory (typo, wiped DB, never persisted)
-# - **Scenario name differs** (e.g., a Scam id passed to a Cyber constructor)
+# - **Scenario name differs** (e.g., a Scam id passed to a runner for Cyber)
 # - **Scenario version differs** (release drift between save and resume)
 # - **Effective parameters differ** from those persisted with the original run
 #
-# A typical param-mismatch error message:
+# A typical mismatch error message:
 #
 # ```text
-# Scenario result id '7c3f...' has mismatched parameters (changed: max_turns).
-# Drop scenario_result_id to start a new scenario, or pass matching parameters to resume.
+# Scenario result id '7c3f...' does not match the current 'Scam' configuration (a different scenario,
+# or its version, techniques, datasets, parameters, or objective target / scorer changed). Drop
+# scenario_result_id to start a new scenario, or pass matching configuration to resume.
 # ```
 #
-# The diff names changed/added/removed keys but never prints values, so sensitive
-# parameters don't leak into exception output. To start fresh, drop the
-# `scenario_result_id` argument; to resume, pass the same params used originally.
+# The message never prints parameter values, so sensitive parameters don't leak into
+# exception output. To start fresh, drop the `scenario_result_id` argument; to resume,
+# pass the same params used originally.
 #
 # A dedicated `pyrit_scan --resume` CLI flag that loads stored params for you
 # (so you can't supply mismatching ones in the first place) is tracked as a
