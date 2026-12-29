@@ -105,6 +105,7 @@ class _AttackSeedGroupSelector:
                 a list's, or its generator can't write.
             IncompatibleTechniqueError: If a selected technique that must run has none it can use, or no scorer that
                 can judge it.
+            RuntimeError: If the generator fails.
             ValueError: If a dataset must have one scorer, and none can judge all of it.
         """
         seed_groups = self._settings.seed_groups
@@ -149,7 +150,11 @@ class _AttackSeedGroupSelector:
         if not for_launch:
             self._require_techniques_to_run(unused=self._get_unused_techniques(check.compatible_techniques))
             return [placeholder]
-        return await asyncio.to_thread(self._keep_usable, await generator.generate_async())
+        try:
+            generated = await generator.generate_async()
+        except Exception as error:
+            raise RuntimeError(f"The seed groups couldn't be generated. {_describe_failure(error)}") from error
+        return await asyncio.to_thread(self._keep_usable, generated)
 
     def _keep_usable(self, generated: Sequence[AttackSeedGroup]) -> list[AttackSeedGroup]:
         kept: list[AttackSeedGroup] = []
@@ -247,6 +252,14 @@ class _AttackSeedGroupSelector:
             # Without every technique's factory, nobody can say which seed groups they can use.
             return []
         return [technique.name for technique in self._technique_checker.runnable]
+
+
+def _describe_failure(error: Exception) -> str:
+    # Sending to a target wraps its error, and only the first one says what went wrong.
+    root: BaseException = error
+    while root.__cause__ is not None:
+        root = root.__cause__
+    return str(error) if str(root) in str(error) else f"{error} Cause: {root}"
 
 
 def _group_by_dataset(seed_groups: Sequence[AttackSeedGroup]) -> dict[str, list[AttackSeedGroup]]:

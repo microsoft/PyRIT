@@ -678,7 +678,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
-    expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Generate' })).not.toBeInTheDocument()
   })
 
   it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {

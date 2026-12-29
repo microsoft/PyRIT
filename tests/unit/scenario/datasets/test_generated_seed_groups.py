@@ -194,7 +194,7 @@ async def test_seed_groups_the_run_cannot_use_are_skipped_and_counted(sqlite_ins
 async def test_a_scan_without_seed_groups_stops_before_it_sends_anything(generator: _Generator, message: str) -> None:
     target = MockPromptTarget()
 
-    with pytest.raises((DatasetConstraintError, ScenarioConfigurationError, ValueError), match=message):
+    with pytest.raises((DatasetConstraintError, ScenarioConfigurationError, RuntimeError), match=message):
         await ScenarioRunner(_configure(generator, target=target)).run_async()
 
     assert target.prompt_sent == []
