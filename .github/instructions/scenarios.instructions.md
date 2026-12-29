@@ -183,10 +183,10 @@ def get_default_seed_groups(self) -> SeedGroupQuery:
 
 That is the only dataset code a scenario writes. It is an instance method, so it can read `self.params`
 (see `Psychosocial`, whose datasets follow its `sub_harm` parameter). Return a list of `AttackSeedGroup`
-instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A user can
-still set a maximum, which draws from them. Return an empty list when `_prepare_seed_groups_async` builds the seed
-groups from a dataset that a parameter names (see `ProPILE`). A
-`SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
+instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A user's
+maximum draws from them (see `PromptInject`, whose `goal_texts` replace its datasets). Return an empty list
+when `_prepare_seed_groups_async` builds the seed groups from a dataset that a parameter names (see `ProPILE`).
+A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
 The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.

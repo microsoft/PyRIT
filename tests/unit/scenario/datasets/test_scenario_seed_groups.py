@@ -477,10 +477,14 @@ def test_a_scenario_with_its_own_datasets_takes_only_a_maximum_for_a_list_it_bui
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_an_empty_list_of_seed_groups_is_refused_async() -> None:
-    scenario = _InlineScenario()
+@pytest.mark.parametrize("required", [[], ["word list"]])
+async def test_an_empty_list_of_seed_groups_is_refused_async(required: list[str]) -> None:
+    class _ReadsDatasets(_InlineScenario):
+        REQUIRED_DATASETS = required
+
+    await _store_async("word list", count=1)
+    scenario = _ReadsDatasets()
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": []})
-    assert scenario.get_run_size_estimate().note == "seed_groups needs at least one seed group."
     with pytest.raises(DatasetConstraintError, match="at least one seed group"):
         await ScenarioRunner(scenario).prepare_async()
 

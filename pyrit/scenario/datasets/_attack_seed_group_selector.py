@@ -109,14 +109,16 @@ class _AttackSeedGroupSelector:
             chosen = _group_by_dataset(seed_groups)
         prepared = await self._prepare_seed_groups_async(chosen, for_launch=for_launch)
         if not prepared or not any(prepared.values()):
+            if not chosen:
+                raise DatasetConstraintError("seed_groups needs at least one seed group.")
             raise DatasetConstraintError("The scenario's _prepare_seed_groups_async returned no seed groups to attack.")
-        if not isinstance(seed_groups, SeedGroupQuery) and self._settings.max_built_seed_groups:
-            prepared = _draw_from_built(
-                prepared,
-                maximum=self._settings.max_built_seed_groups,
-                from_every_dataset=self._requirements.draw_from_every_dataset,
-            )
         if not isinstance(seed_groups, SeedGroupQuery):
+            if self._settings.max_built_seed_groups:
+                prepared = _draw_from_built(
+                    prepared,
+                    maximum=self._settings.max_built_seed_groups,
+                    from_every_dataset=self._requirements.draw_from_every_dataset,
+                )
             await asyncio.to_thread(self._require_usable, prepared)
         await asyncio.to_thread(self._require_scorers, prepared)
         return prepared

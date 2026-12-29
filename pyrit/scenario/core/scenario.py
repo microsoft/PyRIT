@@ -938,7 +938,7 @@ class Scenario(ABC):
             requested,
             default=self.get_default_seed_groups(),
             options=self.get_dataset_options(),
-            required_datasets=self.REQUIRED_DATASETS,
+            required_datasets=[*self.REQUIRED_DATASETS, *self.get_required_datasets()],
         )
 
     def _describe_effective_datasets(self) -> ScenarioDatasetSettings:
