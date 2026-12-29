@@ -119,7 +119,7 @@ pyrit.prompt_target.openai.openai_video_target:OpenAIVideoTarget._construct_mess
 pyrit.registry.components.initializer_registry:InitializerRegistry._build_metadata
 pyrit.registry.components.scenario_registry:ScenarioRegistry._build_metadata
 pyrit.registry.registry:Registry._build_metadata
-pyrit.scenario.core.scenario_technique:ScenarioTechnique.__new__
+pyrit.scenario.attack_techniques.scenario_technique:ScenarioTechnique.__new__
 pyrit.scenario:_ScenarioAliasFinder.find_spec
 pyrit.score.scorer:Scorer.scale_value_float
 pyrit.score.scorer_evaluation.krippendorff:krippendorff_alpha

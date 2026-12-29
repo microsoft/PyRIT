@@ -32,8 +32,8 @@ class AttackIdentifier(ComponentIdentifier):
     the request/response converter pipelines.
 
     ``Evaluate.*`` markers: ``objective_target`` is restricted to ``temperature``
-    for the eval hash (its other behavioral params do not affect grouping at the
-    objective slot), and ``objective_scorer`` is excluded entirely.
+    for the eval hash (its class and other behavioral params do not affect grouping
+    at the objective slot), and ``objective_scorer`` is excluded entirely.
 
     ``Param.Include`` makes ``objective_target`` a build-time target reference.
     ``Param.Exclude`` keeps effective configuration fields out of build references;

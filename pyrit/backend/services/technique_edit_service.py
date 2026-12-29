@@ -16,7 +16,7 @@ from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, TargetReg
 if TYPE_CHECKING:
     from pyrit.models import ComponentIdentifier
     from pyrit.models.technique_edit import TechniqueOverride
-    from pyrit.scenario.core import AttackTechniqueFactory
+    from pyrit.scenario import AttackTechniqueFactory
 
 
 class TechniqueEditService:
