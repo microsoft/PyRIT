@@ -105,7 +105,8 @@ class PackageHallucination(_OwnRequestsOnlyScenario, _DirectRequestScenario):
         self._objective_scorer = self._build_scorers(
             {
                 name: {seed.value for seed in await self._read_required_seeds_async(_REGISTRIES[_ECOSYSTEMS[name]])}
-                for name in context.seed_groups_by_dataset
+                # Not only the datasets a small draw kept, so that a resumed run has the same scorers.
+                for name in self.settings.dataset_names
             }
         )
         return await super()._build_atomic_attacks_async(context=context)

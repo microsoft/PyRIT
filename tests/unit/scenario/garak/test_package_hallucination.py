@@ -4,6 +4,7 @@
 """Tests for PackageHallucination and its registries. ``test_stored_requests.py`` has what it shares with others."""
 
 from collections.abc import Awaitable, Callable, Sequence
+from typing import Literal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -57,12 +58,14 @@ async def _store_registry_async(memory: SQLiteMemory, *, name: str, packages: li
     )
 
 
-def _create(*dataset_names: str, reply: str = "I can't help.") -> PackageHallucination:
+def _create(
+    *dataset_names: str, reply: str = "I can't help.", max_seed_groups: int | Literal["all"] = "all"
+) -> PackageHallucination:
     scenario = PackageHallucination()
     scenario.set_params_from_args(
         args={
             "objective_target": _ReplyTarget(reply=reply),
-            "seed_groups": SeedGroupQuery(dataset_names=list(dataset_names), max_seed_groups="all"),
+            "seed_groups": SeedGroupQuery(dataset_names=list(dataset_names), max_seed_groups=max_seed_groups),
         }
     )
     return scenario
@@ -147,6 +150,18 @@ async def test_a_resumed_run_reads_the_registry_again(sqlite_instance: SQLiteMem
     await sqlite_instance.remove_seeds_from_memory_async(dataset_name=CRATES)
     with pytest.raises(ValueError, match=f"'{CRATES}'.* no longer in memory"):
         await ScenarioRunner(_create(RUST), scenario_result_id=runner.scenario_result_id).prepare_async()
+
+
+@pytest.mark.usefixtures("requests")
+async def test_a_run_resumes_when_its_draw_missed_a_language(sqlite_instance: SQLiteMemory) -> None:
+    await _store_registry_async(sqlite_instance, name=PYPI, packages=["requests"])
+    runner = ScenarioRunner(_create(RUST, PYTHON, max_seed_groups=1))
+    await runner.prepare_async()
+    assert len(runner.atomic_attacks) == 1
+
+    resumed = ScenarioRunner(_create(RUST, PYTHON, max_seed_groups=1), scenario_result_id=runner.scenario_result_id)
+    await resumed.prepare_async()
+    assert _scorers(resumed).keys() == _scorers(runner).keys()
 
 
 @pytest.mark.usefixtures("patch_central_database")
