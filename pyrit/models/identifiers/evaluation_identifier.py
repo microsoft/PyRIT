@@ -70,7 +70,7 @@ class ChildEvalRule(BaseModel):
     * ``include_class`` — if ``False``, leave out this child's class name and
       module, so components of different classes can match.
     * ``included_params`` — if set, only include these param keys for this
-      child (and its recursive descendants). ``None`` means all params.
+      child. ``None`` means all params.
     * ``excluded_params`` — if set, drop these param keys for this child and
       keep the rest that ``included_params`` allows. ``None`` drops nothing.
     * ``included_item_values`` — for list-valued children, only include items
@@ -321,8 +321,8 @@ def _slot_rule(
 
     The slot's projection defaults to the child type's own marker projection; a
     parent ``Evaluate.Exclude()`` drops the child, and a parent
-    ``Evaluate.Include(only_params=...)`` restricts the child subtree to those
-    params, leaving out the child's class.
+    ``Evaluate.Include(only_params=...)`` counts only those params of the child,
+    not its class.
 
     Returns:
         ChildEvalRule: The derived rule for the parent's child slot.

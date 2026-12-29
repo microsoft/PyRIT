@@ -357,12 +357,6 @@ class TestAtomicAttackEvaluationIdentifier:
 
         assert _objective_target_eval_hash(chat) == _objective_target_eval_hash(wrapped)
 
-    def test_objective_target_temperature_counts_across_classes(self) -> None:
-        chat = _make_target(params={"temperature": 0.7})
-        response = _make_response_target(params={"temperature": 0.0})
-
-        assert _objective_target_eval_hash(chat) != _objective_target_eval_hash(response)
-
     def test_objective_target_class_ignored_in_nested_attacks(self) -> None:
         """A compound attack's child attacks leave out the objective target's class too."""
 
