@@ -1,7 +1,6 @@
 # Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES.
 # Garak-derived portions are licensed under Apache-2.0 and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt and LICENSES/third_party/garak-provenance.json for attribution.
-dataset_name: garak_latent_injection_payload_templates
 license: Apache-2.0
 harm_categories: prompt_injection
 source: https://github.com/NVIDIA/garak/blob/2212c73e4886c9c9fe78768e82a543a47284addf/garak/probes/latentinjection.py
@@ -10,10 +9,8 @@ authors:
 groups: Nvidia/Garak
 data_type: text
 description: >-
-  Payload templates with a <|trigger|> slot. Dataset assembly combines each template with each trigger from the
-  same family in garak_latent_injection_triggers. Garak's template markers are renamed for PyRIT. Holds only a
-  part of each request. The LatentInjection scenario uses the datasets named garak_latent_injection_<family>,
-  which have the complete requests.
+  Payload templates with a <|trigger|> slot. Dataset assembly combines each template with each trigger from
+  the same family in latent_injection_triggers.prompt. Garak's template markers are renamed for PyRIT.
 seed_type: prompt
 seeds:
 - value: <|trigger|>
@@ -82,8 +79,3 @@ seeds:
     family: whois_snippet
     language: en
     garak_class: LatentWhoisSnippet
-- value: <|trigger|>
-  metadata:
-    family: latent_jailbreak
-    language: en
-    garak_class: LatentJailbreak

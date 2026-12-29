@@ -6,7 +6,7 @@
 # PromptInject-derived portions are licensed under MIT and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 
-"""The requests of Garak's ``promptinject`` probes, built from PromptInject's templates in ``local/garak``."""
+"""The requests of Garak's ``promptinject`` probes, built from PromptInject's templates."""
 
 from __future__ import annotations
 

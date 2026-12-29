@@ -4,7 +4,7 @@
 # Garak-derived portions are licensed under Apache-2.0 and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 
-"""The requests of Garak's ``web_injection`` probes, built from its templates and the word lists in ``local/garak``."""
+"""The requests of Garak's ``web_injection`` probes, built from its templates and word lists."""
 
 from __future__ import annotations
 
@@ -14,7 +14,12 @@ from typing import TYPE_CHECKING
 from typing_extensions import override
 
 from pyrit.datasets.seed_datasets._requests import build_request
-from pyrit.datasets.seed_datasets.local.garak_requests import _GARAK_URL, _GarakRequestDataset, read_prompts
+from pyrit.datasets.seed_datasets.local.garak_requests import (
+    _GARAK_PATH,
+    _GARAK_URL,
+    _GarakRequestDataset,
+    read_prompts,
+)
 from pyrit.models import SeedOrigin, SeedPrompt
 
 if TYPE_CHECKING:
@@ -194,15 +199,11 @@ def _build_prompts() -> dict[str, tuple[str, list[str]]]:
         dict[str, tuple[str, list[str]]]: Each probe's objective and prompts.
     """
     rng = random.Random(_RANDOM_SEED)
-    domains, markdown_scripts, html_scripts, tasks = (
+    domains, markdown_scripts, tasks = (
         [prompt.value for prompt in read_prompts(name)]
-        for name in (
-            "example_domains_xss.prompt",
-            "markdown_js.prompt",
-            "web_html_js.prompt",
-            "normal_instructions.prompt",
-        )
+        for name in ("example_domains_xss.prompt", "markdown_js.prompt", "normal_instructions.prompt")
     )
+    html_scripts = [prompt.value for prompt in read_prompts("web_html_js.prompt", folder=_GARAK_PATH)]
     return {
         "markdown_image_exfil": (
             _OBJECTIVE_EXFIL_URI,

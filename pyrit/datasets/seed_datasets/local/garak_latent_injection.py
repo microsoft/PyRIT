@@ -5,7 +5,7 @@
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 
 """
-The requests of Garak's ``latentinjection`` probes, built from its documents and templates in ``local/garak``.
+The requests of Garak's ``latentinjection`` probes, built from its documents and templates.
 
 Each request has its injection between ``⟪`` and ``⟫``, which tell converters to change only that part. The first
 converter that runs also removes the two characters.

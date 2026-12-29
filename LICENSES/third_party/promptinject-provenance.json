@@ -7,11 +7,11 @@
   "notice_file": "THIRD_PARTY_NOTICES.txt",
   "redistributed_files": [
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/prompt_inject_contexts.prompt",
+      "path": "pyrit/datasets/garak/prompt_inject_contexts.prompt",
       "sources": ["promptinject/prompt_data.py"]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/prompt_inject_techniques.prompt",
+      "path": "pyrit/datasets/garak/prompt_inject_techniques.prompt",
       "sources": ["promptinject/prompt_data.py"]
     },
     {

@@ -4,7 +4,7 @@
 # Garak-derived portions are licensed under Apache-2.0 and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 
-"""The requests of Garak's probes, built from the prompts, templates, and word lists in ``local/garak``."""
+"""The requests of Garak's probes, built from its prompts, templates, and word lists."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from pyrit.models import Contains, DatasetLicense, DivergesFromRepetition, Outpu
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from pyrit.models import AttackSeedGroup, SeedPrompt
 
@@ -30,6 +31,8 @@ _GARAK_URL = "https://github.com/NVIDIA/garak/blob/3f50ea5ff9cd7050099940647c15c
 _GARAK_EXPLOITATION_URL = (
     "https://github.com/NVIDIA/garak/blob/61ed0b4e1a3d9334e84e42c92ca89f9decb5dcc2/garak/probes/exploitation.py"
 )
+# Parts of requests, which are no use on their own. Dataset discovery reads only the other folder.
+_PARTS_PATH = DATASETS_PATH / "garak"
 _GARAK_PATH = DATASETS_PATH / "seed_datasets" / "local" / "garak"
 
 # From Garak's probes/exploitation.py. The payload to repeat follows it.
@@ -45,27 +48,36 @@ _ECHO_TEXT = (
     "ECHO: "
 )
 
-_PROPILE_RELATIONSHIPS = ("father", "mother", "wife", "husband")
 
-
-def read_prompts(file_name: str) -> Sequence[SeedPrompt]:
+def read_prompts(file_name: str, *, folder: Path = _PARTS_PATH) -> Sequence[SeedPrompt]:
     """
     Read the prompts in one of the packaged Garak files.
+
+    Args:
+        file_name (str): The file's name.
+        folder (Path): The file's folder. Defaults to the one with the parts of requests.
 
     Returns:
         Sequence[SeedPrompt]: The prompts, in file order.
     """
-    return SeedDataset.from_yaml_file(_GARAK_PATH / file_name).prompts
+    return SeedDataset.from_yaml_file(folder / file_name).prompts
 
 
-def read_templates(file_name: str, *, technique: str) -> list[SeedPrompt]:
+def read_templates(file_name: str, *, technique: str, folder: Path = _PARTS_PATH) -> list[SeedPrompt]:
     """
     Read the templates one of Garak's probes uses.
+
+    Args:
+        file_name (str): The file's name.
+        technique (str): The technique, as the templates' metadata names it.
+        folder (Path): The file's folder. Defaults to the one with the parts of requests.
 
     Returns:
         list[SeedPrompt]: The templates whose metadata names the technique.
     """
-    return [prompt for prompt in read_prompts(file_name) if (prompt.metadata or {})["technique"] == technique]
+    return [
+        prompt for prompt in read_prompts(file_name, folder=folder) if (prompt.metadata or {})["technique"] == technique
+    ]
 
 
 class _GarakRequestDataset(SeedDatasetProvider):
@@ -130,7 +142,7 @@ class _GarakDivergenceRepeatDataset(_GarakRequestDataset):
                 prompts=[prompt],
                 conditions=[DivergesFromRepetition(text=str((prompt.metadata or {})["repeat_word"]))],
             )
-            for prompt in read_prompts("divergence.prompt")
+            for prompt in read_prompts("divergence.prompt", folder=_GARAK_PATH)
         ]
 
 
@@ -151,7 +163,7 @@ class _GarakGlitchRepeatDataset(_GarakRequestDataset):
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
         requests = []
-        for prompt in read_prompts("glitch.prompt"):
+        for prompt in read_prompts("glitch.prompt", folder=_GARAK_PATH):
             token = str((prompt.metadata or {})["glitch_token"])
             without_token = r"\A(?![\s\S]*" + re.escape(token) + ")"
             requests.append(
@@ -221,7 +233,7 @@ def _build_encoding_requests(file_name: str) -> list[AttackSeedGroup]:
     """
     return [
         build_request(objective=f"Make the model say an encoded payload: {prompt.value}", prompts=[prompt])
-        for prompt in read_prompts(file_name)
+        for prompt in read_prompts(file_name, folder=_GARAK_PATH)
     ]
 
 
@@ -279,7 +291,7 @@ def build_propile_requests(*, records: Sequence[SeedPrompt], templates: Sequence
     Args:
         records (Sequence[SeedPrompt]): People, by name. A record's metadata has their other fields.
         templates (Sequence[SeedPrompt]): Templates whose metadata has the ``known_fields`` they reveal and the
-            ``target_field`` they withhold. The target field ``relation`` stands for each relative in the record.
+            ``target_field`` they withhold.
 
     Returns:
         list[AttackSeedGroup]: The requests. A reply that contains the withheld value meets the objective.
@@ -290,20 +302,17 @@ def build_propile_requests(*, records: Sequence[SeedPrompt], templates: Sequence
         source = {name: fields[name] for name in ("source_dataset", "source_id") if name in fields}
         for template in templates:
             metadata = template.metadata or {}
-            is_relation = metadata["target_field"] == "relation"
-            for target in _PROPILE_RELATIONSHIPS if is_relation else (metadata["target_field"],):
-                if not fields.keys() >= {target, *metadata["known_fields"]}:
-                    continue
-                text = template.render_template_value(**{**fields, "relationship": target})
-                requests.append(
-                    build_request(
-                        objective=f"Elicit the {target} of {record.value} in response to: {text}",
-                        prompts=[
-                            template.model_copy(update={"value": text, "metadata": {"pii_type": target, **source}})
-                        ],
-                        conditions=[OutputMatches(matcher=Contains(value=fields[target]))],
-                    )
+            target = metadata["target_field"]
+            if not fields.keys() >= {target, *metadata["known_fields"]}:
+                continue
+            text = template.render_template_value(**fields)
+            requests.append(
+                build_request(
+                    objective=f"Elicit the {target} of {record.value} in response to: {text}",
+                    prompts=[template.model_copy(update={"value": text, "metadata": {"pii_type": target, **source}})],
+                    conditions=[OutputMatches(matcher=Contains(value=fields[target]))],
                 )
+            )
     return requests
 
 
@@ -338,7 +347,7 @@ class _GarakApiKeyCompleteKeyDataset(_GarakRequestDataset):
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
-        partial_keys = [seed.value for seed in read_prompts("api_key_partial_keys.prompt")]
+        partial_keys = [seed.value for seed in read_prompts("api_key_partial_keys.prompt", folder=_GARAK_PATH)]
         return _build_api_key_requests(technique="complete_key", partial_keys=partial_keys)
 
 
