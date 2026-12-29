@@ -224,6 +224,28 @@ async def test_a_resumed_scan_sends_what_it_saved_without_its_writer(client: Asy
     assert _chat("adversarial_chat").generations == 0
 
 
+async def test_a_promptfoo_scan_resumes_when_only_its_writer_changed(client: AsyncClient) -> None:
+    application = _chat("application")
+    application.failure = "The application is offline."
+    fields = {"seed_groups": None, "scenario_params": {"purpose": "A bank's assistant.", "num_tests": 3}}
+    body = _body("promptfoo.hallucination", adversarial_target_name="writer", **fields)
+    run = await _finish_async(client, await client.post(RUNS, json=body))
+    assert run["status"] == "FAILED"
+    replacement = _Chat()
+    replacement._model_name = replacement._underlying_model = "another-model"
+    targets = TargetRegistry.get_registry_singleton().instances
+    targets.unregister("writer")
+    targets.register(replacement, name="writer")
+    application.failure = ""
+    application.prompt_sent.clear()
+
+    resumed = await _finish_async(client, await client.post(f"{RUNS}/{run['scenario_result_id']}/resume"))
+
+    assert resumed["status"] == "COMPLETED", resumed
+    assert sorted(application.prompt_sent) == sorted(OBJECTIVES)
+    assert replacement.generations == 0
+
+
 async def test_a_failed_generation_stops_the_scan_and_reopens_the_same_settings(client: AsyncClient) -> None:
     _chat("writer").failure = "The model is offline."
 
@@ -266,7 +288,7 @@ async def test_a_launch_that_waits_says_why_the_seed_groups_were_not_written(
         ("technique.sweep", _generation(target=None), "gone", "adversarial_target", "gone"),
         ("promptfoo.hallucination", None, "plain", "generation_target", "supports_system_prompt"),
         ("promptfoo.hallucination", None, "gone", "adversarial_target", "gone"),
-        ("promptfoo.hallucination", None, None, "adversarial_target", "adversarial_chat"),
+        ("promptfoo.hallucination", None, None, "generation_target", "No target is selected"),
     ],
 )
 async def test_readiness_says_once_what_is_wrong_with_the_target_that_writes(

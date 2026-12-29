@@ -91,6 +91,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    only when the run starts. `seed_group_draw` says how many seed groups a draw keeps now, and why it
    skipped others; the run draws again, so it can keep others. Bindings name the scorer and, as `adversarial_target`, the attacker
    model the run uses: the one you pass, or else the server's default, `adversarial_chat`.
+   When that model only writes the run's seed groups, no binding names it.
 8. Say the plan: target, scenario, techniques, datasets and maximum, baseline, attacker model,
    scorer, and about how many attacks it makes, or that you can't tell. If it needs a choice
    from the user, ask for it and end your turn.

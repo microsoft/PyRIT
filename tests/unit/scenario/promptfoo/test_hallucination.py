@@ -489,7 +489,7 @@ def test_readiness_requires_adversarial_chat_to_generate_tests() -> None:
     readiness = scenario.readiness_checker.check_targets_and_scorers()
 
     assert scenario.uses_default_adversarial_target
-    assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
+    assert [issue.role for issue in readiness.issues] == ["generation_target"]
 
 
 def _chat_without_system_prompt() -> MockPromptTarget:
