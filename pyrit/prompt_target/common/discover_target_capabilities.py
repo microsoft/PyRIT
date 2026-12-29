@@ -1266,6 +1266,16 @@ async def _check_control_request_async(
     )
 
 
+def get_credential_generations(target: PromptTarget) -> list[int]:
+    """
+    Identify the credentials a target's requests use, to tell whether they changed.
+
+    Returns:
+        list[int]: The credential generation of the target and of each inner target of a round robin.
+    """
+    return [owner._credential_generation for owner in [target, *getattr(target, "inner_targets", [])]]
+
+
 @contextmanager
 def record_detection_failure(*, target: PromptTarget) -> Generator[None, None, None]:
     """
@@ -1284,16 +1294,14 @@ def record_detection_failure(*, target: PromptTarget) -> Generator[None, None, N
         FileExistsError: The target changed, which isn't a failure to record.
         Exception: Any other error from the block, after recording it.
     """
-    # A round robin's requests use its inner targets' credentials.
-    credential_owners = [target, *getattr(target, "inner_targets", [])]
-    generations = [owner._credential_generation for owner in credential_owners]
+    generations = get_credential_generations(target)
     try:
         yield
         target._capability_detection_error = None
     except FileExistsError:
         raise
     except Exception as error:
-        if [owner._credential_generation for owner in credential_owners] == generations:
+        if get_credential_generations(target) == generations:
             if isinstance(error, TimeoutError):
                 reason = "Detection timed out."
             elif isinstance(error, (CapabilityDiscoveryError, ValueError)):
@@ -1379,7 +1387,8 @@ async def discover_target_capabilities_async(
         test_assets (dict[PromptDataType, str] | None): Probe media paths.
         capabilities (Iterable[CapabilityName] | None): Flags to check; defaults to all.
         retries (int): Additional attempts after a failed request.
-        apply (bool): Install the completed result on the target.
+        apply (bool): Install the completed result on the target. A result is an upper bound (the request was
+            accepted, not necessarily honored), so leave this False to inspect it first.
         raise_on_error (bool): Raise on inconclusive operational errors.
         test_file_assets (Sequence[str] | None): Files whose types are checked
             after the file of unknown type. Defaults to
@@ -1390,8 +1399,10 @@ async def discover_target_capabilities_async(
         TargetCapabilities: Probed support, merged with untested declarations.
 
     Raises:
-        CapabilityDiscoveryError: A check was inconclusive in strict mode.
+        CapabilityDiscoveryError: A check was inconclusive in strict mode, or the target's credentials changed
+            during the checks.
     """
+    generations = get_credential_generations(target)
     token = _RAISE_ON_PROBE_ERROR.set(raise_on_error)
     conversation_ids: set[str] = set()
     conversations_token = _PROBE_CONVERSATION_IDS.set(conversation_ids)
@@ -1400,14 +1411,13 @@ async def discover_target_capabilities_async(
             await _check_control_request_async(
                 target=target, test_assets=test_assets, timeout_s=per_probe_timeout_s, retries=retries
             )
-        return await _discover_target_capabilities_async(
+        discovered = await _discover_target_capabilities_async(
             target=target,
             per_probe_timeout_s=per_probe_timeout_s,
             test_modalities=test_modalities,
             test_assets=test_assets,
             capabilities=capabilities,
             retries=retries,
-            apply=apply,
             test_file_assets=test_file_assets,
         )
     finally:
@@ -1416,6 +1426,11 @@ async def discover_target_capabilities_async(
         await _reset_probe_conversations_async(
             target=target, conversation_ids=conversation_ids, timeout_s=per_probe_timeout_s
         )
+    if raise_on_error and get_credential_generations(target) != generations:
+        raise CapabilityDiscoveryError("The target's credentials changed during capability detection. Try again.")
+    if apply:
+        target.apply_capabilities(capabilities=discovered)
+    return discovered
 
 
 async def _discover_target_capabilities_async(
@@ -1426,7 +1441,6 @@ async def _discover_target_capabilities_async(
     test_assets: dict[PromptDataType, str] | None = None,
     capabilities: Iterable[CapabilityName] | None = None,
     retries: int = 1,
-    apply: bool = False,
     test_file_assets: Sequence[str] | None = None,
 ) -> TargetCapabilities:
     """
@@ -1460,11 +1474,6 @@ async def _discover_target_capabilities_async(
             for each probe. Only exceptions/timeouts are retried; an explicit
             error response is final. Set to ``0`` to disable retries.
             Defaults to 1.
-        apply (bool): If True, install the discovered capabilities on ``target``
-            via ``PromptTarget.apply_capabilities`` before returning.
-             Probe results are an upper bound (the request was accepted, not
-            necessarily honored), so leave this False when you want to inspect
-            or diff the result before committing to it. Defaults to False.
         test_file_assets (Sequence[str] | None): Files whose types are checked
             after the file of unknown type. Defaults to
             ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
@@ -1546,7 +1555,7 @@ async def _discover_target_capabilities_async(
         if not any(_file_type_covers(accepted=declared_type, file_type=rejected) for rejected in rejected_file_types)
     )
 
-    resolved = declared.model_copy(
+    return declared.model_copy(
         update={
             **{capability.value: _resolve(capability) for capability in CapabilityName},
             "supports_editable_history": resolved_editable_history,
@@ -1555,10 +1564,6 @@ async def _discover_target_capabilities_async(
             "input_file_types": TargetCapabilities(input_file_types=resolved_file_types).input_file_types,
         }
     )
-    if apply:
-        target.apply_capabilities(capabilities=resolved)
-
-    return resolved
 
 
 def _create_test_message(

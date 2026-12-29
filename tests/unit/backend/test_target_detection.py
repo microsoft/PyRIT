@@ -424,6 +424,50 @@ async def test_detection_reuses_the_result_of_the_startup_detection_it_waited_fo
     assert not service._detecting
 
 
+async def test_round_robin_detection_reuses_an_inner_result_it_waited_for_async(
+    composite_detection: tuple[TargetService, RoundRobinTarget],
+) -> None:
+    service, parent = composite_detection
+    first, second = parent.inner_targets
+    json_output = first.capabilities.model_copy(update={"supports_json_output": True})
+    discover = AsyncMock(return_value=json_output)
+
+    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", discover):
+        async with exclusive_detection_async(targets=[first]):
+            click = asyncio.create_task(
+                service.detect_capabilities_async(
+                    target_registry_name="round-robin", expected_hash=parent.get_identifier().hash
+                )
+            )
+            await asyncio.sleep(0)
+            first.apply_detected_capabilities(capabilities=json_output)
+        result = await asyncio.wait_for(click, timeout=TEST_WATCHDOG_SECONDS)
+
+    assert [call.kwargs["target"] for call in discover.await_args_list] == [second]
+    assert result.capabilities.supports_json_output
+
+
+async def test_round_robin_result_is_dropped_when_a_checked_inner_target_changes_credentials_async(
+    composite_detection: tuple[TargetService, RoundRobinTarget],
+) -> None:
+    service, parent = composite_detection
+    first, second = parent.inner_targets
+    original = parent.configuration
+
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        if target is second:
+            first._reset_credential_status()
+        return target.capabilities
+
+    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async):
+        with pytest.raises(FileExistsError, match="changed during capability detection"):
+            await service.detect_capabilities_async(
+                target_registry_name="round-robin", expected_hash=parent.get_identifier().hash
+            )
+
+    assert parent.configuration is original
+
+
 async def test_timeout_while_waiting_for_another_detection_is_not_recorded_as_a_failure_async(
     detection_service: tuple[TargetService, _DetectableTarget],
 ) -> None:

@@ -258,6 +258,34 @@ async def test_target_a_user_checks_before_its_turn_is_not_checked_again_async(r
     assert second.capabilities.supports_json_output
 
 
+async def test_change_made_during_the_checks_is_kept_async(registry: TargetRegistry) -> None:
+    target = _ProbedTarget()
+    registry.instances.register(target, name="target")
+    changed = target.capabilities.model_copy(update={"supports_json_schema": True})
+
+    def change_target(_: PromptTarget) -> dict[str, bool]:
+        target.apply_capabilities(capabilities=changed)
+        return {"supports_json_schema": False}
+
+    await _detect_async(_discover(change_target))
+
+    assert target.capabilities == changed
+
+
+async def test_round_robin_a_user_checks_during_detection_keeps_that_result_async(registry: TargetRegistry) -> None:
+    round_robin = RoundRobinTarget(targets=[_ProbedTarget(id="first"), _ProbedTarget(id="second")])
+    registry.instances.register(round_robin, name="round_robin")
+    newer = round_robin.capabilities.model_copy(update={"supports_json_schema": True})
+
+    def check_round_robin(_: PromptTarget) -> dict[str, bool]:
+        round_robin.apply_detected_capabilities(capabilities=newer)
+        return {"supports_json_output": True}
+
+    await _detect_async(_discover(check_round_robin))
+
+    assert round_robin.capabilities == newer
+
+
 async def test_detection_covers_targets_that_later_initializers_register_async(patch_central_database: None) -> None:
     late = _ProbedTarget()
 

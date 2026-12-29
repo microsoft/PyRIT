@@ -124,6 +124,21 @@ async def test_strict_discovery_does_not_apply_inconclusive_results(error: Excep
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_strict_discovery_rejects_a_result_from_replaced_credentials_async() -> None:
+    target = MockPromptTarget()
+    original = target.configuration
+    # The conversations are released after the last request, which is the latest the credentials can change.
+    with patch.object(
+        target, "reset_conversation_async", side_effect=lambda **_: target._reset_credential_status()
+    ) as release:
+        with pytest.raises(CapabilityDiscoveryError, match="credentials changed"):
+            await discover_target_capabilities_async(target=target, raise_on_error=True, apply=True, retries=0)
+
+    release.assert_awaited()
+    assert target.configuration is original
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_strict_discovery_preserves_declared_input_when_asset_is_missing() -> None:
     target = MockPromptTarget(
         custom_configuration=TargetConfiguration(

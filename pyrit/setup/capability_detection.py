@@ -87,9 +87,9 @@ async def _detect_all_async(*, registry: TargetRegistry, start_signal: asyncio.E
     """
     if start_signal is not None:
         await start_signal.wait()
-    to_check = [target for target in _get_target_names(registry) if supports_capability_probes(target)]
+    starting = {target: target.configuration for target in _get_target_names(registry)}
+    to_check = [target for target in starting if supports_capability_probes(target)]
     logger.info(f"Detecting the capabilities of {len(to_check)} targets in the background")
-    declared = {target: target.configuration for target in to_check}
     detected: set[PromptTarget] = set()
     for target in to_check:
         if TargetRegistry.get_registry_singleton() is not registry:
@@ -97,12 +97,15 @@ async def _detect_all_async(*, registry: TargetRegistry, start_signal: asyncio.E
             return
         name = _get_target_names(registry).get(target)
         # A target can be deleted while it waits its turn.
-        if name is not None and await _detect_async(target=target, name=name, starting=declared[target]):
+        if name is not None and await _detect_async(target=target, name=name, starting=starting[target]):
             detected.add(target)
 
     names = _get_target_names(registry)
     for round_robin in [target for target in names if isinstance(target, RoundRobinTarget)]:
         async with exclusive_detection_async(targets=[round_robin]):
+            if round_robin.configuration is not starting.get(round_robin, round_robin.configuration):
+                # A user's detection of the round robin is newer than its inner targets' results.
+                continue
             _combine_inner_results(round_robin=round_robin, names=names, detected=detected)
     logger.info(f"Detected the capabilities of {len(detected)} of {len(to_check)} targets")
 
@@ -149,6 +152,9 @@ async def _detect_async(*, target: PromptTarget, name: str, starting: TargetConf
         except Exception:
             _log_failure(target=target, name=name)
             return False
+        if target.configuration is not starting:
+            # Keep a change made during the checks, since the result doesn't include it.
+            return True
         target.apply_detected_capabilities(capabilities=capabilities)
         return True
 
