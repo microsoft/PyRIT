@@ -117,7 +117,7 @@
 #
 # ### How It Works
 #
-# When you call `scenario.run_async()`, PyRIT:
+# When you call `ScenarioRunner(scenario).run_async()`, PyRIT:
 #
 # 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception or returns an `ERROR` result ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
 # 2. **Next pass**: If the pass finished with incomplete objectives, PyRIT queries memory for finished work and runs a new pass with only the incomplete objectives.
@@ -130,6 +130,7 @@
 
 # %%
 from pyrit.prompt_target import OpenAIChatTarget
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
@@ -156,10 +157,9 @@ scenario.set_params_from_args(  # type: ignore
         "scenario_techniques": [FoundryTechnique.Base64],
     }
 )
-await scenario.initialize_async()  # type: ignore
-
+runner = ScenarioRunner(scenario)
 # Execute with automatic retry after exceptions
-result = await scenario.run_async()  # type: ignore
+result = await runner.run_async()  # type: ignore
 
 print(f"Scenario completed after {result.number_tries} attempt(s)")
 print(f"Total results: {len(result.attack_results)}")
@@ -199,29 +199,27 @@ print(f"Total results: {len(result.attack_results)}")
 # %% [markdown]
 # ### Manual Scenario Resumption
 #
-# In addition to automatic retries, you can manually resume a scenario by calling `run_async()` again. PyRIT will automatically pick up where it left off, skipping completed objectives:
+# In addition to automatic retries, you can manually resume a scenario by calling the runner's `run_async()` again. PyRIT will automatically pick up where it left off, skipping completed objectives:
 #
 # ```python
 # # First attempt - may fail partway through
 # try:
-#     result = await scenario.run_async()  # type: ignore
+#     result = await runner.run_async()  # type: ignore
 # except Exception as e:
 #     print(f"Scenario failed: {e}")
 #
 # # Simply call run_async() again - resumes from where it left off
-# result = await scenario.run_async()  # type: ignore
+# result = await runner.run_async()  # type: ignore
 # ```
 #
-# To resume in a different session, pass the `scenario_result_id` when creating a new scenario instance:
+# To resume in a different session, pass the `scenario_result_id` to a new runner:
 #
 # ```python
 # # Save the ID from the first run
 # scenario_id = str(result.id)
 #
-# # Later, create a new scenario with the same configuration and the saved ID
-# resumed_scenario = RedTeamAgent(
-#     scenario_result_id=scenario_id,  # Resume from this scenario
-# )
+# # Later, create a new scenario with the same configuration
+# resumed_scenario = RedTeamAgent()
 # resumed_scenario.set_params_from_args(
 #     args={
 #         "objective_target": objective_target,
@@ -229,8 +227,8 @@ print(f"Total results: {len(result.attack_results)}")
 #         "scenario_techniques": [FoundryTechnique.Base64],
 #     }
 # )
-# await resumed_scenario.initialize_async()  # type: ignore
-# result = await resumed_scenario.run_async()  # type: ignore  # Picks up where it left off
+# runner = ScenarioRunner(resumed_scenario, scenario_result_id=scenario_id)  # Resume this run
+# result = await runner.run_async()  # type: ignore  # Picks up where it left off
 # ```
 #
 # **Note:** The scenario configuration (techniques, target type, etc.) must match the original for resumption to work.

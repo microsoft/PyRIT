@@ -65,6 +65,7 @@ const DETAIL: SeedGroupDetailResponse = {
   attached_prompts: 1,
   harm_categories: ['hate'],
   has_unlabeled_harm: false,
+  fingerprint: 'f'.repeat(64),
   members: [
     member({
       id: 'prompt-1',

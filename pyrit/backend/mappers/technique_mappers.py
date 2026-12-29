@@ -14,7 +14,7 @@ from pyrit.models.catalog import RegistryEntryOrigin
 from pyrit.models.technique_edit import TechniqueSettings
 from pyrit.registry import AttackRegistry, AttackTechniqueRegistry
 from pyrit.registry.resolution import project_parameter_value
-from pyrit.scenario.core import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory
 
 
 def _format_creation_value(value: Any) -> str:

@@ -19,7 +19,7 @@ from sqlalchemy.exc import OperationalError
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_LABEL_VALUE_LENGTH
 from pyrit.backend.services import get_dataset_service
-from pyrit.backend.services.seed_group_selection import resolve_seed_group_selection_async
+from pyrit.backend.services.seed_group_selection import resolve_seed_group_list_async
 from pyrit.common.utils import to_sha256
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.memory import MemoryInterface, SeedEntry
@@ -31,7 +31,6 @@ from pyrit.models import (
     PromptDataType,
     Seed,
     SeedDataset,
-    SeedGroupSelection,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -361,9 +360,7 @@ async def test_seed_group_fingerprint_matches_on_list_and_detail(client: AsyncCl
     browsed = StoredSeedGroupReference(
         dataset_name=DATASET, group_id=detail.json()["group_id"], fingerprint=fingerprint
     )
-    resolved = await resolve_seed_group_selection_async(
-        selection=SeedGroupSelection(seed_groups=[browsed]), memory=sqlite_instance
-    )
+    resolved = await resolve_seed_group_list_async(entries=[browsed], memory=sqlite_instance)
     assert [member.id for member in resolved[0].members] == [seed.id]
 
 

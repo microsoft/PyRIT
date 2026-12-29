@@ -38,7 +38,7 @@ import type { ImportDestinationType, SeedGroupSummary, SeedPreviewMedia, SeedRec
 import { buildSeedImport } from '@/utils/seedImport'
 
 import { SEED_TYPE_DESCRIPTIONS, SEED_TYPE_LABELS } from './seedGroupQuery'
-import { attachedGroups, rowMainMember } from './seedRows'
+import { attachedGroups, attachedLabel, rowMainMember } from './seedRows'
 import { highlightParts } from './searchHighlight'
 import SeedMedia from './SeedMedia'
 import { useSeedTableStyles } from './SeedTable.styles'
@@ -111,10 +111,6 @@ const GROUP_HELP = 'Each row is one seed group, showing its objective, or else i
 
 /** A row's details 404 when the dataset was deleted or its rows replaced since the page loaded. */
 const ROW_GONE = 'This row is no longer in the dataset.'
-
-function attachedLabel(count: number): string {
-  return count === 1 ? '1 attached prompt' : `${count.toLocaleString('en-US')} attached prompts`
-}
 
 function Highlighted({ text, search }: { text: string; search: string }) {
   const styles = useSeedTableStyles()

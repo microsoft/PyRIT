@@ -31,7 +31,7 @@ from pyrit.registry import (
     bind_preset_objective_scorer,
     resolve_scenario_preset_run_request,
 )
-from pyrit.scenario.core import resolve_preset_techniques
+from pyrit.scenario import resolve_preset_techniques
 
 logger = logging.getLogger(__name__)
 
@@ -278,7 +278,7 @@ class ScenarioPresetService:
         """
         request = ScenarioRunSizeEstimateRequest(
             techniques=preset.techniques,
-            datasets=preset.datasets,
+            seed_groups=preset.seed_groups,
             include_baseline=preset.include_baseline,
             scenario_params=preset.scenario_params,
         )
