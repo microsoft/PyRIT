@@ -737,7 +737,7 @@ function ScenarioLaunchForm({
   })
   // A scenario that writes its own seed groups takes what it needs under Parameters.
   const datasetsShown = !drawsFromDatasets || (supportsDatasets && !scenario.generates_default_seed_groups)
-    || queriedDatasetNames(seedGroupEdits, datasetDefaults).length > 0
+    || queriedDatasetNames(seedGroupEdits, datasetDefaults).length > 0 || (omittedLinkedNames?.length ?? 0) > 0
   const datasetQueryShown = supportsDatasets && datasetsShown && drawsFromDatasets
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,

@@ -205,8 +205,9 @@ class ScenarioRunner:
             memory=self._memory, params=self.scenario.params, stored_result=stored_result
         )
         self._components = self.scenario._create_components()
+        checker = self._components.readiness_checker
         role_hashes = _hash_role_bindings(
-            await asyncio.to_thread(self._components.readiness_checker.require_targets_and_scorers)
+            await asyncio.to_thread(checker.require_targets_and_scorers, resuming=stored_result is not None)
         )
         if stored_result is None:
             self.metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] = role_hashes

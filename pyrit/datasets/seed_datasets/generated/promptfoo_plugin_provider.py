@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.datasets.seed_datasets.generated.seed_group_generator import SeedGroupGenerator
+from pyrit.datasets.seed_datasets.generated.seed_group_generator import NO_TARGET, SeedGroupGenerator
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.models import SatisfiesRubric, SeedObjective, SeedOrigin, SeedPrompt
 
@@ -189,7 +189,7 @@ class PromptfooPluginProvider(SeedGroupGenerator):
         if not self._purpose.strip():
             return ["purpose must describe the application under test."]
         if self._generator is None:
-            return ["No target is selected to write the tests."]
+            return [NO_TARGET]
         return self._generator.check(instructions=self._purpose, count=self._count)
 
     def _build_objective(self, value: str) -> SeedObjective:

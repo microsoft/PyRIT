@@ -138,9 +138,12 @@ class ScenarioReadinessChecker:
         """
         return await asyncio.to_thread(self._seed_group_checker.get_issues, seed_groups)
 
-    def check_targets_and_scorers(self) -> ScenarioReadiness:
+    def check_targets_and_scorers(self, *, resuming: bool = False) -> ScenarioReadiness:
         """
         Check the run's targets, scorers and techniques, without reading its datasets.
+
+        Args:
+            resuming (bool): Whether the run has its seed groups already, so its generator doesn't write any.
 
         Returns:
             ScenarioReadiness: What the run uses, and every problem with it.
@@ -151,12 +154,17 @@ class ScenarioReadinessChecker:
         self._check_objective_scorer(readiness)
         self._check_techniques(readiness)
         self._check_adversarial_chats(readiness)
+        if not resuming:
+            self._check_generator(readiness)
         self._add_target_and_scorer_checks(readiness, techniques=self._technique_checker.techniques_to_build)
         return readiness
 
-    def require_targets_and_scorers(self) -> list[ScenarioRoleBinding]:
+    def require_targets_and_scorers(self, *, resuming: bool = False) -> list[ScenarioRoleBinding]:
         """
         Refuse a run whose targets, scorers or techniques can't be used, before anything is loaded or saved.
+
+        Args:
+            resuming (bool): Whether the run has its seed groups already, so its generator doesn't write any.
 
         Returns:
             list[ScenarioRoleBinding]: What the run uses.
@@ -164,7 +172,7 @@ class ScenarioReadinessChecker:
         Raises:
             ScenarioConfigurationError: If the run can't start, with every reason.
         """
-        readiness = self.check_targets_and_scorers()
+        readiness = self.check_targets_and_scorers(resuming=resuming)
         if readiness.issues:
             raise ScenarioConfigurationError(issues=readiness.issues)
         return readiness.bindings
@@ -241,6 +249,17 @@ class ScenarioReadinessChecker:
                     reason=str(error),
                     remediation="Select an objective scorer that can judge this dataset, or other datasets.",
                 )
+
+    def _check_generator(self, readiness: ScenarioReadiness) -> None:
+        if not isinstance(self._settings.seed_groups, SeedGroupGenerator):
+            return
+        for reason in self._settings.seed_groups.check():
+            readiness.add_issue(
+                role="generation_target",
+                component=self._scenario_name,
+                reason=reason,
+                remediation="Select a target that can write the seed groups, or register a default adversarial one.",
+            )
 
     def _check_techniques(self, readiness: ScenarioReadiness) -> None:
         for reason in self._requirements.check_techniques(selected=self._settings.technique_names):

@@ -3,14 +3,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.datasets.seed_datasets.generated.seed_group_generator import SeedGroupGenerator
+from pyrit.datasets.seed_datasets.generated.seed_group_generator import NO_TARGET, SeedGroupGenerator
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, TargetObjectiveGenerationRequest
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from pyrit.executor.promptgen import TargetObjectiveGeneratorResult
     from pyrit.models import SeedPrompt, SeedRecord
@@ -26,7 +26,7 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         self,
         *,
         dataset_name: str | None = None,
-        target: PromptTarget,
+        target: PromptTarget | None,
         instructions: str,
         count: int,
         system_prompt: SeedPrompt | None = None,
@@ -39,7 +39,7 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         Args:
             dataset_name: Destination name, assigned to every seed of ``fetch_dataset_async``. A scan that takes
                 this provider as its ``seed_groups`` doesn't need one.
-            target: Target used by the generation strategy.
+            target: Target used by the generation strategy. None while there is none, and then ``check`` says so.
             instructions: Guidance for generation.
             count: Exact number of distinct non-empty objectives to generate.
             system_prompt: Optional text SeedPrompt with generation rules and a response_json_schema.
@@ -55,8 +55,10 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         self._instructions = instructions
         self._count = count
         self._harm_categories = list(harm_categories or [])
-        self._generator = TargetObjectiveGenerator(
-            target=target, system_prompt=system_prompt, timeout_seconds=timeout_seconds
+        self._generator = (
+            TargetObjectiveGenerator(target=target, system_prompt=system_prompt, timeout_seconds=timeout_seconds)
+            if target is not None
+            else None
         )
 
     @property
@@ -71,24 +73,45 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         Returns:
             list[str]: The reasons. Empty when it can.
         """
+        if self._generator is None:
+            return [NO_TARGET]
         return self._generator.check(
             instructions=self._instructions, count=self._count, harm_categories=self._harm_categories
         )
 
-    def _build_objective(self, value: str) -> SeedObjective:
-        return _build_objective(value, request=self._get_request())
+    async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
+        """
+        Write a new dataset on every call. Nothing is stored.
 
-    async def _generate_objectives_async(self) -> list[SeedObjective]:
-        result = await self._generator.execute_async(
+        Args:
+            cache (bool): Accepted because every provider takes it. What is written is never cached.
+
+        Returns:
+            SeedDataset: The objectives. Each records the conversation that wrote it, and the request.
+        """
+        name = self.dataset_name
+        result = await self._generate_async()
+        request = TargetObjectiveGenerationRequest(
             instructions=self._instructions, count=self._count, harm_categories=self._harm_categories
         )
+        return self.package_result(dataset_name=name, result=result, request=request)
+
+    def _build_objective(self, value: str) -> SeedObjective:
+        return _build_objective(value, harm_categories=self._harm_categories)
+
+    async def _generate_objectives_async(self) -> list[SeedObjective]:
+        # The request isn't recorded on each objective here: a run saves it once.
+        result = await self._generate_async()
+        evidence = {"generation_conversation_id": result.conversation_id}
         return [
-            _build_objective(value, request=self._get_request(), conversation_id=result.conversation_id)
+            _build_objective(value, harm_categories=self._harm_categories, metadata=evidence)
             for value in result.objectives
         ]
 
-    def _get_request(self) -> TargetObjectiveGenerationRequest:
-        return TargetObjectiveGenerationRequest(
+    async def _generate_async(self) -> TargetObjectiveGeneratorResult:
+        if self._generator is None:
+            raise ValueError(NO_TARGET)
+        return await self._generator.execute_async(
             instructions=self._instructions, count=self._count, harm_categories=self._harm_categories
         )
 
@@ -117,11 +140,12 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         """
         if not isinstance(dataset_name, str) or not dataset_name.strip():
             raise ValueError("dataset_name must be a non-empty string.")
+        metadata = {"generation_conversation_id": result.conversation_id, **request.to_metadata()}
         return SeedDataset(
             dataset_name=dataset_name,
             seeds=[
                 _build_objective(
-                    value, request=request, conversation_id=result.conversation_id, dataset_name=dataset_name
+                    value, harm_categories=request.harm_categories, metadata=metadata, dataset_name=dataset_name
                 )
                 for value in result.objectives
             ],
@@ -148,16 +172,15 @@ class TargetObjectiveProvider(SeedGroupGenerator):
 def _build_objective(
     value: str,
     *,
-    request: TargetObjectiveGenerationRequest,
-    conversation_id: str | None = None,
+    harm_categories: Sequence[str],
+    metadata: Mapping[str, Any] | None = None,
     dataset_name: str | None = None,
 ) -> SeedObjective:
-    evidence = {"generation_conversation_id": conversation_id} if conversation_id is not None else {}
     return SeedObjective(
         value=value,
         dataset_name=dataset_name,
         origin=SeedOrigin.GENERATED,
         is_jinja_template=False,
-        harm_categories=list(request.harm_categories),
-        metadata={**evidence, **request.to_metadata()},
+        harm_categories=list(harm_categories),
+        metadata=dict(metadata or {}),
     )

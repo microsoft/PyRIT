@@ -8,6 +8,9 @@ from abc import abstractmethod
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.models import AttackSeedGroup, SeedDataset, SeedObjective
 
+#: What ``check`` says of a generator that was given no target.
+NO_TARGET = "No target is selected to write the seed groups."
+
 
 class SeedGroupGenerator(SeedDatasetProvider):
     """

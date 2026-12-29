@@ -10,7 +10,7 @@ import logging
 from collections import Counter
 from typing import TYPE_CHECKING, Protocol
 
-from pyrit.datasets import SeedGroupGenerator
+from pyrit.datasets import DatasetFetchError, SeedGroupGenerator
 from pyrit.models import SeedGroupDrawReport, SeedGroupQuery
 from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
@@ -102,10 +102,10 @@ class _AttackSeedGroupSelector:
 
         Raises:
             DatasetConstraintError: If the run can use none of the seed groups that are drawn or written, or not all of
-                a list's, or its generator can't write.
+                a list's.
+            DatasetFetchError: If the generator fails.
             IncompatibleTechniqueError: If a selected technique that must run has none it can use, or no scorer that
                 can judge it.
-            RuntimeError: If the generator fails.
             ValueError: If a dataset must have one scorer, and none can judge all of it.
         """
         seed_groups = self._settings.seed_groups
@@ -138,8 +138,6 @@ class _AttackSeedGroupSelector:
         return draw.seed_groups_by_dataset
 
     async def _generate_async(self, generator: SeedGroupGenerator, *, for_launch: bool) -> list[AttackSeedGroup]:
-        if errors := generator.check():
-            raise DatasetConstraintError(f"The seed groups can't be generated. {' '.join(errors)}")
         # Checked before a launch too, so that it writes nothing that the run can't use.
         placeholder = generator.build_placeholder()
         check = await asyncio.to_thread(self._checker.check, placeholder, dataset_name=INLINE_DATASET_NAME)
@@ -153,7 +151,9 @@ class _AttackSeedGroupSelector:
         try:
             generated = await generator.generate_async()
         except Exception as error:
-            raise RuntimeError(f"The seed groups couldn't be generated. {_describe_failure(error)}") from error
+            raise DatasetFetchError(
+                f"The seed groups couldn't be generated. {_describe_failure(error)}", dataset_name=INLINE_DATASET_NAME
+            ) from error
         return await asyncio.to_thread(self._keep_usable, generated)
 
     def _keep_usable(self, generated: Sequence[AttackSeedGroup]) -> list[AttackSeedGroup]:

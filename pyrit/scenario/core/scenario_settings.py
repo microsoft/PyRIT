@@ -133,6 +133,10 @@ def _resolve_seed_groups(
                 "TargetObjectiveProvider."
             )
         return list(requested)
+    if isinstance(default, SeedGroupGenerator) and not requested.dataset_names:
+        raise DatasetConstraintError(
+            "This scenario writes its own seed groups. Leave out seed_groups, or name stored datasets to draw from."
+        )
     default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
     query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
     _require_allowed_options(query, options=options)

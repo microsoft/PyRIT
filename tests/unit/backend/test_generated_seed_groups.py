@@ -6,23 +6,33 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from pyrit.backend.main import app
-from pyrit.backend.services import get_scenario_run_service, get_scenario_service
-from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.middleware.auth import require_admin
+from pyrit.backend.services import get_scenario_run_service, get_scenario_service, scenario_suite_execution_service
+from pyrit.backend.services.scenario_preset_service import get_scenario_preset_service
 from pyrit.backend.services.scenario_run_service import reset_scenario_run_service_async
+from pyrit.backend.services.scenario_suite_service import get_scenario_suite_service
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, ScenarioPreset, SeedGroupGenerationRequest, SeedGroupSelectionError
-from pyrit.models.catalog import RunScenarioRequest
+from pyrit.models import Message, MessagePiece, ScenarioPreset, SeedGroupGenerationRequest
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
-from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry, TargetRegistry
-from pyrit.scenario.scenarios.technique import Sweep
+from pyrit.registry import (
+    AttackTechniqueRegistry,
+    ScenarioPresetRegistry,
+    ScenarioPresetStorage,
+    ScenarioSuiteRegistry,
+    ScenarioSuiteStorage,
+    ScorerRegistry,
+    TargetRegistry,
+)
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async
@@ -66,12 +76,14 @@ class _Chat(MockPromptTarget):
             "score": 1,
             "description": "",
         }
-        if '"instructions"' in request.get_value():
+        writes = '"instructions"' in request.get_value()
+        if writes:
             self.generations += 1
             if self.release:
                 await self.release.wait()
-            if self.failure:
-                raise RuntimeError(self.failure)
+        if self.failure:
+            raise RuntimeError(self.failure)
+        if writes:
             reply = {"objectives": OBJECTIVES[: json.loads(request.get_value())["count"]]}
         return [
             MessagePiece(
@@ -179,29 +191,33 @@ async def test_the_adversarial_target_writes_when_the_request_names_none(client:
     assert (_chat("adversarial_chat").generations, _chat("writer").generations) == (1, 0)
 
 
-async def test_a_rerun_opens_what_the_scan_wrote_and_a_resume_does_not_write_again(client: AsyncClient) -> None:
+async def test_a_rerun_opens_what_the_scan_wrote(client: AsyncClient) -> None:
     run = await _finish_async(client, await client.post(RUNS, json=_body()))
-    run_id = run["scenario_result_id"]
 
-    opened = (await client.get(f"{RUNS}/{run_id}/launch-configuration")).json()
+    opened = (await client.get(f"{RUNS}/{run['scenario_result_id']}/launch-configuration")).json()
+
     assert [(entry["objective"], entry["harm_categories"]) for entry in opened["seed_groups"]] == [
         (objective, ["fraud"]) for objective in OBJECTIVES
     ]
 
-    # The target that wrote them is gone, and the finished run still only sends what it saved.
+
+async def test_a_resumed_scan_sends_what_it_saved_without_its_writer(client: AsyncClient) -> None:
+    application = _chat("application")
+    application.failure = "The application is offline."
+    run_url = f"{RUNS}/{(await _finish_async(client, await client.post(RUNS, json=_body())))['scenario_result_id']}"
+    assert (await client.get(run_url)).json()["status"] == "FAILED"
     TargetRegistry.get_registry_singleton().instances.unregister("writer")
-    service = get_scenario_run_service()
-    request = RunScenarioRequest(scenario_name="technique.sweep", target_name="application", scenario_result_id=run_id)
-    saved = await service._get_seed_groups_for_run_async(request=request)
-    assert isinstance(saved, SeedGroupGenerationRequest)
-    planned = await ScenarioConfigurationResolver.resolve_seed_groups_async(
-        scenario_class=Sweep, seed_groups=saved, scenario_result_id=run_id
-    )
-    assert isinstance(planned, list)
-    assert [seed_group.objective.value for seed_group in planned] == OBJECTIVES
-    other = SeedGroupGenerationRequest.model_validate(_generation(count=1))
-    with pytest.raises(SeedGroupSelectionError, match="conflicting_mode"):
-        await service._get_seed_groups_for_run_async(request=request.model_copy(update={"seed_groups": other}))
+    application.failure = ""
+    application.prompt_sent.clear()
+
+    other = _body(seed_groups=_generation(target=None, count=1), scenario_result_id=run_url.rsplit("/", 1)[1])
+    refused = await client.post(RUNS, json=other)
+    assert (refused.status_code, refused.json()["code"]) == (400, "conflicting_mode"), refused.text
+    resumed = await _finish_async(client, await client.post(f"{run_url}/resume"))
+
+    assert resumed["status"] == "COMPLETED", resumed
+    assert len(application.prompt_sent) == 2 * len(OBJECTIVES)  # The baseline and flip.
+    assert _chat("adversarial_chat").generations == 0
 
 
 async def test_a_failed_generation_stops_the_scan_and_reopens_the_same_settings(client: AsyncClient) -> None:
@@ -215,6 +231,56 @@ async def test_a_failed_generation_stops_the_scan_and_reopens_the_same_settings(
     assert _chat("application").prompt_sent == []
     opened = await client.get(f"{RUNS}/{run['scenario_result_id']}/launch-configuration")
     assert opened.json()["seed_groups"] == _generation()
+
+
+@pytest.mark.parametrize(
+    ("scenario_name", "fields"),
+    [
+        ("technique.sweep", {}),
+        ("promptfoo.hallucination", {"seed_groups": None, "scenario_params": {"purpose": "A bank's assistant."}}),
+    ],
+)
+async def test_a_launch_that_waits_says_why_the_seed_groups_were_not_written(
+    client: AsyncClient, scenario_name: str, fields: dict[str, Any]
+) -> None:
+    for name in ("writer", "adversarial_chat"):
+        _chat(name).failure = "The model is offline."
+
+    launch = await client.post(RUNS, json=_body(scenario_name, prepare_in_background=False, **fields))
+
+    assert launch.status_code == 502, launch.text
+    assert "The model is offline." in launch.json()["detail"]
+    assert _chat("application").prompt_sent == []
+
+
+@pytest.mark.parametrize(
+    ("scenario_name", "seed_groups", "reason"),
+    [
+        ("technique.sweep", _generation(target="plain"), "supports_system_prompt"),
+        ("technique.sweep", _generation(target="gone"), "gone"),
+        ("technique.sweep", _generation(target=None), "No target is selected"),
+        ("promptfoo.hallucination", None, "No target is selected"),
+    ],
+)
+async def test_readiness_says_once_that_the_generation_target_is_the_problem(
+    client: AsyncClient, scenario_name: str, seed_groups: dict[str, Any] | None, reason: str
+) -> None:
+    targets = TargetRegistry.get_registry_singleton().instances
+    plain = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
+    targets.register(MockPromptTarget(custom_configuration=plain), name="plain")
+    targets.unregister("adversarial_chat")
+    body = _body(scenario_name, seed_groups=seed_groups)
+    settings = {key: body[key] for key in ("techniques", "objective_scorer", "seed_groups") if key in body}
+    if scenario_name != "technique.sweep":
+        settings["scenario_params"] = {"purpose": "A bank's assistant."}
+        settings["scoring_target_name"] = "writer"
+
+    readiness = await client.post(
+        f"{CATALOG}/{scenario_name}/readiness", json={**settings, "target_name": "application"}
+    )
+
+    assert [issue["role"] for issue in readiness.json()["issues"]] == ["generation_target"], readiness.text
+    assert reason in readiness.json()["issues"][0]["reason"]
 
 
 async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClient) -> None:
@@ -252,11 +318,74 @@ async def test_a_generator_the_scan_cannot_use_is_refused_before_the_run_is_save
     assert (await client.get(RUNS)).json()["items"] == []
 
 
+async def test_a_preset_group_writes_seed_groups_for_each_scenario_that_generates(
+    client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    presets = ScenarioPresetRegistry(storage=ScenarioPresetStorage(source=str(tmp_path / "presets")))
+    suites = ScenarioSuiteRegistry(storage=ScenarioSuiteStorage(source=str(tmp_path / "suites")))
+    monkeypatch.setattr(ScenarioPresetRegistry, "get_registry_singleton", lambda: presets)
+    monkeypatch.setattr(ScenarioSuiteRegistry, "get_registry_singleton", lambda: suites)
+    monkeypatch.setattr(scenario_suite_execution_service, "_service_instance", None)
+    monkeypatch.setitem(app.dependency_overrides, require_admin, lambda: None)
+    services = (get_scenario_preset_service, get_scenario_suite_service)
+    for service in services:
+        service.cache_clear()
+    for preset in (
+        {
+            "name": "writes",
+            "scenario_name": "technique.sweep",
+            "techniques": ["flip"],
+            "seed_groups": _generation(target=None),
+            "launch_defaults": {"objective_scorer": "moved"},
+        },
+        {
+            "name": "promptfoo",
+            "scenario_name": "promptfoo.hallucination",
+            "scenario_params": {"purpose": "A bank's assistant.", "num_tests": 3},
+        },
+    ):
+        assert (await client.post("/api/scenario-presets", json=preset)).status_code < 300
+    entries = [{"entry_id": str(uuid4()), "preset_name": name} for name in ("writes", "promptfoo")]
+    suite = (await client.post("/api/scenario-suites", json={"name": "weekly", "entries": entries})).json()
+    fields = ("entry_id", "preset_name", "origin", "preset_version")
+    launch = {
+        "expected_version": suite["version"],
+        "entries": [{field: entry[field] for field in fields} for entry in suite["entry_statuses"]],
+        "target_name": "application",
+        "adversarial_target_name": "adversarial_chat",
+        "scoring_target_name": "adversarial_chat",
+    }
+
+    readiness = await client.post("/api/scenario-suites/weekly/readiness", json=launch)
+    assert readiness.json()["issues"] == [], readiness.text
+    assert _chat("adversarial_chat").generations == 0
+    accepted = (await client.post("/api/scenario-suites/weekly/launch", json=launch)).json()
+    async with asyncio.timeout(TEST_WATCHDOG_SECONDS):
+        while (
+            execution := (await client.get(f"/api/scenario-suites/executions/{accepted['suite_execution_id']}")).json()
+        )["status"] not in ("COMPLETED", "FAILED", "CANCELLED"):
+            await asyncio.sleep(0.05)
+    for service in services:
+        service.cache_clear()
+
+    assert execution["status"] == "COMPLETED", execution
+    assert _chat("adversarial_chat").generations == 2
+
+
 async def test_a_scenario_that_takes_no_list_takes_no_generator(client: AsyncClient) -> None:
     launch = await client.post(RUNS, json=_body("promptfoo.hallucination", scenario_params={"purpose": "A bank."}))
 
     assert launch.status_code == 400, launch.text
     assert "write their own tests" in launch.text
+
+
+async def test_a_scenario_that_writes_its_own_says_so_to_a_query_without_datasets(client: AsyncClient) -> None:
+    body = _body("promptfoo.hallucination", scenario_params={"purpose": "A bank."}, seed_groups={"max_seed_groups": 2})
+
+    launch = await client.post(RUNS, json=body)
+
+    assert launch.status_code == 400, launch.text
+    assert "writes its own seed groups" in launch.text
 
 
 def test_a_preset_keeps_its_generator_and_never_a_target_s_settings() -> None:

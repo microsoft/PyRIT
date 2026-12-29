@@ -17,6 +17,7 @@ from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario import override_default_adversarial_target, resolve_technique_tokens
 from pyrit.scenario.core.scenario_target_defaults import (
+    TargetRoleConfigurationError,
     get_default_adversarial_target,
     validate_default_adversarial_target,
 )
@@ -111,6 +112,7 @@ class ScenarioConfigurationResolver:
         """
         issues, updates, target = cls.resolve_named_roles(scenario_name=scenario_name, request=request)
         configured = request.model_copy(update=updates)
+        seed_groups = updates.get("seed_groups", seed_groups)
         with override_default_adversarial_target(target):
             scenario = cls.create_configured_scenario(
                 scenario_name=scenario_name, request=configured, seed_groups=seed_groups
@@ -151,6 +153,7 @@ class ScenarioConfigurationResolver:
                 cls.resolve_named_roles, scenario_name=scenario_name, request=request
             )
             configured = request.model_copy(update=updates)
+            seed_groups = updates.get("seed_groups", seed_groups)
             with override_default_adversarial_target(target):
                 try:
                     if request.scenario_params:
@@ -195,12 +198,18 @@ class ScenarioConfigurationResolver:
         issues: list[ScenarioConfigurationIssue] = []
         updates: dict[str, Any] = {}
         target = None
-        for field, role in (
-            ("target_name", "objective_target"),
-            ("scoring_target_name", "scoring_target"),
-            ("adversarial_target_name", "adversarial_target"),
+        # A resumed run has its seed groups already, so nothing looks up the target that wrote them.
+        generation = None
+        if isinstance(request.seed_groups, SeedGroupGenerationRequest) and not getattr(
+            request, "scenario_result_id", None
         ):
-            name = getattr(request, field)
+            generation = request.seed_groups
+        for field, role, name in (
+            ("target_name", "objective_target", request.target_name),
+            ("scoring_target_name", "scoring_target", request.scoring_target_name),
+            ("adversarial_target_name", "adversarial_target", request.adversarial_target_name),
+            ("seed_groups", "generation_target", generation.targets.get("generation") if generation else None),
+        ):
             if name is None:
                 continue
             try:
@@ -217,7 +226,7 @@ class ScenarioConfigurationResolver:
                         remediation="Select an available compatible target.",
                     )
                 )
-                updates[field] = None
+                updates[field] = generation.model_copy(update={"targets": {}}) if role == "generation_target" else None
         if request.objective_scorer is not None:
             remediation = "Select the current registered scorer and review its identity."
             try:
@@ -405,11 +414,15 @@ class ScenarioConfigurationResolver:
 
     @classmethod
     def _create_generator(cls, generation: SeedGroupGenerationRequest) -> SeedGroupGenerator:
-        target_name = generation.targets.get("generation")
-        return TargetObjectiveProvider(
-            target=cls.resolve_target(target_name=target_name) if target_name else get_default_adversarial_target(),
-            **generation.request.model_dump(),
-        )
+        target: PromptTarget | None
+        if target_name := generation.targets.get("generation"):
+            target = cls.resolve_target(target_name=target_name)
+        else:
+            try:
+                target = get_default_adversarial_target()
+            except TargetRoleConfigurationError:
+                target = None  # Readiness reports it, unless whoever launches the scan selects one.
+        return TargetObjectiveProvider(target=target, **generation.request.model_dump())
 
     @classmethod
     def resolve_techniques_and_converters(

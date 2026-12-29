@@ -185,7 +185,8 @@ def test_describes_what_it_writes_without_a_purpose() -> None:
     settings = scenario.get_default_dataset_settings()
 
     assert settings.dataset_names == []
-    assert settings.max_seed_groups == Hallucination.DEFAULT_NUM_TESTS
+    assert settings.max_seed_groups == "all"
+    assert scenario.get_default_run_size_estimate().total_attack_count == Hallucination.DEFAULT_NUM_TESTS
 
 
 @pytest.mark.parametrize(
@@ -488,7 +489,7 @@ def test_readiness_requires_adversarial_chat_to_generate_tests() -> None:
     readiness = scenario.readiness_checker.check_targets_and_scorers()
 
     assert scenario.uses_default_adversarial_target
-    assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
+    assert [issue.role for issue in readiness.issues] == ["generation_target"]
 
 
 def _chat_without_system_prompt() -> MockPromptTarget:
@@ -532,7 +533,7 @@ async def test_readiness_checks_the_chat_against_test_generation_only_when_it_ge
 
     readiness = await scenario.readiness_checker.check_async()
 
-    assert readiness.ready is not rejected
+    assert [issue.role for issue in readiness.issues] == (["generation_target"] if rejected else [])
     assert all("supports_system_prompt" in issue.reason for issue in readiness.issues)
     assert chat.prompt_sent == []
 

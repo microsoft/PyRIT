@@ -166,7 +166,9 @@ describe('scenario launch form', () => {
   })
 
   describe('a saved run that writes its seed groups', () => {
-    const initialForm = (seedGroups: RunScenarioRequest['seed_groups'], datasetNames?: string[]): ScenarioLaunchFormState =>
+    const initialForm = (
+      seedGroups: RunScenarioRequest['seed_groups'], datasetNames?: string[], run: Partial<RunScenarioRequest> = {},
+    ): ScenarioLaunchFormState =>
       initialScenarioLaunchForm({
         scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
         targets: [target('chat'), target('writer')],
@@ -176,7 +178,7 @@ describe('scenario launch form', () => {
         defaultTechniques: ['a'],
         dynamicParameters: [],
         initialConversationId: '',
-        initialRun: { scenario_name: 'scenario', seed_groups: seedGroups ?? null },
+        initialRun: { scenario_name: 'scenario', seed_groups: seedGroups ?? null, ...run },
         ...(datasetNames ? { datasetNames } : {}),
       })
     const request = { instructions: 'Move money', count: 7, harm_categories: ['fraud', 'theft'] }
@@ -191,8 +193,10 @@ describe('scenario launch form', () => {
       })
     })
 
-    it('uses the default adversarial target when none is saved, as a preset saves it', () => {
+    it('uses the adversarial target when none is saved: the one the run had, or the default', () => {
       expect(initialForm({ generator: 'target_objective', request }).generation.targetName).toBe('chat')
+      const run = { adversarial_target_name: 'writer' }
+      expect(initialForm({ generator: 'target_objective', request }, undefined, run).generation.targetName).toBe('writer')
     })
 
     it('opens on the datasets a link names', () => {

@@ -238,9 +238,11 @@ export function buildEstimateRequest({
   const addProblem = (field: LaunchProblemField | null, message: string | null | undefined): void => {
     if (message) problems.push({ field, message })
   }
-  const supportsSeedGroups = supportsParameter(scenario, 'seed_groups')
+  // Without a dataset to draw from, a scenario that writes its own seed groups does that.
+  const sendsQuery = supportsParameter(scenario, 'seed_groups') && seedGroupList === null && seedGroupGeneration === null
+    && (!scenario.generates_default_seed_groups || (seedGroupEdits.dataset_names?.length ?? 0) > 0)
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  if (supportsSeedGroups && seedGroupList === null && seedGroupGeneration === null) {
+  if (sendsQuery) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
   if (seedGroupList?.length === 0) addProblem('datasets', 'Add at least one seed group.')
@@ -294,7 +296,7 @@ export function buildEstimateRequest({
     request.seed_groups = seedGroupList
   } else if (generated?.generation) {
     request.seed_groups = generated.generation
-  } else if (supportsSeedGroups && Object.keys(seedGroupEdits).length > 0) {
+  } else if (sendsQuery && Object.keys(seedGroupEdits).length > 0) {
     request.seed_groups = seedGroupEdits
   }
   const sentPresetParams = Object.fromEntries(Object.entries(presetScenarioParams).filter(

@@ -729,7 +729,10 @@ class Scenario(ABC):
             ScenarioDatasetSettings: The description. It can depend on the parameters.
         """
         scenario = self if self._params_resolved else self._with_default_params()
-        return _describe_seed_groups(scenario.get_default_seed_groups(), required_datasets=self.REQUIRED_DATASETS)
+        default = scenario.get_default_seed_groups()
+        # A generator's count isn't a maximum for a query, which draws all of its datasets unless it says less.
+        described = SeedGroupQuery() if isinstance(default, SeedGroupGenerator) else default
+        return _describe_seed_groups(described, required_datasets=self.REQUIRED_DATASETS)
 
     # ===== How the parts work together =====
 

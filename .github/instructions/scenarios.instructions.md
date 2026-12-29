@@ -187,7 +187,9 @@ instead to run exactly those groups (see `Execute`, which builds one from its `o
 `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
-The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.
+The caller passes a `SeedGroupQuery`, a list of `AttackSeedGroup`, or one `SeedGroupGenerator` that writes new seed
+groups when the run launches (such as a `TargetObjectiveProvider`) through the common `seed_groups` parameter. A
+scenario can also return a generator as its default (see `PromptfooScenario`).
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
 refused if it can't use one of its groups; a scenario that can't run a list, or
 rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
@@ -256,8 +258,7 @@ groups.
   scenario has no default datasets and can't run without one, so clients mark the selection required
   instead of checking the scenario name.
 
-Scenarios that still build their requests from a `DatasetAttackConfiguration` (some garak ones and
-Promptfoo) subclass `DatasetConfigurationScenario`, which has hooks of its own such as
+Scenarios that still build their requests from a `DatasetAttackConfiguration` (some garak ones) subclass `DatasetConfigurationScenario`, which has hooks of its own such as
 `get_required_data()`. It is temporary, so don't write a new scenario with it.
 
 ### Resume

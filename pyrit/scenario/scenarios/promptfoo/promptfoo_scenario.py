@@ -9,7 +9,7 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
-from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider, SeedGroupGenerator
+from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
 from pyrit.registry import AttackTechniqueRegistry
@@ -205,9 +205,6 @@ class PromptfooScenario(Scenario):
         )
 
     def _validate_runtime_configuration(self) -> None:
-        # Writing tests needs the adversarial target, even when no selected technique does.
-        writes_tests = isinstance(self.settings.seed_groups, SeedGroupGenerator)
-        self._uses_default_adversarial_chat = True if writes_tests else None
         purpose = self.params.get("purpose")
         if isinstance(purpose, str) and not purpose.strip():
             raise ValueError("purpose must describe the application under test.")

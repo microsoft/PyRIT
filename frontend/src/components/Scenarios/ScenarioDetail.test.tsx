@@ -710,6 +710,44 @@ describe('ScenarioDetail', () => {
       renderDetail('/scanner/launch/foundry.red_team_agent?dataset=harmbench')
       expect(await screen.findByRole('region', { name: 'Datasets' })).toBeInTheDocument()
     })
+
+    it('says why it left out a linked dataset, and writes its own seed groups', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({
+        default_datasets: [], generates_default_seed_groups: true,
+        dataset_options: {
+          mode: 'any', allowed_names: [], total_limit: true, supports_overrides: true, filters: true, compatible_only: true,
+        },
+      }))
+      renderDetail('/scanner/launch/foundry.red_team_agent?dataset=other_policy')
+
+      expect(await screen.findByTestId('omitted-linked-datasets')).toHaveTextContent('other_policy')
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_groups')
+    })
+
+    it.each([
+      ['datasets', false],
+      ['Adversarial Target', true],
+    ])('links a problem with the target that writes to %s', async (field, writesItsOwn) => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue({ ...generating, generates_default_seed_groups: writesItsOwn })
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [{
+        role: 'generation_target', component: 'foundry.red_team_agent', reason: 'It takes no system prompt.',
+        remediation: 'Select another target.',
+      }] })
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await user.click(await screen.findByRole('button', { name: 'Launch scan' }))
+
+      const problems = await screen.findByTestId('launch-problems')
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        `It takes no system prompt. Select another target.Go to ${field}`,
+      ])
+    })
   })
 
   describe('an exact list of seed groups', () => {

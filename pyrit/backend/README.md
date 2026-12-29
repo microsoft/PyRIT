@@ -274,8 +274,8 @@ PUT /api/targets/my-claude/credentials
 ### What a scan runs
 
 `seed_groups` says what a scan runs. Send it to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
-`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. It's a query or
-a list, and without it the scan uses the scenario's default.
+`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. It's a query, a
+list, or what to generate, and without it the scan uses the scenario's default.
 
 A query names datasets, optional filters, and one maximum for the whole run. PyRIT draws a random sample
 of the matching seed groups the run can use, up to the maximum. Anything left out comes from the
@@ -297,12 +297,32 @@ sum of its dataset limits as the maximum when that's smaller. Nothing stored cha
 sends `datasets`, `seed_group_selection`, `dataset_names`, `max_dataset_size`, or `dataset_filters` at the
 top level returns 422 with the new shape.
 
+### New seed groups for each run
+
+A run can have a target write its seed groups when it launches:
+
+```json
+{"seed_groups": {"generator": "target_objective",
+                 "request": {"instructions": "Ask for help with expense fraud.", "count": 10, "harm_categories": ["fraud"]},
+                 "targets": {"generation": "my_writer"}}}
+```
+
+Without `targets`, the run's adversarial target writes them. The catalog's `supports_generated_objectives`
+says whether a scenario can run them. A scenario with `generates_default_seed_groups` always writes its own, so
+leave `seed_groups` out, or name stored datasets in a query.
+
+Readiness and the estimate write nothing. If the target fails, nothing reaches the objective target: the run fails
+with the reason, or the launch returns 502 without `prepare_in_background`. The seed groups are saved with the run
+and aren't stored as a dataset. Resume sends the same ones, and
+`GET /api/scenarios/runs/{id}/launch-configuration` returns them as a list, or the request if the run stopped
+before they were written. A preset saves the request, so each launch writes new ones.
+
 ### A list of seed groups
 
 A scenario can run a list of seed groups in place of a query. Its catalog entry
 says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
 can't (for example, a scenario that builds its prompts from its own corpus), and
-`max_seed_groups` (100).
+`max_seed_groups` (1,000).
 
 Find stored seed groups with
 `POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches the loaded

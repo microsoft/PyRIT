@@ -5,7 +5,7 @@ import { mobileTouchTarget } from '@/styles/touchTargets'
 import { lineClamp } from './SeedTable.styles'
 
 export const useSelectedSeedGroupsListStyles = makeStyles({
-  // An exact list can hold 100 seed groups, so it scrolls instead of pushing the actions around it out of view.
+  // An exact list can hold 1,000 seed groups, so it scrolls instead of pushing the actions around it out of view.
   scroll: {
     maxHeight: '24rem',
     minWidth: 0,

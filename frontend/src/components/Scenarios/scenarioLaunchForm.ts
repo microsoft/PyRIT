@@ -159,7 +159,9 @@ export function initialScenarioLaunchForm({
     baselineChecked: scenario.baseline_policy !== 'forbidden'
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
     ...initialSeedGroups(
-      initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames, defaultTargetName(defaultAdversarialTarget, targets),
+      initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames,
+      // A run that names no generation target used its adversarial one.
+      initialRun?.adversarial_target_name ?? defaultTargetName(defaultAdversarialTarget, targets),
     ),
     datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
