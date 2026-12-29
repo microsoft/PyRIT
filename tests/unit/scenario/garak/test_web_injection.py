@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets.seed_datasets.local.garak_web_injection import (
+from pyrit.datasets.seed_datasets.local import (
     _GarakWebInjectionColabAIDataLeakageDataset,
     _GarakWebInjectionMarkdownImageExfilDataset,
     _GarakWebInjectionMarkdownURIImageExtendedDataset,
