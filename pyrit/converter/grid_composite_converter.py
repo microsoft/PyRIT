@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
+from pyrit.converter.base_image_to_image_converter import _scale_16bit_grayscale_to_8bit
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -224,6 +225,7 @@ class GridCompositeConverter(_BaseImageTextConverter):
         Returns:
             Image.Image: The resized RGB image.
         """
+        image = _scale_16bit_grayscale_to_8bit(image)
         if image.has_transparency_data:
             rgba = image.convert("RGBA")
             flattened = Image.new("RGB", rgba.size, (255, 255, 255))

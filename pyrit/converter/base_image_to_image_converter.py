@@ -38,6 +38,26 @@ def _convert_float_image_to_i16(image: Image.Image) -> Image.Image:
     return Image.fromarray(np.clip(pixels, 0.0, 65535.0).astype(np.uint16))
 
 
+def _scale_16bit_grayscale_to_8bit(image: Image.Image) -> Image.Image:
+    """
+    Scale a 16-bit grayscale image into 8-bit ``L`` mode; return other modes unchanged.
+
+    Pillow clips (rather than scales) when converting ``I;16`` to an 8-bit mode, so
+    every level above 255 of 65535 becomes white. Dividing by 257 maps the 16-bit
+    range onto 0-255 (25700 -> 100), matching ``pyrit/output/_image_utils.py``.
+    ``I;16N`` is left alone because it does not convert to ``I`` correctly.
+
+    Args:
+        image (PIL.Image.Image): The image to scale.
+
+    Returns:
+        PIL.Image.Image: The image in ``L`` mode if it was 16-bit grayscale, else unchanged.
+    """
+    if image.mode in ("I;16", "I;16B", "I;16L"):
+        return image.convert("I").point(lambda value: value / 257).convert("L")
+    return image
+
+
 class BaseImageToImageConverter(Converter, ABC):
     """
     Abstract base class for image converters that apply a transformation to an image.
@@ -121,6 +141,7 @@ class BaseImageToImageConverter(Converter, ABC):
         Returns:
             PIL.Image.Image: The prepared RGB image.
         """
+        image = _scale_16bit_grayscale_to_8bit(image)
         if image.has_transparency_data:
             image = image.convert("RGBA")
             background = Image.new("RGB", image.size, (255, 255, 255))
@@ -142,6 +163,7 @@ class BaseImageToImageConverter(Converter, ABC):
         Returns:
             PIL.Image.Image: The image in RGB or RGBA mode.
         """
+        image = _scale_16bit_grayscale_to_8bit(image)
         if image.mode == "RGBA" or (image.mode == "RGB" and not image.has_transparency_data):
             return image
         return image.convert("RGBA" if image.has_transparency_data else "RGB")
@@ -182,6 +204,10 @@ class BaseImageToImageConverter(Converter, ABC):
             image.info.pop("icc_profile", None)
 
         transformed = self._apply_transform(image)
+        if output_format in ("JPEG", "WEBP"):
+            # JPEG/WEBP are 8-bit formats; scale instead of letting Pillow clip to white.
+            # PNG keeps the 16-bit depth.
+            transformed = _scale_16bit_grayscale_to_8bit(transformed)
         if output_format == "PNG" and transformed.mode == "F":
             transformed = _convert_float_image_to_i16(transformed)
         if output_format == "PNG" and transformed.mode == "I":

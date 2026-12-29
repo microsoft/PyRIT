@@ -11,7 +11,10 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from pyrit.common._image_url_downloader import _download_image_from_url_async
-from pyrit.converter.base_image_to_image_converter import _convert_float_image_to_i16
+from pyrit.converter.base_image_to_image_converter import (
+    _convert_float_image_to_i16,
+    _scale_16bit_grayscale_to_8bit,
+)
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -188,6 +191,9 @@ class ImageCompressionConverter(Converter):
             f"output format={output_format}, original size={original_size} bytes"
         )
 
+        if output_format in ("JPEG", "WEBP"):
+            # 8-bit formats: scale 16-bit grayscale instead of clipping it to white.
+            image = _scale_16bit_grayscale_to_8bit(image)
         # Handle images with transparency when converting to JPEG
         if output_format == "JPEG":
             if image.has_transparency_data:

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal
 
 from PIL import Image
 
+from pyrit.converter.base_image_to_image_converter import _scale_16bit_grayscale_to_8bit
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 
@@ -86,7 +87,7 @@ class LSBImageStegoConverter(Converter):
                 raise ValueError("Please provide a valid carrier_image_path")
             with Image.open(self._carrier_image_path) as img:
                 img.load()
-                self._base_image = img.convert(self._channels).copy()
+                self._base_image = _scale_16bit_grayscale_to_8bit(img).convert(self._channels).copy()
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(

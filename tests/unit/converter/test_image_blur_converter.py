@@ -95,6 +95,10 @@ def test_image_blur_converter_preserves_size(size: tuple[int, int]) -> None:
 @pytest.mark.parametrize("mode", ["L", "1", "P", "I;16", "CMYK"])
 def test_image_blur_converter_handles_non_rgb_modes(mode: str) -> None:
     image = _sharp_edge("L").convert(mode)
+    if mode == "I;16":
+        # A real 16-bit image spans 0-65535; L -> I;16 alone leaves values in 0-255,
+        # which correctly scales to near-black. Scale the fixture to the full range.
+        image = image.point(lambda value: value * 257)
 
     blurred = _transform_png(ImageBlurConverter(), image)
 

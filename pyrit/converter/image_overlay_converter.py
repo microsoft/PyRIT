@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from pyrit.common import get_mime_type
+from pyrit.converter.base_image_to_image_converter import _scale_16bit_grayscale_to_8bit
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -104,6 +105,7 @@ class ImageOverlayConverter(Converter):
         Returns:
             Image.Image: The composited result image.
         """
+        overlay = _scale_16bit_grayscale_to_8bit(overlay)
         if self._overlay_size is not None:
             overlay = overlay.resize(self._overlay_size, Image.Resampling.LANCZOS)
 
@@ -123,7 +125,7 @@ class ImageOverlayConverter(Converter):
                 "result will be unchanged from the base."
             )
 
-        base = base.convert("RGBA")
+        base = _scale_16bit_grayscale_to_8bit(base).convert("RGBA")
         # Composite with source-over so translucent overlay pixels blend with the base
         # instead of being scaled by their own alpha twice (paste with mask=overlay).
         layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
