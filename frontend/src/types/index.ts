@@ -3000,6 +3000,7 @@ export interface ScenarioDecompositionStep {
   status: string
   objective: string | null
   score: ScenarioProgressScore | null
+  error_message?: string | null
   attack_result_id: string | null
   conversation_id: string | null
   child_conversations: ScenarioStepConversation[]

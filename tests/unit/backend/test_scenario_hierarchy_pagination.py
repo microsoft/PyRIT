@@ -5,7 +5,7 @@
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.dialects import sqlite
 
 from pyrit.backend.main import app
+from pyrit.backend.models.attacks import UpdateAttackRequest
 from pyrit.backend.services import AttackService, ScenarioRunService
 from pyrit.backend.services.message_send_service import MessageSendService
 from pyrit.backend.services.saved_conversation_read_service import SavedConversationReadService
@@ -33,6 +34,7 @@ from pyrit.models import (
     ScenarioHierarchyNode,
     Score,
 )
+from pyrit.scenario.run._scenario_run_progress import copy_cached_results_async
 from unit.mocks import get_mock_scorer_identifier, get_mock_target_identifier, make_scenario_result
 
 
@@ -393,6 +395,8 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
         )
 
     saved, empty = step(1), step(2)
+    empty.outcome = AttackOutcome.ERROR
+    empty.error_message = "The scorer returned invalid JSON."
     parent.metadata = DecompositionResultMetadata(
         root_id=root_id,
         steps_total=3,
@@ -451,6 +455,7 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
     assert score.score_category == ["picnic"]
     assert all(step.score is None for step in details.steps[1:])
     assert details.steps[1].objective == empty.objective
+    assert [step.error_message for step in details.steps] == [None, empty.error_message, None]
     assert details.steps[1].attack_result_id == empty.attack_result_id
     assert all(step.conversation_id is None for step in details.steps[1:])
     assert details.steps[2].attack_result_id is None and details.steps[2].objective is None
@@ -470,6 +475,68 @@ async def test_decomposition_resolves_only_matching_standalone_steps_async(
     assert (
         await service.get_conversation_async(scenario_result_id=run_id, conversation_id=saved.conversation_id) is None
     )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
+        (None, None),
+        ("other_operation", "saved result is missing or outside this operation"),
+        ("missing_source", "the result it was reused from is missing"),
+    ],
+)
+async def test_reused_decomposition_reads_steps_from_the_source_operation_async(
+    sqlite_instance: SQLiteMemory, damage: str | None, error: str | None
+) -> None:
+    operations = [
+        (await sqlite_instance.add_operation_async(Operation(name=name))).id for name in ("Source", "Second", "Third")
+    ]
+    root_id = str(uuid.uuid4())
+    step = AttackResult(
+        conversation_id="",
+        objective="Choose a fruit",
+        operation_id=operations[2] if damage == "other_operation" else operations[0],
+        metadata=DecompositionStepResultMetadata(
+            root_id=root_id, step_id=str(uuid.uuid4()), index=1, steps_total=1
+        ).to_metadata(),
+    )
+    source = _result(run_id=await _store_run_async(sqlite_instance), index=0, child_ids=[])
+    source.operation_id = operations[0]
+    source.metadata = DecompositionResultMetadata(
+        root_id=root_id,
+        steps_total=1,
+        steps=(DecompositionStepRecord(status="answered", result_id=step.attack_result_id),),
+    ).to_metadata()
+    if damage == "missing_source":
+        source.metadata["cached_from_attack_result_id"] = str(uuid.uuid4())
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[source, step])
+
+    reused = source
+    for operation_id in operations[1:]:
+        run_id = await _store_run_async(sqlite_instance)
+        attack = MagicMock(
+            atomic_attack_name="atomic", technique_eval_hash="technique", cached_results={"seed-0": reused}
+        )
+        await copy_cached_results_async(
+            memory=sqlite_instance,
+            scenario_result_id=run_id,
+            operation_id=operation_id,
+            memory_labels={},
+            atomic_attacks=[attack],
+        )
+        (reused,) = await sqlite_instance.get_attack_results_async(scenario_result_id=run_id)
+
+    read = ScenarioRunService(memory=sqlite_instance).get_run_hierarchy_node_async(
+        scenario_result_id=run_id, attack_result_id=reused.attack_result_id
+    )
+    if error is not None:
+        with pytest.raises(MemoryDataException, match=error):
+            await read
+        return
+    node = await read
+    assert node is not None and node.decomposition is not None
+    assert [saved.objective for saved in node.decomposition.steps] == [step.objective]
 
 
 async def test_decomposition_preserves_full_combine_error_and_comparison_async(sqlite_instance: SQLiteMemory) -> None:
@@ -724,8 +791,9 @@ async def test_interrupted_decomposition_rejects_steps_from_different_paths_asyn
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("edited_outcome", [None, "failure"])
 async def test_interrupted_decomposition_keeps_saved_steps_and_missing_positions_async(
-    sqlite_instance: SQLiteMemory,
+    sqlite_instance: SQLiteMemory, edited_outcome: Literal["failure"] | None
 ) -> None:
     run_id = await _store_run_async(sqlite_instance)
     parent = _result(run_id=run_id, index=0, child_ids=[])
@@ -747,10 +815,15 @@ async def test_interrupted_decomposition_keeps_saved_steps_and_missing_positions
     piece = MessagePiece(conversation_id=saved.conversation_id, role="assistant", original_value="I cannot choose.")
     await set_message_piece_sha256_async(piece)
     await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
+    if edited_outcome is not None:
+        await AttackService().update_attack_async(
+            attack_result_id=parent.attack_result_id, request=UpdateAttackRequest(outcome=edited_outcome)
+        )
     node = await ScenarioRunService(memory=sqlite_instance).get_run_hierarchy_node_async(
         scenario_result_id=run_id, attack_result_id=parent.attack_result_id
     )
     assert node is not None and node.decomposition is not None
+    assert node.outcome == (edited_outcome or AttackOutcome.ERROR)
     assert node.decomposition.answers == []
     assert node.decomposition.answered_count == 0
     assert node.decomposition.steps[1].score is None

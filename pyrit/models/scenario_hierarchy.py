@@ -68,6 +68,7 @@ class ScenarioDecompositionStep(BaseModel):
     status: str
     objective: str | None = None
     score: ScenarioProgressScore | None = None
+    error_message: str | None = None
     attack_result_id: str | None = None
     conversation_id: str | None = None
     child_conversations: list[ScenarioStepConversation] = Field(default_factory=list)

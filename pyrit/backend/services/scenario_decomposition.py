@@ -10,7 +10,6 @@ from pydantic import ValidationError
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
-    AttackOutcome,
     AttackResult,
     AttackResultSelection,
     DecompositionResultMetadata,
@@ -105,6 +104,19 @@ async def _resolve_steps_async(
     if not requested:
         return
 
+    # A reused result belongs to the new run's operation, but its steps stay in the operation that ran them.
+    operation_id = parent.operation_id
+    source_id = parent.metadata.get("cached_from_attack_result_id")
+    if source_id is not None:
+        sources = await memory.get_attack_results_async(
+            attack_result_ids=[source_id], result_selection=AttackResultSelection.ALL_RESULTS
+        )
+        if not sources:
+            raise MemoryDataException(
+                message=f"Decomposition {parent.attack_result_id}: the result it was reused from is missing."
+            )
+        operation_id = sources[0].operation_id
+
     async def read_standalone_async(ids: list[str]) -> list[AttackResult]:
         # Step executions and their descendants have no scenario attribution.
         children = await memory.get_attack_results_async(
@@ -112,7 +124,7 @@ async def _resolve_steps_async(
             include_scenario_attacks=False,
             result_selection=AttackResultSelection.ALL_RESULTS,
         )
-        return [child for child in children if child.operation_id == parent.operation_id]
+        return [child for child in children if child.operation_id == operation_id]
 
     first_by_owner: dict[str, DecompositionStepResultMetadata] = {}
 
@@ -122,7 +134,6 @@ async def _resolve_steps_async(
         path.validate_step_placement(
             placement=placement,
             index=index,
-            interrupted=owner.outcome == AttackOutcome.ERROR,
             first=first_by_owner.setdefault(owner.attack_result_id, placement),
         )
 
@@ -141,6 +152,7 @@ async def _resolve_steps_async(
             raise MemoryDataException(message=f"{location}: saved result has invalid step placement.") from exc
         step.objective = result.objective
         step.score = _step_score(result)
+        step.error_message = result.error_message
         destinations = {result.attack_result_id: result}
         reader = LinkedStepReader(read_async=read_standalone_async, links=_saved_links)
         try:

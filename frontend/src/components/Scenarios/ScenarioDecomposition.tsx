@@ -55,6 +55,7 @@ export default function ScenarioDecomposition({ scenarioResultId, attackResultId
                 </> : step.objective != null && <Text className={styles.meta}>No score saved</Text>}
               </div>
               {step.objective && <Text className={styles.objective}>{step.objective}</Text>}
+              {step.error_message && <Text className={styles.objective}>Error: {step.error_message}</Text>}
               <div className={styles.actions}>
                 {step.attack_result_id && step.conversation_id ? (
                   <Link className={styles.conversationLink} state={conversationState}

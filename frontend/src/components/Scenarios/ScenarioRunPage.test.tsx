@@ -571,7 +571,7 @@ describe('ScenarioRunPage', () => {
     }
   })
 
-  it('shows step scores and rationales independently of the parent and conversation links', async () => {
+  it('shows step scores, errors, and rationales independently of the parent and conversation links', async () => {
     const user = userEvent.setup()
     const parent = { ...ATTEMPT, has_decomposition: true, conversation_id: '' }
     state = makeState({ results: [parent] })
@@ -595,6 +595,8 @@ describe('ScenarioRunPage', () => {
             score: { scorer_name: 'MenuJudge', score_type: 'float_scale', status: 'complete', score_value: '0.75' } },
           { ...step, index: 4, attack_result_id: null, conversation_id: null, objective: 'Choose a spot',
             score: { scorer_name: 'SpotJudge', score_type: 'true_false', status: 'undetermined', score_value: null } },
+          { ...step, index: 5, status: 'no_reply', attack_result_id: 'games', conversation_id: 'chat-4', objective: 'Choose a game',
+            score: null, error_message: 'The scorer returned invalid JSON.' },
         ],
       },
     })
@@ -612,6 +614,8 @@ describe('ScenarioRunPage', () => {
     expect(within(steps[1]).queryByRole('button')).not.toBeInTheDocument()
     expect(within(steps[2]).getByRole('button', { name: '0.75: View objective score for step 3' })).toBeVisible()
     expect(within(steps[3]).getByRole('button', { name: 'Undetermined: View objective score for step 4' })).toBeVisible()
+    expect(within(steps[4]).getByText('Error: The scorer returned invalid JSON.')).toBeVisible()
+    expect(within(steps[4]).getByRole('link', { name: 'Open conversation for step 5' })).toBeVisible()
     await user.click(within(steps[0]).getByRole('button', { name: 'False: View objective score for step 1' }))
     expect(await screen.findByText('No fruit was selected.')).toBeVisible()
     expect(screen.getByText('FruitJudge')).toBeVisible()
