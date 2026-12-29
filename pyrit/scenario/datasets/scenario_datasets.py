@@ -9,7 +9,11 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from pyrit.datasets import find_missing_datasets_async, load_datasets_async
+from pyrit.datasets import (
+    find_missing_datasets_async,
+    get_dataset_names_differing_from_packaged_async,
+    load_datasets_async,
+)
 from pyrit.models import (
     DatasetSelectionMode,
     ScenarioDatasetOptions,
@@ -159,12 +163,24 @@ class ScenarioDatasets:
         """
         Load the run's datasets that aren't stored. Stored ones stay as they are.
 
+        A warning names the stored ones that ship with PyRIT but differ from the version this PyRIT build installs.
+
         Raises:
             DatasetConstraintError: If nothing can load a missing dataset.
             DatasetFetchError: If a dataset can't be fetched.
         """
+        # Checked before loading, so only the copies the run keeps are read.
+        differing = await get_dataset_names_differing_from_packaged_async(
+            dataset_names=self._names, memory=self._memory
+        )
         with provider_errors_as_constraint_errors():
             await load_datasets_async(names=self._names, providers=self._get_providers())
+        if differing:
+            logger.warning(
+                f"The run uses the stored copies of {differing}, which differ from the versions this PyRIT build "
+                "installs. To use those versions, reload the datasets on the Datasets page or with "
+                "load_datasets_async(names=..., reload=True); that replaces the stored copies, including any edits."
+            )
 
     def _get_permitted_names(self) -> set[str] | None:
         # None means any dataset.

@@ -71,6 +71,12 @@ Datasets can be loaded from local YAML files or fetched remotely from sources li
 A scan loads the selected datasets that aren't stored yet from their providers. It never changes a stored dataset, so
 edits and generated datasets are kept.
 
+The stored copy of a dataset that ships with PyRIT can differ from the installed version, because PyRIT was upgraded
+or because someone edited the copy. A scan that uses such a copy logs a warning that names the dataset, and the
+scanner marks it **Differs from this PyRIT build**. To use the installed version, reload the dataset; that replaces
+the stored copy, including any edits. Datasets whose names don't ship with PyRIT aren't checked.
+`get_dataset_names_differing_from_packaged_async` runs the same check in Python.
+
 To get a new copy of a stored dataset, choose **Reload** on its page in the GUI, or call:
 
 ```python

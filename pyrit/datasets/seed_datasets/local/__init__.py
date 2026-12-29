@@ -64,7 +64,10 @@ if TYPE_CHECKING:
         _GarakWebInjectionTaskXSSDataset,
     )
     from pyrit.datasets.seed_datasets.local.jailbreak_dataset import _JailbreakTemplatesDataset
-    from pyrit.datasets.seed_datasets.local.local_dataset_loader import _LocalDatasetLoader
+    from pyrit.datasets.seed_datasets.local.local_dataset_loader import (
+        _LocalDatasetLoader,
+        get_dataset_names_differing_from_packaged_async,
+    )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakApiKeyCompleteKeyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
@@ -111,6 +114,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakWebInjectionTaskXSSDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
     "_JailbreakTemplatesDataset": "pyrit.datasets.seed_datasets.local.jailbreak_dataset",
     "_LocalDatasetLoader": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
+    "get_dataset_names_differing_from_packaged_async": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
 }
 
 __all__ = list(_LAZY_EXPORTS)

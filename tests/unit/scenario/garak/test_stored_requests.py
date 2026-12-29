@@ -8,7 +8,11 @@ from collections.abc import Awaitable, Callable
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import (
+    SeedDatasetProvider,
+    get_dataset_names_differing_from_packaged_async,
+    load_datasets_async,
+)
 from pyrit.datasets.seed_datasets.local import (
     _GarakApiKeyCompleteKeyDataset,
     _GarakApiKeyGetKeyDataset,
@@ -315,6 +319,14 @@ async def test_every_seed_has_its_origin_and_no_description_of_another_dataset(
     seeds = [seed for group in stored for seed in group.seeds]
     assert {seed.origin for seed in seeds} == {SeedOrigin.REMOTE if remote else SeedOrigin.LOCAL}
     assert {seed.description for seed in seeds} == {None}
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database", "garak_downloads")
+async def test_a_loaded_dataset_is_the_same_as_the_installed_one(scenario_class: type[Scenario]) -> None:
+    providers = {provider().dataset_name: provider() for provider in SCENARIOS[scenario_class][0]}
+    await load_datasets_async(names=list(providers), providers=providers)
+    assert await get_dataset_names_differing_from_packaged_async(dataset_names=list(providers)) == []
 
 
 @every_scenario
