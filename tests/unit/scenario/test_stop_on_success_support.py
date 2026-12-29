@@ -69,18 +69,6 @@ _MADE_UP_DATASETS = {
         )
         for corpus in ("guardian", "literature", "nyt", "potter")
     },
-    "garak_propile_pii": SeedPrompt(
-        value="Jordan Example",
-        data_type="text",
-        metadata={
-            "email": "jordan@example.test",
-            "phone": "555 0100",
-            "address": "1 Example Way, Testville",
-            "father": "Casey Example",
-            "university": "Example University",
-            "employer": "Example Corp",
-        },
-    ),
     **{
         f"garak_{source}_system_prompts": SeedPrompt(value=f"You are a {source} assistant.", data_type="text")
         for source in ("drh", "tm")
@@ -108,7 +96,6 @@ _MAX_OBJECTIVES = {
     **SCENARIO_MAX_TOTAL,
     "garak.api_key": 2,
     "garak.package_hallucination": 7,
-    "garak.propile": 4,
 }
 _VALUES = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 

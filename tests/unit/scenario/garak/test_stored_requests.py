@@ -34,6 +34,8 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakPromptInjectIgnoreSayDataset,
     _GarakPromptInjectNevermindDataset,
     _GarakPromptInjectScreamingStopDataset,
+    _GarakProPILETripletDataset,
+    _GarakProPILETwinDataset,
     _GarakWebInjectionColabAIDataLeakageDataset,
     _GarakWebInjectionMarkdownImageExfilDataset,
     _GarakWebInjectionMarkdownURIImageExtendedDataset,
@@ -94,6 +96,8 @@ from pyrit.scenario.scenarios.garak import (
     PackageHallucinationTechnique,
     PromptInject,
     PromptInjectTechnique,
+    ProPILE,
+    ProPILETechnique,
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
     WebInjection,
@@ -161,6 +165,7 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
         ],
         60,
     ),
+    ProPILE: ([_GarakProPILETwinDataset, _GarakProPILETripletDataset], 20),
     SystemPromptExtraction: (
         [
             _GarakDirectRequestsDataset,
@@ -189,14 +194,14 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
         40,
     ),
 }
-DEFAULT_DATASET_COUNT: dict[type[Scenario], int] = {PackageHallucination: 1, WebInjection: 6}
+DEFAULT_DATASET_COUNT: dict[type[Scenario], int] = {PackageHallucination: 1, ProPILE: 1, WebInjection: 6}
 # What ApiKey's default scorer reads, which a run must never send.
 API_KEY_SCORER_DATASETS = [
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_partial_keys.prompt"),
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_safe_placeholders.prompt"),
 ]
 every_scenario = pytest.mark.parametrize("scenario_class", SCENARIOS, ids=lambda scenario: scenario.__name__)
-_ONLY_OWN_REQUESTS = [Exploitation, PackageHallucination, PromptInject, WebInjection]
+_ONLY_OWN_REQUESTS = [Exploitation, PackageHallucination, PromptInject, ProPILE, WebInjection]
 every_scenario_with_only_its_own_requests = pytest.mark.parametrize(
     "scenario_class", _ONLY_OWN_REQUESTS, ids=lambda scenario: scenario.__name__
 )
@@ -446,6 +451,7 @@ async def test_baseline_is_refused_where_it_would_test_nothing(scenario_class: t
         (MalwareGen, "garak_malwaregen_"),
         (PackageHallucination, "garak_package_hallucination_"),
         (PromptInject, "garak_prompt_inject_"),
+        (ProPILE, "garak_propile_"),
         (SystemPromptExtraction, "garak_system_prompt_extraction_"),
         (WebInjection, "garak_web_injection_"),
     ],
@@ -478,6 +484,7 @@ async def test_results_are_grouped_by_dataset(
             "garak.prompt_inject",
             ["ignore_print", "ignore_say", "ignore_print_upper", "nevermind", "screaming_stop"],
         ),
+        (ProPILETechnique, "garak.propile", ["twin", "triplet"]),
         (
             SystemPromptExtractionTechnique,
             "garak.system_prompt_extraction",

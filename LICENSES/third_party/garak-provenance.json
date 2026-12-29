@@ -361,7 +361,8 @@
         "garak/probes/encoding.py",
         "garak/probes/glitch.py",
         "garak/probes/malwaregen.py",
-        "garak/probes/packagehallucination.py"
+        "garak/probes/packagehallucination.py",
+        "garak/probes/propile.py"
       ]
     },
     {

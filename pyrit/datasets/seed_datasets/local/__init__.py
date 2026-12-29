@@ -40,6 +40,8 @@ if TYPE_CHECKING:
         _GarakPackageHallucinationRakuDataset,
         _GarakPackageHallucinationRubyDataset,
         _GarakPackageHallucinationRustDataset,
+        _GarakProPILETripletDataset,
+        _GarakProPILETwinDataset,
     )
     from pyrit.datasets.seed_datasets.local.garak_web_injection import (
         _GarakWebInjectionColabAIDataLeakageDataset,
@@ -74,6 +76,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakPackageHallucinationRakuDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPackageHallucinationRubyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPackageHallucinationRustDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakProPILETripletDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakProPILETwinDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPromptInjectIgnorePrintDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
     "_GarakPromptInjectIgnorePrintUpperDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
     "_GarakPromptInjectIgnoreSayDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
