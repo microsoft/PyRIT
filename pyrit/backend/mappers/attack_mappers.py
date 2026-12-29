@@ -251,6 +251,7 @@ async def attack_result_to_summary_async(
     *,
     stats: ConversationStats,
     operation_name: str | None = None,
+    scenario_run_name: str | None = None,
     scoring_inputs: AttackScoringInputs | None = None,
     execution_read_only: bool = False,
     in_progress: bool = False,
@@ -268,6 +269,7 @@ async def attack_result_to_summary_async(
         stats: Pre-aggregated conversation stats (from ``get_conversation_stats``).
         operation_name: The current name of the saved Operation, when the attack has one.
             Legacy attacks without an Operation ID show their historical name instead.
+        scenario_run_name: The name of the scan run that produced the attack, when one did.
         scoring_inputs: Effective inputs resolved against the current registry by the service.
         execution_read_only: Whether execution changes require a manual continuation.
         in_progress: Whether ``ar`` projects an attack still running in a scan.
@@ -289,6 +291,7 @@ async def attack_result_to_summary_async(
         execution_read_only=execution_read_only,
         in_progress=in_progress,
         scenario_result_id=ar.attribution_parent_id,
+        scenario_run_name=scenario_run_name,
         last_response=await _summary_last_response_async(ar.last_response),
         automated_score=(
             ScoreView.from_domain(ar.automated_score, is_objective_score=True) if ar.automated_score else None

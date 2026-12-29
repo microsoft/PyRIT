@@ -51,13 +51,14 @@ for (const width of [1280, 390]) {
     await expect(page.getByTestId("converter-filter")).toHaveCount(0);
     await expect(page.getByTestId("converter-match-mode-toggle")).toHaveCount(0);
     expect(await table.getByRole("columnheader").allTextContents()).toEqual([
-      "Status", "Objective", "Target", "Operator", "Operation", "Labels", "Last Update",
+      "Status", "Objective", "Target", "Operator", "Operation", "Scan", "Labels", "Last Update",
     ]);
-    await expect(row.getByRole("cell")).toHaveCount(7);
+    await expect(row.getByRole("cell")).toHaveCount(8);
     await expect(row.getByRole("cell").nth(1)).toHaveText(objective);
     await expect(row.getByRole("cell").nth(3)).toHaveText("history-test");
     await expect(row.getByRole("cell").nth(4)).toHaveText(operation.name);
-    await expect(row.getByRole("cell").nth(5)).toHaveText("category: history");
+    await expect(row.getByRole("cell").nth(5)).toHaveText("—");
+    await expect(row.getByRole("cell").nth(6)).toHaveText("category: history");
     const objectiveButton = row.getByRole("button", { name: `Open attack: ${objective}`, exact: true });
     await expect(objectiveButton).toHaveText(objective);
     await expect(row.getByTestId(`open-attack-${created.attack_result_id}`)).toHaveCount(0);

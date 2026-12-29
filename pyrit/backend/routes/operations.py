@@ -129,10 +129,11 @@ async def get_operation_finding_fields_async(operation_id: UUID) -> FindingField
 @router.get("/{operation_id}", response_model=OperationDetail)
 async def get_operation_async(operation_id: UUID) -> OperationDetail:
     """
-    Read one operation with the counts of findings, attacks, and scenario runs that refer to it by ID.
+    Read one operation with what refers to it by ID: counts of its findings and attacks, and its scenarios.
 
     Returns:
-        OperationDetail: The requested operation and its usage.
+        OperationDetail: The requested operation, its usage, its finding counts by severity, its attack counts by
+            outcome, and its scenarios.
     """
     return await _require_operation_async(OperationService().get_detail_async(operation_id))
 
@@ -140,7 +141,7 @@ async def get_operation_async(operation_id: UUID) -> OperationDetail:
 @router.patch("/{operation_id}", response_model=Operation)
 async def update_operation_async(*, operation_id: UUID, request: OperationUpdateRequest) -> Operation:
     """
-    Rename an operation or replace its description. Omitted fields are unchanged and the last save wins.
+    Rename an operation or replace its description or summary. Omitted fields are unchanged and the last save wins.
 
     Returns:
         Operation: The updated operation.

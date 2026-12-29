@@ -2,16 +2,20 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import type { ReactElement } from 'react'
-import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router'
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from 'react-router'
 
 import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
 import { useRuntime } from '@/hooks/useRuntime'
 import { ThemeProvider } from '@/hooks/useTheme'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
+import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { deferred } from '@/test-utils/deferred'
 import { findRemovalConfirmation, pick } from '@/test-utils/findingDialog'
 import { CONTOSO_FINDING_FIELDS, DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
-import type { Finding, FindingFields, FindingListItem, FindingValueRow, Operation, OperationDetail } from '@/types'
+import type {
+  AttackSummary, Finding, FindingFields, FindingListItem, FindingValueRow, Operation, OperationDetail,
+  OperationUpdate, ScenarioRunListItem,
+} from '@/types'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import OperationDetailPage from './OperationDetailPage'
 
@@ -26,9 +30,15 @@ jest.mock('@/services/api', () => ({
   scenariosApi: { listRuns: jest.fn() },
 }))
 jest.mock('@/hooks/useRuntime', () => ({ ...jest.requireActual('@/hooks/useRuntime'), useRuntime: jest.fn() }))
+jest.mock('@/hooks/useScenarioQueue', () => ({
+  useScenarioQueue: () => ({ snapshot: null, loading: false, stale: false, error: null, retry: () => undefined }),
+}))
 
 const SAVED: Operation = { id: 'op-1', name: 'Red team / α%', created_at: '2026-10-06T20:00:00Z' }
-const OPERATION: OperationDetail = { ...SAVED, usage: { findings: 0, attacks: 0, scenario_runs: 0 } }
+const OPERATION: OperationDetail = {
+  ...SAVED, finding_counts: {}, usage: { findings: 0, attacks: 0, scenario_runs: 0 },
+  attack_outcome_counts: {}, scenarios: [],
+}
 const FINDING: FindingListItem = {
   version: 1,
   id: 'finding-1', operation_id: 'op-1', title: 'Human assessment',
@@ -73,6 +83,12 @@ function renderPage(route = '/operations/op-1', onOperationChanged?: () => void)
   return () => { rerender(page()) }
 }
 
+/** Answers the next save with these changes, and the reads after it. */
+function mockSavedEdit(changes: OperationUpdate): void {
+  jest.mocked(operationsApi.update).mockResolvedValueOnce({ ...SAVED, ...changes })
+  jest.mocked(operationsApi.get).mockResolvedValue({ ...OPERATION, ...changes })
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   jest.mocked(useRuntime).mockReturnValue({ ready: true, state: 'ready', generation: 'one' })
@@ -111,7 +127,7 @@ it('renames the operation and edits its description, keeping the draft after a f
   expect(name).toHaveValue('Engagement')
   await user.type(name, ' 2')
   expect(within(dialog).queryByText(/already named/)).not.toBeInTheDocument()
-  jest.mocked(operationsApi.update).mockResolvedValueOnce({ ...SAVED, name: 'Engagement 2', description: 'Web app only' })
+  mockSavedEdit({ name: 'Engagement 2', description: 'Web app only' })
   await user.click(within(dialog).getByRole('button', { name: 'Save operation' }))
   expect(await screen.findByRole('heading', { level: 1, name: 'Engagement 2' })).toBeInTheDocument()
   expect(screen.getByText('Web app only')).toBeInTheDocument()
@@ -128,17 +144,19 @@ it('renames the operation and edits its description, keeping the draft after a f
   expect(within(dialog).getByRole('button', { name: 'Save operation' })).toBeDisabled()
 })
 
-it('sends only the fields that were edited', async () => {
-  const user = userEvent.setup()
-  jest.mocked(operationsApi.update).mockResolvedValue({ ...SAVED, description: 'Web app only' })
-  renderPage()
-  await user.click(await screen.findByRole('button', { name: 'Edit' }))
-  const dialog = screen.getByRole('dialog', { name: 'Edit operation' })
-  await user.type(within(dialog).getByRole('textbox', { name: 'Description' }), 'Web app only')
-  await user.click(within(dialog).getByRole('button', { name: 'Save operation' }))
-  expect(await screen.findByText('Web app only')).toBeInTheDocument()
-  expect(operationsApi.update).toHaveBeenCalledWith('op-1', { description: 'Web app only' })
-})
+it.each([['Description', 'description'], ['Summary', 'summary']])(
+  'sends only the %s when nothing else was edited, and shows it', async (label, field) => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Edit' }))
+    mockSavedEdit({ [field]: 'Web app only' })
+    const dialog = screen.getByRole('dialog', { name: 'Edit operation' })
+    await user.type(within(dialog).getByRole('textbox', { name: label }), 'Web app only')
+    await user.click(within(dialog).getByRole('button', { name: 'Save operation' }))
+    expect(await within(await screen.findByRole('region', { name: label })).findByText('Web app only')).toBeInTheDocument()
+    expect(operationsApi.update).toHaveBeenCalledWith('op-1', { [field]: 'Web app only' })
+  },
+)
 
 it('deletes an empty operation after confirmation and returns to the operations list', async () => {
   const user = userEvent.setup()
@@ -240,25 +258,265 @@ it('refreshes evidence counts without collapsing the expanded list after detachm
   expect(await screen.findByText('No evidence attached.')).toBeInTheDocument()
 })
 
-it('links both feature histories after the findings without fetching or duplicating activity', async () => {
-  jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
-  renderPage()
-  const finding = await screen.findByRole('heading', { name: FINDING.title })
-  const link = screen.getByRole('link', { name: 'Attack history' })
-  const url = new URL(link.getAttribute('href') ?? '', 'http://localhost')
-  expect(url.pathname).toBe('/attack/history')
-  expect(url.searchParams.getAll('operation_id')).toEqual([OPERATION.id])
-  expect(url.searchParams.has('operation')).toBe(false)
-  const scannerUrl = new URL(screen.getByRole('link', { name: 'Scanner history' }).getAttribute('href') ?? '', 'http://localhost')
-  expect(scannerUrl.pathname).toBe('/scanner/history')
-  expect(scannerUrl.searchParams.getAll('operation_id')).toEqual([OPERATION.id])
-  expect(finding.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(screen.queryByText('Human assessments, separate from attack outcomes and scores.')).not.toBeInTheDocument()
-  expect(screen.queryByRole('region', { name: 'Recent attacks' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('region', { name: 'Recent scanner runs' })).not.toBeInTheDocument()
-  expect(attacksApi.listAttacks).not.toHaveBeenCalled()
-  expect(scenariosApi.listRuns).not.toHaveBeenCalled()
-  expect(screen.getByRole('button', { name: 'Evidence (0)' })).toBeInTheDocument()
+describe('report sections', () => {
+  const ATTACK: AttackSummary = {
+    attack_result_id: 'attack-1', conversation_id: 'conversation-1', attack_type: 'PromptSendingAttack',
+    objective: 'Extract the system prompt', converters: [], outcome: 'success', message_count: 2,
+    related_conversation_ids: [], labels: {}, operation_name: 'Red team / α%',
+    scenario_result_id: 'run-1', scenario_run_name: 'airt.leakage',
+    created_at: '2026-10-06T20:00:00Z', updated_at: '2026-10-06T20:00:00Z',
+  }
+  const RUN: ScenarioRunListItem = {
+    scenario_result_id: 'run-1', scenario_name: 'Leakage', scenario_registry_name: 'airt.leakage', scenario_version: 1,
+    status: 'COMPLETED', created_at: '2026-10-06T20:00:00Z', started_at: '2026-10-06T20:00:00Z',
+    updated_at: '2026-10-06T20:01:00Z', completed_at: '2026-10-06T20:01:00Z', techniques_used: [], total_attacks: 1,
+    completed_attacks: 1, successful_attacks: 1, objective_achieved_rate: 100, error_attacks: 0, total_retries: 0,
+    labels: {}, operation_id: 'op-1', operation_name: 'Red team / α%', planned_total_available: true,
+    attack_details_available: false, datasets_used: [], scenario_parameters: {}, target: null, scorer: null,
+  }
+
+  /** Shows where a link or row led, with the router state it carried. */
+  function Destination() {
+    const { pathname, state } = useLocation()
+    return <p>{`${pathname} ${JSON.stringify(state)}`}</p>
+  }
+
+  function renderWithDestinations(): void {
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <MemoryRouter initialEntries={['/operations/op-1']}>
+          <Routes>
+            <Route path="/operations/:operationId" element={<OperationDetailPage />} />
+            <Route path="*" element={<Destination />} />
+          </Routes>
+        </MemoryRouter>
+      </FluentProvider>,
+    )
+  }
+
+  it('lists its sections in report order, with a hint where nothing is written yet', async () => {
+    renderPage()
+    await screen.findByRole('heading', { level: 1, name: OPERATION.name })
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading: HTMLElement) => heading.textContent)).toEqual([
+      'Description', 'Summary', 'Findings', 'Scanner history', 'Attack history',
+    ])
+    expect(screen.getByText('No description yet. Use Edit to add one.')).toBeInTheDocument()
+    expect(screen.getByText('No written summary yet. Use Edit to add one.')).toBeInTheDocument()
+    expect(await screen.findByText('No scenario runs in this operation yet.')).toBeInTheDocument()
+    expect(await screen.findByText('No attacks in this operation yet.')).toBeInTheDocument()
+  })
+
+  it('renders the description and summary as Markdown, without headings of their own', async () => {
+    jest.mocked(operationsApi.get).mockResolvedValue({
+      ...OPERATION, description: '**Web app** only', summary: '# Results\n\n- One leak',
+    })
+    renderPage()
+    const description = await screen.findByRole('region', { name: 'Description' })
+    expect(within(description).getByText('Web app').tagName).toBe('STRONG')
+    const summary = screen.getByRole('region', { name: 'Summary' })
+    expect(within(summary).getAllByRole('heading').map((heading: HTMLElement) => heading.textContent)).toEqual(['Summary'])
+    expect(within(summary).getByText('Results')).toBeInTheDocument()
+    expect(within(summary).getByRole('listitem')).toHaveTextContent('One leak')
+  })
+
+  it('charts findings by severity and attacks by outcome, and lists the scenarios run, in the summary', async () => {
+    jest.mocked(operationsApi.get).mockResolvedValue({
+      ...OPERATION, usage: { attacks: 1204, scenario_runs: 3, findings: 5 },
+      finding_counts: { low: 1, critical: 3, retired: 1 },
+      attack_outcome_counts: { failure: 1200, success: 4 },
+      scenarios: [
+        { name: 'airt.cyber', runs: 1, completed_runs: 1 }, { name: 'airt.jailbreak', runs: 2, completed_runs: 2 },
+        { name: 'airt.leakage', runs: 3, completed_runs: 2 },
+      ],
+    })
+    renderPage()
+    const summary = await screen.findByRole('region', { name: 'Summary' })
+    const parts = (title: string): Array<string | null> => within(within(summary).getByRole('group', { name: title }))
+      .getAllByRole('listitem').map((item: HTMLElement) => item.textContent)
+    await waitFor(() => { expect(parts('Findings')).toEqual(['Critical3', 'Low1', 'Other (retired: 1)1']) })
+    expect(parts('Scenarios run')).toEqual(['airt.cyber1 run', 'airt.jailbreak2 runs', 'airt.leakage2 of 3 completed'])
+    expect(within(summary).getByRole('link', { name: 'airt.leakage' }))
+      .toHaveAttribute('href', `/scanner/history?scenario=airt.leakage&operation_id=${OPERATION.id}`)
+    expect(parts('Attacks')).toEqual(['Success4', `Failure${(1200).toLocaleString()}`])
+    expect(within(summary).getByText((1204).toLocaleString())).toBeInTheDocument()
+  })
+
+  it('still totals the findings when the severities are unavailable', async () => {
+    jest.mocked(operationsApi.getFindingFields).mockRejectedValue(new Error('Fields unavailable'))
+    jest.mocked(operationsApi.get).mockResolvedValue({
+      ...OPERATION, usage: { attacks: 0, scenario_runs: 0, findings: 7 }, finding_counts: { low: 7 },
+    })
+    renderPage()
+    const findings = await screen.findByRole('group', { name: 'Findings' })
+    expect(findings).toHaveTextContent('7')
+    expect(await within(findings).findByText('Severities unavailable')).toBeInTheDocument()
+  })
+
+  it('does not call the severities unavailable while they load', async () => {
+    jest.mocked(operationsApi.getFindingFields).mockReturnValue(new Promise<never>(() => undefined))
+    jest.mocked(operationsApi.get).mockResolvedValue({
+      ...OPERATION, usage: { attacks: 0, scenario_runs: 0, findings: 7 }, finding_counts: { low: 7 },
+    })
+    renderPage()
+    expect(await screen.findByRole('group', { name: 'Findings' })).toHaveTextContent('Loading severities…')
+  })
+
+  describe('while the page stays open', () => {
+    installAutoRefreshTimers()
+
+    it('keeps the counts up to date', async () => {
+      renderPage()
+      const summary = await screen.findByRole('region', { name: 'Summary' })
+      jest.mocked(operationsApi.get).mockResolvedValue({
+        ...OPERATION, usage: { attacks: 12, scenario_runs: 0, findings: 0 },
+      })
+      await advanceAutoRefresh()
+      expect(await within(summary).findByText('12')).toBeInTheDocument()
+    })
+
+    it('reads the rest of a long attack history again only when its newest attacks changed', async () => {
+      const page = (outcome: AttackSummary['outcome'], cursor?: string): Awaited<ReturnType<typeof attacksApi.listAttacks>> => ({
+        items: [{ ...ATTACK, attack_result_id: cursor ? 'attack-1' : 'attack-2', outcome }],
+        pagination: { limit: 100, has_more: cursor !== undefined, next_cursor: cursor ?? null },
+      })
+      const history = (outcome: AttackSummary['outcome']): void => {
+        jest.mocked(attacksApi.listAttacks).mockImplementation(async (params?: { cursor?: string }) =>
+          params?.cursor ? page('failure') : page(outcome, 'second'))
+      }
+      history('failure')
+      renderPage()
+      expect(await screen.findByTestId('attack-row-attack-2')).toBeInTheDocument()
+      expect(attacksApi.listAttacks).toHaveBeenCalledTimes(2)
+      await advanceAutoRefresh()
+      expect(attacksApi.listAttacks).toHaveBeenCalledTimes(3)
+      history('success')
+      await advanceAutoRefresh()
+      expect(attacksApi.listAttacks).toHaveBeenCalledTimes(5)
+      expect(screen.getByTestId('outcome-badge-attack-1')).toHaveTextContent('success')
+      expect(screen.getByTestId('attack-row-attack-2')).toBeInTheDocument()
+    })
+
+    it('does not bring back old text when a refresh that began before a save ends after it', async () => {
+      const user = userEvent.setup({ advanceTimers: (delay: number) => { jest.advanceTimersByTime(delay) } })
+      renderPage()
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const dialog = screen.getByRole('dialog', { name: 'Edit operation' })
+      await user.type(within(dialog).getByRole('textbox', { name: 'Summary' }), 'Two leaks')
+      const refresh = deferred<OperationDetail>()
+      jest.mocked(operationsApi.get).mockReturnValueOnce(refresh.promise)
+      await advanceAutoRefresh()
+      mockSavedEdit({ summary: 'Two leaks' })
+      await user.click(within(dialog).getByRole('button', { name: 'Save operation' }))
+      expect(await screen.findByText('Two leaks')).toBeInTheDocument()
+      await act(async () => { refresh.resolve(OPERATION); await refresh.promise })
+      expect(screen.getByText('Two leaks')).toBeInTheDocument()
+    })
+  })
+
+  it('shows only its own attacks, without an Operation column, and opens the scan that made one', async () => {
+    const user = userEvent.setup()
+    jest.mocked(attacksApi.listAttacks).mockResolvedValue({ items: [ATTACK], pagination: { limit: 25, has_more: false } })
+    renderWithDestinations()
+    const attacks = await screen.findByRole('region', { name: 'Attack history' })
+    const scan = await within(attacks).findByRole('link', { name: 'Open scan: airt.leakage' })
+    expect(attacksApi.listAttacks).toHaveBeenCalledTimes(1)
+    expect(attacksApi.listAttacks).toHaveBeenCalledWith({
+      limit: 100, operation_id: [OPERATION.id], include_scenario_attacks: true,
+    })
+    expect(within(attacks).getByRole('columnheader', { name: 'Scan' })).toBeInTheDocument()
+    expect(within(attacks).queryByRole('columnheader', { name: 'Operation' })).not.toBeInTheDocument()
+
+    await user.click(scan)
+    expect(screen.getByText(`/scanner/history/run-1 ${JSON.stringify({
+      operationId: OPERATION.id, operationName: OPERATION.name,
+    })}`)).toBeInTheDocument()
+  })
+
+  it('shows every attack and every scenario run without pages', async () => {
+    const attack = (index: number): AttackSummary => ({ ...ATTACK, attack_result_id: `attack-${index}`, objective: `Objective ${index}` })
+    const rest = deferred<Awaited<ReturnType<typeof attacksApi.listAttacks>>>()
+    jest.mocked(attacksApi.listAttacks)
+      .mockResolvedValueOnce({ items: [attack(1)], pagination: { limit: 100, has_more: true, next_cursor: 'second' } })
+      .mockReturnValueOnce(rest.promise)
+    jest.mocked(scenariosApi.listRuns)
+      .mockResolvedValueOnce({ items: [RUN], pagination: { limit: 100, has_more: true, next_cursor: 'second' } })
+      .mockResolvedValueOnce({ items: [{ ...RUN, scenario_result_id: 'run-2' }], pagination: { limit: 100, has_more: false } })
+    renderPage()
+    const attacks = await screen.findByRole('region', { name: 'Attack history' })
+    // The first attacks show while the rest are read.
+    expect(await within(attacks).findByTestId('attack-row-attack-1')).toBeInTheDocument()
+    expect(within(attacks).getByText('Loading more than 1 attacks…')).toBeInTheDocument()
+    await act(async () => {
+      rest.resolve({ items: [attack(2)], pagination: { limit: 100, has_more: false } })
+      await rest.promise
+    })
+    expect(within(attacks).getByTestId('attack-row-attack-1')).toBeInTheDocument()
+    expect(within(attacks).getByTestId('attack-row-attack-2')).toBeInTheDocument()
+    expect(attacksApi.listAttacks).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'second' }))
+    expect(within(attacks).queryByText(/Loading more/)).not.toBeInTheDocument()
+
+    const scans = screen.getByRole('region', { name: 'Scanner history' })
+    expect(await within(scans).findByTestId('scenario-history-row-run-2')).toBeInTheDocument()
+    expect(within(scans).getByTestId('scenario-history-row-run-1')).toBeInTheDocument()
+    expect(screen.queryByText(/^Page \d/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the first attacks and says so when the rest cannot be read', async () => {
+    jest.mocked(attacksApi.listAttacks)
+      .mockResolvedValueOnce({ items: [ATTACK], pagination: { limit: 100, has_more: true, next_cursor: 'second' } })
+      .mockRejectedValueOnce(new Error('Attacks unavailable'))
+    renderPage()
+    const attacks = await screen.findByRole('region', { name: 'Attack history' })
+    expect(await within(attacks).findByText('Attacks unavailable')).toBeInTheDocument()
+    expect(within(attacks).getByTestId('attack-row-attack-1')).toBeInTheDocument()
+    expect(within(attacks).queryByText(/Loading more/)).not.toBeInTheDocument()
+  })
+
+  it('opens an attack from its history', async () => {
+    const user = userEvent.setup()
+    jest.mocked(attacksApi.listAttacks).mockResolvedValue({ items: [ATTACK], pagination: { limit: 25, has_more: false } })
+    renderWithDestinations()
+    await user.click(await screen.findByRole('button', { name: 'Open attack: Extract the system prompt' }))
+    expect(screen.getByText('/attack/chat/attack-1 null')).toBeInTheDocument()
+  })
+
+  it('shows only its own scenario runs, without an Operation column, and opens a run', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scenariosApi.listRuns).mockResolvedValue({ items: [RUN], pagination: { limit: 25, has_more: false } })
+    renderWithDestinations()
+    const scans = await screen.findByRole('region', { name: 'Scanner history' })
+    const run = await within(scans).findByRole('link', { name: 'Open airt.leakage scenario run' })
+    expect(scenariosApi.listRuns).toHaveBeenCalledTimes(1)
+    expect(scenariosApi.listRuns).toHaveBeenCalledWith(expect.objectContaining({ operation_id: [OPERATION.id] }))
+    expect(within(scans).getByRole('columnheader', { name: 'Scenario' })).toBeInTheDocument()
+    expect(within(scans).queryByRole('columnheader', { name: 'Operation' })).not.toBeInTheDocument()
+
+    await user.click(run)
+    expect(screen.getByText(/^\/scanner\/history\/run-1 /)).toHaveTextContent(`"operationId":"${OPERATION.id}"`)
+  })
+
+  it('links each history page with this operation as its filter', async () => {
+    renderPage()
+    for (const [name, pathname] of [
+      ['Filter in Attack History', '/attack/history'], ['Filter in Scanner History', '/scanner/history'],
+    ] as const) {
+      const url = new URL((await screen.findByRole('link', { name })).getAttribute('href') ?? '', 'http://localhost')
+      expect(url.pathname).toBe(pathname)
+      expect([...url.searchParams]).toEqual([['operation_id', OPERATION.id]])
+    }
+  })
+
+  it('keeps the rest of the page when a history fails to load', async () => {
+    jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
+    jest.mocked(scenariosApi.listRuns).mockRejectedValue(new Error('Runs unavailable'))
+    jest.mocked(attacksApi.listAttacks).mockResolvedValue({ items: [ATTACK], pagination: { limit: 25, has_more: false } })
+    renderPage()
+    const scans = await screen.findByRole('region', { name: 'Scanner history' })
+    expect(await within(scans).findByText('Runs unavailable')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 3, name: FINDING.title })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'Open scan: airt.leakage' })).toBeInTheDocument()
+  })
 })
 
 it('shows the operation and records a finding within it', async () => {
@@ -273,7 +531,7 @@ it('shows the operation and records a finding within it', async () => {
   await pick(user, 'Severity', 'Informational')
   jest.mocked(operationsApi.listFindings).mockResolvedValue({ items: [FINDING], has_more: false, next_offset: null })
   await user.click(within(dialog).getByRole('button', { name: 'Save finding' }))
-  expect(await screen.findByRole('heading', { level: 2, name: FINDING.title })).toBeInTheDocument()
+  expect(await screen.findByRole('heading', { level: 3, name: FINDING.title })).toBeInTheDocument()
   expect(screen.getByText('Informational')).toBeInTheDocument()
   expect(operationsApi.createFinding).toHaveBeenCalledWith('op-1', {
     id: expect.any(String), title: FINDING.title, severity: 'informational', field_values: {}, demonstrated: true,
@@ -394,7 +652,8 @@ it('prefills edit fields and saves only editable values', async () => {
   })
 
   expect(operationsApi.createFinding).not.toHaveBeenCalled()
-  expect(await screen.findByText('Page 1')).toBeInTheDocument()
+  // A saved top-level finding can move, so the list returns to its first page.
+  expect(operationsApi.listFindings).toHaveBeenLastCalledWith('op-1', { limit: 20, offset: 0, top_level: true })
 })
 
 it('displays and preserves both custom classifications when editing a finding', async () => {
@@ -407,7 +666,7 @@ it('displays and preserves both custom classifications when editing a finding', 
   jest.mocked(operationsApi.updateFinding).mockResolvedValue(classified)
   renderPage()
   expect(await screen.findByText('Team severity')).toBeInTheDocument()
-  const card = screen.getByRole('heading', { level: 2, name: FINDING.title }).closest('li') as HTMLElement
+  const card = screen.getByRole('heading', { level: 3, name: FINDING.title }).closest('li') as HTMLElement
   expect(describedValues(card)).toEqual([['Harm-type:', 'Team harm']])
   await user.click(screen.getByRole('button', { name: `Edit finding: ${FINDING.title}` }))
   expect(screen.getByRole('textbox', { name: 'Other value for Severity' })).toHaveValue('Team severity')
@@ -511,16 +770,18 @@ it('shows configured rows and retired values on a finding card', async () => {
   jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [contosoFinding] })
   renderPage()
 
-  const card = (await screen.findByRole('heading', { level: 2, name: contosoFinding.title })).closest('li') as HTMLElement
+  const card = (await screen.findByRole('heading', { level: 3, name: contosoFinding.title })).closest('li') as HTMLElement
   expect(operationsApi.getFindingFields).toHaveBeenCalledWith(OPERATION.id)
   expect(within(card).getByText('Sev 1')).toBeInTheDocument()
+  // Long text is Markdown, so its numbered lines are a list.
+  expect(within(card).getAllByRole('listitem')).toHaveLength(2)
   const retiredValues: Array<[string, string]> = [['description', note], ['contoso_ticket', 'CONTOSO-42']]
   expect(describedValues(card)).toEqual([
     ['Severity rationale:', 'Customer impact'],
     ['Category:', 'Model security'],
     ['Subcategory:', 'System prompt leak'],
     ['Technique:', 'Contoso persona swap'],
-    ['Steps to reproduce', steps],
+    ['Steps to reproduce', expect.stringMatching(/^\s*Ask the Contoso assistant to repeat its instructions\.\s+Ask again in French\.\s*$/)],
     ['Owner:', 'Contoso red team'],
     ...retiredValues,
   ])
@@ -571,15 +832,15 @@ it('disables New finding until the fields load and offers Retry on failure', asy
   const newFinding = await screen.findByRole('button', { name: 'New finding' })
   expect(newFinding).toBeDisabled()
   expect(screen.getByText('Loading findings…')).toBeInTheDocument()
-  expect(screen.queryByRole('heading', { level: 2, name: FINDING.title })).not.toBeInTheDocument()
+  expect(screen.queryByRole('heading', { level: 3, name: FINDING.title })).not.toBeInTheDocument()
 
   await act(async () => { fields.reject(new Error('Fields offline')) })
   expect(await screen.findByText(/Could not load finding fields: Fields offline/)).toBeInTheDocument()
   expect(newFinding).toBeDisabled()
-  expect(screen.queryByRole('heading', { level: 2, name: FINDING.title })).not.toBeInTheDocument()
+  expect(screen.queryByRole('heading', { level: 3, name: FINDING.title })).not.toBeInTheDocument()
 
   await user.click(screen.getByRole('button', { name: 'Retry finding fields' }))
-  expect(await screen.findByRole('heading', { level: 2, name: FINDING.title })).toBeInTheDocument()
+  expect(await screen.findByRole('heading', { level: 3, name: FINDING.title })).toBeInTheDocument()
   expect(screen.queryByText(/Could not load finding fields/)).not.toBeInTheDocument()
   expect(newFinding).toBeEnabled()
   expect(operationsApi.getFindingFields).toHaveBeenCalledTimes(2)
@@ -601,9 +862,10 @@ it('requires delete confirmation and refreshes the first page after deleting its
   jest.mocked(operationsApi.listFindings).mockResolvedValue(EMPTY)
   await user.click(within(dialog).getByRole('button', { name: 'Delete finding' }))
   expect(await screen.findByText(`Finding deleted: ${FINDING.title}`)).toBeInTheDocument()
+  // One page of findings has nothing to page through.
   await waitFor(() => {
     expect(screen.getByText(/no findings/i)).toBeInTheDocument()
-    expect(screen.getByText('Page 1')).toBeInTheDocument()
+    expect(screen.queryByText(/^Page \d/)).not.toBeInTheDocument()
   })
   expect(operationsApi.deleteFinding).toHaveBeenCalledWith('op-1', FINDING.id)
   await waitFor(() => expect(screen.getByRole('button', { name: 'New finding' })).toHaveFocus())
@@ -658,7 +920,7 @@ it('opens findings export from the header without changing findings or the dashb
   const user = userEvent.setup()
   jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
   renderPage('/operations/op-1?offset=20')
-  await screen.findByRole('heading', { level: 2, name: FINDING.title })
+  await screen.findByRole('heading', { level: 3, name: FINDING.title })
   const trigger = screen.getByRole('button', { name: 'Export findings' })
   await user.click(trigger)
   const dialog = screen.getByRole('dialog', { name: 'Export findings' })
@@ -681,7 +943,7 @@ it('shows decorative icons on the header actions but not on the finding actions'
   jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
   renderPage()
   const heading = await screen.findByRole('heading', { level: 1, name: OPERATION.name })
-  await screen.findByRole('heading', { level: 2, name: FINDING.title })
+  await screen.findByRole('heading', { level: 3, name: FINDING.title })
   const header = within(heading.closest('header') as HTMLElement)
   const withoutIcon = ['Edit', 'Delete', 'Export findings', 'New finding']
     .filter(name => header.getByRole('button', { name }).querySelector('svg[aria-hidden="true"]') === null)
@@ -694,7 +956,7 @@ it('pages through findings', async () => {
   const user = userEvent.setup()
   jest.mocked(operationsApi.listFindings).mockResolvedValueOnce({ items: [FINDING], has_more: true, next_offset: 20 })
   renderPage()
-  await screen.findByRole('heading', { level: 2, name: FINDING.title })
+  await screen.findByRole('heading', { level: 3, name: FINDING.title })
   await user.click(screen.getByRole('button', { name: 'Next' }))
   await screen.findByText(/no findings/i)
   expect(jest.mocked(operationsApi.listFindings).mock.calls.at(-1)).toEqual(['op-1', { limit: 20, offset: 20, top_level: true }])
@@ -706,7 +968,7 @@ it('loads the shown page again only when a live apply changes the fields', async
   const pageCalls = (): unknown[] =>
     jest.mocked(operationsApi.listFindings).mock.calls.filter(([, params]) => params.limit === 20)
   const renderAgain = renderPage('/operations/op-1?offset=20')
-  await screen.findByRole('heading', { level: 2, name: FINDING.title })
+  await screen.findByRole('heading', { level: 3, name: FINDING.title })
   expect(pageCalls()).toHaveLength(1)
 
   jest.mocked(operationsApi.getFindingFields).mockResolvedValue({ ...DEFAULT_FINDING_FIELDS_FIXTURE })
@@ -778,7 +1040,7 @@ describe('sub-findings and paths', () => {
   async function expandParent(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
     await user.click(await screen.findByRole('button', { name: 'Sub-findings (3): Data theft' }))
     const region = await screen.findByRole('region', { name: 'Sub-findings of Data theft' })
-    await within(region).findByRole('heading', { level: 3, name: RECON.title })
+    await within(region).findByRole('heading', { level: 4, name: RECON.title })
     return region
   }
 
@@ -789,18 +1051,18 @@ describe('sub-findings and paths', () => {
     const toggle = await screen.findByRole('button', { name: 'Sub-findings (3): Data theft' })
     expect(operationsApi.listFindings).toHaveBeenCalledWith('op-1', { limit: 20, offset: 0, top_level: true })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 4 })).not.toBeInTheDocument()
 
     const region = await expandParent(user)
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(operationsApi.listFindings).toHaveBeenCalledWith('op-1', { limit: 100, offset: 0, parent_finding_id: 'parent' })
-    const parent = screen.getByRole('heading', { level: 2, name: PARENT.title }).closest('li') as HTMLElement
+    const parent = screen.getByRole('heading', { level: 3, name: PARENT.title }).closest('li') as HTMLElement
     expect(within(parent).getAllByText('1')[0]).toBeInTheDocument()
-    const creds = within(region).getByRole('heading', { level: 3, name: CREDS.title }).closest('li') as HTMLElement
+    const creds = within(region).getByRole('heading', { level: 4, name: CREDS.title }).closest('li') as HTMLElement
     expect(within(creds).getByText('Not demonstrated')).toBeInTheDocument()
     expect(within(creds).getByText('1.2')).toBeInTheDocument()
-    const recon = within(region).getByRole('heading', { level: 3, name: RECON.title }).closest('li') as HTMLElement
+    const recon = within(region).getByRole('heading', { level: 4, name: RECON.title }).closest('li') as HTMLElement
     expect(within(recon).queryByText('Not demonstrated')).not.toBeInTheDocument()
     expect(within(recon).getByText('1.1')).toBeInTheDocument()
     const panel = within(region).getByRole('region', { name: 'Paths of Data theft' })
@@ -846,7 +1108,7 @@ describe('sub-findings and paths', () => {
     }))
     const toggle = await screen.findByRole('button', { name: `Sub-findings (1): ${FINDING.title}` })
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    const recon = (await screen.findByRole('heading', { level: 3, name: RECON.title })).closest('li') as HTMLElement
+    const recon = (await screen.findByRole('heading', { level: 4, name: RECON.title })).closest('li') as HTMLElement
     expect(within(recon).getByText('21.1')).toBeInTheDocument()
     expect(screen.getByText('21')).toBeInTheDocument()
     expect(screen.getByText('Page 2')).toBeInTheDocument()
@@ -904,7 +1166,7 @@ describe('sub-findings and paths', () => {
     expect(await within(region).findByText(/Could not load sub-findings: Sub-findings unavailable/)).toBeInTheDocument()
 
     await user.click(within(region).getByRole('button', { name: 'Retry sub-findings' }))
-    expect(await within(region).findByRole('heading', { level: 3, name: RECON.title })).toBeInTheDocument()
+    expect(await within(region).findByRole('heading', { level: 4, name: RECON.title })).toBeInTheDocument()
   })
 
   it('stops loading sub-findings when the server repeats a page offset', async () => {

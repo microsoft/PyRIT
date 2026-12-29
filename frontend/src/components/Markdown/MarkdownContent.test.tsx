@@ -31,6 +31,16 @@ describe('MarkdownContent', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Title' })).toBeInTheDocument()
   })
 
+  it('can show headings as ordinary paragraphs', () => {
+    render(
+      <TestWrapper>
+        <MarkdownContent content={'# Title\n\n###### Detail'} plainHeadings />
+      </TestWrapper>,
+    )
+    expect(screen.getByText('Title').tagName).toBe('P')
+    expect(screen.getByText('Detail').tagName).toBe('P')
+  })
+
   it('renders GitHub-flavored tables via remark-gfm', () => {
     const table = ['| A | B |', '| - | - |', '| 1 | 2 |'].join('\n')
     render(

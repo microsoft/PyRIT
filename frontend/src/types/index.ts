@@ -1335,6 +1335,8 @@ export interface AttackSummary {
   in_progress?: boolean
   /** The scan run that produced this attack; null outside a scan. */
   scenario_result_id?: string | null
+  /** That scan's registered scenario name, or its scenario's own name when it has none. */
+  scenario_run_name?: string | null
   manual_continuation?: ManualContinuation | null
   last_score?: BackendScore | null
   last_response?: BackendMessagePiece | null
@@ -3171,13 +3173,17 @@ export interface RuntimeStatus {
 
 export interface OperationCreate {
   name: string
+  /** Markdown. */
   description?: string
+  /** Markdown. */
+  summary?: string
 }
 
 /** The editable fields of a saved Operation. Omitted fields are unchanged. */
 export interface OperationUpdate {
   name?: string
   description?: string
+  summary?: string
 }
 
 export interface Operation extends OperationCreate {
@@ -3192,13 +3198,24 @@ export interface OperationUsage {
   scenario_runs: number
 }
 
-export interface OperationDetail extends Operation {
-  usage: OperationUsage
-}
-
 export interface OperationListItem extends Operation {
   /** Finding counts by stored severity, including severities that match no current option. */
   finding_counts: Record<string, number>
+}
+
+/** A scenario that was run for an Operation. */
+export interface OperationScenario {
+  name: string
+  runs: number
+  completed_runs: number
+}
+
+export interface OperationDetail extends OperationListItem {
+  usage: OperationUsage
+  /** Without the outcomes that no attack has. */
+  attack_outcome_counts: Partial<Record<AttackOutcome, number>>
+  /** One entry per scenario, by name. */
+  scenarios: OperationScenario[]
 }
 
 export interface OperationListResponse {

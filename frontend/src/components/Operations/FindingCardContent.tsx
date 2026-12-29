@@ -1,6 +1,7 @@
 import { useId } from 'react'
-import { mergeClasses, Text } from '@fluentui/react-components'
+import { Text } from '@fluentui/react-components'
 
+import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FindingListItem, FindingValueRow } from '@/types'
 
 import { useOperationsStyles } from './Operations.styles'
@@ -22,7 +23,9 @@ export default function FindingCardContent({ finding }: FindingCardContentProps)
         {rows.map((row: FindingValueRow) => row.multiline ? (
           <div key={row.key}>
             <dt><Text block weight="semibold">{row.label}</Text></dt>
-            <dd className={mergeClasses(styles.description, styles.multilineValue)}>{row.value}</dd>
+            <dd className={styles.multilineValue}>
+              <MarkdownContent content={row.value} className={styles.markdown} plainHeadings />
+            </dd>
           </div>
         ) : (
           <div key={row.key}>

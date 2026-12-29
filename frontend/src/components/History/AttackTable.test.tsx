@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { MemoryRouter } from 'react-router'
 
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type { AttackSummary, TargetInstance } from '@/types'
@@ -124,9 +125,42 @@ describe('AttackTable', () => {
     )
 
     expect(screen.getAllByRole('columnheader').map((header: HTMLElement) => header.textContent)).toEqual([
-      'Status', 'Objective', 'Target', 'Operator', 'Operation', 'Labels', 'Last Update',
+      'Status', 'Objective', 'Target', 'Operator', 'Operation', 'Scan', 'Labels', 'Last Update',
     ])
+    expect(within(screen.getByTestId('attack-row-ar-1')).getAllByRole('cell')).toHaveLength(8)
+  })
+
+  it('leaves out the Operation column and keeps an expanded identity as wide as the table', async () => {
+    const user = userEvent.setup()
+    render(<TestWrapper><AttackTable {...defaultProps} showOperation={false} /></TestWrapper>)
+
+    expect(screen.queryByRole('columnheader', { name: 'Operation' })).not.toBeInTheDocument()
+    expect(screen.queryByText('op_one')).not.toBeInTheDocument()
     expect(within(screen.getByTestId('attack-row-ar-1')).getAllByRole('cell')).toHaveLength(7)
+    await user.click(screen.getByRole('button', { name: /primary-chat/ }))
+    expect(screen.getAllByRole('cell').find((cell: HTMLElement) => cell.hasAttribute('colspan')))
+      .toHaveAttribute('colspan', '7')
+  })
+
+  it('links the scan that made an attack without opening the attack', async () => {
+    const user = userEvent.setup()
+    const [scanned, manual] = sampleAttacks
+    render(
+      <TestWrapper>
+        <MemoryRouter>
+          <AttackTable {...defaultProps}
+            attacks={[{ ...scanned, scenario_result_id: 'run-1', scenario_run_name: 'airt.leakage' }, manual]} />
+        </MemoryRouter>
+      </TestWrapper>
+    )
+
+    const link = screen.getByRole('link', { name: 'Open scan: airt.leakage' })
+    expect(link).toHaveAttribute('href', '/scanner/history/run-1')
+    expect(link).toHaveTextContent('airt.leakage')
+    expect(within(screen.getByTestId('attack-row-ar-2')).queryByRole('link')).not.toBeInTheDocument()
+
+    await user.click(link)
+    expect(defaultProps.onOpenAttack).not.toHaveBeenCalled()
   })
 
   it('should render a row for each attack', () => {

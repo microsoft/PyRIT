@@ -522,6 +522,56 @@ def test_apply_edit_keeps_the_edited_parent_and_demonstrated_flag() -> None:
 
 
 @pytest.mark.parametrize(
+    ("severity", "stored", "edited"),
+    [
+        pytest.param("sev1", _without("steps"), {**_without("steps"), "owner": "dana"}, id="text"),
+        pytest.param("sev1", {**VALID, "steps": " "}, _without("steps"), id="text stored as spaces"),
+        pytest.param("sev1", _without("category", "subcategory"), _without("category", "subcategory"), id="choice"),
+        pytest.param("sev1", _without("subcategory"), _without("subcategory"), id="level"),
+        pytest.param(
+            "sev1",
+            _without("subcategory"),
+            {**_without("subcategory"), "category": "content_safety"},
+            id="level under a changed choice",
+        ),
+        pytest.param(
+            "sev2",
+            _without("severity_rationale"),
+            _without("severity_rationale"),
+            id="level under a changed severity",
+        ),
+    ],
+)
+def test_apply_edit_lets_a_blank_required_value_stay_blank(
+    severity: str, stored: dict[str, str], edited: dict[str, str]
+) -> None:
+    finding = FindingCreate(title="Leak", severity="sev1", field_values=stored)
+    edit = FindingCreate(title="Edited", severity=severity, field_values=edited)
+    assert CONTOSO.apply_edit(stored=finding, edit=edit) == edit
+
+
+@pytest.mark.parametrize(
+    ("edited", "message"),
+    [
+        pytest.param(_without("steps"), "Steps to reproduce is required.", id="text"),
+        pytest.param(_without("category", "subcategory"), "Category is required.", id="choice"),
+        pytest.param(_without("subcategory"), "Subcategory is required.", id="level"),
+        pytest.param(
+            {**_without("subcategory"), "category": "content_safety"},
+            "Subcategory is required.",
+            id="level under a changed choice",
+        ),
+    ],
+)
+def test_apply_edit_rejects_clearing_a_required_value(edited: dict[str, str], message: str) -> None:
+    finding = FindingCreate(title="Leak", severity="sev1", field_values=VALID)
+    edit = FindingCreate(title="Leak", severity="sev1", field_values=edited)
+    with pytest.raises(FindingValuesError) as error:
+        CONTOSO.apply_edit(stored=finding, edit=edit)
+    assert str(error.value) == message
+
+
+@pytest.mark.parametrize(
     ("values", "remove_retired_keys", "message"),
     [
         pytest.param(VALID, ["steps"], "'steps' is not a retired value of this finding.", id="current key"),

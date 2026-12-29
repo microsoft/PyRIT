@@ -590,6 +590,7 @@ class OperationEntry(Base):
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     description: Mapped[str] = mapped_column(Unicode, nullable=False)
+    summary: Mapped[str] = mapped_column(Unicode, nullable=False)
 
     def __init__(self, operation: Operation) -> None:
         """Store a validated operation and its identity key."""
@@ -599,6 +600,7 @@ class OperationEntry(Base):
         self.name_key = operation_name_key(validated.name)
         self.created_at = validated.created_at.astimezone(UTC)
         self.description = validated.description
+        self.summary = validated.summary
 
     def get_operation(self) -> Operation:
         """
@@ -607,7 +609,13 @@ class OperationEntry(Base):
         Returns:
             Operation: The stored operation.
         """
-        return Operation(id=self.id, name=self.name, created_at=self.created_at, description=self.description)
+        return Operation(
+            id=self.id,
+            name=self.name,
+            created_at=self.created_at,
+            description=self.description,
+            summary=self.summary,
+        )
 
 
 class FindingEntry(Base):

@@ -16,8 +16,8 @@ import { useFindingTreeItemStyles } from './FindingTreeItem.styles'
 import { useOperationsStyles } from './Operations.styles'
 
 const CHILD_PAGE_SIZE = 100
-// The operation is the page's h1, so findings start at h2 and sub-findings nest until the deepest heading.
-const HEADINGS = ['h2', 'h3', 'h4', 'h5', 'h6'] as const
+// The page's Findings section is an h2, so findings start at h3 and sub-findings nest until the deepest heading.
+const HEADINGS = ['h3', 'h4', 'h5', 'h6'] as const
 
 /** What the page does when an operator acts on a finding in the tree. */
 export interface FindingTreeActions {

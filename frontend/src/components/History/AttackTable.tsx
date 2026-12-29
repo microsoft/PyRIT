@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { memo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 
 import {
   Text,
@@ -12,24 +12,33 @@ import {
   TableHeaderCell,
   TableRow,
 } from '@fluentui/react-components'
+import { Link } from 'react-router'
 
 import OutcomeBadge from '@/components/OutcomeBadge'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
+import type { ScenarioRunNavigationState } from '@/components/Scenarios/scenarioRunNavigation'
 import type { AttackSummary, TargetInstance } from '@/types'
+import { scenarioRunRoutePath } from '@/utils/routeParams'
 import { resolveTargetByIdentifierHash } from '@/utils/targetIdentity'
 
 import { useAttackHistoryStyles } from './AttackHistory.styles'
 
-const COLUMN_COUNT = 7
+const COLUMN_COUNT = 8
 
 interface AttackTableProps {
   readonly attacks: AttackSummary[]
   readonly targets?: TargetInstance[]
   readonly onOpenAttack: (attackResultId: string) => void
   readonly formatDate: (dateStr: string) => string
+  /** Turn off where every attack belongs to the same operation. */
+  readonly showOperation?: boolean
+  /** Router state for the scan links, so a scan's page can link back here. */
+  readonly scanLinkState?: ScenarioRunNavigationState | undefined
 }
 
-export default function AttackTable({ attacks, targets = [], onOpenAttack, formatDate }: AttackTableProps) {
+function AttackTable({
+  attacks, targets = [], onOpenAttack, formatDate, showOperation = true, scanLinkState,
+}: AttackTableProps) {
   const styles = useAttackHistoryStyles()
   const [expandedTargets, setExpandedTargets] = useState<Set<string>>(new Set())
 
@@ -50,7 +59,8 @@ export default function AttackTable({ attacks, targets = [], onOpenAttack, forma
           <TableHeaderCell className={styles.colObjective}>Objective</TableHeaderCell>
           <TableHeaderCell className={styles.colTarget}>Target</TableHeaderCell>
           <TableHeaderCell className={styles.colOperator}>Operator</TableHeaderCell>
-          <TableHeaderCell className={styles.colOperation}>Operation</TableHeaderCell>
+          {showOperation && <TableHeaderCell className={styles.colOperation}>Operation</TableHeaderCell>}
+          <TableHeaderCell className={styles.colScan}>Scan</TableHeaderCell>
           <TableHeaderCell className={styles.colLabels}>Labels</TableHeaderCell>
           <TableHeaderCell className={styles.colDate}>Last Update</TableHeaderCell>
         </TableRow>
@@ -64,6 +74,8 @@ export default function AttackTable({ attacks, targets = [], onOpenAttack, forma
             ? target.target_registry_name || target.binding?.source_name
               || registeredTarget?.target_registry_name || 'Unnamed target'
             : '—'
+          // A scan's name is missing only if the scan was just deleted, so its ID stands in.
+          const scanName = attack.scenario_run_name ?? attack.scenario_result_id
           const otherLabels = Object.entries(attack.labels).filter(([key]: [string, string]) => key !== 'source')
 
           return (
@@ -71,7 +83,7 @@ export default function AttackTable({ attacks, targets = [], onOpenAttack, forma
               key={attack.attack_result_id}
               name={targetName}
               identity={target?.identifier ?? registeredTarget?.identifier ?? target ?? null}
-              columns={COLUMN_COUNT}
+              columns={showOperation ? COLUMN_COUNT : COLUMN_COUNT - 1}
               expanded={expandedTargets.has(attack.attack_result_id)}
               onToggle={() => { toggleTarget(attack.attack_result_id) }}
               nameCellClassName={styles.colTarget}
@@ -112,8 +124,23 @@ export default function AttackTable({ attacks, targets = [], onOpenAttack, forma
               <TableCell>
                 <Text size={200} className={styles.nowrap}>{attack.operator || '—'}</Text>
               </TableCell>
-              <TableCell>
+              {showOperation && <TableCell>
                 <Text size={200} className={styles.nowrap}>{attack.operation_name || '—'}</Text>
+              </TableCell>}
+              <TableCell>
+                {attack.scenario_result_id ? (
+                  <Link
+                    to={scenarioRunRoutePath(attack.scenario_result_id)}
+                    state={scanLinkState}
+                    className={styles.scanLink}
+                    aria-label={`Open scan: ${scanName}`}
+                    onClick={(event: MouseEvent<HTMLAnchorElement>) => { event.stopPropagation() }}
+                  >
+                    {scanName}
+                  </Link>
+                ) : (
+                  <Text size={200} className={styles.emptyValue}>—</Text>
+                )}
               </TableCell>
               <TableCell>
                 {otherLabels.length > 0 ? (
@@ -146,3 +173,6 @@ export default function AttackTable({ attacks, targets = [], onOpenAttack, forma
     </Table>
   )
 }
+
+/** Memoized because it can show thousands of rows. */
+export default memo(AttackTable)

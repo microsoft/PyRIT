@@ -269,6 +269,9 @@ class AttackSummary(AttackResult[MessagePieceView, ScoreView]):
         default=False, description="The attack is still running in a scan; its result is not saved yet"
     )
     scenario_result_id: str | None = Field(default=None, description="The scan run that produced this attack")
+    scenario_run_name: str | None = Field(
+        default=None, description="That scan's registered scenario name, or its scenario's own name when it has none"
+    )
 
     @computed_field
     @property

@@ -85,7 +85,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import PromptNormalizer
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_event_async
 from unit.backend.mocks import _make_matching_target_mock, make_attack_result, make_mock_memory
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, get_mock_target_identifier, make_scenario_result
 
 
 @pytest.fixture
@@ -187,6 +187,24 @@ async def test_list_attacks_filters_by_id_and_shows_current_operation_name_async
     ]
     detail = await service.get_attack_async(attack_result_id=linked.attack_result_id)
     assert detail is not None and detail.operation_name == "After rename"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_attacks_name_the_scan_that_produced_them_async(sqlite_instance) -> None:
+    scan = make_scenario_result(
+        scenario_name="Contoso scan", attack_results={}, objective_target_identifier=get_mock_target_identifier()
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scan])
+    scanned = AttackResult(conversation_id="scanned", objective="objective", attribution_parent_id=str(scan.id))
+    manual = AttackResult(conversation_id="manual", objective="objective")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[scanned, manual])
+    service = AttackService()
+
+    listed = {item.conversation_id: item for item in (await service.list_attacks_async()).items}
+    assert (listed["scanned"].scenario_result_id, listed["scanned"].scenario_run_name) == (str(scan.id), "Contoso scan")
+    assert (listed["manual"].scenario_result_id, listed["manual"].scenario_run_name) == (None, None)
+    detail = await service.get_attack_async(attack_result_id=scanned.attack_result_id)
+    assert detail is not None and detail.scenario_run_name == "Contoso scan"
 
 
 @pytest.fixture

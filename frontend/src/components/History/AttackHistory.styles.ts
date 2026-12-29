@@ -95,6 +95,7 @@ export const useAttackHistoryStyles = makeStyles({
   colTarget: { minWidth: '120px', whiteSpace: 'nowrap' as const },
   colOperator: { minWidth: '120px', whiteSpace: 'nowrap' as const },
   colOperation: { minWidth: '130px', whiteSpace: 'nowrap' as const },
+  colScan: { minWidth: '120px', whiteSpace: 'nowrap' as const },
   colLabels: { minWidth: '180px', whiteSpace: 'nowrap' as const },
   colDate: { minWidth: '100px', whiteSpace: 'nowrap' as const },
   clickableRow: {
@@ -120,6 +121,21 @@ export const useAttackHistoryStyles = makeStyles({
     textAlign: 'left',
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
+  },
+  scanLink: {
+    ...mobileTouchTarget,
+    display: 'inline-flex',
+    alignItems: 'center',
+    color: tokens.colorBrandForegroundLink,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    textDecorationLine: 'none',
+    whiteSpace: 'nowrap',
+    ':hover': { textDecorationLine: 'underline' },
+    ':focus-visible': {
+      outline: `2px solid ${tokens.colorStrokeFocus2}`,
+      outlineOffset: '2px',
+    },
   },
   emptyValue: {
     color: tokens.colorNeutralForeground3,

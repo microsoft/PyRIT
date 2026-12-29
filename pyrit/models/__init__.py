@@ -166,7 +166,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
     from pyrit.models.messages.conversation_retry import ConversationRetry, ConversationRetryReason
-    from pyrit.models.operation import Operation, OperationActivity, OperationCreate, OperationUsage
+    from pyrit.models.operation import Operation, OperationActivity, OperationCreate, OperationScenario, OperationUsage
     from pyrit.models.parameter import (
         ComponentType,
         Parameter,
@@ -767,6 +767,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Operation": "pyrit.models.operation",
     "OperationActivity": "pyrit.models.operation",
     "OperationCreate": "pyrit.models.operation",
+    "OperationScenario": "pyrit.models.operation",
     "OperationUsage": "pyrit.models.operation",
     "Parameter": "pyrit.models.parameter",
     "ParameterDestination": "pyrit.models.parameter",

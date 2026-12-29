@@ -21,6 +21,7 @@ import {
   TargetRegular,
 } from '@fluentui/react-icons'
 
+import MarkdownPreview from '@/components/Markdown/MarkdownPreview'
 import OutcomeBadge from '@/components/OutcomeBadge'
 import ScanStatusBadge from '@/components/ScanStatusBadge'
 import type { ViewName } from '@/components/Sidebar/Navigation'
@@ -283,7 +284,11 @@ export default function Home({
                   <BriefcaseRegular className={styles.rowIcon} aria-hidden="true" />
                   <span className={styles.rowContent}>
                     <Text weight="semibold" className={styles.rowTitle}>{operation.name}</Text>
-                    {operation.description && <Text size={200} className={styles.operationDescription}>{operation.description}</Text>}
+                    {operation.description && (
+                      <Text size={200} className={styles.operationDescription}>
+                        <MarkdownPreview content={operation.description} />
+                      </Text>
+                    )}
                   </span>
                   <ChevronRightRegular className={styles.rowChevron} aria-hidden="true" />
                 </button>

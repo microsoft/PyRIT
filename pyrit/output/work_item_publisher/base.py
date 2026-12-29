@@ -379,6 +379,8 @@ class WorkItemPublisher(Identifiable, Generic[ContextT]):
         """
         Check a saved finding's values as an edit that keeps them does, then the options its ``CHOICE`` fields need.
 
+        Unlike an edit, publishing needs a value for every required field, even one that was saved blank.
+
         A value saved under an option that has since been removed, or typed before its field became a number, stays
         valid, as on an edit and in the exports, so it may go to the body or a ``TEXT`` or ``RICH_TEXT`` field. A
         ``CHOICE`` field takes only the current option keys, so a value going to one must still be an option.

@@ -126,15 +126,6 @@ export const useScenarioHistoryStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     padding: tokens.spacingVerticalXXXL,
   },
-  pagination: {
-    display: 'flex',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: tokens.spacingHorizontalM,
-    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalXXL}`,
-    borderTop: `1px solid ${tokens.colorNeutralStroke1}`,
-    backgroundColor: tokens.colorNeutralBackground3,
-  },
   touchTarget: {
     ...mobileTouchTarget,
   },

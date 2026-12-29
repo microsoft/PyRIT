@@ -40,7 +40,17 @@ from unit.backend.mocks import read_finding_async
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
 MISSING_ID = UUID(int=404)
-EMPTY_USAGE = {"findings": 0, "attacks": 0, "scenario_runs": 0}
+
+
+def _empty_detail(operation: dict) -> dict:
+    """The detail of a saved operation that nothing refers to."""
+    return {
+        **operation,
+        "finding_counts": {},
+        "usage": {"findings": 0, "attacks": 0, "scenario_runs": 0},
+        "attack_outcome_counts": {},
+        "scenarios": [],
+    }
 
 
 def _listed(finding: dict, *rows: dict) -> dict:
@@ -61,7 +71,7 @@ def test_operations_create_list_and_get(compatibility_headers: dict[str, str]) -
     client.post("/api/operations", json={"name": "Alpha"})
     assert [item["name"] for item in client.get("/api/operations").json()["items"]] == ["Alpha", "Red team / α%"]
     assert all(item["finding_counts"] == {} for item in client.get("/api/operations").json()["items"])
-    assert client.get(f"/api/operations/{operation['id']}").json() == {**operation, "usage": EMPTY_USAGE}
+    assert client.get(f"/api/operations/{operation['id']}").json() == _empty_detail(operation)
     assert client.get(f"/api/operations/{MISSING_ID}").status_code == 404
 
 
@@ -89,33 +99,50 @@ async def test_operation_summaries_include_activity_and_finding_counts(
     assert used_summary["activity"]["last_activity_at"]
 
 
-def test_operation_description_is_set_on_create_and_edited(compatibility_headers: dict[str, str]) -> None:
+@pytest.mark.parametrize("field", ["description", "summary"])
+def test_operation_text_is_set_on_create_and_edited(compatibility_headers: dict[str, str], field: str) -> None:
     client = TestClient(app, headers=compatibility_headers)
-    operation = client.post("/api/operations", json={"name": "Scoped", "description": "Web app only"}).json()
-    assert operation["description"] == "Web app only"
+    operation = client.post("/api/operations", json={"name": "Scoped", field: "Web app only"}).json()
+    assert {"description": operation["description"], "summary": operation["summary"]} == {
+        "description": "",
+        "summary": "",
+        field: "Web app only",
+    }
     path = f"/api/operations/{operation['id']}"
-    updated = client.patch(path, json={"description": "Web app and API\nNo social engineering"})
+    updated = client.patch(path, json={field: "Web app and API\nNo social engineering"})
     assert updated.status_code == 200
-    assert updated.json() == {**operation, "description": "Web app and API\nNo social engineering"}
-    assert client.get(path).json() == {**updated.json(), "usage": EMPTY_USAGE}
-    assert client.patch(path, json={"description": ""}).json()["description"] == ""
-    assert client.patch(path, json={"description": "x", "created_at": operation["created_at"]}).status_code == 422
-    assert client.patch(f"/api/operations/{MISSING_ID}", json={"description": "x"}).status_code == 404
-    assert TestClient(app).patch(path, json={"description": "x"}).status_code != 200
-    assert client.get("/api/operations").json()["items"][0]["description"] == ""
+    assert updated.json() == {**operation, field: "Web app and API\nNo social engineering"}
+    assert client.get(path).json() == _empty_detail(updated.json())
+    assert client.patch(path, json={field: ""}).json()[field] == ""
+    assert client.patch(path, json={field: "x", "created_at": operation["created_at"]}).status_code == 422
+    assert client.patch(f"/api/operations/{MISSING_ID}", json={field: "x"}).status_code == 404
+    assert TestClient(app).patch(path, json={field: "x"}).status_code != 200
+    assert client.get("/api/operations").json()["items"][0][field] == ""
 
 
-def test_operation_description_is_limited(compatibility_headers: dict[str, str]) -> None:
+@pytest.mark.parametrize("field", ["description", "summary"])
+def test_operation_text_is_limited(compatibility_headers: dict[str, str], field: str) -> None:
     client = TestClient(app, headers=compatibility_headers)
 
-    created = client.post("/api/operations", json={"name": "Long", "description": "d" * 100_000})
+    created = client.post("/api/operations", json={"name": "Long", field: "d" * 100_000})
     path = f"/api/operations/{created.json()['id']}"
 
     assert created.status_code == 201
-    assert client.post("/api/operations", json={"name": "Too long", "description": "d" * 100_001}).status_code == 422
-    assert client.patch(path, json={"description": "d" * 100_001}).status_code == 422
-    assert client.patch(path, json={"description": "e" * 100_000}).status_code == 200
+    assert client.post("/api/operations", json={"name": "Too long", field: "d" * 100_001}).status_code == 422
+    assert client.patch(path, json={field: "d" * 100_001}).status_code == 422
+    assert client.patch(path, json={field: "e" * 100_000}).status_code == 200
     assert [item["name"] for item in client.get("/api/operations").json()["items"]] == ["Long"]
+
+
+def test_operation_detail_counts_only_its_own_findings(compatibility_headers: dict[str, str]) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    operation, other = (client.post("/api/operations", json={"name": name}).json() for name in ("Counted", "Other"))
+    for owner, severity in ((operation, "critical"), (operation, "critical"), (operation, "low"), (other, "low")):
+        body = {"title": "Leak", "severity": severity}
+        assert client.post(f"/api/operations/{owner['id']}/findings", json=body).status_code == 201
+    detail = client.get(f"/api/operations/{operation['id']}").json()
+    assert detail["finding_counts"] == {"critical": 2, "low": 1}
+    assert detail["usage"]["findings"] == 3
 
 
 @pytest.mark.parametrize("field", ["title", "severity", "description", "harm_type"])
@@ -181,7 +208,7 @@ def test_operation_rename_keeps_identity_and_rejects_taken_or_invalid_names(
     assert conflict.json()["detail"]["operation"] == other
     for name in [" ", "😀" * 65]:
         assert client.patch(path, json={"name": name}).status_code == 422
-    assert client.get(path).json() == {**recased.json(), "usage": EMPTY_USAGE}
+    assert client.get(path).json() == _empty_detail(recased.json())
     assert client.patch(path, json={"name": "Engagement / α%"}).json() == {**operation, "name": "Engagement / α%"}
     assert [item["name"] for item in client.get("/api/operations").json()["items"]] == ["Engagement / α%", "Other"]
 
@@ -511,7 +538,7 @@ def test_finding_update_and_delete_preserve_identity_and_operation(
     assert deleted.status_code == 204
     assert deleted.content == b""
     assert client.get(path).json()["items"] == []
-    assert client.get(f"/api/operations/{operation['id']}").json() == {**operation, "usage": EMPTY_USAGE}
+    assert client.get(f"/api/operations/{operation['id']}").json() == _empty_detail(operation)
     assert client.delete(finding_path).status_code == 404
     assert (
         client.put(finding_path, json={"expected_version": 1, "title": "Missing", "severity": "low"}).status_code == 404
@@ -741,6 +768,26 @@ async def test_update_rejects_changing_to_another_severity_that_is_not_an_option
     assert (await read_finding_async(memory=sqlite_instance, finding=finding)).severity == "low"
 
 
+async def test_update_keeps_a_blank_required_field_but_rejects_clearing_a_filled_one_async(
+    sqlite_instance: SQLiteMemory, contoso_finding_fields: FindingFields, compatibility_headers: dict[str, str]
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Contoso"))
+    finding = await sqlite_instance.add_finding_async(
+        finding=Finding(operation_id=operation.id, title="Saved without steps", severity="sev1")
+    )
+    client = TestClient(app, headers=compatibility_headers)
+    path = f"/api/operations/{operation.id}/findings/{finding.id}"
+    body = {"title": "Edited", "severity": "sev2"}
+
+    kept_blank = client.put(path, json={**body, "expected_version": 1})
+    assert (kept_blank.status_code, kept_blank.json()["title"]) == (200, "Edited")
+    filled = client.put(path, json={**body, "expected_version": 2, "field_values": {"steps": "1. Open"}})
+    assert filled.status_code == 200
+    cleared = client.put(path, json={**body, "expected_version": 3})
+    assert cleared.status_code == 422
+    assert cleared.json()["detail"] == "Steps to reproduce is required."
+
+
 @pytest.fixture
 async def evidence_source_async(sqlite_instance: SQLiteMemory) -> tuple[Operation, Finding, AttackResult]:
     return await _store_evidence_source_async(sqlite_instance)
@@ -797,7 +844,9 @@ def test_operation_in_use_is_not_deleted_and_id_linked_activity_follows_a_rename
     client = TestClient(app, headers=compatibility_headers)
     path = f"/api/operations/{operation.id}"
     usage = {"findings": 1, "attacks": 1, "scenario_runs": 0}
-    assert client.get(path).json()["usage"] == usage
+    detail = client.get(path).json()
+    assert detail["usage"] == usage
+    assert detail["attack_outcome_counts"] == {attack.outcome.value: 1}
     refused = client.delete(path)
     assert refused.status_code == 409
     assert refused.json()["detail"]["usage"] == usage

@@ -520,7 +520,8 @@ Scanner history opens run-level progress and results, including runs from
 `technique.execute`. Its **ID** field accepts a complete conversation, attack,
 finding, or scenario result ID and searches all stored runs. Hover over the field
 to see the supported ID types. **Back to scan**, beside Markdown in a scan-owned
-chat, returns to its run.
+chat, returns to its run. Attack history's **Scan** column links each attack made
+by a scan to that run.
 
 Supported failed or cancelled scanner runs can be resumed.
 Resume retries unfinished objectives or objectives with execution errors when
@@ -565,8 +566,15 @@ operation was created if it has none.
 ![Operations page listing operations by date, with their targets, operators, findings, and activity](images/operations.png)
 
 Select an operation in the labels bar to associate new chats and scans with it.
-The operation page brings its findings, linked evidence, and execution history
-together.
+The operation page reads as a report: its **Description** and **Summary**, its
+findings with their evidence, and every scanner run and attack that belongs to it.
+**Edit** changes the description and summary. They support Markdown, as do the
+findings' multiline fields, except that headings show as ordinary text and images
+as links. Exported findings and work items keep the Markdown characters as typed.
+Below the summary, PyRIT charts the operation's findings by severity and attacks by
+outcome, and lists the scenarios that were run. The history tables open the same scans and
+chats as Scanner and Attack history, and **Filter in Scanner History** and
+**Filter in Attack History** open those pages filtered to the operation.
 
 If another tab saves a finding while you are editing it, your save is rejected
 and your draft stays open. Copy the edits you want to keep, cancel the dialog,

@@ -74,6 +74,11 @@ function openingState(
   }
 }
 
+/** Every value by key, with the severity slot's among them. */
+function valuesOf(finding: FindingCreate): Record<string, string> {
+  return { ...finding.field_values, [SEVERITY_KEY]: finding.severity }
+}
+
 /** The draft as the backend stores it, which drops blank values. */
 function filledFinding(draft: FindingCreate): FindingCreate {
   const filled = Object.entries(draft.field_values).filter(([, value]: [string, string]) => value.trim() !== '')
@@ -116,7 +121,7 @@ export default function FindingDialog({
   const submitting = useRef(false)
   const attempt = useRef<{ signature: string; id: string } | null>(null)
   const slots = [openFields.severity, ...openFields.fields]
-  const values = { ...draft.field_values, [SEVERITY_KEY]: draft.severity }
+  const values = valuesOf(draft)
   // Title and severity are part of every finding. The server checks the configured required values and names a
   // missing one; only blank Other text, which it never sees, is held here.
   const canSave = !saveDisabled && !attackResultIdError && Boolean(draft.title.trim()) && Boolean(draft.severity.trim())
@@ -195,6 +200,7 @@ export default function FindingDialog({
                     {heading}
                   </Text>}
                   <FindingFieldInput field={field} values={values} disabled={saving} onChange={applyChanges}
+                    savedValues={editing ? valuesOf(opening.draft) : undefined}
                     onOtherBlankChange={(blank: boolean) => {
                       setBlankOther(current => ({ ...current, [field.key]: blank }))
                     }} />

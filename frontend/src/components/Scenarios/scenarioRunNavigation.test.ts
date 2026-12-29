@@ -14,6 +14,16 @@ describe('scenarioRunBackLink', () => {
       .toEqual({ path: '/scanner/history', label: 'Back to scans' })
   })
 
+  it('returns to the operation or the attack history that linked to it', () => {
+    expect(scenarioRunBackLink({ operationId: 'op/1', operationName: 'Contoso' }))
+      .toEqual({ path: '/operations/op%2F1', label: 'Back to Contoso' })
+    expect(scenarioRunBackLink({ operationId: 'op-1' }).label).toBe('Back to operation')
+    expect(scenarioRunBackLink({ attackHistorySearch: '?outcome=success' }))
+      .toEqual({ path: '/attack/history?outcome=success', label: 'Back to attacks' })
+    expect(scenarioRunBackLink({ attackHistorySearch: '' }))
+      .toEqual({ path: '/attack/history', label: 'Back to attacks' })
+  })
+
   it('returns to the launched scenario with its Launch view, or the Launch tab', () => {
     expect(scenarioRunBackLink({ scenarioName: 'garak/encoding', launchSearch: '?q=inject&open=garak' })).toEqual({
       path: '/scanner/launch/garak%2Fencoding',

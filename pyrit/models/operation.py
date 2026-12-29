@@ -46,6 +46,7 @@ class OperationCreate(BaseModel):
 
     name: OperationName
     description: str = ""
+    summary: str = ""
 
 
 class Operation(OperationCreate):
@@ -61,6 +62,14 @@ class OperationUsage(BaseModel):
     findings: int = Field(ge=0)
     attacks: int = Field(ge=0)
     scenario_runs: int = Field(ge=0)
+
+
+class OperationScenario(BaseModel):
+    """A scenario that was run for an Operation, by its registered name or its own name when it has none."""
+
+    name: str
+    runs: int = Field(ge=1)
+    completed_runs: int = Field(ge=0)
 
 
 class OperationActivity(BaseModel):

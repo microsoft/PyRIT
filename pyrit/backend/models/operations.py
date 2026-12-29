@@ -17,6 +17,7 @@ from pyrit.models import (
     Operation,
     OperationActivity,
     OperationCreate,
+    OperationScenario,
     OperationUsage,
 )
 from pyrit.models.finding_fields import FindingValueRow
@@ -51,16 +52,23 @@ class OperationSummaryListResponse(BaseModel):
     items: list[OperationSummary]
 
 
-class OperationDetail(Operation):
-    """An operation with what refers to it by ID. Only an operation with no usage can be deleted."""
+class OperationDetail(OperationListItem):
+    """
+    An operation with its finding counts and what refers to it by ID.
+
+    Only an operation with no usage can be deleted. Outcomes that no attack has are omitted.
+    """
 
     usage: OperationUsage
+    attack_outcome_counts: dict[AttackOutcome, int]
+    scenarios: list[OperationScenario]
 
 
 class OperationCreateRequest(OperationCreate):
     """An operation to create."""
 
     description: TextStr = ""
+    summary: TextStr = ""
 
 
 class OperationUpdateRequest(BaseModel):
@@ -70,6 +78,7 @@ class OperationUpdateRequest(BaseModel):
 
     name: OperationName | None = None
     description: TextStr | None = None
+    summary: TextStr | None = None
 
 
 class FindingPathItem(DecompositionPath):

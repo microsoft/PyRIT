@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createSearchParams, Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
   Button, Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle,
@@ -6,21 +6,31 @@ import {
 } from '@fluentui/react-components'
 import { AddRegular, ArrowLeftRegular } from '@fluentui/react-icons'
 
+import AttackHistoryList from '@/components/History/AttackHistoryList'
 import { DEFAULT_HISTORY_FILTERS, filtersToSearchParams } from '@/components/History/historyFilters'
+import { DEFAULT_SCENARIO_HISTORY_FILTERS } from '@/components/History/scenarioHistoryFilters'
+import ScenarioHistoryList from '@/components/History/ScenarioHistoryList'
+import MarkdownContent from '@/components/Markdown/MarkdownContent'
+import type { ScenarioRunNavigationState } from '@/components/Scenarios/scenarioRunNavigation'
+import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { useFindingFields } from '@/hooks/useFindingFields'
 import { operationsApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type { FindingListItem, FindingListResponse, OperationDetail } from '@/types'
+import type { FindingListItem, FindingListResponse, OperationDetail, ScorerInstance, TargetInstance } from '@/types'
 import FindingDialog, { type FindingDraft, type FindingSaveAttempt } from './FindingDialog'
 import FindingExportDialog from './FindingExportDialog'
 import FindingPathsDialog from './FindingPathsDialog'
 import FindingTreeItem, { type FindingTreeActions } from './FindingTreeItem'
 import OperationDeleteDialog from './OperationDeleteDialog'
 import OperationEditDialog from './OperationEditDialog'
+import OperationOverview from './OperationOverview'
 import { useOperationsStyles } from './Operations.styles'
+import OperationSection from './OperationSection'
 import { fluentRef } from '@/utils/fluentRef'
+import { attackRoutePath, scenarioRunRoutePath } from '@/utils/routeParams'
 
 const PAGE_SIZE = 20
+const NO_ATTACKS = <Text>No attacks in this operation yet.</Text>
 
 type OperationState =
   | { key: string; status: 'loaded'; operation: OperationDetail }
@@ -43,22 +53,38 @@ interface PathsTarget {
 interface OperationDetailPageProps {
   /** Called after the Operation is renamed or deleted, so views holding it can refresh. */
   onOperationChanged?: (() => void) | undefined
+  /** The registered targets and scorers, which name those in the history tables. */
+  targets?: TargetInstance[]
+  targetsError?: string | null
+  scorers?: ScorerInstance[]
+  scorersLoading?: boolean
+  scorersError?: string | null
 }
 
-export default function OperationDetailPage({ onOperationChanged }: OperationDetailPageProps) {
+export default function OperationDetailPage(props: OperationDetailPageProps) {
   const { operationId = '' } = useParams()
-  return <OperationDetailContent key={operationId} operationId={operationId} onOperationChanged={onOperationChanged} />
+  return <OperationDetailContent key={operationId} operationId={operationId} {...props} />
 }
 
-function OperationDetailContent({ operationId, onOperationChanged }: { operationId: string } & OperationDetailPageProps) {
+function OperationDetailContent({
+  operationId, onOperationChanged, targets, targetsError, scorers, scorersLoading, scorersError,
+}: { operationId: string } & OperationDetailPageProps) {
   const styles = useOperationsStyles()
   const navigate = useNavigate()
   const { fields, error: fieldsError, retry: retryFields, fieldsRevision } = useFindingFields(operationId)
   const [params, setParams] = useSearchParams()
   const rawOffset = Number(params.get('offset') ?? 0)
   const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
-  const historySearch = filtersToSearchParams({ ...DEFAULT_HISTORY_FILTERS, operationId: [operationId] })
+  // The history lists read again whenever a filter array changes identity.
+  const attackFilters = useMemo(() => ({ ...DEFAULT_HISTORY_FILTERS, operationId: [operationId] }), [operationId])
+  const scenarioFilters = useMemo(() => ({ ...DEFAULT_SCENARIO_HISTORY_FILTERS, operationId: [operationId] }), [operationId])
+  const historySearch = filtersToSearchParams(attackFilters)
+  const openAttack = useCallback((attackResultId: string): void => {
+    void navigate(attackRoutePath(attackResultId))
+  }, [navigate])
   const [operationRevision, setOperationRevision] = useState(0)
+  // Raised to read the operation again without a loading state.
+  const [detailRevision, setDetailRevision] = useState(0)
   const [operationState, setOperationState] = useState<OperationState | null>(null)
   const operationKey = JSON.stringify([operationId, operationRevision])
   const [page, setPage] = useState<FindingListResponse>({ items: [], has_more: false, next_offset: null })
@@ -96,13 +122,16 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
       .catch((cause: unknown) => {
         if (ignore) return
         const apiError = toApiError(cause)
-        // A failed usage refresh after a finding change keeps the page; the server still checks before deleting.
+        // A failed refresh of the counts keeps the page; the server still checks before deleting.
         setOperationState(state => state?.key === operationKey && state.status === 'loaded' ? state
           : apiError.status === 404 ? { key: operationKey, status: 'missing' }
             : { key: operationKey, status: 'error', error: apiError.detail })
       })
     return () => { ignore = true }
-  }, [operationId, operationKey, revision])
+  }, [operationId, operationKey, revision, detailRevision])
+
+  // The counts keep up with the history tables, which refresh themselves the same way.
+  useAutoRefresh(() => { setDetailRevision(value => value + 1) })
 
   useEffect(() => {
     let ignore = false
@@ -198,6 +227,8 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
     <Link to="/operations" className={styles.link}><ArrowLeftRegular /> Operations</Link>
   )
   const current = operationState?.key === operationKey ? operationState : null
+  const operationName = current?.status === 'loaded' ? current.operation.name : ''
+  const scanLinkState = useMemo((): ScenarioRunNavigationState => ({ operationId, operationName }), [operationId, operationName])
 
   if (current === null) {
     return <section className={styles.root} aria-label="Operation">{backLink}<Spinner label="Loading operation…" /></section>
@@ -229,12 +260,14 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
     <section className={styles.root} aria-label="Operation">
       {backLink}
       <header className={styles.header}>
-        <Text as="h1" size={600} weight="semibold" className={styles.heading} translate="no">
+        <Text as="h1" size={800} weight="semibold" className={styles.heading} translate="no">
           {current.operation.name}
         </Text>
         <div className={styles.headerActions}>
           <OperationEditDialog operation={current.operation} onSaved={operation => {
             setOperationState({ key: operationKey, status: 'loaded', operation: { ...current.operation, ...operation } })
+            // A read that started before the save would bring the old text back, so a new one replaces it.
+            setDetailRevision(value => value + 1)
             setNotice('Operation updated.')
             onOperationChanged?.()
           }} />
@@ -267,7 +300,6 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
             refresh(false)
           }} />}
       </header>
-      {current.operation.description && <p className={styles.description}>{current.operation.description}</p>}
       <Dialog open={deleting !== null} onOpenChange={(_, data) => {
         if (!removing && !data.open) { setDeleting(null); setDeleteError('') }
       }}>
@@ -295,37 +327,61 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
       {notice && <MessageBar className={styles.notice} intent="success" aria-live="polite">
         <MessageBarBody>{notice}</MessageBarBody>
       </MessageBar>}
-      {fieldsError ? (
-        <MessageBar intent="error"><MessageBarBody>
-          Could not load finding fields: {fieldsError}{' '}
-          <Button className={styles.button} aria-label="Retry finding fields" onClick={retryFields}>Retry</Button>
-        </MessageBarBody></MessageBar>
-      ) : fields === null || settledKey !== requestKey ? <Spinner label="Loading findings…" /> : error ? (
-        <MessageBar intent="error"><MessageBarBody>
-          Could not load findings: {error}{' '}
-          <Button className={styles.button} onClick={() => { setRevision(value => value + 1) }}>Retry</Button>
-        </MessageBarBody></MessageBar>
-      ) : (
-        <>
-          {page.items.length === 0 ? <Text>No findings in this operation yet. Create one to record an assessment.</Text>
-            : <ul className={styles.list}>{page.items.map((finding, index) => (
-              // Numbered across pages, in the order the report lists top-level findings.
-              <FindingTreeItem key={finding.id} operationId={operationId} finding={finding} fields={fields}
-                number={String(offset + index + 1)} depth={0}
-                revision={revision + evidenceRevision + fieldsRevision} expanded={expanded} actions={treeActions} />
-            ))}</ul>}
-          <div className={styles.header}>
-            <Button className={styles.button} disabled={offset === 0} onClick={() => { navigatePage(0) }}>First</Button>
-            <Text>Page {Math.floor(offset / PAGE_SIZE) + 1}</Text>
-            <Button className={styles.button} disabled={!page.has_more}
-              onClick={() => { if (page.next_offset !== null) navigatePage(page.next_offset) }}>Next</Button>
-          </div>
-        </>
-      )}
-      <div className={styles.headerActions}>
-        <Link className={styles.link} to={`/attack/history?${historySearch}`}>Attack history</Link>
-        <Link className={styles.link} to={`/scanner/history?${historySearch}`}>Scanner history</Link>
-      </div>
+      <OperationSection title="Description">
+        {current.operation.description
+          ? <MarkdownContent content={current.operation.description} className={styles.markdown} plainHeadings />
+          : <Text className={styles.muted}>No description yet. Use Edit to add one.</Text>}
+      </OperationSection>
+      <OperationSection title="Summary">
+        {current.operation.summary
+          ? <MarkdownContent content={current.operation.summary} className={styles.markdown} plainHeadings />
+          : <Text className={styles.muted}>No written summary yet. Use Edit to add one.</Text>}
+        <OperationOverview operation={current.operation} fields={fields} fieldsFailed={Boolean(fieldsError)} />
+      </OperationSection>
+      <OperationSection title="Findings">
+        {fieldsError ? (
+          <MessageBar intent="error"><MessageBarBody>
+            Could not load finding fields: {fieldsError}{' '}
+            <Button className={styles.button} aria-label="Retry finding fields" onClick={retryFields}>Retry</Button>
+          </MessageBarBody></MessageBar>
+        ) : fields === null || settledKey !== requestKey ? <Spinner label="Loading findings…" /> : error ? (
+          <MessageBar intent="error"><MessageBarBody>
+            Could not load findings: {error}{' '}
+            <Button className={styles.button} onClick={() => { setRevision(value => value + 1) }}>Retry</Button>
+          </MessageBarBody></MessageBar>
+        ) : (
+          <>
+            {page.items.length === 0 ? <Text>No findings in this operation yet. Create one to record an assessment.</Text>
+              : <ul className={styles.list}>{page.items.map((finding, index) => (
+                // Numbered across pages, in the order the report lists top-level findings.
+                <FindingTreeItem key={finding.id} operationId={operationId} finding={finding} fields={fields}
+                  number={String(offset + index + 1)} depth={0}
+                  revision={revision + evidenceRevision + fieldsRevision} expanded={expanded} actions={treeActions} />
+              ))}</ul>}
+            {(offset > 0 || page.has_more) && <div className={styles.header}>
+              <Button className={styles.button} disabled={offset === 0} onClick={() => { navigatePage(0) }}>First</Button>
+              <Text>Page {Math.floor(offset / PAGE_SIZE) + 1}</Text>
+              <Button className={styles.button} disabled={!page.has_more}
+                onClick={() => { if (page.next_offset !== null) navigatePage(page.next_offset) }}>Next</Button>
+            </div>}
+          </>
+        )}
+      </OperationSection>
+      <OperationSection title="Scanner history" action={
+        <Link className={styles.link} to={`/scanner/history?${historySearch}`}>Filter in Scanner History</Link>
+      }>
+        <ScenarioHistoryList filters={scenarioFilters} showOperation={false} showAll
+          scorers={scorers} scorersLoading={scorersLoading} scorersError={scorersError}
+          onOpenRun={scenarioResultId => { void navigate(scenarioRunRoutePath(scenarioResultId), { state: scanLinkState }) }}
+          emptyState={<Text>No scenario runs in this operation yet.</Text>} />
+      </OperationSection>
+      <OperationSection title="Attack history" action={
+        <Link className={styles.link} to={`/attack/history?${historySearch}`}>Filter in Attack History</Link>
+      }>
+        <AttackHistoryList filters={attackFilters} showOperation={false} showAll scanLinkState={scanLinkState}
+          targets={targets} targetsError={targetsError}
+          onOpenAttack={openAttack} emptyState={NO_ATTACKS} />
+      </OperationSection>
     </section>
   )
 }

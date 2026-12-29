@@ -17,6 +17,8 @@ interface FindingFieldInputProps {
   field: FindingField
   /** The whole draft by key. The severity slot's value goes under `severity`. */
   values: Record<string, string>
+  /** An edit's saved values, in the same form. A required value that is blank in them may stay blank. */
+  savedValues?: Record<string, string> | undefined
   disabled?: boolean
   /** Reports the keys to set. '' clears a value. */
   onChange: (changes: Record<string, string>) => void
@@ -27,6 +29,7 @@ interface FindingFieldInputProps {
 interface FieldControlProps {
   field: FindingField
   values: Record<string, string>
+  savedValues: Record<string, string> | undefined
   disabled: boolean
   onChange: (changes: Record<string, string>) => void
 }
@@ -46,14 +49,23 @@ interface LevelState {
   hint: string | null
   /** Required only where the path offers options, as the backend checks a required cascade. */
   required: boolean
+  offerNotSet: boolean
   unavailable: boolean
+}
+
+/** Whether an edit may leave a required value blank: only where it was saved blank, as the backend checks. */
+function mayStayBlank(savedValues: Record<string, string> | undefined, key: string): boolean {
+  return savedValues !== undefined && filled(ownValue(savedValues, key)) === null
 }
 
 /**
  * What one dropdown of a choice field offers and shows. A stored value that isn't an option under its path is
  * listed as typed and stays selected, unless the field is showing Other text.
  */
-function levelState(field: FindingField, values: Record<string, string>, depth: number, otherChosen: boolean): LevelState {
+function levelState(
+  { field, values, savedValues }: Pick<FieldControlProps, 'field' | 'values' | 'savedValues'>, depth: number,
+  otherChosen: boolean,
+): LevelState {
   const levels = choiceLevels(field)
   const level = levels[depth]
   if (level === undefined) throw new RangeError(`Invalid choice depth ${depth} for field ${field.key}.`)
@@ -63,11 +75,13 @@ function levelState(field: FindingField, values: Record<string, string>, depth: 
   const unmatched = !otherChosen && value !== '' && findOption(fieldOptions, value) === undefined
   const parent = levels[depth - 1]
   const parentBlank = parent !== undefined && filled(ownValue(values, parent.key)) === null
+  const mustFill = field.required && !mayStayBlank(savedValues, level.key)
   return {
     options: unmatched ? [{ value, text: value }, ...options] : options,
     selected: otherChosen ? OTHER_VALUE : value,
     hint: unmatched ? UNMATCHED_HINT : depth === 0 ? field.hint : null,
-    required: field.required && fieldOptions.length > 0,
+    required: mustFill && fieldOptions.length > 0,
+    offerNotSet: !mustFill,
     unavailable: depth > 0 && (parentBlank || (options.length === 0 && !unmatched)),
   }
 }
@@ -146,7 +160,7 @@ function ChoiceLevelPicker({
 }
 
 function ChoiceFieldInput({
-  field, values, disabled, onChange, onOtherBlankChange,
+  field, values, savedValues, disabled, onChange, onOtherBlankChange,
 }: ChoiceFieldInputProps): JSX.Element {
   const styles = useFindingFieldInputStyles()
   const levels = choiceLevels(field)
@@ -167,11 +181,11 @@ function ChoiceFieldInput({
   return (
     <div className={styles.levels}>
       {levels.map((level: { key: string; label: string }, depth: number) => {
-        const state = levelState(field, values, depth, depth === 0 && otherChosen)
+        const state = levelState({ field, values, savedValues }, depth, depth === 0 && otherChosen)
         return (
           <ChoiceLevelPicker key={level.key} label={level.label} hint={state.hint} required={state.required}
             disabled={disabled || state.unavailable} options={state.options} selected={state.selected}
-            offerNotSet={!field.required} offerOther={allowOther}
+            offerNotSet={state.offerNotSet} offerOther={allowOther}
             onSelect={(optionValue: string) => { select(depth, optionValue) }} />
         )
       })}
@@ -186,12 +200,12 @@ function ChoiceFieldInput({
   )
 }
 
-function TextFieldInput({ field, values, disabled, onChange }: FieldControlProps): JSX.Element {
+function TextFieldInput({ field, values, savedValues, disabled, onChange }: FieldControlProps): JSX.Element {
   const styles = useFindingFieldInputStyles()
   const value = ownValue(values, field.key) ?? ''
   const report = (text: string): void => { onChange({ [field.key]: text }) }
   return (
-    <Field label={field.label} hint={field.hint} required={field.required}>
+    <Field label={field.label} hint={field.hint} required={field.required && !mayStayBlank(savedValues, field.key)}>
       {field.type === 'multiline'
         ? <Textarea value={value} disabled={disabled} resize="vertical" name={field.key} autoComplete="off"
           onChange={(_, data) => { report(data.value) }} />
@@ -208,11 +222,12 @@ function TextFieldInput({ field, values, disabled, onChange }: FieldControlProps
  * dropdown per level for a `choice` field. A single-level choice with `allow_other` also takes typed Other text.
  */
 export default function FindingFieldInput({
-  field, values, disabled = false, onChange, onOtherBlankChange,
+  field, values, savedValues, disabled = false, onChange, onOtherBlankChange,
 }: FindingFieldInputProps): JSX.Element {
   if (field.type === 'choice') {
-    return <ChoiceFieldInput field={field} values={values} disabled={disabled} onChange={onChange}
-      onOtherBlankChange={onOtherBlankChange} />
+    return <ChoiceFieldInput field={field} values={values} savedValues={savedValues} disabled={disabled}
+      onChange={onChange} onOtherBlankChange={onOtherBlankChange} />
   }
-  return <TextFieldInput field={field} values={values} disabled={disabled} onChange={onChange} />
+  return <TextFieldInput field={field} values={values} savedValues={savedValues} disabled={disabled}
+    onChange={onChange} />
 }

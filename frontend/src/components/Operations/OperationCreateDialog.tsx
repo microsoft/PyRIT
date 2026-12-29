@@ -98,7 +98,7 @@ export default function OperationCreateDialog({
                   name="operation-name" autoComplete="off"
                   onChange={(_, data) => { setName(data.value); setExisting(null) }} />
               </Field>
-              <Field label="Description" hint="Optional. The engagement's purpose and scope.">
+              <Field label="Description" hint="Optional. The engagement's purpose and scope. Supports Markdown.">
                 <Textarea value={description} disabled={saving} resize="vertical" name="operation-description"
                   autoComplete="off" onChange={(_, data) => { setDescription(data.value) }} />
               </Field>

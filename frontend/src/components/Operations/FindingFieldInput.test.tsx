@@ -51,15 +51,16 @@ const TACTIC: FindingField = { ...TECHNIQUE, key: 'tactic', label: 'Tactic' }
 interface FieldHarnessProps {
   field: FindingField
   initialValues: Record<string, string>
+  savedValues?: Record<string, string>
   onChange: (changes: Record<string, string>) => void
   onOtherBlankChange?: (blank: boolean) => void
 }
 
 // Holds the draft as the finding dialog does, so a test can follow several changes.
-function FieldHarness({ field, initialValues, onChange, onOtherBlankChange }: FieldHarnessProps) {
+function FieldHarness({ field, initialValues, savedValues, onChange, onOtherBlankChange }: FieldHarnessProps) {
   const [values, setValues] = useState(initialValues)
   return (
-    <FindingFieldInput field={field} values={values} onOtherBlankChange={onOtherBlankChange}
+    <FindingFieldInput field={field} values={values} savedValues={savedValues} onOtherBlankChange={onOtherBlankChange}
       onChange={(changes: Record<string, string>) => {
         onChange(changes)
         setValues((previous) => ({ ...previous, ...changes }))
@@ -267,6 +268,29 @@ describe('FindingFieldInput', () => {
     await pick(user, 'Technique', 'Not set')
     expect(onChange).toHaveBeenLastCalledWith({ technique: '' })
     expect(screen.getByRole('combobox', { name: 'Technique' })).toHaveValue('')
+  })
+
+  it('lets an edit leave a required value blank only where it was saved blank', async () => {
+    const user = userEvent.setup()
+    const saved = { category: 'model_security', owner: 'dana' }
+    render(<TestWrapper>
+      <FieldHarness field={CATEGORY} initialValues={saved} savedValues={saved} onChange={onChange} />
+      <FieldHarness field={STEPS} initialValues={saved} savedValues={saved} onChange={onChange} />
+      <FieldHarness field={{ ...OWNER, required: true }} initialValues={saved} savedValues={saved} onChange={onChange} />
+    </TestWrapper>)
+
+    expect(screen.getByRole('combobox', { name: 'Category' })).toBeRequired()
+    expect(screen.getByRole('combobox', { name: 'Subcategory' })).not.toBeRequired()
+    expect(screen.getByRole('textbox', { name: 'Steps to reproduce' })).not.toBeRequired()
+    expect(screen.getByRole('textbox', { name: 'Owner' })).toBeRequired()
+
+    // A value filled in during the edit can be taken back.
+    await pick(user, 'Subcategory', 'Tool misuse')
+    await pick(user, 'Subcategory', 'Not set')
+    expect(onChange).toHaveBeenLastCalledWith({ subcategory: '' })
+
+    await pick(user, 'Category', 'Content safety')
+    expect(screen.getByRole('combobox', { name: 'Subcategory' })).not.toBeRequired()
   })
 
   it('filters options by the typed text', async () => {

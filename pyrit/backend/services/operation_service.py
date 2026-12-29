@@ -91,7 +91,7 @@ class OperationService:
             DuplicateOperationError: If an operation with the same normalized name exists.
         """
         memory = CentralMemory.get_memory_instance()
-        operation = Operation(name=request.name, description=request.description)
+        operation = Operation(name=request.name, description=request.description, summary=request.summary)
         saved = await memory.add_operation_async(operation)
         if saved.id != operation.id:
             raise DuplicateOperationError(saved)
@@ -143,18 +143,27 @@ class OperationService:
 
     async def get_detail_async(self, operation_id: UUID) -> OperationDetail:
         """
-        Read one operation with what refers to it by ID.
+        Read one operation with what refers to it by ID: counts of its findings and attacks, and its scenarios.
 
         Returns:
-            OperationDetail: The operation and its usage.
+            OperationDetail: The operation, its usage, its finding counts by severity, its attack counts by outcome,
+                and its scenarios.
         """
         operation = await self.get_async(operation_id)
-        usage = await CentralMemory.get_memory_instance().get_operation_usage_async(operation_id=operation_id)
-        return OperationDetail(**operation.model_dump(), usage=usage)
+        memory = CentralMemory.get_memory_instance()
+        usage = await memory.get_operation_usage_async(operation_id=operation_id)
+        counts = await memory.get_finding_severity_counts_async(operation_id=operation_id)
+        return OperationDetail(
+            **operation.model_dump(),
+            usage=usage,
+            finding_counts=counts.get(operation_id, {}),
+            attack_outcome_counts=await memory.get_operation_attack_outcome_counts_async(operation_id=operation_id),
+            scenarios=await memory.get_operation_scenarios_async(operation_id=operation_id),
+        )
 
     async def update_async(self, *, operation_id: UUID, request: OperationUpdateRequest) -> Operation:
         """
-        Rename an operation or replace its description.
+        Rename an operation or replace its description or summary.
 
         Returns:
             Operation: The updated operation.
@@ -165,7 +174,10 @@ class OperationService:
         """
         try:
             saved = await CentralMemory.get_memory_instance().update_operation_async(
-                operation_id=operation_id, name=request.name, description=request.description
+                operation_id=operation_id,
+                name=request.name,
+                description=request.description,
+                summary=request.summary,
             )
         except LookupError as exc:
             raise OperationNotFoundError(f"Operation '{operation_id}' not found.") from exc

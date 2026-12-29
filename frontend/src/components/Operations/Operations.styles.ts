@@ -3,6 +3,9 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 import { MINIMUM_TOUCH_TARGET_SIZE, mobileTouchTargetHeight, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
 import { WORKSPACE_CANVAS_BACKGROUND } from '@/styles/workspaceBackground'
 
+/** A list item without blocks inside, around which kept line breaks would show as blank lines. */
+const TEXT_LIST_ITEM = 'li:not(:has(> p)):not(:has(> ul)):not(:has(> ol)):not(:has(> pre))'
+
 export const useOperationsStyles = makeStyles({
   root: {
     flex: 1,
@@ -57,7 +60,60 @@ export const useOperationsStyles = makeStyles({
     gap: tokens.spacingHorizontalM,
     marginTop: tokens.spacingVerticalS,
   },
-  description: { whiteSpace: 'pre-wrap', marginBottom: 0 },
+  section: {
+    display: 'flex',
+    flexDirection: 'column',
+    // The page scrolls, so a section keeps its full height. Its tables scroll sideways inside it.
+    flexShrink: 0,
+    minWidth: 0,
+    gap: tokens.spacingVerticalM,
+    marginTop: tokens.spacingVerticalL,
+    paddingTop: tokens.spacingVerticalXXL,
+    // Heavier than the lines between findings, so each section stands apart from the one above it.
+    borderTop: `${tokens.strokeWidthThicker} solid ${tokens.colorNeutralStroke1}`,
+  },
+  markdown: {
+    overflowWrap: 'anywhere',
+    // Text saved before Markdown was supported keeps its line breaks.
+    '& p': { whiteSpace: 'pre-line' },
+    [`& ${TEXT_LIST_ITEM}`]: { whiteSpace: 'pre-line' },
+    // Markdown's own line breaks already come with a newline.
+    '& p br': { display: 'none' },
+    [`& ${TEXT_LIST_ITEM} br`]: { display: 'none' },
+  },
+  overview: {
+    display: 'grid',
+    // At most two columns, so the two charts share the full width.
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(max(320px, 34%), 100%), 1fr))',
+    gap: tokens.spacingHorizontalL,
+    '& > *': {
+      minWidth: 0,
+      padding: tokens.spacingHorizontalL,
+      backgroundColor: tokens.colorNeutralBackground1,
+      border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+      borderRadius: tokens.borderRadiusLarge,
+    },
+  },
+  // On a row of its own below the charts, since an operation can cover one scenario or dozens.
+  scenarios: { gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS },
+  scenarioList: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(min(260px, 100%), 1fr))',
+    gap: `${tokens.spacingVerticalXXS} ${tokens.spacingHorizontalL}`,
+    margin: 0,
+    padding: 0,
+    listStyleType: 'none',
+  },
+  scenario: { display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: tokens.spacingHorizontalS },
+  scenarioLink: {
+    ...mobileTouchTargetHeight,
+    minWidth: 0,
+    color: tokens.colorBrandForegroundLink,
+    textDecorationLine: 'none',
+    overflowWrap: 'anywhere',
+    ':hover': { textDecorationLine: 'underline' },
+    ':focus-visible': { outline: `2px solid ${tokens.colorStrokeFocus2}`, outlineOffset: '2px' },
+  },
   values: {
     display: 'flex',
     flexDirection: 'column',

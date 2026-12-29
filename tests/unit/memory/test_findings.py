@@ -82,6 +82,20 @@ async def test_update_operation_renames_and_replaces_the_description(sqlite_inst
     assert await sqlite_instance.get_operations_async(name="engagement") == [renamed]
 
 
+async def test_update_operation_replaces_the_summary_alone(sqlite_instance: SQLiteMemory) -> None:
+    saved = await sqlite_instance.add_operation_async(
+        Operation(name="Scoped", description="Web app", summary="# Draft")
+    )
+    assert await sqlite_instance.require_operation_async(operation_id=saved.id) == saved
+    updated = await sqlite_instance.update_operation_async(operation_id=saved.id, summary="## Results")
+    assert updated == saved.model_copy(update={"summary": "## Results"})
+    assert await sqlite_instance.update_operation_async(operation_id=saved.id, description="API") == (
+        updated.model_copy(update={"description": "API"})
+    )
+    cleared = await sqlite_instance.update_operation_async(operation_id=saved.id, summary="")
+    assert cleared.summary == ""
+
+
 async def test_update_operation_keeps_names_unique_and_valid(sqlite_instance: SQLiteMemory) -> None:
     saved = await sqlite_instance.add_operation_async(Operation(name="Scoped"))
     other = await sqlite_instance.add_operation_async(Operation(name="Other"))
@@ -590,6 +604,10 @@ async def test_finding_severity_counts_group_by_operation(sqlite_instance: SQLit
     result = await sqlite_instance.get_finding_severity_counts_async()
     assert result == {operation.id: {"critical": 2, "low": 1}, other.id: {"informational": 1}}
     assert all(type(key) is str for counts in result.values() for key in counts)
+    assert await sqlite_instance.get_finding_severity_counts_async(operation_id=other.id) == {
+        other.id: {"informational": 1}
+    }
+    assert await sqlite_instance.get_finding_severity_counts_async(operation_id=uuid4()) == {}
 
 
 async def test_delete_finding_removes_evidence_without_deleting_source(sqlite_instance: SQLiteMemory) -> None:
