@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniquePolicy,
+    check_simulated_conversation_chat,
     describe_target_incompatibility,
 )
 from pyrit.scenario.core.scenario_target_defaults import (
+    TargetRoleConfigurationError,
     get_default_adversarial_target,
     validate_default_adversarial_target,
 )
@@ -24,7 +26,7 @@ if TYPE_CHECKING:
 
     from pyrit.converter import Converter
     from pyrit.executor.attack import AttackStrategy
-    from pyrit.models import AttackSeedGroup
+    from pyrit.models import AttackSeedGroup, SeedSimulatedConversation
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.attack_techniques.technique_requirements import TechniqueRequirements
@@ -170,6 +172,27 @@ class _ScenarioTechniqueChecker:
             chat = get_default_adversarial_target()
         validate_default_adversarial_target(chat)
         return chat
+
+    def get_simulated_conversation_errors(self, simulation: SeedSimulatedConversation) -> list[str]:
+        """
+        Say why the run can't write a seed group's simulated conversation.
+
+        Args:
+            simulation (SeedSimulatedConversation): The conversation.
+
+        Returns:
+            list[str]: The reasons. Empty when it can, or when the scenario never uses the default chat because it gives
+            every attack one of its own.
+        """
+        if self._uses_default_adversarial_chat is False:
+            return []
+        try:
+            chat = self.adversarial_chat or get_default_adversarial_target()
+        except TargetRoleConfigurationError:
+            return ["No adversarial chat is registered. Register a multi-turn target named 'adversarial_chat'."]
+        except ValueError as error:
+            return [str(error)]
+        return check_simulated_conversation_chat(simulation, target=chat)
 
     def get_target_errors(self, technique: ResolvedTechnique) -> list[str]:
         """

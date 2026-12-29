@@ -58,7 +58,7 @@ function Harness({ initial, ...props }: Partial<Props> & { initial: readonly Exa
     <ExactSeedGroupList
       scenarioName="foundry.red_team_agent" seedGroups={seedGroups} problems={new Map()} maxSeedGroups={100}
       scan={{ target_name: 'target-a', techniques: ['crescendo'] }}
-      datasets={[dataset('ds_a'), dataset('prompts_only', { seed_types: ['prompt'] }), dataset('missing', { loaded: false })]}
+      datasets={[dataset('ds_a'), dataset('required_ds'), dataset('prompts_only', { seed_types: ['prompt'] }), dataset('missing', { loaded: false })]}
       searchableDatasetNames={['ds_a']}
       datasetsLoading={false} datasetsError={null} onReloadDatasets={jest.fn()} disabled={false}
       onChange={setSeedGroups} {...props}

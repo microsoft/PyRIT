@@ -163,6 +163,8 @@ class _AttackSeedGroupChecker:
         # Why nothing can use the seed group, whichever technique sends it.
         if errors := self._requirements.seed_group.check(seed_group=seed_group):
             return f"The scenario can't use it. {' '.join(errors)}"
+        if errors := self._get_simulated_conversation_errors(seed_group):
+            return f"An adversarial chat has to write its simulated conversation. {' '.join(errors)}"
         if self._technique_checker.without_factory:
             # The scenario builds those techniques itself, so it may also change what an objective expects.
             return ""
@@ -178,6 +180,23 @@ class _AttackSeedGroupChecker:
             else:
                 return ""
         return " ".join(dict.fromkeys(reasons))
+
+    def _get_simulated_conversation_errors(self, seed_group: AttackSeedGroup) -> list[str]:
+        simulation = seed_group.simulated_conversation_config
+        if simulation is None:
+            return []
+        senders = [
+            technique.requirements.seed_group
+            for technique in self._technique_checker.techniques_to_build
+            if technique.factory.adversarial_chat is None and technique.receives_seed_group(seed_group)
+        ]
+        if self._include_baseline:
+            senders.append(self._requirements.baseline_seed_group)
+        # One that can't take the seed group as it is skips it, or sends only the objective.
+        is_sent = any(not requirements.check(seed_group=seed_group) for requirements in senders)
+        if not is_sent and not self._technique_checker.without_factory:
+            return []
+        return self._technique_checker.get_simulated_conversation_errors(simulation)
 
     def _check_technique(
         self, technique: ResolvedTechnique, *, seed_group: AttackSeedGroup, dataset_name: str

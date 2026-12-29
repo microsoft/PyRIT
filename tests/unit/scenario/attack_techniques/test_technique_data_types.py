@@ -393,7 +393,11 @@ def test_a_built_attack_takes_every_group_whose_refused_data_is_not_converted() 
     _atomic(audio, next_message=None)
     _atomic(history, prepended_conversation=[])
     _atomic(history, attack=_attack(PromptSendingAttack, text_only, prepended_conversation_config=keeps_history))
-    _atomic(simulated, attack=_attack(PromptSendingAttack, text_only, prepended_conversation_config=keeps_history))
+    _atomic(
+        simulated,
+        attack=_attack(PromptSendingAttack, text_only, prepended_conversation_config=keeps_history),
+        adversarial_chat=_target(),
+    )
     _atomic(prefix, attack=_attack(PromptSendingAttack, audio_only))
     _atomic(audio, field_overrides=[{"next_message": _prompt_message("text")}])
     # These attacks take only the objective from a group, or read it in their own way.
