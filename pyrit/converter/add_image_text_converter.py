@@ -146,6 +146,7 @@ class AddImageTextConverter(_BaseImageTextConverter):
             # Default to full image with margin to preserve backward-compatible behavior
             margin = self._DEFAULT_MARGIN
             bounding_box = (10, 10, image.width - margin, image.height - margin)
+        self._validate_bounding_box(bounding_box=bounding_box, image_size=image.size)
 
         if self._auto_font_size:
             x1, y1, x2, y2 = bounding_box
