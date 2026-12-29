@@ -7,6 +7,10 @@ UNIT_TESTS:=tests/unit
 # Number of pytest-xdist workers for the unit tests. Override from the environment, for example
 # PYTEST_WORKERS=2 on machines with little memory.
 PYTEST_WORKERS?=4
+# unit-test-junit, which CI runs, prints a test's name and every thread's stack after it runs for 10 minutes, long
+# before CI stops the job. The test keeps running: when a worker is ended, xdist's loadfile runs the hung test again
+# on a new one.
+REPORT_HUNG_TESTS:=-o faulthandler_timeout=600
 # Extra pytest options for unit-test-junit.
 PYTEST_ARGS?=
 INTEGRATION_TESTS:=tests/integration
@@ -39,7 +43,7 @@ unit-test:
 	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile $(UNIT_TESTS)
 
 unit-test-junit:
-	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile $(UNIT_TESTS) --junitxml=$(JUNIT_XML) --durations=25 $(PYTEST_ARGS)
+	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile $(UNIT_TESTS) --junitxml=$(JUNIT_XML) --durations=25 $(REPORT_HUNG_TESTS) $(PYTEST_ARGS)
 
 unit-test-cov-html:
 	$(CMD) pytest -n $(PYTEST_WORKERS) --dist=loadfile --cov=$(PYMODULE) --cov-fail-under=78 $(UNIT_TESTS) --cov-report html
