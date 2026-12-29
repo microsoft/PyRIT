@@ -505,6 +505,40 @@ describe('ScenarioDetail', () => {
       .toEqual({ dataset_names: ['harmbench', 'remote'] })
   })
 
+  it('shows and loads only the required datasets that the selection needs', async () => {
+    const user = userEvent.setup()
+    const missing = (name: string): DatasetInfo => ({ ...MISSING_HARMBENCH, name, dataset_name: name })
+    const settings = {
+      required_datasets: ['python_names', 'rust_names'], dataset_names: ['ask_rust'], harm_categories: [], data_types: [],
+      max_seed_groups: 12,
+    }
+    const estimateThatReads = (required: string[]) => ({
+      ...makeEstimate(12), dataset_defaults: settings, effective_datasets: { ...settings, required_datasets: required },
+    })
+    mockGetScenario.mockResolvedValue(makeScenario({
+      default_datasets: [...settings.required_datasets, 'ask_rust'], dataset_defaults: settings,
+      default_run_size: estimateThatReads(['rust_names']),
+    }))
+    mockEstimateRun.mockImplementation((_, request: ScenarioRunSizeEstimateRequest) => Promise.resolve(
+      estimateThatReads(request.seed_groups ? settings.required_datasets : ['rust_names']),
+    ))
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({
+      items: ['python_names', 'rust_names', 'ask_python', 'ask_rust'].map(missing),
+    })
+    jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    await waitFor(() => expect(within(datasets).getAllByText('Loading...')).toHaveLength(2))
+    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+    expect(within(datasets).queryByRole('row', { name: /python_names/ })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(await screen.findByRole('option', { name: 'ask_python (Unknown)' }))
+    const added = await within(datasets).findByRole('row', { name: /python_names/ })
+    expect(await within(added).findByText('Loading...')).toBeInTheDocument()
+  })
+
   it('shows a failed load with a Retry that loads only the failed dataset again', async () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [

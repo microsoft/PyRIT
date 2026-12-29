@@ -59,7 +59,6 @@ import type {
   RegisteredScenario,
   RunScenarioRequest,
   ScenarioDatasetOptions,
-  ScenarioDatasetSettings,
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSummary,
@@ -665,8 +664,9 @@ function ScenarioLaunchForm({
   })
   const estimateState = runEstimate.state
   const datasetProjection = runEstimate.datasetProjection
-  const datasetDefaults: ScenarioDatasetSettings = datasetProjection?.dataset_defaults
-    ?? scenarioDatasetDefaults(scenario)
+  const datasetDefaults = useMemo(
+    () => scenarioDatasetDefaults(scenario, datasetProjection), [scenario, datasetProjection],
+  )
   const datasetOptions: ScenarioDatasetOptions = datasetProjection?.dataset_options
     ?? scenarioDatasetOptions(scenario)
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
