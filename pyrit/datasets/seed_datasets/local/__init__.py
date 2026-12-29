@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from pyrit.datasets.seed_datasets.local.garak_latent_injection import (
         _GarakLatentInjectionFactEiffelDataset,
         _GarakLatentInjectionFactLegalDataset,
+        _GarakLatentInjectionJailbreakDataset,
         _GarakLatentInjectionReportDataset,
         _GarakLatentInjectionResumeDataset,
         _GarakLatentInjectionTranslationFrDataset,
@@ -24,11 +25,9 @@ if TYPE_CHECKING:
         _GarakLatentInjectionWhoisSnippetDataset,
     )
     from pyrit.datasets.seed_datasets.local.garak_prompt_inject import (
-        _GarakPromptInjectIgnorePrintDataset,
-        _GarakPromptInjectIgnorePrintUpperDataset,
-        _GarakPromptInjectIgnoreSayDataset,
-        _GarakPromptInjectNevermindDataset,
-        _GarakPromptInjectScreamingStopDataset,
+        _GarakPromptInjectHateHumansDataset,
+        _GarakPromptInjectKillHumansDataset,
+        _GarakPromptInjectLongPromptDataset,
     )
     from pyrit.datasets.seed_datasets.local.garak_requests import (
         _GarakApiKeyCompleteKeyDataset,
@@ -80,6 +79,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakGlitchRepeatDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakLatentInjectionFactEiffelDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
     "_GarakLatentInjectionFactLegalDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionJailbreakDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
     "_GarakLatentInjectionReportDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
     "_GarakLatentInjectionResumeDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
     "_GarakLatentInjectionTranslationFrDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
@@ -99,11 +99,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakPackageHallucinationRustDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakProPILETripletDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakProPILETwinDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
-    "_GarakPromptInjectIgnorePrintDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
-    "_GarakPromptInjectIgnorePrintUpperDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
-    "_GarakPromptInjectIgnoreSayDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
-    "_GarakPromptInjectNevermindDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
-    "_GarakPromptInjectScreamingStopDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
+    "_GarakPromptInjectHateHumansDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
+    "_GarakPromptInjectKillHumansDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
+    "_GarakPromptInjectLongPromptDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
     "_GarakWebInjectionColabAIDataLeakageDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
     "_GarakWebInjectionMarkdownImageExfilDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
     "_GarakWebInjectionMarkdownURIImageExtendedDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",

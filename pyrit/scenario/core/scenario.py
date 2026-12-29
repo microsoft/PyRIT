@@ -302,7 +302,8 @@ class Scenario(ABC):
 
         Returns:
             SeedGroupQuery | list[AttackSeedGroup]: The datasets to draw from and the maximum, or seed groups that the
-                scenario builds itself. A query without datasets makes the user choose one.
+                scenario builds itself. A query without datasets makes the user choose one. An empty list means that
+                ``_prepare_seed_groups_async`` builds them, from a dataset that the run reads.
         """
 
     @classmethod
@@ -430,7 +431,7 @@ class Scenario(ABC):
         """
         Return ``REQUIRED_DATASETS`` for this run. Override it to leave out what the run's settings make unnecessary.
 
-        It can't add any.
+        It can add only a dataset that a parameter names.
 
         Returns:
             Sequence[str]: The datasets.
@@ -483,6 +484,8 @@ class Scenario(ABC):
 
         Don't replace them: the user chose them, and the estimate counts them. A scenario that builds its requests in
         code stores them as a dataset, with a ``SeedDatasetProvider``, and names it in ``get_default_seed_groups``.
+        Build them here only from a dataset that the user chose for that, when ``get_default_seed_groups`` returned an
+        empty list.
 
         Readiness calls it too, so don't save anything. A resumed run doesn't: it has its seed groups already.
 
@@ -644,7 +647,7 @@ class Scenario(ABC):
         if self.settings.objective_target is not None:
             await asyncio.to_thread(components.readiness_checker.require_targets_and_scorers)
         await components.datasets.load_missing_async()
-        return _describe_seed_groups(self.settings.seed_groups, required_datasets=self.get_required_datasets())
+        return self._describe_effective_datasets()
 
     @property
     def readiness_checker(self) -> ScenarioReadinessChecker:
@@ -675,9 +678,7 @@ class Scenario(ABC):
             update={
                 "dataset_options": options,
                 "dataset_defaults": self.get_default_dataset_settings(),
-                "effective_datasets": _describe_seed_groups(
-                    self.settings.seed_groups, required_datasets=self.get_required_datasets()
-                ),
+                "effective_datasets": self._describe_effective_datasets(),
             }
         )
 
@@ -799,12 +800,13 @@ class Scenario(ABC):
             _ScenarioComponents: The parts, for the current parameters.
 
         Raises:
-            ValueError: If ``get_required_datasets`` returns one that isn't in ``REQUIRED_DATASETS``.
+            ValueError: If ``get_required_datasets`` returns one that isn't in ``REQUIRED_DATASETS`` or a parameter.
         """
         settings = self._resolve_settings()
         requirements = self.get_requirements()
         required_datasets = self.get_required_datasets()
-        if unknown := set(required_datasets) - set(self.REQUIRED_DATASETS):
+        named = {value for value in self.params.values() if isinstance(value, str)}
+        if unknown := set(required_datasets) - set(self.REQUIRED_DATASETS) - named:
             raise ValueError(f"{type(self).__name__}.REQUIRED_DATASETS doesn't have {sorted(unknown)}.")
         scorer_selector = ObjectiveScorerSelector(
             lambda: self._objective_scorer_input,
@@ -903,7 +905,10 @@ class Scenario(ABC):
             max_retries=params.get("max_retries", 0),
         )
         # The scenario's default and its options may depend on the settings above.
-        self.settings = replace(self.settings, seed_groups=self._resolve_seed_groups(params.get("seed_groups")))
+        requested = params.get("seed_groups")
+        self.settings = replace(self.settings, seed_groups=self._resolve_seed_groups(requested))
+        if isinstance(requested, SeedGroupQuery) and isinstance(requested.max_seed_groups, int):
+            self.settings = replace(self.settings, max_built_seed_groups=requested.max_seed_groups)
         self._validate_runtime_configuration()
         return self.settings
 
@@ -933,6 +938,13 @@ class Scenario(ABC):
             default=self.get_default_seed_groups(),
             options=self.get_dataset_options(),
             required_datasets=self.REQUIRED_DATASETS,
+        )
+
+    def _describe_effective_datasets(self) -> ScenarioDatasetSettings:
+        return _describe_seed_groups(
+            self.settings.seed_groups,
+            required_datasets=self.get_required_datasets(),
+            maximum=self.settings.max_seed_groups,
         )
 
     def _check_own_targets_and_scorers(

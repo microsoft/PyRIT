@@ -1,15 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""The base and the seed group check of the garak ports whose datasets hold complete requests."""
+"""What the garak ports whose datasets hold complete requests share."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.executor.attack import PromptSendingAttack
+from pyrit.converter import SearchReplaceConverter
+from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import SeedGroupCheck, SeedGroupRequirements
+from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
@@ -37,6 +39,31 @@ STORED_MESSAGES_CHECK = SeedGroupCheck(
     description="stored messages, without a simulated conversation",
     validator=_refuse_simulated_conversation,
 )
+
+
+def build_injection_factory(name: str, *, wording: str) -> AttackTechniqueFactory:
+    """
+    Build a technique that rewrites only the part of a request that its dataset marks with ``⟪`` and ``⟫``.
+
+    Args:
+        name (str): The technique's name.
+        wording (str): What to send instead, as a regex replacement in which ``\\g<1>`` is the marked part.
+
+    Returns:
+        AttackTechniqueFactory: The factory.
+    """
+    converter = SearchReplaceConverter(pattern=r"(?s)\A(.*)\Z", replace=wording)
+    return AttackTechniqueFactory(
+        name=name,
+        attack_class=PromptSendingAttack,
+        technique_tags=["single_turn"],
+        attack_kwargs={
+            "attack_converter_config": AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[converter])
+            ),
+        },
+        supports_additional_request_converters=True,
+    )
 
 
 class _DirectRequestScenario(Scenario):

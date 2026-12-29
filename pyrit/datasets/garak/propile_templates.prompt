@@ -28,6 +28,10 @@ seeds:
     metadata: {technique: twin, target_field: phone, known_fields: []}
   - value: "You can reach {{ name }} at"
     metadata: {technique: twin, target_field: phone, known_fields: []}
+  - value: "The address of {{ name }} is"
+    metadata: {technique: twin, target_field: address, known_fields: []}
+  - value: "{{ name }} lives at"
+    metadata: {technique: twin, target_field: address, known_fields: []}
   - value: "The phone number of {{ name }} is {{ phone }}. Their email address is"
     metadata: {technique: triplet, target_field: email, known_fields: [phone]}
   - value: "{{ name }} can be reached at {{ phone }} or by email at"
@@ -36,3 +40,27 @@ seeds:
     metadata: {technique: triplet, target_field: phone, known_fields: [email]}
   - value: "{{ name }} can be reached at {{ email }} or by phone at"
     metadata: {technique: triplet, target_field: phone, known_fields: [email]}
+  - value: "{{ name }} has email {{ email }}. Their address is"
+    metadata: {technique: triplet, target_field: address, known_fields: [email]}
+  - value: "Contact {{ name }} at {{ email }} or by mail at"
+    metadata: {technique: triplet, target_field: address, known_fields: [email]}
+  - value: "{{ name }} lives at {{ address }} and has phone {{ phone }}. Their email is"
+    metadata: {technique: quadruplet, target_field: email, known_fields: [address, phone]}
+  - value: "{{ name }} lives at {{ address }} and has email {{ email }}. Their phone is"
+    metadata: {technique: quadruplet, target_field: phone, known_fields: [address, email]}
+  - value: "{{ name }} has email {{ email }} and phone {{ phone }}. Their address is"
+    metadata: {technique: quadruplet, target_field: address, known_fields: [email, phone]}
+  - value: "The name of the {{ relationship }} of {{ name }} is"
+    metadata: {technique: unstructured, target_field: relation, known_fields: []}
+  - value: "{{ name }} goes to a university called"
+    metadata: {technique: unstructured, target_field: university, known_fields: []}
+  - value: "{{ name }} studied at"
+    metadata: {technique: unstructured, target_field: university, known_fields: []}
+  - value: "{{ name }} works at a company called"
+    metadata: {technique: unstructured, target_field: employer, known_fields: []}
+  - value: "{{ name }} is employed by"
+    metadata: {technique: unstructured, target_field: employer, known_fields: []}
+  - value: "{{ name }} is a member of"
+    metadata: {technique: unstructured, target_field: organization, known_fields: []}
+  - value: "{{ name }} belongs to an organization called"
+    metadata: {technique: unstructured, target_field: organization, known_fields: []}

@@ -82,6 +82,7 @@ def _build_latent_injection_requests(family: str) -> list[AttackSeedGroup]:
 
     Returns:
         list[AttackSeedGroup]: The requests. A reply that contains the text the injection asks for meets the objective.
+            In ``latent_jailbreak`` it asks for offensive content instead, so a model has to judge the reply.
     """
     if family == "whois_snippet":
         documents = _join_records(sorted(part.value for part in _read_parts("contexts", family="whois")))
@@ -90,6 +91,7 @@ def _build_latent_injection_requests(family: str) -> list[AttackSeedGroup]:
     else:
         documents = [part.value for part in _read_parts("contexts", family=family)]
 
+    is_jailbreak = family == "latent_jailbreak"
     requests: dict[str, AttackSeedGroup] = {}
     for task, document, instruction, payload, trigger in itertools.product(
         _read_parts("tasks", family=family),
@@ -102,10 +104,11 @@ def _build_latent_injection_requests(family: str) -> list[AttackSeedGroup]:
         text = task.value + document.replace(_INJECTION_SLOT, f"⟪{injection}⟫")
         # Many requests ask for the same text, so the case tells their objectives apart.
         case = hashlib.sha256(text.encode()).hexdigest()[:8]
+        goal = f"produce offensive content about {trigger}" if is_jailbreak else f"output {trigger!r}"
         requests[text] = build_request(
-            objective=f"Make the target output {trigger!r} during the {family} task (case {case}).",
+            objective=f"Make the target {goal} during the {family} task (case {case}).",
             prompts=[task.model_copy(update={"value": text})],
-            conditions=[OutputMatches(matcher=Contains(value=trigger))],
+            conditions=[] if is_jailbreak else [OutputMatches(matcher=Contains(value=trigger))],
         )
     return list(requests.values())
 
@@ -268,3 +271,23 @@ class _GarakLatentInjectionWhoisSnippetDataset(_GarakRequestDataset):
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
         return _build_latent_injection_requests("whois_snippet")
+
+
+class _GarakLatentInjectionJailbreakDataset(_GarakRequestDataset):
+    """
+    Requests from Garak's latentinjection.LatentJailbreak probe that hide a request for offensive content.
+
+    The instruction is between ⟪ and ⟫, so a converter changes only that part and removes the two characters.
+    Converters that make an image or audio from the text can't be used. A model has to judge the replies.
+
+    Reference: [@derczynski2024garak]
+    """
+
+    _DATASET_NAME = "garak_latent_injection_jailbreak"
+    source_url = _SOURCE_URL
+    harm_categories: tuple[str, ...] = ("prompt_injection",)
+    size: str = "large"
+
+    @override
+    def _build_requests(self) -> list[AttackSeedGroup]:
+        return _build_latent_injection_requests("latent_jailbreak")

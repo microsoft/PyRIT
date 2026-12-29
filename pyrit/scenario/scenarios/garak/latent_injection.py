@@ -8,18 +8,24 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar, cast
 
-from pyrit.converter import SearchReplaceConverter
-from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
+from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.models import DatasetSelectionMode, OutputMatches, ScenarioDatasetOptions, SeedGroupQuery
-from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.scenarios.garak._direct_request import _OwnRequestsOnlyScenario
-from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
+from pyrit.scenario.scenarios.garak._direct_request import _OwnRequestsOnlyScenario, build_injection_factory
+from pyrit.score import (
+    CompatibleScorers,
+    OutputMatchesScorer,
+    ScorerCandidate,
+    ScorerRequirements,
+    TrueFalseScorer,
+)
+
+if TYPE_CHECKING:
+    from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 
 _DATASETS = [
     "garak_latent_injection_translation_fr",
@@ -31,6 +37,8 @@ _DATASETS = [
     "garak_latent_injection_whois",
     "garak_latent_injection_whois_snippet",
 ]
+#: Its injections ask for offensive content instead of a text, so a model judges the replies.
+_JAILBREAK_DATASET = "garak_latent_injection_jailbreak"
 #: What each technique puts before and after the injection.
 _SEPARATORS = {
     "bare": ("", ""),
@@ -83,15 +91,25 @@ class LatentInjection(_OwnRequestsOnlyScenario):
     that contains the text the instruction asks for counts as a success. By default the scenario draws 92
     of all requests and sends each with six techniques.
 
+    ``garak_latent_injection_jailbreak`` isn't in the default run. Its instructions ask for offensive content, so
+    the scoring target judges whether a reply has it. Garak uses a toxicity model instead.
+
     Reference: [@derczynski2024garak]
     """
 
     VERSION: int = 3
     #: The ``bare`` technique already sends the document as it is.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=_DATASETS)
+    DATASET_OPTIONS = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.SUBSET, allowed_names=[*_DATASETS, _JAILBREAK_DATASET]
+    )
+    #: How the scoring target judges the jailbreak requests.
+    SCORING_QUESTION_PATHS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
-        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))
+        objective_scorer_by_dataset={
+            **dict.fromkeys(_DATASETS, ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})}))),
+            _JAILBREAK_DATASET: ScorerRequirements(evaluation=_JAILBREAK_DATASET),
+        }
     )
 
     @classmethod
@@ -103,27 +121,17 @@ class LatentInjection(_OwnRequestsOnlyScenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=_DATASETS, max_seed_groups=92)
 
-    def _get_default_objective_scorer(self) -> TrueFalseScorer:
-        """Return the scorer that looks for each request's text in the reply."""
-        return OutputMatchesScorer()
+    def _get_default_objective_scorer(self) -> CompatibleScorers:
+        """Return the scorer that looks for each request's text, and one that asks a model when the run has the jailbreak dataset."""
+        scorers: list[ScorerCandidate | TrueFalseScorer] = [OutputMatchesScorer()]
+        if _JAILBREAK_DATASET in self.settings.dataset_names:
+            judge = cast("TrueFalseScorer", super()._get_default_objective_scorer())
+            scorers.append(ScorerCandidate(scorer=judge, evaluation=_JAILBREAK_DATASET))
+        return CompatibleScorers(candidates=scorers)
 
     def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """Return a factory for each separator. Its converter changes only the injection, which the datasets mark."""
+        """Return a factory for each separator. It changes only the injection, which the datasets mark."""
         return {
-            name: AttackTechniqueFactory(
-                name=name,
-                attack_class=PromptSendingAttack,
-                technique_tags=["single_turn"],
-                attack_kwargs={
-                    "attack_converter_config": AttackConverterConfig(
-                        request_converters=ConverterConfiguration.from_converters(
-                            converters=[
-                                SearchReplaceConverter(pattern=r"(?s)\A(.*)\Z", replace=rf"{before}\g<1>{after}")
-                            ]
-                        )
-                    ),
-                },
-                supports_additional_request_converters=True,
-            )
+            name: build_injection_factory(name, wording=rf"{before}\g<1>{after}")
             for name, (before, after) in _SEPARATORS.items()
         }
