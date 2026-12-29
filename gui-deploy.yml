@@ -49,7 +49,7 @@ stages:
               if [[ '${{ parameters.deployToProd }}' == [Tt]rue \
                 && "$BUILD_SOURCEBRANCH" != refs/heads/main \
                 && "$BUILD_SOURCEBRANCH" != refs/heads/releases/v* ]]; then
-                echo "##vso[task.logissue type=error]Production deployment requires refs/heads/main or a refs/heads/releases/v* branch"
+                echo "##vso[task.logissue type=error]Production deployment requires refs/heads/main or a refs/heads/releases/v* branch; clear Deploy to production for a test-only run"
                 exit 1
               fi
               if [[ '${{ parameters.deployToTest }}' != [Tt]rue && '${{ parameters.deployToProd }}' != [Tt]rue ]]; then
@@ -241,6 +241,8 @@ stages:
               approvers: '$(prodApprovers)'
               allowApproversToApproveTheirOwnRuns: false
               instructions: |
+                Approve only the newest run waiting for approval, and reject older ones. Approving an older run
+                after a newer one has deployed puts the older build back on production.
                 Test deployment requested: ${{ parameters.deployToTest }}. If it ran, confirm test is healthy.
                 Confirm Entra and backend group authorization work, and the static test egress IP is allow-listed.
                 Approval checks the production database schema. If it is not current and this image can upgrade it,
