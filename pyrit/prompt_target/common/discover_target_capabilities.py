@@ -1324,7 +1324,8 @@ async def exclusive_detection_async(*, targets: Sequence[PromptTarget]) -> Async
         None: The block that has the targets to itself.
     """
     async with AsyncExitStack() as stack:
-        for target in targets:
+        # Everyone takes the locks in one order, so round robins that share inner targets can't block each other.
+        for target in sorted(set(targets), key=id):
             await stack.enter_async_context(_DETECTION_LOCKS.setdefault(target, asyncio.Lock()))
         yield
 

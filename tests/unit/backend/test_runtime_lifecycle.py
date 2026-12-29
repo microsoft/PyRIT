@@ -61,7 +61,7 @@ from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer, Saved
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.score import SubStringScorer
-from pyrit.setup import ConfigurationLoader, capability_detection
+from pyrit.setup import ConfigurationLoader, background_initializers
 from pyrit.setup.initialization import reset_setup_registries
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
@@ -1181,22 +1181,15 @@ async def test_startup_detects_capabilities_only_after_saved_targets_are_restore
             targets.instances.register(startup_chat, name="startup_chat")
         # Startup gets initializers from the registry, which loads their files as separate modules.
         initializer = InitializerRegistry.get_registry_singleton().create_instance("detect_target_capabilities")
-        await initializer.initialize_async()
+        background_initializers.start_background_initializers([initializer])
 
     discover = AsyncMock(return_value=startup_chat.capabilities)
-    with patch("pyrit.setup.capability_detection.discover_target_capabilities_async", discover):
+    with patch("pyrit.prompt_target.discover_target_capabilities_async", discover):
         await _start_with_recipes_async(
             runtime, recipes=recipes, initialize=initialize_async, server_credentials=credentials
         )
-        detection = capability_detection._detection
-        assert detection is not None
         assert runtime.state == ("ready" if restores else "failed"), runtime.message
-        if restores:
-            await wait_for_completion_async(future=detection)
-        else:
-            await asyncio.sleep(0)
-            detection.cancel()
-            await settle_tasks_async(detection)
+        await settle_tasks_async(*background_initializers._jobs._tasks)
 
     checked = [call.kwargs["target"] for call in discover.await_args_list]
     assert checked == ([targets.instances.get("saved_chat"), startup_chat] if restores else [])
@@ -1210,7 +1203,7 @@ async def test_apply_detects_the_new_registrys_targets_async(
         reset_setup_registries()
         TargetRegistry.get_registry_singleton().instances.register(startup_chat, name="startup_chat")
         initializer = InitializerRegistry.get_registry_singleton().create_instance("detect_target_capabilities")
-        await initializer.initialize_async()
+        background_initializers.start_background_initializers([initializer])
 
     await _start_with_recipes_async(runtime, recipes=tmp_path / "recipes")
     config = await runtime._load_async()
@@ -1218,12 +1211,10 @@ async def test_apply_detects_the_new_registrys_targets_async(
     lifecycle_module.close_services_async.side_effect = _forget_registry_services_async
     discover = AsyncMock(return_value=startup_chat.capabilities)
 
-    with patch("pyrit.setup.capability_detection.discover_target_capabilities_async", discover):
+    with patch("pyrit.prompt_target.discover_target_capabilities_async", discover):
         await apply_async(runtime)
         assert (runtime.state, runtime.outcome) == ("ready", "success")
-        detection = capability_detection._detection
-        assert detection is not None
-        await wait_for_completion_async(future=detection)
+        await settle_tasks_async(*background_initializers._jobs._tasks)
 
     assert [call.kwargs["target"] for call in discover.await_args_list] == [startup_chat]
 

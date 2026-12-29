@@ -388,7 +388,6 @@ silent: true
         assert "several minutes" in example_text
         assert "provider credentials" in example_text
         assert "dataset licenses" in example_text
-        assert "server.startup_timeout" in example_text
 
     def test_from_yaml_rejects_quoted_env_akv_strict(self, tmp_path):
         yaml_path = tmp_path / "quoted-boolean.yaml"

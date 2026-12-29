@@ -23,19 +23,26 @@ is the buildable class catalog. Pre-configured instances live under the
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from pyrit.models import TargetIdentifier
+from pyrit.registry.instance_registry import is_private_entry
 from pyrit.registry.registry import InstanceHoldingRegistry
 from pyrit.registry.registry_metadata import RegistryMetadata
 from pyrit.registry.resolution import resolve_constructor_args
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
     from types import ModuleType
 
+    from pyrit.models import TargetCapabilities
     from pyrit.prompt_target import PromptTarget
+    from pyrit.registry.instance_registry import RegistryEntry
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -166,3 +173,184 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             allowed_path_params=allowed_path_params,
         )
         return await cls.create_async(**resolved)
+
+    async def detect_capabilities_async(self, *, name: str) -> RegistryEntry[PromptTarget]:
+        """
+        Detect what a registered target supports by sending it test requests, and apply the result.
+
+        A round robin gets what all of its inner targets support; the inner targets themselves don't change.
+        Detections of the same target take turns, and one that waited for another reuses its result. If
+        detection fails, the target keeps its capabilities and records why in ``capability_detection_error``.
+
+        Args:
+            name (str): The registered name of the target.
+
+        Returns:
+            RegistryEntry[PromptTarget]: The entry of the updated target.
+
+        Raises:
+            LookupError: If no target has that name.
+            ValueError: If this type of composite target can't be checked.
+            FileExistsError: If the target changed during detection, or another detection of it didn't finish in time.
+            CapabilityDiscoveryError: If a check was inconclusive.
+            TimeoutError: If detection took too long.
+        """
+        target = self.instances.get(name)
+        if target is None:
+            raise LookupError(f"Target '{name}' is not registered.")
+        return await self._detect_capabilities_async(name=name, target=target)
+
+    async def detect_all_capabilities_async(self) -> None:
+        """
+        Detect the capabilities of every registered target, one at a time, logging the ones that fail.
+
+        Private targets and targets without capability checks are skipped. Round robins come last and reuse the
+        results of their inner targets. A target whose configuration changes before its turn, such as one a user
+        just checked, isn't checked again.
+        """
+        from pyrit.prompt_target import RoundRobinTarget
+        from pyrit.prompt_target.common.discover_target_capabilities import supports_capability_probes
+
+        names: dict[PromptTarget, str] = {}
+        for entry in self.instances.get_all_instances():
+            if not is_private_entry(entry):
+                names.setdefault(entry.instance, entry.name)
+        starting = {target: target.configuration for target in names}
+        # Inner targets without checks keep what they declare.
+        known: set[PromptTarget] = set()
+        failed: set[PromptTarget] = set()
+        for target in sorted(names, key=lambda target: isinstance(target, RoundRobinTarget)):
+            sources = target.inner_targets if isinstance(target, RoundRobinTarget) else [target]
+            if (
+                not any(supports_capability_probes(source) for source in sources)
+                or self.instances.get(names[target]) is not target
+            ):
+                continue
+            if not failed.isdisjoint(sources):
+                # The round robin reports its inner target's error.
+                continue
+            known.update(source for source in sources if not supports_capability_probes(source))
+            try:
+                if target.configuration is starting[target]:
+                    await self._detect_capabilities_async(name=names[target], target=target, known=known)
+                known.add(target)
+            except Exception:
+                failed.add(target)
+                reason = target.capability_detection_error or "It changed during detection."
+                logger.warning(f"Kept the capabilities of target '{names[target]}': {reason}")
+        logger.info(f"Detected target capabilities; {len(failed)} targets failed")
+
+    async def _detect_capabilities_async(
+        self, *, name: str, target: PromptTarget, known: Collection[PromptTarget] = ()
+    ) -> RegistryEntry[PromptTarget]:
+        """
+        Detect one target's capabilities once no other detection uses it or its inner targets.
+
+        Args:
+            name (str): The registered name of the target.
+            target (PromptTarget): The target registered under that name.
+            known (Collection[PromptTarget]): Inner targets whose current capabilities are used without checking.
+
+        Returns:
+            RegistryEntry[PromptTarget]: The entry of the updated target.
+
+        Raises:
+            ValueError: If this type of composite target can't be checked.
+            FileExistsError: If the target changed during detection, or another detection of it didn't finish in time.
+            TimeoutError: If detection took too long.
+        """
+        from pyrit.prompt_target import RoundRobinTarget
+        from pyrit.prompt_target.common.discover_target_capabilities import (
+            DETECTION_TIMEOUT_SECONDS,
+            exclusive_detection_async,
+            record_detection_failure,
+        )
+
+        if getattr(target, "inner_targets", None) and not isinstance(target, RoundRobinTarget):
+            raise ValueError("Capability detection is not supported for this composite target type.")
+        sources = list(target.inner_targets) if isinstance(target, RoundRobinTarget) else [target]
+        involved = [target, *sources]
+        before_waiting = {source: source.configuration for source in involved}
+        identity = target.get_identifier().hash
+        waiting = True
+        with record_detection_failure(target=target):
+            try:
+                async with asyncio.timeout(DETECTION_TIMEOUT_SECONDS), exclusive_detection_async(targets=involved):
+                    waiting = False
+                    capabilities: TargetCapabilities | None = None
+                    if target.configuration is before_waiting[target]:
+                        checked = {source for source in sources if source.configuration is not before_waiting[source]}
+                        capabilities = await self._check_sources_async(
+                            target=target, sources=sources, known=checked.union(known)
+                        )
+                    entry = self.instances.get_entry(name)
+                    if entry is None or entry.instance is not target or target.get_identifier().hash != identity:
+                        raise FileExistsError(
+                            "The target changed during capability detection. Refresh the target registry."
+                        )
+                    if capabilities is not None:
+                        target.apply_detected_capabilities(capabilities=capabilities)
+                    return entry
+            except TimeoutError as error:
+                if waiting:
+                    raise FileExistsError(
+                        "Another capability detection of this target is still running. Try again later."
+                    ) from error
+                raise
+
+    @staticmethod
+    async def _check_sources_async(
+        *, target: PromptTarget, sources: list[PromptTarget], known: Collection[PromptTarget]
+    ) -> TargetCapabilities:
+        """
+        Send test requests to the target, or to each inner target of a round robin that isn't known.
+
+        Returns:
+            TargetCapabilities: What the target supports.
+
+        Raises:
+            FileExistsError: If the target, an inner target, or their credentials changed meanwhile.
+            CapabilityDiscoveryError: If a check was inconclusive.
+            ValueError: If a target can't be checked.
+        """
+        from pyrit.prompt_target import RoundRobinTarget, discover_target_capabilities_async
+        from pyrit.prompt_target.common.discover_target_capabilities import (
+            CapabilityDiscoveryError,
+            get_credential_generations,
+            get_detection_input_modalities,
+            record_detection_failure,
+        )
+
+        configurations = [source.configuration for source in [target, *sources]]
+        generations = get_credential_generations(target)
+        results: list[TargetCapabilities] = []
+        for index, source in enumerate(sources, start=1):
+            if source in known:
+                results.append(source.capabilities)
+                continue
+            try:
+                with record_detection_failure(target=source):
+                    results.append(
+                        await discover_target_capabilities_async(
+                            target=source, test_modalities=get_detection_input_modalities(), raise_on_error=True
+                        )
+                    )
+            except (CapabilityDiscoveryError, ValueError) as error:
+                if not isinstance(target, RoundRobinTarget):
+                    raise
+                error_type = CapabilityDiscoveryError if isinstance(error, CapabilityDiscoveryError) else ValueError
+                raise error_type(f"Child {index} ({type(source).__name__}): {error}") from error
+        if (
+            any(
+                source.configuration is not configuration
+                for source, configuration in zip([target, *sources], configurations, strict=True)
+            )
+            or get_credential_generations(target) != generations
+            or (isinstance(target, RoundRobinTarget) and target.inner_targets != sources)
+        ):
+            raise FileExistsError("The target changed during capability detection. Refresh the target registry.")
+        return (
+            target.aggregate_capabilities(child_capabilities=results)
+            if isinstance(target, RoundRobinTarget)
+            else results[0]
+        )

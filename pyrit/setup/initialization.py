@@ -104,7 +104,8 @@ async def _execute_initializers_async(
     """
     Execute PyRITInitializer instances in the order provided.
 
-    Initializers are executed in the order they appear in the sequence.
+    Initializers are executed in the order they appear in the sequence, except that those with ``background`` set
+    start together after the others finish, and nothing waits for them.
 
     Args:
         initializers: Sequence of PyRITInitializer instances to execute.
@@ -116,7 +117,7 @@ async def _execute_initializers_async(
         Exception: If an initializer's validation or initialization fails.
     """
     # Import here to avoid circular imports
-    from pyrit.setup.capability_detection import defer_capability_detection
+    from pyrit.setup.background_initializers import start_background_initializers
     from pyrit.setup.pyrit_initializer import PyRITInitializer
 
     # Validate all initializers first
@@ -126,17 +127,7 @@ async def _execute_initializers_async(
                 f"All initializers must be PyRITInitializer instances. Got {type(initializer).__name__}: {initializer}"
             )
 
-    # Detection covers the targets that later initializers register too.
-    with defer_capability_detection() as start_detection:
-        await _run_validated_initializers_async(
-            initializers=initializers, raise_on_initializer_error=raise_on_initializer_error
-        )
-        start_detection()
-
-
-async def _run_validated_initializers_async(
-    *, initializers: Sequence["PyRITInitializer"], raise_on_initializer_error: bool
-) -> None:
+    background: list[PyRITInitializer] = []
     for initializer in initializers:
         logger.info(f"Executing initializer: {type(initializer).__name__}")
         logger.debug(f"Description: {initializer.description}")
@@ -144,6 +135,9 @@ async def _run_validated_initializers_async(
         try:
             # Validate first
             initializer.validate()
+            if initializer.background:
+                background.append(initializer)
+                continue
 
             # Then initialize with tracking to capture what was configured
             await initializer.initialize_with_tracking_async()
@@ -154,6 +148,8 @@ async def _run_validated_initializers_async(
             logger.exception("Error executing initializer %s", type(initializer).__name__)
             if raise_on_initializer_error:
                 raise
+
+    start_background_initializers(background)
 
 
 async def initialize_pyrit_async(
@@ -218,6 +214,11 @@ async def initialize_pyrit_async(
         env_akv_ref=env_akv_ref, env_files=env_files, env_akv_strict=env_akv_strict, silent=silent
     )
     configure_random_seed(seed=seed)
+
+    # Imported here because this module loads before the initializers do
+    from pyrit.setup.background_initializers import cancel_background_initializers_async
+
+    await cancel_background_initializers_async()
 
     # Reset all default values before executing initialization scripts
     # This ensures a clean state for each initialization

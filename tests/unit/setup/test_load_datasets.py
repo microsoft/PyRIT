@@ -88,17 +88,6 @@ async def _stored_values_async(memory: MemoryInterface, *, dataset_name: str) ->
     return {seed.value for seed in await memory.get_seeds_async(dataset_name=dataset_name)}
 
 
-@pytest.fixture(autouse=True)
-def no_background_load() -> Iterator[None]:
-    """Give each test its own background-load slot and cancel a load a test leaves running."""
-    LoadDatasets._background_load = None
-    yield
-    task = LoadDatasets._background_load
-    if task is not None and not task.done():
-        task.cancel()
-    LoadDatasets._background_load = None
-
-
 @pytest.fixture
 def populated_technique_registry() -> Iterator[None]:
     """Populate the technique + target registries so scenario metadata building succeeds."""
@@ -118,7 +107,7 @@ def populated_technique_registry() -> Iterator[None]:
 def test_supported_parameters_defaults() -> None:
     params = {parameter.name: parameter.default for parameter in LoadDatasets.supported_parameters()}
 
-    assert params == {"dataset_names": [], "tags": [], "reload": False, "background": False}
+    assert params == {"dataset_names": [], "tags": [], "reload": False}
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -283,87 +272,6 @@ class TestLoadDatasetsLoading:
         assert alive_when_fetching == [0, 0, 0]
         assert not any(ref() is not None for ref in fetched)
         assert sorted(await sqlite_instance.get_seed_dataset_names_async()) == ["a", "b", "c"]
-
-
-@pytest.mark.usefixtures("patch_central_database")
-class TestLoadDatasetsBackground:
-    """``background`` starts the load as a task and returns without waiting for it."""
-
-    async def test_returns_before_the_load_finishes_then_stores_async(self, sqlite_instance: MemoryInterface) -> None:
-        gate = asyncio.Event()
-        provider = _provider("slow", gate=gate)
-
-        with _fake_registry([provider], scenario_defaults=("slow",)):
-            await _initializer({"background": True}).initialize_async()
-            task = LoadDatasets._background_load
-            assert task is not None
-            await asyncio.sleep(0)
-            assert not task.done()
-            assert await sqlite_instance.get_seed_dataset_names_async() == []
-
-            gate.set()
-            await task
-
-        assert await sqlite_instance.get_seed_dataset_names_async() == ["slow"]
-
-    async def test_second_start_is_skipped_while_one_runs_async(
-        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        gate = asyncio.Event()
-        first, second = _provider("first", gate=gate), _provider("second")
-
-        with _fake_registry([first, second]):
-            await _initializer({"dataset_names": ["first"], "background": True}).initialize_async()
-            task = LoadDatasets._background_load
-            with caplog.at_level("INFO"):
-                await _initializer({"dataset_names": ["second"], "background": True}).initialize_async()
-            assert LoadDatasets._background_load is task
-
-            gate.set()
-            assert task is not None
-            await task
-
-        second.fetch_dataset_async.assert_not_awaited()
-        assert await sqlite_instance.get_seed_dataset_names_async() == ["first"]
-        assert "A background dataset load is already running" in caplog.text
-
-    async def test_unexpected_error_is_logged_not_raised_async(
-        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        with (
-            _fake_registry([_provider("a")], scenario_defaults=("a",)),
-            patch.object(
-                sqlite_instance, "get_seed_dataset_names_async", side_effect=RuntimeError("database unavailable")
-            ),
-        ):
-            await _initializer({"background": True}).initialize_async()
-            task = LoadDatasets._background_load
-            assert task is not None
-            await task
-
-        assert "Background dataset loading stopped before it finished: RuntimeError: database unavailable" in (
-            caplog.text
-        )
-
-    async def test_failed_dataset_is_logged_as_an_error_with_urls_redacted_async(
-        self, *, sqlite_instance: MemoryInterface, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        gated = _provider("gated", error=PermissionError("401 for https://example.test/data?token=hunter2"))
-
-        with _fake_registry([_provider("first"), gated], scenario_defaults=("first", "gated")):
-            await _initializer({"background": True}).initialize_async()
-            task = LoadDatasets._background_load
-            assert task is not None
-            await task
-
-        assert task.exception() is None
-        errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
-        assert len(errors) == 1
-        assert "DatasetFetchError" in errors[0]
-        assert "'gated'" in errors[0]
-        assert "https://example.test/data" in errors[0]
-        assert "hunter2" not in caplog.text
-        assert await sqlite_instance.get_seed_dataset_names_async() == ["first"]
 
 
 @pytest.mark.usefixtures("patch_central_database")

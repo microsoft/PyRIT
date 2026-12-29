@@ -129,18 +129,15 @@
 # ### Example: Basic Scenario with Retries
 
 # %%
+from pyrit.datasets import load_datasets_async
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
-from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
+from pyrit.setup.initializers import TechniqueInitializer
 
-dataset_initializer = LoadDatasets()
-dataset_initializer.set_params_from_args(args={"dataset_names": ["harmbench"]})
-await initialize_pyrit_async(
-    memory_db_type=IN_MEMORY,
-    initializers=[TechniqueInitializer(), dataset_initializer],
-)  # type: ignore
+await initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=[TechniqueInitializer()])  # type: ignore
+await load_datasets_async(names=["harmbench"])  # type: ignore
 
 objective_target = OpenAIChatTarget()
 scoring_target = OpenAIChatTarget()

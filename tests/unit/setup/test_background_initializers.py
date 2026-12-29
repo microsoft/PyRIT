@@ -1,0 +1,144 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Tests for initializers that run in the background."""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+
+import pytest
+from unit.async_utils import settle_tasks_async
+
+from pyrit.setup import IN_MEMORY, ConfigurationLoader, background_initializers, initialize_pyrit_async
+from pyrit.setup.background_initializers import cancel_background_initializers_async, hold_background_initializers
+from pyrit.setup.pyrit_initializer import PyRITInitializer
+
+
+class _Record(PyRITInitializer):
+    """Record when it ran, after waiting for an optional gate."""
+
+    def __init__(self, *, ran: list[str], name: str, gate: asyncio.Event | None = None) -> None:
+        super().__init__()
+        self._ran, self._name, self._gate = ran, name, gate
+
+    async def initialize_async(self) -> None:
+        if self._gate is not None:
+            await self._gate.wait()
+        self._ran.append(self._name)
+
+
+class _RecordInBackground(_Record):
+    """Record in the background."""
+
+    background = True
+
+
+class _FailInBackground(PyRITInitializer):
+    """Fail in the background with a secret in the error's URL."""
+
+    background = True
+
+    async def initialize_async(self) -> None:
+        raise PermissionError("401 for https://example.test/data?token=hunter2")
+
+
+@pytest.fixture(autouse=True)
+async def no_leftover_tasks(patch_central_database: None) -> AsyncIterator[None]:
+    yield
+    await cancel_background_initializers_async()
+
+
+async def _initialize_async(*initializers: PyRITInitializer) -> None:
+    await initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=initializers, load_defaults=False)
+
+
+async def _finish_async() -> None:
+    await settle_tasks_async(*background_initializers._jobs._tasks)
+
+
+async def test_setup_starts_background_initializers_last_and_does_not_wait_async() -> None:
+    ran: list[str] = []
+    gate = asyncio.Event()
+
+    await _initialize_async(
+        _RecordInBackground(ran=ran, name="slow", gate=gate),
+        _RecordInBackground(ran=ran, name="quick"),
+        _Record(ran=ran, name="normal"),
+    )
+    assert ran == ["normal"]
+
+    await asyncio.sleep(0)
+    assert ran == ["normal", "quick"]
+    gate.set()
+    await _finish_async()
+    assert ran == ["normal", "quick", "slow"]
+
+
+async def test_turning_background_off_makes_setup_wait_async() -> None:
+    ran: list[str] = []
+    initializer = _RecordInBackground(ran=ran, name="waited_for")
+    initializer.background = False
+
+    await _initialize_async(initializer)
+
+    assert ran == ["waited_for"]
+
+
+async def test_background_failure_is_logged_without_its_secrets_async(caplog: pytest.LogCaptureFixture) -> None:
+    ran: list[str] = []
+
+    with caplog.at_level(logging.ERROR):
+        await _initialize_async(_FailInBackground(), _RecordInBackground(ran=ran, name="other"))
+        await _finish_async()
+
+    assert ran == ["other"]
+    assert "Background initializer _FailInBackground failed: PermissionError: 401" in caplog.text
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize("starts", [True, False])
+async def test_held_initializers_run_only_when_started_async(starts: bool) -> None:
+    ran: list[str] = []
+
+    with hold_background_initializers() as start:
+        await _initialize_async(_RecordInBackground(ran=ran, name="held"))
+        await asyncio.sleep(0)
+        assert ran == []
+        if starts:
+            start()
+    await _finish_async()
+
+    assert ran == (["held"] if starts else [])
+
+
+async def test_initializing_again_stops_what_still_runs_async() -> None:
+    ran: list[str] = []
+    await _initialize_async(_RecordInBackground(ran=ran, name="first", gate=asyncio.Event()))
+    (first,) = background_initializers._jobs._tasks
+
+    await _initialize_async(_RecordInBackground(ran=ran, name="second"))
+    await _finish_async()
+
+    assert first.cancelled()
+    assert ran == ["second"]
+
+
+def test_configuration_can_make_startup_wait() -> None:
+    config = ConfigurationLoader(
+        initializers=["load_datasets", {"name": "load_datasets", "background": False}, "load_default_datasets"]
+    )
+
+    assert [initializer.background for initializer in config.resolve_initializers()] == [True, False, False]
+
+
+def test_configuration_refuses_background_for_an_initializer_pyrit_needs() -> None:
+    config = ConfigurationLoader(initializers=[{"name": "target", "background": True}])
+
+    with pytest.raises(ValueError, match="'target' can't run in the background"):
+        config.resolve_initializers()
+
+
+def test_configuration_refuses_a_background_value_that_is_not_a_boolean() -> None:
+    with pytest.raises(TypeError, match="'background' must be a bool"):
+        ConfigurationLoader(initializers=[{"name": "load_datasets", "background": "yes"}])

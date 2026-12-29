@@ -80,7 +80,7 @@ A list of built-in initializers to run during PyRIT initialization. Initializers
 Each entry can be:
 
 - **A simple string** — just the initializer name
-- **A dictionary** — with `name` and optional `args` (each arg is a list of strings passed to `initialize_async`)
+- **A dictionary** — with `name`, optional `args` (each arg is a list of strings passed to `initialize_async`), and optional `background` (see [Background Initializers](#background-initializers))
 
 Example:
 
@@ -121,6 +121,21 @@ canvas for text-to-image conversion, and the packaged benign cake image for the 
 **Execution order follows listing order.** Initializers execute in the order they appear in the config. Ensure dependencies are satisfied — for example, list `target` before `scorer` since scorers need targets to be registered first.
 ```
 
+(background-initializers)=
+#### Background Initializers
+
+`load_datasets` and `detect_target_capabilities` can take minutes, and PyRIT is usable without them, so they run in the background. They start together after the other initializers finish, wherever you list them, and PyRIT is ready without waiting for them. If one fails, the error is logged. A short-lived process may exit before they finish.
+
+To make startup wait for one, and stop if it fails, set `background: false`:
+
+```yaml
+initializers:
+  - name: load_datasets
+    background: false
+```
+
+`background: true` is an error for the other built-in initializers, because PyRIT needs what they set up. A custom initializer can opt in by setting `background = True` on its class.
+
 ```{important}
 The default initializers were consolidated and renamed as part of the cleanup leading up to the **v1.0.0** release. Configurations created before v1.0.0 may still reference the removed names `simple`, `airt`, `scenario_technique`, or `scenario_objective_list` — replace them with the current initializers listed above.
 ```
@@ -142,9 +157,9 @@ initializers:
 
 #### Target Capability Detection
 
-`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. List it last, so every target is registered first. It doesn't delay startup: in the background, it sends each target small test requests, one target at a time, and applies what the target supports. On `pyrit_backend`, it starts after saved targets are restored, so it checks those too.
+`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. It runs [in the background](#background-initializers), sending each target small test requests, one target at a time, and applies what the target supports. On `pyrit_backend`, it starts after saved targets are restored, so it checks those too.
 
-The requests can incur provider charges each time PyRIT starts. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets. A short-lived process may exit before detection finishes.
+The requests can incur provider charges each time PyRIT starts. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets.
 
 #### Optional Dataset Preload
 
@@ -173,9 +188,9 @@ initializers:
       reload: true
 ```
 
-Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops initialization with an error that names it. The datasets loaded before it stay stored, so once the cause is fixed, the next start loads only what is still missing. A name with no registered dataset stops initialization before anything is fetched.
+Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops the load with an error that names it. Each dataset is stored when it finishes loading, so the next start loads only what is still missing. A name with no registered dataset is an error before anything is fetched.
 
-On a long-running server such as `pyrit_backend`, `background: true` starts the load and lets startup continue without waiting for it. A dataset that fails to load then stops the background load, and the error is logged. A short-lived process, such as a `pyrit_scan` command, may exit before a background load finishes. Each dataset is stored when it finishes loading, so a restart keeps the datasets already loaded, and the next start loads the rest. Without `background`, increase `server.startup_timeout` if preloading during local backend startup takes longer than the configured timeout.
+`load_datasets` runs [in the background](#background-initializers), so the error is logged and PyRIT keeps running. Set `background: false` when the datasets must be there before PyRIT is ready, for example before a script that runs a scenario. If the local backend then takes too long to start, increase `server.startup_timeout`.
 
 `load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
 
@@ -548,9 +563,9 @@ initializers:
   - name: technique
   # Optional preload/cache warming; a scan loads the datasets it needs that aren't stored yet.
   # Preloading can take several minutes and may require network access,
-  # provider credentials, accepted dataset licenses, and a larger startup_timeout.
+  # provider credentials, and accepted dataset licenses.
   # - name: load_datasets
-  # Keep this last. It sends each target small test requests in the background, which may incur charges.
+  # Sends each target small test requests, which may incur charges.
   - name: detect_target_capabilities
 
 # Custom initialization scripts (optional)

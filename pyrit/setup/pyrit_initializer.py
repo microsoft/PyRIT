@@ -80,7 +80,14 @@ class PyRITInitializer(ABC):
 
     Construction prepares defaults without requiring runtime inputs. Configuration
     resolves supplied values once; validation checks the bag without replacing it.
+
+    Set ``background = True`` on a subclass whose work PyRIT can be used without, such as warming a store. Setup
+    then starts it once the other initializers finish and doesn't wait for it; if it fails, the error is logged.
+    Set it to False on an instance, or in the configuration file, to wait for it instead. Calling
+    ``initialize_async`` directly always waits.
     """
+
+    background: bool = False
 
     def __init__(self) -> None:
         """Initialize the PyRIT initializer with no parameters."""
@@ -277,6 +284,10 @@ class PyRITInitializer(ABC):
             InitializerDefaultsInfo: The ``ClassName.parameter`` defaults and the global variable
             names the initializer sets, or a message string in both keys if they cannot be collected.
         """
+        if type(self).background:
+            # Setup can finish without it, so it configures nothing, and its work is too slow to run for this.
+            return {"default_values": [], "global_variables": []}
+
         # Check if memory is initialized - required for running initialization in sandbox
         from pyrit.memory import CentralMemory
 

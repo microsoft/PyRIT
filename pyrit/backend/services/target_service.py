@@ -55,19 +55,11 @@ from pyrit.models.component_spec import SourceInstanceSpec, TargetBinding
 from pyrit.prompt_target import (
     GitHubCopilotTarget,
     PromptTarget,
-    RoundRobinTarget,
-    TargetConfiguration,
     check_target_health_async,
-    discover_target_capabilities_async,
     ensure_targets_healthy_async,
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
-    DETECTION_TIMEOUT_SECONDS,
     CapabilityDiscoveryError,
-    exclusive_detection_async,
-    get_credential_generations,
-    get_detection_input_modalities,
-    record_detection_failure,
 )
 from pyrit.registry import (
     NotSaveableError,
@@ -112,13 +104,9 @@ class TargetService:
     validation remains owned by the target classes.
     """
 
-    DETECTION_TIMEOUT_SECONDS: float = DETECTION_TIMEOUT_SECONDS
-
     def __init__(self) -> None:
         """Initialize the target service."""
         self._registry = TargetRegistry.get_registry_singleton()
-        self._detecting: set[str] = set()
-        self._detecting_sources: set[int] = set()
 
     def saved_capabilities(self, *, target: PromptTarget, metadata: dict[str, Any]) -> TargetCapabilities:
         """
@@ -154,18 +142,16 @@ class TargetService:
 
     async def detect_capabilities_async(self, *, target_registry_name: str, expected_hash: str) -> TargetInstance:
         """
-        Probe a live target and apply a completed result to it.
-
-        Round-robin detection probes each child independently and combines their
-        results. Only the selected parent is updated; live children are not changed.
+        Detect what a live target supports and apply it.
 
         Returns:
             TargetInstance: The updated live target.
 
         Raises:
             LookupError: The target is not registered.
-            FileExistsError: Discovery is already running or the source changed.
+            FileExistsError: The target changed, or another detection of it is still running.
             ValueError: The target cannot be probed safely.
+            CapabilityDiscoveryError: A check was inconclusive.
             TimeoutError: Discovery exceeded its operation deadline.
         """
         target = self.get_target_object(target_registry_name=target_registry_name)
@@ -173,135 +159,12 @@ class TargetService:
             raise LookupError("Target not found")
         if target.get_identifier().hash != expected_hash:
             raise FileExistsError("The target changed. Refresh the target registry.")
-        if getattr(target, "inner_targets", None) and not isinstance(target, RoundRobinTarget):
-            raise ValueError("Capability detection is not supported for this composite target type.")
-        sources = target.inner_targets if isinstance(target, RoundRobinTarget) else [target]
-        involved = list(dict.fromkeys([target, *sources]))
-        source_ids = {id(source) for source in involved}
-        if target_registry_name in self._detecting or source_ids & self._detecting_sources:
-            raise FileExistsError("Capability detection is already running for this target or one of its children.")
-        self._detecting.add(target_registry_name)
-        self._detecting_sources.update(source_ids)
-        before_waiting = {source: source.configuration for source in involved}
-        checking = False
         try:
-            with record_detection_failure(target=target):
-                try:
-                    async with asyncio.timeout(self.DETECTION_TIMEOUT_SECONDS):
-                        async with exclusive_detection_async(targets=involved):
-                            if target.configuration is not before_waiting[target]:
-                                # The detection this one waited for, such as the one at startup, just checked it.
-                                entry = self._get_unchanged_entry(
-                                    name=target_registry_name, target=target, expected_hash=expected_hash
-                                )
-                                return self._build_instance_from_entry(entry)
-                            checking = True
-                            return await self._detect_exclusively_async(
-                                target_registry_name=target_registry_name,
-                                target=target,
-                                sources=sources,
-                                before_waiting=before_waiting,
-                                expected_hash=expected_hash,
-                            )
-                except TimeoutError as exc:
-                    if checking:
-                        raise
-                    raise FileExistsError(
-                        "Another capability detection of this target is still running. Try again later."
-                    ) from exc
-        finally:
-            self._detecting.discard(target_registry_name)
-            self._detecting_sources.difference_update(source_ids)
-
-    def _get_unchanged_entry(
-        self, *, name: str, target: PromptTarget, expected_hash: str
-    ) -> RegistryEntry[PromptTarget]:
-        """
-        Get the entry of a target whose capabilities were detected.
-
-        Returns:
-            RegistryEntry[PromptTarget]: The entry, which still holds the target.
-
-        Raises:
-            FileExistsError: The entry was removed or replaced, or the target changed.
-        """
-        entry = self._registry.instances.get_entry(name)
-        if entry is None or entry.instance is not target or target.get_identifier().hash != expected_hash:
-            raise FileExistsError("The target changed during capability detection. Refresh the target registry.")
-        return entry
-
-    async def _detect_exclusively_async(
-        self,
-        *,
-        target_registry_name: str,
-        target: PromptTarget,
-        sources: list[PromptTarget],
-        before_waiting: dict[PromptTarget, TargetConfiguration],
-        expected_hash: str,
-    ) -> TargetInstance:
-        """
-        Probe a target's sources and apply the result to it, while no other detection uses them.
-
-        A source that another detection checked while this one waited, so its configuration differs from
-        ``before_waiting``, is not probed again.
-
-        Returns:
-            TargetInstance: The updated live target.
-
-        Raises:
-            FileExistsError: The target or a source changed.
-        """
-        snapshots = [(source, source.configuration) for source in [target, *sources]]
-        generations = get_credential_generations(target)
-        results: list[TargetCapabilities] = []
-        for index, source in enumerate(sources):
-            if source.configuration is not before_waiting[source]:
-                results.append(source.capabilities)
-                continue
-            try:
-                with record_detection_failure(target=source):
-                    results.append(await self._probe_capabilities_async(source))
-            except (CapabilityDiscoveryError, ValueError) as exc:
-                logger.warning(
-                    "Capability detection failed for target %r (child %d, %s): %s",
-                    target_registry_name,
-                    index + 1,
-                    type(source).__name__,
-                    exc,
-                    exc_info=exc,
-                )
-                if isinstance(target, RoundRobinTarget):
-                    error_type = CapabilityDiscoveryError if isinstance(exc, CapabilityDiscoveryError) else ValueError
-                    raise error_type(f"Child {index + 1} ({type(source).__name__}): {exc}") from exc
-                raise
-        capabilities = (
-            target.aggregate_capabilities(child_capabilities=results)
-            if isinstance(target, RoundRobinTarget)
-            else results[0]
-        )
-        entry = self._get_unchanged_entry(name=target_registry_name, target=target, expected_hash=expected_hash)
-        if (
-            any(source.configuration is not configuration for source, configuration in snapshots)
-            or get_credential_generations(target) != generations
-            or (isinstance(target, RoundRobinTarget) and target.inner_targets != sources)
-        ):
-            raise FileExistsError("The target changed during capability detection. Refresh the target registry.")
-        target.apply_detected_capabilities(capabilities=capabilities)
+            entry = await self._registry.detect_capabilities_async(name=target_registry_name)
+        except (CapabilityDiscoveryError, ValueError) as exc:
+            logger.warning("Capability detection failed for target %r: %s", target_registry_name, exc, exc_info=exc)
+            raise
         return self._build_instance_from_entry(entry)
-
-    async def _probe_capabilities_async(self, target: PromptTarget) -> TargetCapabilities:
-        """
-        Check one live target without changing it.
-
-        Probes see their permissive settings only in their own task, so concurrent
-        requests to the target are unaffected and any target type can be checked.
-
-        Returns:
-            TargetCapabilities: Completed capability results.
-        """
-        return await discover_target_capabilities_async(
-            target=target, test_modalities=get_detection_input_modalities(), raise_on_error=True
-        )
 
     def _build_instance_from_entry(
         self, entry: RegistryEntry[PromptTarget], *, origin: RegistryEntryOrigin | None = None

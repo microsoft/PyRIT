@@ -36,7 +36,10 @@ from pyrit.registry import InitializerRegistry, ScenarioPresetRegistry, Scenario
 from pyrit.registry.instance_registry import registration_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.setup import ConfigurationLoader
-from pyrit.setup.capability_detection import defer_capability_detection
+from pyrit.setup.background_initializers import (
+    cancel_background_initializers_async,
+    hold_background_initializers,
+)
 from pyrit.setup.environment_loading import resolve_environment_async
 from pyrit.setup.initialization import validate_reinitialization_memory
 
@@ -215,14 +218,14 @@ class RuntimeLifecycle:
                 await asyncio.to_thread(registry.register_stored_initializers, strict=True)
             # Entries the startup scripts register are marked as configuration, so they can be told apart
             # from entries that are gone after a restart, such as ones a scan's launch scripts register.
-            with defer_capability_detection() as start_detection:
+            with hold_background_initializers() as start_background:
                 with registration_origin(RegistryEntryOrigin.CONFIGURATION):
                     await config.initialize_pyrit_async(raise_on_initializer_error=True)
                 await get_scenario_run_service().reconcile_interrupted_runs_async()
                 _, self.version = await self.source.read_with_version_async()
                 if await self._restore_saved_entries_async(config):
                     self._publish(config)
-                    start_detection()
+                    start_background()
         except Exception:
             self.state, self.outcome = "restart-required", "initialization-failed"
             self.message = "PyRIT setup failed. Repair saved configuration, then restart the backend."
@@ -305,15 +308,16 @@ class RuntimeLifecycle:
                 mutated = True
                 # The restore report describes the runtime being replaced.
                 self.restore_failures, self.restore_ignored = [], []
+                await cancel_background_initializers_async()
                 await close_services_async()
-                with defer_capability_detection() as start_detection:
+                with hold_background_initializers() as start_background:
                     with registration_origin(RegistryEntryOrigin.CONFIGURATION):
                         await config.apply_prepared_reinitialization_async(prepared=prepared)
                     await self._management_async(config)
                     self.version = current_version
                     if await self._restore_saved_entries_async(config):
                         self._publish(config)
-                        start_detection()
+                        start_background()
             except (Exception, asyncio.CancelledError, BaseExceptionGroup) as error:
                 logger.exception(
                     "PyRIT live apply failed phase=%s generation=%s",
@@ -414,6 +418,7 @@ class RuntimeLifecycle:
         results = await asyncio.gather(*pending, return_exceptions=True)
         errors = [result for result in results if isinstance(result, BaseException)]
         self.state = "stopping"
+        await cancel_background_initializers_async()
         try:
             suite_execution_service = peek_scenario_suite_execution_service()
             if suite_execution_service:

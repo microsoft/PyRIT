@@ -51,10 +51,13 @@ class InitializerConfig:
     Attributes:
         name: The name of the initializer (must be registered in InitializerRegistry).
         args: Optional dictionary of YAML-serializable arguments to pass to the initializer constructor.
+        background: Whether startup continues without waiting for the initializer. None keeps the initializer's
+            own setting. Only an initializer that runs in the background by default can set it to True.
     """
 
     name: str
     args: dict[str, YamlValue] | None = None
+    background: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -392,6 +395,7 @@ class ConfigurationLoader(YamlLoadable):
 
         Raises:
             ValueError: If an initializer entry is missing a 'name' field or has an invalid type.
+            TypeError: If an entry's 'background' is not a boolean.
         """
         normalized: list[InitializerConfig] = []
         for entry in self.initializers:
@@ -404,10 +408,14 @@ class ConfigurationLoader(YamlLoadable):
                 if "name" not in entry:
                     raise ValueError(f"Initializer configuration must have a 'name' field. Got: {entry}")
                 name = class_name_to_snake_case(entry["name"])
+                background = entry.get("background")
+                if background is not None and not isinstance(background, bool):
+                    raise TypeError(f"Initializer '{name}': 'background' must be a bool.")
                 normalized.append(
                     InitializerConfig(
                         name=name,
                         args=entry.get("args"),
+                        background=background,
                     )
                 )
             else:
@@ -740,7 +748,8 @@ class ConfigurationLoader(YamlLoadable):
             Sequence of PyRITInitializer instances.
 
         Raises:
-            ValueError: If an initializer name is not found in the registry.
+            ValueError: If an initializer name is not found in the registry, or one that can't run in the
+                background is configured to.
         """
         import logging
 
@@ -758,6 +767,12 @@ class ConfigurationLoader(YamlLoadable):
         for config in configs:
             try:
                 instance = registry.create_and_configure(config.name, initializer_params=config.args)
+                if config.background and not instance.background:
+                    raise ValueError(
+                        f"Initializer '{config.name}' can't run in the background, because PyRIT needs what it sets up."
+                    )
+                if config.background is not None:
+                    instance.background = config.background
             except KeyError as exc:
                 available = ", ".join(sorted(registry.get_class_names()))
                 error = ValueError(
