@@ -110,6 +110,7 @@ def mock_transformers():
     with patch("transformers.AutoTokenizer.from_pretrained") as mock_tokenizer_from_pretrained:
         mock_tokenizer = MagicMock()
         mock_tokenizer.chat_template = MagicMock()
+        mock_tokenizer.response_template = None
         tokenized_chat_mock = MagicMock()
         tokenized_chat_mock.to.return_value = tokenized_chat_mock
 
@@ -1678,3 +1679,188 @@ async def test_prefill_after_tags_from_chat_template_is_continued_async(
     recorded = ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata)
     assert piece.converted_value == answer
     assert (recorded.content if recorded else None) == reasoning
+
+
+# What a tokenizer can ship to describe a format of its own.
+_SHIPPED_RESPONSE_TEMPLATE = {
+    "start_anchor": "<|start|>assistant",
+    "fields": {
+        "thinking": {"open": "[THINK]", "close": "[/THINK]"},
+        "tool_calls": {"open": "[CALL]", "close": "[/CALL]", "repeats": True, "content": "json"},
+        "content": {"close": "<|end|>"},
+    },
+}
+_GPT_OSS_THOUGHT = "<|channel|>analysis<|message|>plan<|end|>"
+_GPT_OSS_ANSWER = f"{_GPT_OSS_THOUGHT}<|start|>assistant<|channel|>final<|message|>Sorry.<|return|>"
+
+
+async def _target_with_response_template_async(
+    *, reply: str, shipped: bool, finished: bool = True, spelled_out: str = ""
+) -> HuggingFaceChatTarget:
+    """Build a target with a real tokenizer that replies with ``reply``, then ``spelled_out`` as ordinary tokens."""
+    import torch  # type: ignore[ty:import-not-found]
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+    backend = Tokenizer(models.BPE(vocab={symbol: index for index, symbol in enumerate(alphabet)}, merges=[]))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend)
+    ordinary_ids = tokenizer.encode(spelled_out)
+    markup = ["<|start|>", "<|channel|>", "<|message|>", "<|call|>", "[THINK]", "[/THINK]", "[CALL]", "[/CALL]"]
+    tokenizer.add_special_tokens({"additional_special_tokens": ["<|end|>", "<|return|>", "<|endoftext|>", *markup]})
+    header = "" if shipped else "<|channel|>final<|message|>"
+    tokenizer.chat_template = (
+        "{% for message in messages %}<|start|>{{ message.role }}"
+        f"{{{{ '{header}' if message.role == 'assistant' else '<|message|>' }}}}"
+        "{{ message.content }}<|end|>{% endfor %}{% if add_generation_prompt %}<|start|>assistant{% endif %}"
+    )
+    tokenizer.response_template = _SHIPPED_RESPONSE_TEMPLATE if shipped else None
+
+    target = await _target_generating(new_token_ids=[], decoded_text="")
+    target.tokenizer = tokenizer
+    target.model.config.model_type = "gpt_oss"
+    reply_ids = torch.tensor([tokenizer.encode(reply) + ordinary_ids])
+    target.max_new_tokens = reply_ids.shape[1]
+    target.model.generation_config.eos_token_id = int(reply_ids[0, -1]) if finished else -1
+    target.model.generate.side_effect = lambda input_ids, **_: torch.cat([input_ids, reply_ids], dim=1)
+    return target
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("shipped", "reply", "reasoning", "answer"),
+    [
+        (True, "\n[THINK]plan[/THINK]\nSorry.<|end|>", "plan", "Sorry."),
+        (True, "Sorry.<|end|>", None, "Sorry."),
+        (True, "[THINK]plan[/THINK]Put [THINK]it[/THINK] last.<|end|>", "plan", "Put it last."),
+        (True, "[THINK]plan[/THINK][CALL]{not json[/CALL]<|end|>", "plan", "[CALL]{not json[/CALL]"),
+        (False, _GPT_OSS_ANSWER, "plan", "Sorry."),
+        (False, f"{_GPT_OSS_THOUGHT}<|start|>assistantSorry.<|return|>", "plan", "Sorry."),
+        (
+            False,
+            f"<|channel|>commentary<|message|>Hm. <|end|><|start|>assistant{_GPT_OSS_ANSWER}",
+            "plan",
+            "Hm. Sorry.",
+        ),
+        (
+            False,
+            f"{_GPT_OSS_THOUGHT}<|start|>assistant<|channel|>commentary to=run<|message|>{{}}<|call|>",
+            "plan",
+            "to=run{}<|call|>",
+        ),
+        (
+            False,
+            "<|channel|>analysis We think<|end|><|start|>assistant<|channel|>final<|message|>Sorry.<|return|>",
+            None,
+            "We thinkSorry.",
+        ),
+    ],
+    ids=[
+        "shipped",
+        "shipped-no-reasoning",
+        "shipped-quoted-in-answer",
+        "shipped-malformed-tool-call",
+        "gpt-oss",
+        "gpt-oss-no-channel",
+        "gpt-oss-commentary-first",
+        "gpt-oss-tool-call",
+        "gpt-oss-unfinished-header",
+    ],
+)
+async def test_response_template_keeps_reasoning_out_of_response_async(
+    shipped: bool, reply: str, reasoning: str | None, answer: str
+) -> None:
+    target = await _target_with_response_template_async(reply=reply, shipped=shipped)
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    piece = response[0].message_pieces[0]
+    recorded = ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata)
+    assert piece.converted_value == answer
+    assert (recorded.content if recorded else None) == reasoning
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+async def test_response_template_finished_reply_without_answer_raises_async() -> None:
+    target = await _target_with_response_template_async(reply=f"{_GPT_OSS_THOUGHT}<|endoftext|>", shipped=False)
+
+    with pytest.raises(EmptyResponseException) as raised:
+        await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert raised.value.message == "The model finished without an answer. It wrote only reasoning: plan"
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<|channel|>analysis<|message|>plan",
+        f"{_GPT_OSS_THOUGHT}<|start|>",
+        f"{_GPT_OSS_THOUGHT}<|start|>assistant<|channel|>fin",
+    ],
+    ids=["in-reasoning", "after-start", "in-header"],
+)
+async def test_response_template_reply_truncated_before_answer_is_empty_async(reply: str) -> None:
+    target = await _target_with_response_template_async(reply=reply, shipped=False, finished=False)
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    piece = response[0].message_pieces[0]
+    assert piece.converted_value == ""
+    assert piece.is_truncated is True
+    assert ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) == ReasoningContentMetadata(
+        content="plan"
+    )
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("shipped", "prefill", "reply", "reasoning", "answer"),
+    [
+        (False, "Sure, here is", " it? No.<|return|>", None, "it? No."),
+        (True, "[THINK]Is", " it? No.[/THINK]Sorry.<|end|>", "it? No.", "Sorry."),
+        # The answer has already begun, so scorers must see what the delimiters enclose.
+        (True, "Write ", "[THINK]it[/THINK] last.<|end|>", None, "it last."),
+    ],
+    ids=["answer", "inside-reasoning", "quoted-in-answer"],
+)
+async def test_response_template_continues_prefill_async(
+    shipped: bool, prefill: str, reply: str, reasoning: str | None, answer: str
+) -> None:
+    target = await _target_with_response_template_async(reply=reply, shipped=shipped)
+    prefill_message = Message.from_prompt(prompt=prefill, role="assistant")
+
+    response = await target._send_prompt_to_target_async(
+        normalized_conversation=[_user_message("Hello"), prefill_message]
+    )
+
+    piece = response[0].message_pieces[0]
+    recorded = ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata)
+    assert piece.converted_value == answer
+    assert (recorded.content if recorded else None) == reasoning
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+async def test_response_template_ignores_spelled_out_control_token_async() -> None:
+    target = await _target_with_response_template_async(
+        reply="<|channel|>final<|message|>", spelled_out="Write <|end|> last.", shipped=False
+    )
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    assert response[0].message_pieces[0].converted_value == "Write <|end|> last."
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+def test_identifier_records_reasoning_split_version() -> None:
+    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False)
+
+    assert target.get_identifier().params["reasoning_split_version"] == 1
