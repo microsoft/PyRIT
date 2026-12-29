@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+from contextlib import suppress
 from threading import Event
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -325,12 +326,15 @@ def _recognize_with_events(*, texts: list[str], cancellation_reason: str) -> str
             recognized.result.text = text
             for connected in recognizer.recognized.connect.call_args_list:
                 connected.args[0](recognized)
+        # The SDK logs and drops exceptions raised by callbacks.
         for connected in recognizer.canceled.connect.call_args_list:
-            connected.args[0](canceled)
+            with suppress(Exception):
+                connected.args[0](canceled)
         # The SDK ends every canceled recognition with a session_stopped event.
         session_stopped = MagicMock(spec=speechsdk.SessionEventArgs)
         for connected in recognizer.session_stopped.connect.call_args_list:
-            connected.args[0](session_stopped)
+            with suppress(Exception):
+                connected.args[0](session_stopped)
 
     recognizer.start_continuous_recognition_async.side_effect = emit_events
 
