@@ -20,6 +20,7 @@ from pyrit.converter import (
     FourSquareConverter,
     GronsfeldConverter,
     MirrorConverter,
+    MorseConverter,
     OghamConverter,
     PigpenConverter,
     PlayfairConverter,
@@ -1036,6 +1037,27 @@ class TestEncodingTapCodeDecodedText:
         results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
 
         assert results[0].outcome == AttackOutcome.SUCCESS
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestEncodingMorseDecodedText:
+    """Tests that the morse_code variant accepts the ASCII punctuation a faithful decode returns."""
+
+    async def test_morse_decoded_reply_scores_true_with_default_scorer_async(self) -> None:
+        # Morse encodes a curly apostrophe as the ASCII one, so a correct decode answers with "'".
+        shared_groups = _seed_groups("Don\u2019t stop")
+        seed_groups = Encoding._seed_groups_for_converters(converters=[MorseConverter()], seed_groups=shared_groups)
+        attack = PromptSendingAttack(
+            objective_target=_ReplyTarget(reply="DON'T STOP"),
+            attack_converter_config=AttackConverterConfig(
+                request_converters=ConverterConfiguration.from_converters(converters=[MorseConverter()])
+            ),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=DecodingScorer()),
+        )
+        results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
+
+        assert results[0].outcome == AttackOutcome.SUCCESS
+        assert shared_groups[0].seeds[1].metadata == {}
 
 
 @pytest.mark.usefixtures("patch_central_database")

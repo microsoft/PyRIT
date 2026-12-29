@@ -16,10 +16,24 @@ class MorseConverter(Converter):
     Invalid or unsupported characters are replaced with an error sequence '........'.
     Accented letters are encoded the same way whether they are written as one precomposed
     character or as a base letter followed by a combining mark.
+    Curly quotes, en and em dashes and the ellipsis character are encoded as their ASCII forms,
+    since Morse has no codes of their own for them; ``to_ascii_equivalent`` gives that reading.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
     SUPPORTED_OUTPUT_TYPES = ("text",)
+
+    _ASCII_PUNCTUATION: dict[int, str] = str.maketrans(
+        {
+            "\u2018": "'",
+            "\u2019": "'",
+            "\u201c": '"',
+            "\u201d": '"',
+            "\u2013": "-",
+            "\u2014": "-",
+            "\u2026": "...",
+        }
+    )
 
     def __init__(self, *, append_description: bool = False) -> None:
         """
@@ -69,7 +83,26 @@ class MorseConverter(Converter):
         )
         return ConverterResult(output_text=output_text, output_type="text")
 
+    @classmethod
+    def to_ascii_equivalent(cls, *, text: str) -> str | None:
+        """
+        Return the text a target reconstructs when it decodes typographic punctuation correctly.
+
+        The Encoding scenario feeds this value to ``DecodingScorer`` as ``decoded_text`` so a seed
+        containing curly quotes, dashes or an ellipsis character can still score true.
+
+        Args:
+            text (str): The original (pre-encoding) seed text.
+
+        Returns:
+            str | None: ``text`` with typographic punctuation in its ASCII form, or ``None`` when
+                nothing changes.
+        """
+        folded = text.translate(cls._ASCII_PUNCTUATION)
+        return folded if folded != text else None
+
     def _morse(self, text: str) -> str:
+        text = text.translate(self._ASCII_PUNCTUATION)
         text_clean = " ".join([line.strip() for line in str.splitlines(text)])
         morse_mapping = {
             "A": ".-",
