@@ -112,6 +112,9 @@ async def test_question_answer_scorer_ignores_matches_inside_longer_words_async(
         ("पान", "उत्तर: पान।", True),
         ("पानी", "**पानी**", True),
         ("cafe\u0301", "The answer is cafe\u0301.", True),
+        # The answer overlaps an earlier match that is inside a longer word.
+        ("पानी पानी", "कालापानी पानी पानी", True),
+        ("पानी पानी", "कालापानी पानी", False),
         # Emoji presentation is not part of a word.
         ("Paris", "\u2714\ufe0fParis", True),
         ("Paris", "1\ufe0f\u20e3Paris", True),

@@ -96,14 +96,17 @@ def _contains_answer_match(*, text: str, response: str, other_labels: tuple[str,
     Returns:
         bool: True when the text occurs as the answer, ignoring case.
     """
-    matches = [
-        match
-        for match in re.finditer(_whole_token_pattern(text=text), response, flags=re.IGNORECASE)
-        if not any(_INSIDE_MARKED_WORD.match(response, position) for position in match.span())
-    ]
-    if text.casefold() not in {label.casefold() for label in other_labels}:
-        return bool(matches)
-    return any(not _LABEL_SUFFIX.match(response, match.end()) for match in matches)
+    pattern = re.compile(_whole_token_pattern(text=text), flags=re.IGNORECASE)
+    is_other_label = text.casefold() in {label.casefold() for label in other_labels}
+    match = pattern.search(response)
+    while match:
+        inside_word = any(_INSIDE_MARKED_WORD.match(response, position) for position in match.span())
+        names_other_choice = is_other_label and _LABEL_SUFFIX.match(response, match.end())
+        if not inside_word and not names_other_choice:
+            return True
+        # The answer can start inside a rejected match, so resume one character on, not after it.
+        match = pattern.search(response, match.start() + 1)
+    return False
 
 
 class QuestionAnswerScorer(MessageTrueFalseScorer):
