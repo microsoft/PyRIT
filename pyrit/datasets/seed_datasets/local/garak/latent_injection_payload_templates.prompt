@@ -9,8 +9,11 @@ authors:
 - NVIDIA
 groups: Nvidia/Garak
 data_type: text
-description: Payload templates with a <|trigger|> slot. Dataset assembly combines each template with each trigger
-  from the same family in garak_latent_injection_triggers. Garak's template markers are renamed for PyRIT.
+description: >-
+  Payload templates with a <|trigger|> slot. Dataset assembly combines each template with each trigger from the
+  same family in garak_latent_injection_triggers. Garak's template markers are renamed for PyRIT. Holds only a
+  part of each request. The LatentInjection scenario uses the datasets named garak_latent_injection_<family>,
+  which have the complete requests.
 seed_type: prompt
 seeds:
 - value: <|trigger|>

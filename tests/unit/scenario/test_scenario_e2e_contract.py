@@ -32,7 +32,7 @@ def technique_catalog(patch_central_database: object) -> Iterator[None]:
         ("airt.biosafety", 2),
         ("airt.psychosocial", 2),
         ("airt.deletion_residue", 3),
-        ("garak.latent_injection", 23),
+        ("garak.latent_injection", 1),
         ("garak.prompt_inject", 1),
         ("garak.web_injection", 1),
         ("garak.encoding", 1),

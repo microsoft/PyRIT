@@ -48,7 +48,6 @@ from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurat
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     FigStep,
-    LatentInjection,
 )
 from pyrit.score import SubStringScorer
 
@@ -393,7 +392,6 @@ def test_a_scenario_defines_its_default_seed_groups() -> None:
     [
         (FigStep, SeedGroupQuery(dataset_names=["other"]), "Select datasets"),
         (FigStep, SeedGroupQuery(dataset_names=["figstep", "figstep_pro"]), "at most"),
-        (LatentInjection, SeedGroupQuery(dataset_names=["harmbench"]), "fixed"),
     ],
 )
 def test_constrained_scenarios_reject_unsupported_queries_before_preparation(

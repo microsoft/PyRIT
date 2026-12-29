@@ -47,7 +47,6 @@ from pyrit.scenario.scenarios.foundry import FoundryComposite, FoundryTechnique,
 from pyrit.scenario.scenarios.garak import (
     Encoding,
     FigStep,
-    LatentInjection,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import TrueFalseScorer
@@ -155,14 +154,6 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
 @pytest.mark.parametrize(
     ("scenario_class", "constructor_args", "run_args", "message"),
     [
-        (
-            LatentInjection,
-            {},
-            {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
-            "datasets are fixed",
-        ),
-        (LatentInjection, {}, {"families": []}, "non-empty selection"),
-        (LatentInjection, {}, {"families": ["latent_jailbreak"]}, "explicit harm_scorer"),
         (
             FigStep,
             {"objective_scorer": _scorer()},

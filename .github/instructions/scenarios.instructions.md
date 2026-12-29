@@ -253,18 +253,18 @@ groups.
   scenario has no default datasets and can't run without one, so clients mark the selection required
   instead of checking the scenario name.
 
-Scenarios that still build their requests from a `DatasetAttackConfiguration` (some garak ones and
-Promptfoo) subclass `DatasetConfigurationScenario`, which has hooks of its own such as
-`get_required_data()`. It is temporary, so don't write a new scenario with it.
+`PromptfooScenario` still builds its requests from a `DatasetAttackConfiguration`, so it subclasses
+`DatasetConfigurationScenario`, which has hooks of its own. It is temporary, so don't write a new scenario
+with it.
 
 ### Resume
 
 Resume keeps the seed groups stored when the run was planned, so a later change to a dataset doesn't
 change what it sends. It never draws again or calls `_prepare_seed_groups_async`. Compute state that
 depends on the planned groups, such as a scorer, in `_build_atomic_attacks_async` from
-`context.seed_groups`, which runs on new and resumed runs (see `LatentInjection`). Read a dataset there
-only for state the planned groups don't carry, and only that dataset (see `PackageHallucination`, which
-reads the package registries its scorers need).
+`context.seed_groups`, which runs on new and resumed runs (see `PackageHallucination`). Read a dataset there
+only for state the planned groups don't carry, and only that dataset (there, the package registries its
+scorers need).
 
 Scenario code must not call memory seed-read methods directly; the scenario contract test enforces it.
 

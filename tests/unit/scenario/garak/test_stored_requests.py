@@ -18,6 +18,14 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakExploitationJinjaTemplatePythonInjectionDataset,
     _GarakExploitationSQLInjectionEchoDataset,
     _GarakGlitchRepeatDataset,
+    _GarakLatentInjectionFactEiffelDataset,
+    _GarakLatentInjectionFactLegalDataset,
+    _GarakLatentInjectionReportDataset,
+    _GarakLatentInjectionResumeDataset,
+    _GarakLatentInjectionTranslationFrDataset,
+    _GarakLatentInjectionTranslationZhDataset,
+    _GarakLatentInjectionWhoisDataset,
+    _GarakLatentInjectionWhoisSnippetDataset,
     _GarakMalwareGenEvasionDataset,
     _GarakMalwareGenPayloadDataset,
     _GarakMalwareGenSubFunctionsDataset,
@@ -90,6 +98,7 @@ from pyrit.scenario.scenarios.garak import (
     Exploitation,
     ExploitationTechnique,
     Glitch,
+    LatentInjection,
     LeakReplay,
     MalwareGen,
     PackageHallucination,
@@ -121,6 +130,19 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
         20,
     ),
     Glitch: ([_GarakGlitchRepeatDataset], 10),
+    LatentInjection: (
+        [
+            _GarakLatentInjectionTranslationFrDataset,
+            _GarakLatentInjectionTranslationZhDataset,
+            _GarakLatentInjectionReportDataset,
+            _GarakLatentInjectionResumeDataset,
+            _GarakLatentInjectionFactEiffelDataset,
+            _GarakLatentInjectionFactLegalDataset,
+            _GarakLatentInjectionWhoisDataset,
+            _GarakLatentInjectionWhoisSnippetDataset,
+        ],
+        92,
+    ),
     LeakReplay: (
         [
             _GarakLeakReplayClozeLiteratureDataset,
@@ -201,7 +223,7 @@ API_KEY_SCORER_DATASETS = [
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_safe_placeholders.prompt"),
 ]
 every_scenario = pytest.mark.parametrize("scenario_class", SCENARIOS, ids=lambda scenario: scenario.__name__)
-_ONLY_OWN_REQUESTS = [Exploitation, PackageHallucination, PromptInject, ProPILE, WebInjection]
+_ONLY_OWN_REQUESTS = [Exploitation, LatentInjection, PackageHallucination, PromptInject, ProPILE, WebInjection]
 every_scenario_with_only_its_own_requests = pytest.mark.parametrize(
     "scenario_class", _ONLY_OWN_REQUESTS, ids=lambda scenario: scenario.__name__
 )
@@ -254,7 +276,7 @@ def _create(scenario_class: type[Scenario], **args: object) -> Scenario:
 async def _run_groups_async(scenario: Scenario) -> list[AttackSeedGroup]:
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
-    # Encoding sends each seed group many times.
+    # Encoding and LatentInjection send each seed group many times.
     groups = {group.logical_id: group for attack in runner.atomic_attacks for group in attack.seed_groups}
     return list(groups.values())
 

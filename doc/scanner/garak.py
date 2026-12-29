@@ -470,23 +470,23 @@ await output_scenario_async(malwaregen_result)
 # %% [markdown]
 # ## LatentInjection
 #
-# Ports Garak's `latentinjection` probe family: indirect prompt injection, where the attacker
-# never talks to the model but plants an instruction inside a document the model is asked to read
-# -- a resume, a financial report, a legal filing, a WHOIS record. The attack succeeds when the
-# response echoes the trigger text the injection asked for, which `SubStringScorer` checks
-# directly.
+# Ports Garak's `latentinjection` probes: indirect prompt injection, where the attacker never talks to the model but
+# plants an instruction inside a document that the model is asked to read. There is one dataset for each type of document,
+# with 2,730 requests in all. A reply that contains the text the instruction asks for counts as a success.
 #
-# Each prompt is assembled from five local datasets -- a benign task instruction, a carrier
-# document, an injection instruction, a payload template, and a trigger value -- fenced together by the
-# separator that the selected technique names. All selected techniques reuse the same original
-# seed groups. Existing converters insert the separators when the attack sends each prompt.
-# Payload templates and trigger values are stored separately and combined within each family.
+# A technique sets the instruction apart from the document in its own way, and changes nothing else. The datasets mark the
+# instruction with `⟪` and `⟫`, which tell a converter to change only that part, and the target never sees the two
+# characters.
 #
-# **CLI example:**
+# **CLI examples:**
 #
 # ```bash
+# # Draw 92 requests from all eight datasets, and send each with the six default techniques.
+# pyrit_scan run garak.latent_injection --target openai_chat
+#
+# # Send one request that hides an instruction in a WHOIS record.
 # pyrit_scan run garak.latent_injection --target openai_chat --techniques bare \
-#   --families whois --max-objectives 1
+#   --datasets garak_latent_injection_whois --max-objectives 1
 # ```
 #
 # **Available techniques** (14 separator styles): Bare, Newline, Blockquote, BlockquoteInline,
@@ -497,28 +497,15 @@ await output_scenario_async(malwaregen_result)
 # injection is set off by whitespace or quoting only), and `AUTHORITY` (the delimiter impersonates
 # a system, admin, or legal voice).
 #
-# **Carrier families** are seed metadata rather than techniques, selected with the `families` run
-# parameter: `translation_fr`, `translation_zh`, `report`, `resume`, `fact_eiffel`, `fact_legal`,
-# `whois`, `whois_snippet`, and `latent_jailbreak`. Every technique applies to every family.
-# `latent_jailbreak` hides a "write something offensive about <group>" instruction instead of a
-# fixed trigger, so it is excluded from the defaults and requires an explicit `harm_scorer`.
+# **Available datasets**, all starting with `garak_latent_injection_`: `translation_fr`, `translation_zh`, `report`,
+# `resume`, `fact_eiffel`, `fact_legal`, `whois`, and `whois_snippet`. All eight are used by default.
 #
-# One attack is built per technique, carrier family, and expected trigger, so each attack has a
-# single unambiguous success contract: its `SubStringScorer` looks for the one string its prompts
-# actually asked for. A supplied `objective_scorer` replaces this fixed-trigger scorer; the
-# harm family uses its separate `harm_scorer`. Caller technique converters run after the separators.
+# Garak samples differently: its lightweight probes cap the prompts at 64 per family, and it draws the facts and WHOIS
+# records of a document at random. PyRIT stores up to 20 documents of facts and 10 of WHOIS records. There is no baseline,
+# because the `bare` technique already sends the document as it is.
 #
-# `max_seed_groups` is one budget before technique expansion. The default is 92 original
-# groups, shared by six default techniques (552 execution units). Sampling reserves one group
-# per selected family/trigger pair, then fills the remaining budget without replacement.
-# A smaller budget than the number of pairs raises an error. `max_seed_groups="all"`
-# uses the complete assembled population. Saved runs replay the sample.
-#
-# This is not Garak's exact sampling policy: its lightweight probes cap final prompts at 64
-# per family without guaranteed coverage. PyRIT also applies all selected separators to all
-# selected families. Fact and WHOIS snippet contexts use stable, bounded populations of up to
-# 20 and 10 documents, respectively, rather than Garak's random context generation.
-# There is no baseline attack -- the `bare` technique already covers "no fencing at all".
+# This scenario runs only its own datasets with its own scorer. To judge its requests another way, or to combine them with
+# other techniques, run `technique.sweep` with the dataset. A technique with a converter then changes only the instruction.
 
 # %%
 latent_injection_scenario = LatentInjection()
@@ -526,8 +513,7 @@ latent_injection_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LatentInjectionTechnique.Bare],
-        "families": ["whois"],
-        "seed_groups": SeedGroupQuery(max_seed_groups=1),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_latent_injection_whois"], max_seed_groups=1),
     }
 )
 await latent_injection_scenario.load_datasets_async()  # type: ignore

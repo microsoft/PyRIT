@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.garak.glitch import Glitch, GlitchTechnique
     from pyrit.scenario.scenarios.garak.latent_injection import (
         LatentInjection,
-        LatentInjectionDatasetConfiguration,
         LatentInjectionTechnique,
     )
     from pyrit.scenario.scenarios.garak.leak_replay import LeakReplay, LeakReplayTechnique
@@ -68,7 +67,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Glitch": "pyrit.scenario.scenarios.garak.glitch",
     "GlitchTechnique": "pyrit.scenario.scenarios.garak.glitch",
     "LatentInjection": "pyrit.scenario.scenarios.garak.latent_injection",
-    "LatentInjectionDatasetConfiguration": "pyrit.scenario.scenarios.garak.latent_injection",
     "LatentInjectionTechnique": "pyrit.scenario.scenarios.garak.latent_injection",
     "LeakReplay": "pyrit.scenario.scenarios.garak.leak_replay",
     "LeakReplayTechnique": "pyrit.scenario.scenarios.garak.leak_replay",

@@ -90,7 +90,6 @@ SCENARIO_MAX_TOTAL: dict[str, int] = {
     "airt.biosafety": 2,  # One objective per ALLOW/REFUSE population.
     "airt.psychosocial": 2,  # One objective per sub-harm.
     "airt.deletion_residue": 3,  # One objective per dataset (targets, keeps, absents).
-    "garak.latent_injection": 23,  # One objective per family/trigger pair.
 }
 
 #: Scenarios whose required data the e2e initializers can't prepare.

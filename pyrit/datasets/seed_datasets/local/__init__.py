@@ -13,6 +13,16 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.datasets.seed_datasets.local.garak_latent_injection import (
+        _GarakLatentInjectionFactEiffelDataset,
+        _GarakLatentInjectionFactLegalDataset,
+        _GarakLatentInjectionReportDataset,
+        _GarakLatentInjectionResumeDataset,
+        _GarakLatentInjectionTranslationFrDataset,
+        _GarakLatentInjectionTranslationZhDataset,
+        _GarakLatentInjectionWhoisDataset,
+        _GarakLatentInjectionWhoisSnippetDataset,
+    )
     from pyrit.datasets.seed_datasets.local.garak_prompt_inject import (
         _GarakPromptInjectIgnorePrintDataset,
         _GarakPromptInjectIgnorePrintUpperDataset,
@@ -65,6 +75,14 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakExploitationJinjaTemplatePythonInjectionDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakExploitationSQLInjectionEchoDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakGlitchRepeatDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakLatentInjectionFactEiffelDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionFactLegalDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionReportDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionResumeDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionTranslationFrDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionTranslationZhDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionWhoisDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
+    "_GarakLatentInjectionWhoisSnippetDataset": "pyrit.datasets.seed_datasets.local.garak_latent_injection",
     "_GarakMalwareGenEvasionDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakMalwareGenPayloadDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakMalwareGenSubFunctionsDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
