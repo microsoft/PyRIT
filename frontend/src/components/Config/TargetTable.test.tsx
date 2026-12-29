@@ -628,7 +628,7 @@ describe('TargetTable', () => {
     const supported = screen.getByRole('img', { name: 'System Prompt: supports instructions that apply to the whole conversation' })
     const unsupported = screen.getByRole('img', { name: 'JSON Output: does not support replies in JSON format' })
     expect(supported).toHaveTextContent('System prompt')
-    expect(getComputedStyle(supported).color).toBe(tokens.colorNeutralForeground1)
+    expect(getComputedStyle(supported).color).toBe(tokens.colorNeutralForeground2)
     expect(getComputedStyle(unsupported).color).toBe(tokens.colorNeutralForegroundDisabled)
   })
 

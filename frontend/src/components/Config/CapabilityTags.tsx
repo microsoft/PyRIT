@@ -50,7 +50,13 @@ export default function CapabilityTags({ capabilities }: CapabilityTagsProps) {
             content={`${label}: ${isSupported ? 'supports' : 'does not support'} ${description}`}
             relationship="label"
           >
-            <Badge role="img" appearance="outline" size="small" className={isSupported ? styles.supported : styles.unsupported}>
+            <Badge
+              role="img"
+              appearance={isSupported ? 'filled' : 'ghost'}
+              color="informative"
+              size="small"
+              className={mergeClasses(styles.tag, isSupported ? styles.supported : styles.unsupported)}
+            >
               {tag}
             </Badge>
           </Tooltip>
