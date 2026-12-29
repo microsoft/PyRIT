@@ -1486,7 +1486,7 @@ function ScenarioLaunchForm({
             techniqueOverride={techniqueEditor.override}
             exactList={exactList && { seedGroups: exactList, problems: exactListProblems }}
             datasets={supportsDatasets && seedGroupList === null ? {
-              names: previewDatasets.length > 0 ? previewDatasets : scenario.default_datasets,
+              names: previewDatasets,
               custom: previewDatasets.length > 0,
               sizeLabel: datasetSizeLabel,
               harmCategories: previewHarmCategories,

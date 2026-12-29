@@ -6,6 +6,7 @@
 import ast
 import re
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -445,6 +446,43 @@ async def test_dataset_options_say_whether_a_default_list_can_be_replaced_async(
     fixed.set_params_from_args(args={"seed_groups": query})
     with pytest.raises(DatasetConstraintError, match="datasets are fixed"):
         fixed.get_run_size_estimate()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_maximum_draws_from_the_seed_groups_a_scenario_builds_async() -> None:
+    for maximum, count in ((4, 4), (9, 5)):
+        scenario = _InlineScenario()
+        query = SeedGroupQuery(max_seed_groups=maximum)
+        scenario.set_params_from_args(
+            args={"objective_target": MockPromptTarget(), "seed_groups": query, "include_baseline": False}
+        )
+        estimate = scenario.get_run_size_estimate()
+        assert (estimate.estimated_attack_count, estimate.effective_datasets.max_seed_groups) == (count, count)
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        [attack] = runner.atomic_attacks
+        assert len(set(attack.objectives)) == count
+
+
+@pytest.mark.parametrize("query", [{"dataset_names": ["harmbench"]}, {"harm_categories": ["privacy"]}])
+@pytest.mark.usefixtures("patch_central_database")
+def test_a_scenario_with_its_own_datasets_takes_only_a_maximum_for_a_list_it_builds(query: dict[str, Any]) -> None:
+    class _OwnDatasets(_InlineScenario):
+        DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=["harmbench"])
+
+    scenario = _OwnDatasets()
+    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(**query)})
+    with pytest.raises(DatasetConstraintError, match="takes only a maximum"):
+        scenario.get_run_size_estimate()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_an_empty_list_of_seed_groups_is_refused_async() -> None:
+    scenario = _InlineScenario()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": []})
+    assert scenario.get_run_size_estimate().note == "seed_groups needs at least one seed group."
+    with pytest.raises(DatasetConstraintError, match="at least one seed group"):
+        await ScenarioRunner(scenario).prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")

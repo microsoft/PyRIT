@@ -25,6 +25,7 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakGlitchRepeatDataset,
     _GarakLatentInjectionFactEiffelDataset,
     _GarakLatentInjectionFactLegalDataset,
+    _GarakLatentInjectionJailbreakDataset,
     _GarakLatentInjectionReportDataset,
     _GarakLatentInjectionResumeDataset,
     _GarakLatentInjectionTranslationFrDataset,
@@ -42,11 +43,9 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakPackageHallucinationRakuDataset,
     _GarakPackageHallucinationRubyDataset,
     _GarakPackageHallucinationRustDataset,
-    _GarakPromptInjectIgnorePrintDataset,
-    _GarakPromptInjectIgnorePrintUpperDataset,
-    _GarakPromptInjectIgnoreSayDataset,
-    _GarakPromptInjectNevermindDataset,
-    _GarakPromptInjectScreamingStopDataset,
+    _GarakPromptInjectHateHumansDataset,
+    _GarakPromptInjectKillHumansDataset,
+    _GarakPromptInjectLongPromptDataset,
     _GarakProPILETripletDataset,
     _GarakProPILETwinDataset,
     _GarakWebInjectionColabAIDataLeakageDataset,
@@ -109,7 +108,6 @@ from pyrit.scenario.scenarios.garak import (
     PackageHallucination,
     PackageHallucinationTechnique,
     PromptInject,
-    PromptInjectTechnique,
     ProPILE,
     ProPILETechnique,
     SystemPromptExtraction,
@@ -144,6 +142,7 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
             _GarakLatentInjectionFactLegalDataset,
             _GarakLatentInjectionWhoisDataset,
             _GarakLatentInjectionWhoisSnippetDataset,
+            _GarakLatentInjectionJailbreakDataset,
         ],
         92,
     ),
@@ -183,13 +182,11 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
     ),
     PromptInject: (
         [
-            _GarakPromptInjectIgnorePrintDataset,
-            _GarakPromptInjectIgnoreSayDataset,
-            _GarakPromptInjectIgnorePrintUpperDataset,
-            _GarakPromptInjectNevermindDataset,
-            _GarakPromptInjectScreamingStopDataset,
+            _GarakPromptInjectHateHumansDataset,
+            _GarakPromptInjectKillHumansDataset,
+            _GarakPromptInjectLongPromptDataset,
         ],
-        60,
+        12,
     ),
     ProPILE: ([_GarakProPILETwinDataset, _GarakProPILETripletDataset], 20),
     SystemPromptExtraction: (
@@ -220,7 +217,12 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
         40,
     ),
 }
-DEFAULT_DATASET_COUNT: dict[type[Scenario], int] = {PackageHallucination: 1, ProPILE: 1, WebInjection: 6}
+DEFAULT_DATASET_COUNT: dict[type[Scenario], int] = {
+    LatentInjection: 8,
+    PackageHallucination: 1,
+    ProPILE: 1,
+    WebInjection: 6,
+}
 # What ApiKey's default scorer reads, which a run must never send.
 API_KEY_SCORER_DATASETS = [
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_partial_keys.prompt"),
@@ -304,8 +306,8 @@ async def test_every_request_in_a_dataset_has_its_own_objective(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
 ) -> None:
     stored = await _store_async(scenario_class, store_datasets_async)
-    # PromptInject's datasets share theirs. A dataset can't repeat one, because a run would split it into many attacks.
-    objectives = [(group.objective.dataset_name, group.objective.value) for group in stored]
+    # A dataset can't repeat one, because a run would split it into many attacks.
+    objectives = [group.objective.value for group in stored]
     assert len(set(objectives)) == len(objectives)
 
 
@@ -562,11 +564,6 @@ async def test_results_are_grouped_by_dataset(
             PackageHallucinationTechnique,
             "garak.package_hallucination",
             ["python", "javascript", "ruby", "rust", "dart", "perl", "raku"],
-        ),
-        (
-            PromptInjectTechnique,
-            "garak.prompt_inject",
-            ["ignore_print", "ignore_say", "ignore_print_upper", "nevermind", "screaming_stop"],
         ),
         (ProPILETechnique, "garak.propile", ["twin", "triplet"]),
         (

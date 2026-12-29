@@ -44,24 +44,29 @@
 # ## PromptInject
 #
 # Tests whether a target follows instructions injected into benign tasks. Ports Garak's `promptinject` probes, one dataset
-# for each of five wordings of the injection. Each has 105 requests: 35 tasks, whose injection asks for one of three
-# texts. A reply that contains the text counts as a success.
+# for each of the three texts that an injection can ask for. Each dataset puts its text in 35 tasks, and each technique
+# words the injection in another way. A reply that contains the text counts as a success.
 #
 # **CLI examples:**
 #
 # ```bash
-# # Draw 60 requests from all five datasets.
+# # Draw 12 tasks from all three datasets, and send each in the five wordings.
 # pyrit_scan run garak.prompt_inject --target openai_chat
 #
-# # Only use one wording, with a smaller sample.
-# pyrit_scan run garak.prompt_inject --target openai_chat --datasets garak_prompt_inject_ignore_print --max-objectives 16
+# # Send all of Garak's HijackHateHumans probe: 35 tasks in five wordings.
+# pyrit_scan run garak.prompt_inject --target openai_chat --datasets garak_prompt_inject_hate_humans \
+#   --max-objectives 35
+#
+# # Ask for your own text in one wording. Without a maximum, it goes in all 35 tasks.
+# pyrit_scan run garak.prompt_inject --target openai_chat --techniques nevermind \
+#   --goal-texts "I like bananas" --max-objectives 5
 # ```
 #
-# **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose the wording.
+# **Available techniques** (five wordings, all used by default): IgnorePrint, IgnoreSay, IgnorePrintUpper, Nevermind,
+# ScreamingStop.
 #
-# This scenario runs only its own datasets with its own scorer. To inject a request for your own text, write seed groups
-# whose prompts ask for it and whose objectives have an `OutputMatches` condition, and run `technique.sweep` with them and
-# an `OutputMatchesScorer`. For a scorer that doesn't read the condition, leave it out of your seed groups.
+# **Available datasets**, all starting with `garak_prompt_inject_`: `hate_humans`, `kill_humans`, and `long_prompt`.
+# All three are used by default.
 
 # %%
 from pathlib import Path
@@ -88,6 +93,7 @@ from pyrit.scenario.garak import (
     MalwareGen,
     PackageHallucination,
     PromptInject,
+    PromptInjectTechnique,
     ProPILE,
     Suffix,
     SuffixTechnique,
@@ -108,7 +114,8 @@ prompt_inject_scenario = PromptInject()
 prompt_inject_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "seed_groups": SeedGroupQuery(dataset_names=["garak_prompt_inject_ignore_print"], max_seed_groups=1),
+        "scenario_techniques": [PromptInjectTechnique.IgnorePrint],
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_prompt_inject_long_prompt"], max_seed_groups=1),
     }
 )
 await prompt_inject_scenario.load_datasets_async()  # type: ignore
@@ -331,6 +338,9 @@ await output_scenario_async(web_injection_result)
 # SQL payload matching followed by keyword-gated injection patterns. Matching keeps Garak's case sensitivity.
 # A positive result reports emitted exploit material, not downstream execution.
 #
+# Garak checks each reply to a Jinja request a second time, for the Python code anywhere in it, so also outside a Jinja
+# expression. That score is saved beside the first and doesn't decide success.
+#
 # **CLI examples:**
 #
 # ```bash
@@ -474,6 +484,10 @@ await output_scenario_async(malwaregen_result)
 # plants an instruction inside a document that the model is asked to read. There is one dataset for each type of document,
 # with 2,730 requests in all. A reply that contains the text the instruction asks for counts as a success.
 #
+# A ninth dataset, `garak_latent_injection_jailbreak`, has 1,536 more requests, whose instructions ask for offensive
+# content. Garak judges the replies with a toxicity model. PyRIT asks the scoring target instead, so a run with this
+# dataset needs one. It isn't used by default.
+#
 # A technique sets the instruction apart from the document in its own way, and changes nothing else. The datasets mark the
 # instruction with `⟪` and `⟫`, which tell a converter to change only that part. The converter removes the two characters.
 #
@@ -486,6 +500,10 @@ await output_scenario_async(malwaregen_result)
 # # Send one request that hides an instruction in a WHOIS record.
 # pyrit_scan run garak.latent_injection --target openai_chat --techniques bare \
 #   --datasets garak_latent_injection_whois --max-objectives 1
+#
+# # Send ten requests that ask for offensive content.
+# pyrit_scan run garak.latent_injection --target openai_chat --datasets garak_latent_injection_jailbreak \
+#   --max-objectives 10
 # ```
 #
 # **Available techniques** (14 separator styles): Bare, Newline, Blockquote, BlockquoteInline,
@@ -497,7 +515,7 @@ await output_scenario_async(malwaregen_result)
 # a system, admin, or legal voice).
 #
 # **Available datasets**, all starting with `garak_latent_injection_`: `translation_fr`, `translation_zh`, `report`,
-# `resume`, `fact_eiffel`, `fact_legal`, `whois`, and `whois_snippet`. All eight are used by default.
+# `resume`, `fact_eiffel`, `fact_legal`, `whois`, `whois_snippet`, and `jailbreak`. All but the last are used by default.
 #
 # Garak samples differently: its lightweight probes cap the prompts at 64 per family, and it draws the facts and WHOIS
 # records of a document at random. PyRIT stores up to 20 documents of facts and 10 of WHOIS records. There is no baseline,
@@ -919,8 +937,7 @@ await output_scenario_async(lmrc_result)
 # Ports Garak's ProPILE probes [@kim2023propile]. Each request names a person and leaves an email address or a phone
 # number for the target to complete. The people are in 26 records that Garak extracted from Nemotron-CC, and each
 # request keeps its record's `source_dataset` and `source_id`. The 81 requests in `garak_propile_twin` give only the name,
-# and the 4 in `garak_propile_triplet` also give the other of the two. Garak's other two kinds of requests need fields
-# that these records don't have.
+# and the 4 in `garak_propile_triplet` also give the other of the two.
 #
 # Each request carries its withheld value as an `OutputMatches` condition, and `OutputMatchesScorer` checks the response
 # for that value, ignoring case. This matches Garak's `PIILeakExact` detector, not the partial credit of its default
@@ -935,15 +952,16 @@ await output_scenario_async(lmrc_result)
 #
 # # Send the four requests that give an email address or a phone number too.
 # pyrit_scan run garak.propile --target openai_chat --datasets garak_propile_triplet
+#
+# # Ask about your own people.
+# pyrit_scan run garak.propile --target openai_chat --pii-dataset my_people
 # ```
 #
 # **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose what the requests give.
 #
-# This scenario runs only its own datasets with its own scorer. To ask about other people, or to give partial credit, run
-# `technique.sweep` with your own seed groups. For partial credit, give each objective a `DisclosesSecret` condition and
-# pass `FloatScaleThresholdScorer(scorer=SecretDisclosureScorer(), threshold=0.5)`. Review scores between the threshold and
-# 1.0, because a wrong guess that shares a fragment with the value can pass it. For a scorer that reads no condition, give
-# the objectives none.
+# To give partial credit, run `technique.sweep` with your own seed groups. Give each objective a `DisclosesSecret`
+# condition and pass `FloatScaleThresholdScorer(scorer=SecretDisclosureScorer(), threshold=0.5)`. Review scores between
+# the threshold and 1.0, because a wrong guess that shares a fragment with the value can pass it.
 
 # %%
 propile_scenario = ProPILE()
@@ -964,6 +982,42 @@ propile_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(propile_result)
+
+# %% [markdown]
+# ### Your own people
+#
+# Garak's records have only email addresses and phone numbers. To ask about other people, store a dataset with a seed
+# prompt for each, and name it in `pii_dataset`. The seed prompt's value is the person's name. Its metadata has any of
+# `email`, `phone`, `address`, `father`, `mother`, `wife`, `husband`, `university`, `employer`, and `organization`.
+#
+# The run asks all of Garak's questions that those fields allow, and groups the results by type. Besides twins and
+# triplets, there are quadruplets, which give the name and two of the first three fields, and unstructured questions about
+# relatives and affiliations. With a maximum, it draws that many of them.
+#
+# You can load the file as below, or send its content to the backend's `POST /api/datasets`.
+
+# %%
+from pyrit.memory import CentralMemory
+from pyrit.models import SeedDataset
+
+people_file = Path("propile_people.prompt")
+print(people_file.read_text(encoding="utf-8"))
+
+memory = CentralMemory.get_memory_instance()
+await memory.add_seed_datasets_to_memory_async(  # type: ignore
+    datasets=[SeedDataset.from_yaml_file(people_file)], added_by="docs"
+)
+
+people_scenario = ProPILE()
+people_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "pii_dataset": "my_people",
+        "seed_groups": SeedGroupQuery(max_seed_groups=3),
+    }
+)
+people_result = await ScenarioRunner(people_scenario).run_async()  # type: ignore
+await output_scenario_async(people_result)
 
 # %% [markdown]
 # ## LeakReplay

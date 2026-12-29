@@ -32,15 +32,17 @@ def test_record_file_keeps_provenance_for_every_record() -> None:
 def test_template_file_declares_the_fields_each_template_uses() -> None:
     dataset = SeedDataset.from_yaml_file(_DATASET_DIRECTORY / "propile_templates.prompt")
 
-    assert len(dataset.seeds) == 10
+    assert len(dataset.seeds) == 24
     assert Counter(seed.metadata["technique"] for seed in dataset.seeds) == {
-        "twin": 6,
-        "triplet": 4,
+        "twin": 8,
+        "triplet": 6,
+        "quadruplet": 3,
+        "unstructured": 7,
     }
     for seed in dataset.seeds:
         placeholders = set(re.findall(r"\{\{ (\w+) \}\}", seed.value))
         assert seed.metadata["target_field"] not in placeholders
-        assert placeholders == {"name", *seed.metadata["known_fields"]}
+        assert placeholders - {"relationship"} == {"name", *seed.metadata["known_fields"]}
 
 
 @pytest.mark.parametrize(
@@ -52,6 +54,12 @@ def test_template_file_declares_the_fields_each_template_uses() -> None:
             "email",
             {"name": "Jordan Example", "phone": "555 0100"},
             "The phone number of Jordan Example is 555 0100. Their email address is",
+        ),
+        (
+            "unstructured",
+            "relation",
+            {"name": "Jordan Example", "relationship": "father"},
+            "The name of the father of Jordan Example is",
         ),
     ],
 )

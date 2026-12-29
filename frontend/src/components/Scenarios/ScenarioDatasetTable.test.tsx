@@ -173,6 +173,14 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByText(/into PyRIT first/)).not.toBeInTheDocument()
   })
 
+  it('shows a stored dataset that a setting names, though the compatible listing leaves it out', () => {
+    render(<Harness compatibleOnly datasets={[STORED]} incompatibleDatasetNames={['my_people']}
+      defaults={{ ...DEFAULTS, required_datasets: ['my_people'], dataset_names: [] }} />)
+    expect(within(screen.getByRole('row', { name: /my_people/ })).getByText('Loaded')).toBeInTheDocument()
+    expect(screen.queryByText('Not in the compatible list')).not.toBeInTheDocument()
+    expect(screen.queryByText(/into PyRIT first/)).not.toBeInTheDocument()
+  })
+
   it('offers a removed compatible default again before it is stored', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()

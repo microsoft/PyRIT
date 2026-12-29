@@ -352,6 +352,18 @@ describe('ScenarioDetail', () => {
     })
   })
 
+  it('previews no dataset for a run that a setting gives its own seed groups', async () => {
+    const user = userEvent.setup()
+    const none = { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 35 }
+    mockEstimateRun.mockResolvedValue({ ...makeEstimate(35), dataset_defaults: none, effective_datasets: none })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    await screen.findByRole('row', { name: /harmbench/ })
+    await waitFor(() => expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument())
+    const dialog = await openRunPreview(user)
+    expect(within(dialog).getByText('No datasets declared')).toBeVisible()
+    expect(within(dialog).queryByText('harmbench')).not.toBeInTheDocument()
+  })
+
   it('keeps the existing component selectors without inline creation or readiness fields', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))

@@ -183,7 +183,9 @@ def get_default_seed_groups(self) -> SeedGroupQuery:
 
 That is the only dataset code a scenario writes. It is an instance method, so it can read `self.params`
 (see `Psychosocial`, whose datasets follow its `sub_harm` parameter). Return a list of `AttackSeedGroup`
-instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A
+instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A user can
+still set a maximum, which draws from them. Return an empty list when `_prepare_seed_groups_async` builds the seed
+groups from a dataset that a parameter names (see `ProPILE`). A
 `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
@@ -250,7 +252,8 @@ groups.
   `_validate_runtime_configuration()`, to reject parameter values.
 - `REQUIRED_DATASETS`, the datasets every run reads in full to build attacks, such as templates or a suffix list. They
   are never drawn from, don't count toward the maximum, and can't be deselected. Read one with
-  `await self._read_required_seeds_async(name)` (see `Suffix`).
+  `await self._read_required_seeds_async(name)` (see `Suffix`). Override `get_required_datasets()` to leave out what a
+  run doesn't need, or to add a dataset that a parameter names (see `ProPILE`).
 - `DATASET_OPTIONS`, or a parameter-aware `get_dataset_options()`: `ANY` for generic named
   populations, `SUBSET` for approved alternatives, `FIXED` for ingredients. Set `min_selected` when a
   scenario has no default datasets and can't run without one, so clients mark the selection required

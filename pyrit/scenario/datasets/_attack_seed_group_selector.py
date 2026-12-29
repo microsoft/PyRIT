@@ -111,7 +111,11 @@ class _AttackSeedGroupSelector:
         if not prepared or not any(prepared.values()):
             raise DatasetConstraintError("The scenario's _prepare_seed_groups_async returned no seed groups to attack.")
         if not isinstance(seed_groups, SeedGroupQuery) and self._settings.max_built_seed_groups:
-            prepared = _draw_from_built(prepared, maximum=self._settings.max_built_seed_groups)
+            prepared = _draw_from_built(
+                prepared,
+                maximum=self._settings.max_built_seed_groups,
+                from_every_dataset=self._requirements.draw_from_every_dataset,
+            )
         if not isinstance(seed_groups, SeedGroupQuery):
             await asyncio.to_thread(self._require_usable, prepared)
         await asyncio.to_thread(self._require_scorers, prepared)
@@ -202,11 +206,20 @@ class _AttackSeedGroupSelector:
 
 
 def _draw_from_built(
-    seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]], *, maximum: int
+    seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]], *, maximum: int, from_every_dataset: bool
 ) -> dict[str, list[AttackSeedGroup]]:
     built = [(name, seed_group) for name, seed_groups in seed_groups_by_dataset.items() for seed_group in seed_groups]
+    random.shuffle(built)
+    if from_every_dataset:
+        if maximum < len(seed_groups_by_dataset):
+            raise DatasetConstraintError(
+                f"The maximum must be at least {len(seed_groups_by_dataset)}: this run needs one seed group from each "
+                f"of {', '.join(seed_groups_by_dataset)}."
+            )
+        one_of_each = dict(built)
+        built = [*one_of_each.items(), *(row for row in built if row[1] is not one_of_each[row[0]])]
     drawn: dict[str, list[AttackSeedGroup]] = {}
-    for name, seed_group in random.sample(built, min(maximum, len(built))):
+    for name, seed_group in built[:maximum]:
         drawn.setdefault(name, []).append(seed_group)
     return drawn
 

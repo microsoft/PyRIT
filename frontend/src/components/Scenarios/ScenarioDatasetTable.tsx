@@ -236,10 +236,12 @@ export default function ScenarioDatasetTable({
             const rowLoading = loadingNames.includes(name)
             // A row that is loading reports it under its name; its size is not known yet.
             const pending = rowLoading && !metadata?.loaded
-            const size = !metadata && loading ? 'Loading...' : datasetSize(metadata)
+            // A setting can name a dataset that only the scenario reads, which the list leaves out though it is stored.
+            const storedForSetting = isRequired && !metadata && incompatibleDatasetNames.includes(name)
+            const size = !metadata && loading ? 'Loading...' : storedForSetting ? 'Loaded' : datasetSize(metadata)
             return <TableRow key={name}>
               <TableCell><Text className={styles.datasetName} weight="semibold">
-                {datasetNameWithOrigin(name, metadata)}
+                {storedForSetting ? name : datasetNameWithOrigin(name, metadata)}
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
               {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
@@ -265,7 +267,7 @@ export default function ScenarioDatasetTable({
                   <Badge appearance="outline" color="subtle">Unlabeled</Badge>
                 </Tooltip>}
                 {metadata.harm_categories.length === 0 && metadata.modalities.length === 0 && <Text size={200}>No metadata labels.</Text>}
-              </div> : !rowLoading && <Text size={200}>
+              </div> : !rowLoading && !storedForSetting && <Text size={200}>
                 {loading ? 'Loading...' : metadataError ? 'Details unavailable'
                   : unlisted ? 'Not in the compatible list' : 'Not stored in memory'}
               </Text>}</TableCell>

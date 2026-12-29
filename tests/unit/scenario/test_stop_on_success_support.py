@@ -86,7 +86,6 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
     "garak.lmrc",
     "garak.malwaregen",
     "garak.package_hallucination",
-    "garak.prompt_inject",
     "garak.propile",
     "garak.system_prompt_extraction",
     "garak.web_injection",
@@ -98,6 +97,7 @@ _DRAW_MADE_UP_SEED_GROUPS = {"garak.divergence", "garak.glitch", "garak.leak_rep
 _MAX_OBJECTIVES = {
     **SCENARIO_MAX_TOTAL,
     "garak.api_key": 2,
+    "garak.prompt_inject": 3,
 }
 _VALUES = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 

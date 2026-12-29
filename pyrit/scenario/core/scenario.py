@@ -128,7 +128,7 @@ class Scenario(ABC):
       says beforehand what that build will do: ``_estimate_one_trial`` how many attacks it makes for one trial,
       ``_describe_technique`` what it sends, and ``_get_objective_scorers_for_dataset`` who judges it.
     - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it, and
-      ``get_required_datasets`` when a run can do without some.
+      ``get_required_datasets`` when a run can do without some, or when a parameter names one.
     - Changes to the chosen seed groups: ``_prepare_seed_groups_async``.
     - Targets and scorers besides the run's: ``_add_target_and_scorer_checks``.
 
@@ -672,6 +672,7 @@ class Scenario(ABC):
         estimate = estimate_run_size(
             settings=self.settings,
             options=options,
+            required_datasets=self.get_required_datasets(),
             estimate_one_trial=lambda count: self._estimate_one_trial(seed_group_count=count),
         )
         return estimate.model_copy(

@@ -75,7 +75,7 @@
 #    - By default, a run sends every seed group with every selected technique, and the seed groups alone as a baseline
 #
 # 3. **Default Seed Groups**: Override `get_default_seed_groups()` to name the datasets your scenario draws from and one maximum. This is the only dataset code a scenario writes.
-#    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)`, or a list of `AttackSeedGroup` that the scenario builds itself
+#    - It returns a `SeedGroupQuery`, for example `SeedGroupQuery(dataset_names=["my_dataset"], max_seed_groups=4)`, or a list of `AttackSeedGroup` that the scenario builds itself. All of a list runs, unless the user sets a maximum
 #    - It is an instance method, called after the run's parameters are set, so it can read `self.params`
 #    - A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run that chooses none is refused at launch
 #    - A run passes its own `seed_groups`, a `SeedGroupQuery` or a list of seed groups; whatever a query leaves unset comes from this default

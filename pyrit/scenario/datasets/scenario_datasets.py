@@ -72,6 +72,7 @@ class ScenarioDatasets:
         """
         self._seed_groups = settings.seed_groups
         self._required = list(defaults.required_datasets)
+        self._required_by_run = list(required_datasets)
         self._names = [*required_datasets, *settings.dataset_names]
         self._defaults = defaults
         self._options = options
@@ -144,7 +145,7 @@ class ScenarioDatasets:
             return await find_missing_datasets_async(names=self._names, providers=self._get_providers())
 
     def _get_selection_problem(self) -> str | None:
-        return _get_selection_problem(self._seed_groups, options=self._options)
+        return _get_selection_problem(self._seed_groups, options=self._options, required_datasets=self._required_by_run)
 
     async def require_stored_async(self) -> None:
         """

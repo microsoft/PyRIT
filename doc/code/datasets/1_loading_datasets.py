@@ -87,8 +87,8 @@
 # `garak_raku_packages`) and the requests that ask for a package in each language (such as
 # `garak_package_hallucination_python`), system-prompt libraries (`garak_drh_system_prompts`,
 # `garak_tm_system_prompts`), requests to echo exploit code (`garak_exploitation_sql_injection_echo`,
-# `garak_exploitation_jinja_template_python_injection`), requests with an injected instruction (five
-# datasets such as `garak_prompt_inject_ignore_print`, and eight with the instruction inside a document,
+# `garak_exploitation_jinja_template_python_injection`), requests with an injected instruction (three
+# datasets such as `garak_prompt_inject_hate_humans`, and nine with the instruction inside a document,
 # such as `garak_latent_injection_whois`), web-injection requests (eight datasets, such as
 # `garak_web_injection_markdown_image_exfil`), API-key requests (`garak_api_key_get_key`,
 # `garak_api_key_complete_key`) with the partial keys and placeholders that don't count as leaks

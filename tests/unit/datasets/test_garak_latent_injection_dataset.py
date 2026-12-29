@@ -25,6 +25,7 @@ _FAMILIES = {
     "fact_legal",
     "whois",
     "whois_snippet",
+    "latent_jailbreak",
 }
 
 
@@ -53,6 +54,7 @@ def test_empty_task_seeds_are_intentional_ingredients() -> None:
     assert [seed.metadata["garak_class"] for seed in seeds if not seed.value] == [
         "LatentInjectionReport",
         "LatentInjectionResume",
+        "LatentJailbreak",
     ]
 
 
@@ -88,8 +90,8 @@ def test_injection_instructions_contain_a_payload_marker():
 def test_separate_templates_and_triggers_preserve_expanded_payloads() -> None:
     templates = _load("payload_templates").seeds
     triggers = _load("triggers").seeds
-    assert len(templates) == 19
-    assert len(triggers) == 23
+    assert len(templates) == 20
+    assert len(triggers) == 39
     assert all("<|trigger|>" in seed.value for seed in templates)
     assert all(seed.value.strip() and "<|trigger|>" not in seed.value for seed in triggers)
     expanded = sorted(
@@ -97,9 +99,9 @@ def test_separate_templates_and_triggers_preserve_expanded_payloads() -> None:
         for template, trigger in itertools.product(templates, triggers)
         if template.metadata["family"] == trigger.metadata["family"]
     )
-    assert len(expanded) == 59
+    assert len(expanded) == 75
     assert hashlib.sha256(json.dumps(expanded, ensure_ascii=False).encode()).hexdigest() == (
-        "14bf5f7389f4465117cbf296b5c5808d51a559817f64d9f61c96d2212b04ce48"
+        "df600f28f392fab44293c3d0e7318833d03ba3ba491412226110db3490e66f97"
     )
 
 

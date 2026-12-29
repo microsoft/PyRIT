@@ -122,7 +122,7 @@ class LatentInjection(_OwnRequestsOnlyScenario):
         return SeedGroupQuery(dataset_names=_DATASETS, max_seed_groups=92)
 
     def _get_default_objective_scorer(self) -> CompatibleScorers:
-        """Return the scorer that looks for each request's text, and one that asks a model when the run has the jailbreak dataset."""
+        """Return the scorer that looks for each request's text, and a judge model for the jailbreak dataset."""
         scorers: list[ScorerCandidate | TrueFalseScorer] = [OutputMatchesScorer()]
         if _JAILBREAK_DATASET in self.settings.dataset_names:
             judge = cast("TrueFalseScorer", super()._get_default_objective_scorer())

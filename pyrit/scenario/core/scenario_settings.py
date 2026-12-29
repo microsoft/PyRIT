@@ -127,7 +127,7 @@ def _resolve_seed_groups(
         SeedGroupQuery | Sequence[AttackSeedGroup]: What the run uses.
 
     Raises:
-        DatasetConstraintError: If the list is empty, or the run can't choose what the query asks for.
+        DatasetConstraintError: If the scenario doesn't let a run choose what the query asks for.
         ValueError: If the parameter is something else.
     """
     if requested is None:
@@ -135,19 +135,19 @@ def _resolve_seed_groups(
     if not isinstance(requested, SeedGroupQuery):
         if not isinstance(requested, (list, tuple)) or not all(isinstance(item, AttackSeedGroup) for item in requested):
             raise ValueError("seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup.")
-        if not requested:
-            raise DatasetConstraintError("seed_groups needs at least one seed group.")
         return list(requested)
     default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
     query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
     _require_allowed_options(query, options=options)
     if not isinstance(default, SeedGroupQuery):
-        if query != SeedGroupQuery(max_seed_groups=query.max_seed_groups):
+        if query == SeedGroupQuery(max_seed_groups=query.max_seed_groups):
+            return default
+        # In the ANY mode, the chosen datasets replace the scenario's own seed groups.
+        if options.mode is DatasetSelectionMode.SUBSET:
             raise DatasetConstraintError(
                 "This run builds its seed groups from the scenario's own setting, so it takes only a maximum. Remove "
                 "the chosen datasets and filters, or clear that setting."
             )
-        return default
     query = query.with_defaults(default_query)
     _require_allowed_datasets(
         query.dataset_names or [], default_names=default_query.dataset_names or [], options=options
@@ -156,7 +156,10 @@ def _resolve_seed_groups(
 
 
 def _get_selection_problem(
-    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, options: ScenarioDatasetOptions
+    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup],
+    *,
+    options: ScenarioDatasetOptions,
+    required_datasets: Sequence[str],
 ) -> str | None:
     """
     Say what the user still has to choose before a new run has anything to attack.
@@ -164,12 +167,14 @@ def _get_selection_problem(
     Args:
         seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): What the run uses.
         options (ScenarioDatasetOptions): What the scenario lets a run choose.
+        required_datasets (Sequence[str]): The datasets the run reads in full. A scenario can build its seed groups
+            from one, so with any, the list can be empty.
 
     Returns:
         str | None: What is missing, or None.
     """
     if not isinstance(seed_groups, SeedGroupQuery):
-        return None
+        return None if seed_groups or required_datasets else "seed_groups needs at least one seed group."
     names = seed_groups.dataset_names or []
     if len(names) >= (options.min_selected or 1):
         return None

@@ -86,7 +86,8 @@ seed_groups: list[AttackSeedGroup] = [
 # ### A query draws, a list runs in full
 #
 # A `SeedGroupQuery` is drawn: each run takes a random sample of the seed groups it can use, up to
-# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them.
+# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them. When a setting makes the scenario
+# build its own seed groups, such as PromptInject's `goal_texts`, they all run too, unless the query has a maximum.
 #
 # A run can use a seed group that meets the scenario's requirements when a selected technique can use
 # it, or the baseline when you select no technique (see **Incompatible techniques** below). The draw
