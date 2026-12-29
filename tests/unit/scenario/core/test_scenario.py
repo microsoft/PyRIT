@@ -3275,6 +3275,41 @@ class TestScenarioParallelExecution:
         [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
         assert stored.scenario_run_state == ScenarioRunState.CANCELLED
 
+    @pytest.mark.parametrize(
+        ("interrupted", "error"),
+        [
+            ("save", asyncio.CancelledError()),
+            ("load", asyncio.CancelledError()),
+            ("load", RuntimeError("the database is gone")),
+        ],
+    )
+    async def test_a_completed_run_stays_completed_when_returning_it_is_interrupted(
+        self, sqlite_instance: MemoryInterface, mock_objective_target, interrupted: str, error: BaseException
+    ):
+        attacks, results = _make_mock_atomic_attacks(count=1)
+        attacks[0].run_async = create_mock_run_async([results[0]], atomic_attack=attacks[0])
+        scenario = ConcreteScenario(name="Interrupted Completion", atomic_attacks_to_return=attacks)
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        update_async = sqlite_instance.update_scenario_run_state_async
+
+        async def update_then_interrupt_async(*, scenario_run_state, **kwargs):
+            await update_async(scenario_run_state=scenario_run_state, **kwargs)
+            if interrupted == "save" and scenario_run_state == ScenarioRunState.COMPLETED:
+                raise error
+
+        with (
+            patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=update_then_interrupt_async),
+            patch.object(runner, "_get_stored_result_async", side_effect=error),
+            pytest.raises(type(error)),
+        ):
+            await runner.run_async()
+
+        [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
+        assert stored.scenario_run_state == ScenarioRunState.COMPLETED
+        assert stored.number_tries == 1
+
     async def test_cancellation_state_persistence_failure_logs_and_propagates(
         self, sqlite_instance: MemoryInterface, mock_objective_target
     ):
@@ -3292,15 +3327,11 @@ class TestScenarioParallelExecution:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        orig_update = sqlite_instance.update_scenario_run_state_async
-
-        async def mock_update(*, scenario_run_state, **kwargs):
-            if scenario_run_state == ScenarioRunState.CANCELLED:
-                raise RuntimeError("DB disconnected")
-            return await orig_update(scenario_run_state=scenario_run_state, **kwargs)
-
-        with patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=mock_update):
+        with patch.object(
+            sqlite_instance, "try_update_scenario_run_state_async", side_effect=RuntimeError("DB disconnected")
+        ) as update:
             with pytest.raises(asyncio.CancelledError):
                 await runner.run_async()
+        update.assert_awaited_once()
 
         assert runner.scenario_result_id not in ScenarioRunner._active_runs

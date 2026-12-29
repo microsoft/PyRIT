@@ -403,7 +403,7 @@ class ScenarioRunner:
             ScenarioResult: The saved run with every attack result.
 
         Raises:
-            CancelledError: If the run is cancelled. It is saved as cancelled first.
+            CancelledError: If the run is cancelled. It is saved as cancelled first, unless it was already completed.
             ScenarioRunInProgressException: If this run is already in progress in this process.
             ScenarioPartialFailureException: If objectives are still incomplete once the budget is spent.
             TargetUnhealthyError: If a target the run uses can't be used.
@@ -419,7 +419,7 @@ class ScenarioRunner:
         ):
             try:
                 try:
-                    return await self._run_passes_async()
+                    await self._run_passes_async()
                 except Exception as error:
                     logger.error(f"Scenario '{self.scenario.name}' failed: {str(error)}", exc_info=True)
                     await self._mark_failed_async(error)
@@ -428,6 +428,8 @@ class ScenarioRunner:
                 # Also when the cancel comes while the failure is being saved.
                 await self._mark_cancelled_async()
                 raise
+            # The run is saved as completed, so a cancel or an error from here on doesn't change it.
+            return await self._get_stored_result_async()
 
     @contextmanager
     def _claim_run(self) -> Generator[None, None, None]:
@@ -451,7 +453,7 @@ class ScenarioRunner:
             with self._active_runs_lock:
                 self._active_runs.discard(run_id)
 
-    async def _run_passes_async(self) -> ScenarioResult:
+    async def _run_passes_async(self) -> None:
         max_retries = self._components.settings.max_retries
         await copy_cached_results_async(
             memory=self._memory,
@@ -504,10 +506,9 @@ class ScenarioRunner:
         )
         await self._pass.run_async()
 
-    async def _complete_async(self) -> ScenarioResult:
+    async def _complete_async(self) -> None:
         await self._set_state_async(ScenarioRunState.COMPLETED)
         logger.info(f"Scenario '{self.scenario.name}' completed successfully")
-        return await self._get_stored_result_async()
 
     async def _drop_finished_objectives_async(self) -> list[AtomicAttack]:
         return await drop_finished_objectives_async(
@@ -556,8 +557,13 @@ class ScenarioRunner:
 
     async def _mark_cancelled_async(self) -> None:
         try:
-            await self._set_state_async(
-                ScenarioRunState.CANCELLED, error_message="Scenario run was cancelled", error_type="CancelledError"
+            # The cancel can come just after the run was saved as completed.
+            await self._memory.try_update_scenario_run_state_async(
+                scenario_result_id=str(self.scenario_result_id),
+                expected_states=set(ScenarioRunState) - {ScenarioRunState.COMPLETED},
+                scenario_run_state=ScenarioRunState.CANCELLED,
+                error_message="Scenario run was cancelled",
+                error_type="CancelledError",
             )
         except Exception:
             logger.exception(f"Failed to persist cancellation state for scenario '{self.scenario.name}'")

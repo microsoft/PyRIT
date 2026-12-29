@@ -977,7 +977,7 @@ class TestScenarioPartialAttackCompletion:
             ),
             patch.object(
                 runner._memory,
-                "update_scenario_run_state_async",
+                "try_update_scenario_run_state_async",
                 side_effect=RuntimeError("database unavailable"),
             ),
         ):

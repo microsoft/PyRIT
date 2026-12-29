@@ -20,7 +20,6 @@ from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.message_normalizer import HistorySquashNormalizer
 from pyrit.models import (
     AttackSeedGroup,
-    ScenarioResult,
     ScenarioRunSizeEstimateRequest,
     ScorerCapabilityName,
     SeedGroupOutcome,
@@ -247,16 +246,15 @@ class TestScenarioReadiness:
             await runner.prepare_async()
         stored = (await CentralMemory.get_memory_instance().get_scenario_results_async())[0]
 
-        async def execute_async() -> ScenarioResult:
+        async def execute_async() -> None:
             assert runner.scenario_result_id in ScenarioRunner._active_runs
             assert get_default_adversarial_target() is selected
-            return stored
 
         with (
             override_default_adversarial_target(replacement),
             patch.object(runner, "_run_passes_async", side_effect=execute_async) as execute,
         ):
-            assert await runner.run_async() is stored
+            assert (await runner.run_async()).id == stored.id
             assert get_default_adversarial_target() is replacement
         execute.assert_awaited_once()
         assert runner.scenario_result_id not in ScenarioRunner._active_runs

@@ -761,7 +761,6 @@ async def test_crescendo_scenario_cancellation_preserves_progress_and_resumes_on
         assert f"conversation_objective: {objective}\n" in messages[-1]["content"]
     assert [call.kwargs["scenario_run_state"] for call in update_state.call_args_list] == [
         ScenarioRunState.IN_PROGRESS,
-        ScenarioRunState.CANCELLED,
         ScenarioRunState.IN_PROGRESS,
         ScenarioRunState.COMPLETED,
     ]
