@@ -156,9 +156,20 @@ class MemorySession(Session):
             )
 
     def _delete_unreferenced_observations(self, observation_ids: set[uuid.UUID]) -> None:
+        """
+        Release score-owned evidence after its final link disappears.
+
+        Args:
+            observation_ids (set[uuid.UUID]): Locked parent IDs affected by removed score links.
+        """
         # Parent X locks (or SQLite's writer lock) survive until commit. An FK insert
         # cannot race the last-reference check and cascade-delete a new score's link.
         for observation_id in sorted(observation_ids, key=str):
+            retained = self.scalar(
+                select(ObservationEntry.is_explicitly_retained).where(ObservationEntry.id == observation_id)
+            )
+            if retained:
+                continue
             referenced = (
                 select(ScoreObservationEntry.score_id)
                 .where(ScoreObservationEntry.observation_id == observation_id)

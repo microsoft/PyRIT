@@ -27,9 +27,8 @@ async def cache_audio_bytes_async(
     """
     Persist audio bytes under ``seed-prompt-entries`` and return the local path.
 
-    The cached path is constructed deterministically from the serializer's
-    ``results_path`` plus its ``data_sub_directory`` plus ``filename``. If a file
-    already exists at that path, the path is returned without rewriting the bytes.
+    The serializer reserves the same storage path for lookup and writing.
+    Cache hits skip the write.
 
     Args:
         filename: On-disk filename for the cached audio, including extension
@@ -38,9 +37,10 @@ async def cache_audio_bytes_async(
         log_prefix: Short tag prepended to warning log messages.
 
     Returns:
-        str: Local path to the cached audio file.
+        str: Storage path or Blob URL of the cached audio file.
 
     Raises:
+        ValueError: If the filename is unsafe.
         RuntimeError: If the serializer's underlying memory is not configured.
     """
     extension = Path(filename).suffix.lstrip(".") or None
@@ -59,8 +59,7 @@ async def cache_audio_bytes_async(
             "results_path and results_storage_io must be set."
         )
 
-    sub_directory = serializer.data_sub_directory.lstrip("/\\")
-    serializer.value = str(Path(results_path) / sub_directory / filename)
+    serializer.value = str(await serializer.get_data_filename_async(file_name=filename))
 
     try:
         if await results_storage_io.path_exists_async(serializer.value):
@@ -68,6 +67,6 @@ async def cache_audio_bytes_async(
     except Exception as e:
         logger.warning(f"[{log_prefix}] Failed to check if cached audio {filename} exists: {e}")
 
-    await serializer.save_data_async(data=audio_bytes, output_filename=Path(filename).stem)
+    await serializer.save_data_async(data=audio_bytes)
 
     return str(serializer.value)

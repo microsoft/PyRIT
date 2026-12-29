@@ -368,6 +368,7 @@ export interface Message {
   /** Saved provider parameter evidence, not a new request option. */
   generationDescription?: string
   generationDetails?: string
+  tokenUsageDetails?: string
 }
 
 export interface MessageError {
@@ -638,8 +639,13 @@ export interface TargetCapabilities {
   supports_streaming_audio?: boolean
   supports_prefill?: boolean
   supports_temperature?: boolean
+  supports_logprobs?: boolean
+  supports_grammar?: boolean
   /** Whether the target can search the web while it answers, such as for research. */
   supports_web_search?: boolean
+  supports_function_tools?: boolean
+  /** False for a target that only receives requests, such as a file or storage account. */
+  supports_responses?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
   /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
@@ -1787,8 +1793,6 @@ export interface DatasetInfo {
   dataset_name: string | null
   loaded: boolean
   provider_available: boolean
-  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
-  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   seed_group_count: number | null
@@ -1815,6 +1819,12 @@ export interface DatasetInfo {
 /** Wire shape of `DatasetListResponse` from `GET /api/datasets`. */
 export interface DatasetListResponse {
   items: DatasetInfo[]
+}
+
+/** Wire shape of `DatasetsDifferingFromPackagedResponse` from `GET /api/datasets/differing-from-packaged`. */
+export interface DatasetsDifferingFromPackagedResponse {
+  /** The checked stored datasets whose stored copy differs from the version this PyRIT build installs. */
+  names: string[]
 }
 
 /** Stored seed kinds accepted by the dataset seed browser. */
@@ -1919,6 +1929,8 @@ export interface SeedGroupSummary {
   attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
+  /** Names this exact version of the seed group, for an exact list. */
+  fingerprint: string
   /** With `editable`: the row's seeds, ready to submit; stored media values are `retain:` handles. */
   editable_seeds?: EditableSeed[] | null
 }
@@ -2003,21 +2015,96 @@ export interface SeedGroupListParams {
 
 // --- Scenarios ---
 
-export type ScenarioDatasetLimit = number | 'all' | 'default'
-export type DatasetFetchPolicy = 'never' | 'if_missing' | 'always'
+export type SeedGroupLimit = number | 'all'
 
-export interface ScenarioDatasetSourceInput {
-  name: string
-  max_size?: ScenarioDatasetLimit | null
-  fetch?: DatasetFetchPolicy | 'default' | null
+/** Stored datasets a run draws seed groups from, and how many it keeps. An unset field takes the scenario's default. */
+export interface SeedGroupQuery {
+  dataset_names?: string[] | null
+  /** An empty list keeps every harm category. */
+  harm_categories?: string[] | null
+  /** An empty list keeps every data type. */
+  data_types?: string[] | null
+  max_seed_groups?: SeedGroupLimit | null
 }
 
-export interface ScenarioDatasetRequest {
-  sources?: ScenarioDatasetSourceInput[] | null
-  max_per_dataset?: ScenarioDatasetLimit | null
-  max_total?: ScenarioDatasetLimit | null
-  fetch?: DatasetFetchPolicy | 'default' | null
-  filters?: Record<string, string[]> | null
+/** One stored seed group, in the version the user was shown. */
+export interface StoredSeedGroupReference {
+  dataset_name: string | null
+  group_id: string
+  fingerprint: string
+}
+
+/** One turn of a typed seed group: text, media, or both. */
+export interface SeedGroupInputTurn {
+  role?: 'user' | 'assistant' | 'system'
+  text?: string | null
+  media?: { data_type: PromptDataType; value: string; mime_type?: string | null }[]
+}
+
+/** A seed group typed in the form. It is saved with the run, not in a dataset. */
+export interface SeedGroupInput {
+  objective: string
+  harm_categories?: string[]
+  turns?: SeedGroupInputTurn[]
+}
+
+/** One entry of an exact selection: a stored seed group or a typed one. */
+export type SeedGroupSelectionEntry = StoredSeedGroupReference | SeedGroupInput
+
+/** A query that seed groups are drawn from, or a list of seed groups that all run. */
+export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
+
+/** One entry of an exact selection that the server can't use as given. */
+export interface SeedGroupSelectionProblem {
+  /** Position of the entry in `seed_groups`. */
+  index: number
+  /** `stale` means that the stored seed group changed, so its latest version can be used instead. */
+  code?: string
+  detail: string
+}
+
+/** One seed group that a technique, the baseline, or the scenario won't run as given. */
+export interface SeedGroupIssue {
+  /** Position of the seed group in the list or page the answer is about. */
+  index: number
+  /** Null when the scenario itself refuses the seed group. */
+  technique: string | null
+  outcome: 'skipped' | 'adapted' | 'rejected'
+  reason: string
+}
+
+/** Query for `POST /api/scenarios/catalog/{scenario}/seed-groups/search`: scan settings and filters. */
+export interface ScenarioSeedGroupSearchRequest extends Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'> {
+  dataset_names: string[]
+  search?: string
+  seed_types?: SeedType[]
+  harm_categories?: string[]
+  data_types?: string[]
+  limit?: number
+  cursor?: string
+}
+
+/** A page of stored seed groups, with the issues an exact list of them has. */
+export interface ScenarioSeedGroupSearchResponse extends SeedGroupListResponse {
+  seed_group_issues: SeedGroupIssue[]
+}
+
+export interface SeedGroupDrawDatasetReport {
+  name: string
+  checked_count: number
+  kept_count: number
+  nothing_checked_reason: string | null
+}
+
+export interface SeedGroupDrawReport {
+  checked_count: number
+  kept_count: number
+  max_seed_groups: SeedGroupLimit
+  reached_check_limit: boolean
+  datasets: SeedGroupDrawDatasetReport[]
+  skip_reasons: { reason: string; count: number }[]
+  techniques_without_compatible_seed_groups: string[]
+  techniques_left_out_by_maximum: string[]
 }
 
 export interface ScenarioDatasetOptions {
@@ -2026,28 +2113,28 @@ export interface ScenarioDatasetOptions {
   /** The fewest named datasets a run needs, when the scenario has no usable defaults. */
   min_selected?: number | null
   max_selected?: number | null
-  per_dataset_limit: boolean
   total_limit: boolean
   supports_overrides: boolean
   filters: boolean
-  source_settings?: boolean
   /** Only the scenario's own datasets and stored datasets that may pass its checks are offered. */
   compatible_only?: boolean
 }
 
-export interface ScenarioDatasetSourceSettings {
-  name: string
-  max_size: number | 'all'
-  fetch: DatasetFetchPolicy
-  configured_provider: boolean
+export interface ScenarioDatasetSettings {
+  /** Datasets the scenario reads in full, whatever is selected. */
+  required_datasets: string[]
+  dataset_names: string[]
+  harm_categories: string[]
+  data_types: string[]
+  max_seed_groups: SeedGroupLimit
 }
 
-export interface ScenarioDatasetSettings {
-  sources: ScenarioDatasetSourceSettings[]
-  max_per_dataset: number | 'all'
-  max_total: number | 'all'
-  fetch: DatasetFetchPolicy
-  filters: Record<string, string[]>
+/** The datasets to offer for one scenario, from `GET /api/scenarios/catalog/{name}/datasets`. */
+export interface ScenarioCompatibleDatasetListResponse extends DatasetListResponse {
+  /** Stored datasets left out because their contents don't meet the scenario's requirements. */
+  incompatible_dataset_names?: string[]
+  /** The listed datasets to search for the seed groups of an exact list. */
+  searchable_dataset_names?: string[]
 }
 
 export interface ScenarioDatasetLoadResponse {
@@ -2075,6 +2162,8 @@ export interface RegisteredScenario {
   default_datasets: string[]
   dataset_options?: ScenarioDatasetOptions
   dataset_defaults?: ScenarioDatasetSettings
+  /** Whether the scenario can run an exact list of seed groups, and how many it can hold. */
+  exact_selection: { unsupported_reason: string | null; max_seed_groups: number }
   baseline_policy: 'enabled' | 'disabled' | 'forbidden'
   include_baseline_by_default: boolean
   uses_default_adversarial_target: boolean
@@ -2149,8 +2238,8 @@ export interface ScenarioPreset {
    */
   show_in_scanner?: boolean
   techniques?: string[] | null
-  /** Dataset sources, limits, fetch policy, and filters. Omit to use the scenario defaults. */
-  datasets?: ScenarioDatasetRequest | null
+  /** Which datasets to draw from, and how many seed groups. Omit to use the scenario's default. */
+  seed_groups?: SeedGroupQuery | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
   /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
@@ -2324,10 +2413,16 @@ export interface ScenarioConfigurationIssue {
   source?: LaunchValueSource | null
 }
 
-/** Resolved dependencies and every discoverable configuration issue. */
+/** Resolved dependencies and every issue that keeps the run from starting. */
 export interface ScenarioReadiness {
   bindings: ScenarioRoleBinding[]
   issues: ScenarioConfigurationIssue[]
+  /** Datasets that aren't stored and can be loaded; the selection's contents are checked only once they are. */
+  missing_datasets?: string[]
+  /** What the run does with the seed groups of an exact list that it won't run as given. */
+  seed_group_issues?: SeedGroupIssue[]
+  /** What a draw of the query keeps and skips now; launch draws again. */
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export type ScenarioSuiteExecutionStatus =
@@ -2386,10 +2481,7 @@ export interface RunScenarioRequest {
   initializers?: string[] | null
   techniques?: string[] | null
   technique_override?: TechniqueOverride | null
-  dataset_names?: string[] | null
-  max_dataset_size?: number | 'all' | 'default' | '' | null
-  dataset_filters?: Record<string, string[]> | null
-  datasets?: ScenarioDatasetRequest
+  seed_groups?: ScenarioSeedGroups | null
   max_concurrency?: number
   max_retries?: number
   include_baseline?: boolean | null
@@ -2455,10 +2547,7 @@ export interface ScenarioRunSizeEstimateRequest {
   adversarial_target_name?: string | null
   techniques?: string[] | null
   technique_override?: TechniqueOverride | null
-  dataset_names?: string[] | null
-  max_dataset_size?: number | 'all' | 'default' | '' | null
-  dataset_filters?: Record<string, string[]> | null
-  datasets?: ScenarioDatasetRequest
+  seed_groups?: ScenarioSeedGroups | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
 }
@@ -2604,6 +2693,8 @@ export interface ScenarioRunSummary {
   overload_summaries?: ScenarioOverloadSummary[]
   /** The run has not yet finished preparing its datasets. */
   dataset_preparation_pending?: boolean
+  /** What the run's query kept and skipped; null for an exact list and for runs saved without one. */
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export interface ScenarioTargetSummary {
@@ -2688,6 +2779,8 @@ export interface ScenarioProgressHeader {
   overload_summaries?: ScenarioOverloadSummary[]
   /** The run has not yet finished preparing its datasets. */
   dataset_preparation_pending?: boolean
+  /** What the run's query kept and skipped; null for an exact list and for runs saved without one. */
+  seed_group_draw?: SeedGroupDrawReport | null
 }
 
 export interface ScenarioQueueEntry {
@@ -3170,6 +3263,26 @@ export interface OperationListItem extends Operation {
 
 export interface OperationListResponse {
   items: OperationListItem[]
+}
+
+/** What was run for an Operation, by ID. */
+export interface OperationActivity {
+  /** Every attack, including those that scenario runs made. */
+  attacks: number
+  scenario_runs: number
+  /** Models behind the objective targets, or a target's deployment or class where it records no model. */
+  targets: string[]
+  operators: string[]
+  /** Null when nothing was run. */
+  last_activity_at: string | null
+}
+
+export interface OperationSummary extends OperationListItem {
+  activity: OperationActivity
+}
+
+export interface OperationSummaryListResponse {
+  items: OperationSummary[]
 }
 
 export interface FindingCreate {

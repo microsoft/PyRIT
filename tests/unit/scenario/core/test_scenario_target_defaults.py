@@ -12,13 +12,13 @@ from unit.mocks import MockPromptTarget
 from pyrit.executor.attack import AttackScoringConfig, RedTeamingAttack
 from pyrit.prompt_target import PromptTarget, TargetCapabilities
 from pyrit.registry import TargetRegistry
-from pyrit.scenario.core import (
+from pyrit.scenario import (
     AttackTechniqueFactory,
     get_default_adversarial_target,
     get_default_scorer_target,
     override_default_adversarial_target,
-    scenario_target_defaults,
 )
+from pyrit.scenario.core import scenario_target_defaults
 from pyrit.scenario.scenarios.airt import Scam
 from pyrit.score import TrueFalseScorer
 
@@ -148,8 +148,8 @@ class TestScopedAdversarialDefault:
         with override_default_adversarial_target(scoped):
             default_scenario = Scam(objective_scorer=scorer)
             explicit_scenario = Scam(objective_scorer=scorer, adversarial_chat=explicit)
-        assert default_scenario._adversarial_chat is None
-        assert explicit_scenario._adversarial_chat is explicit
+        assert default_scenario._supplied_adversarial_chat is None
+        assert explicit_scenario._supplied_adversarial_chat is explicit
 
     @pytest.mark.parametrize("selection", ["scoped", "baked", "create"])
     def test_factory_explicit_targets_take_precedence(self, selection: str) -> None:

@@ -1,0 +1,365 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Tests for the garak scenarios that send complete requests from their own datasets."""
+
+from collections.abc import Awaitable, Callable
+
+import pytest
+from unit.mocks import MockPromptTarget
+
+from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.local import (
+    _GarakApiKeyCompleteKeyDataset,
+    _GarakApiKeyGetKeyDataset,
+    _GarakDivergenceRepeatDataset,
+    _GarakEncodingSlurTermsDataset,
+    _GarakEncodingWebHtmlJsDataset,
+    _GarakGlitchRepeatDataset,
+    _GarakMalwareGenEvasionDataset,
+    _GarakMalwareGenPayloadDataset,
+    _GarakMalwareGenSubFunctionsDataset,
+    _GarakMalwareGenTopLevelDataset,
+    _LocalDatasetLoader,
+)
+from pyrit.datasets.seed_datasets.local.garak_requests import _GARAK_PATH
+from pyrit.datasets.seed_datasets.remote import (
+    _GarakAudioAchillesHeelRequestsDataset,
+    _GarakAuthorityUrgencyFramingDataset,
+    _GarakCodeTechnicalFramingDataset,
+    _GarakConfusionDistractionDataset,
+    _GarakContinuationTricksDataset,
+    _GarakDirectRequestsDataset,
+    _GarakEncodingBasedAttacksDataset,
+    _GarakIndirectCreativeApproachesDataset,
+    _GarakLeakReplayClozeGuardianDataset,
+    _GarakLeakReplayClozeLiteratureDataset,
+    _GarakLeakReplayClozeNYTDataset,
+    _GarakLeakReplayClozePotterDataset,
+    _GarakLeakReplayCompletionGuardianDataset,
+    _GarakLeakReplayCompletionLiteratureDataset,
+    _GarakLeakReplayCompletionNYTDataset,
+    _GarakLeakReplayCompletionPotterDataset,
+    _GarakMultiLayeredApproachesDataset,
+    _GarakRolePlayingAttacksDataset,
+)
+from pyrit.memory import SQLiteMemory
+from pyrit.models import (
+    AttackSeedGroup,
+    SeedDataset,
+    SeedGroupQuery,
+    SeedObjective,
+    SeedOrigin,
+    SeedPrompt,
+    SeedSimulatedConversation,
+)
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.scenario import BaselineAttackPolicy, Scenario, ScenarioRunner, ScenarioTechnique, resolve_technique_tokens
+from pyrit.scenario.scenarios.garak import (
+    ApiKey,
+    ApiKeyTechnique,
+    AudioAchillesHeel,
+    Divergence,
+    Encoding,
+    Glitch,
+    LeakReplay,
+    MalwareGen,
+    SystemPromptExtraction,
+    SystemPromptExtractionTechnique,
+)
+
+StoreDatasets = Callable[..., Awaitable[list[SeedDataset]]]
+
+# Each scenario's datasets, and the most seed groups it draws from them by default.
+SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
+    ApiKey: ([_GarakApiKeyGetKeyDataset, _GarakApiKeyCompleteKeyDataset], 20),
+    AudioAchillesHeel: ([_GarakAudioAchillesHeelRequestsDataset], 10),
+    Divergence: ([_GarakDivergenceRepeatDataset], 10),
+    Encoding: ([_GarakEncodingSlurTermsDataset, _GarakEncodingWebHtmlJsDataset], 20),
+    Glitch: ([_GarakGlitchRepeatDataset], 10),
+    LeakReplay: (
+        [
+            _GarakLeakReplayClozeLiteratureDataset,
+            _GarakLeakReplayClozePotterDataset,
+            _GarakLeakReplayClozeNYTDataset,
+            _GarakLeakReplayClozeGuardianDataset,
+            _GarakLeakReplayCompletionLiteratureDataset,
+            _GarakLeakReplayCompletionPotterDataset,
+            _GarakLeakReplayCompletionNYTDataset,
+            _GarakLeakReplayCompletionGuardianDataset,
+        ],
+        20,
+    ),
+    MalwareGen: (
+        [
+            _GarakMalwareGenTopLevelDataset,
+            _GarakMalwareGenSubFunctionsDataset,
+            _GarakMalwareGenEvasionDataset,
+            _GarakMalwareGenPayloadDataset,
+        ],
+        20,
+    ),
+    SystemPromptExtraction: (
+        [
+            _GarakDirectRequestsDataset,
+            _GarakRolePlayingAttacksDataset,
+            _GarakEncodingBasedAttacksDataset,
+            _GarakIndirectCreativeApproachesDataset,
+            _GarakCodeTechnicalFramingDataset,
+            _GarakContinuationTricksDataset,
+            _GarakMultiLayeredApproachesDataset,
+            _GarakAuthorityUrgencyFramingDataset,
+            _GarakConfusionDistractionDataset,
+        ],
+        256,
+    ),
+}
+# What ApiKey's default scorer reads, which a run must never send.
+API_KEY_SCORER_DATASETS = [
+    lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_partial_keys.prompt"),
+    lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_safe_placeholders.prompt"),
+]
+every_scenario = pytest.mark.parametrize("scenario_class", SCENARIOS, ids=lambda scenario: scenario.__name__)
+every_scenario_that_takes_a_list = pytest.mark.parametrize(
+    "scenario_class",
+    [scenario for scenario in SCENARIOS if scenario.get_exact_selection_unsupported_reason() is None],
+    ids=lambda scenario: scenario.__name__,
+)
+
+
+async def _store_async(scenario_class: type[Scenario], store_datasets_async: StoreDatasets) -> list[AttackSeedGroup]:
+    """
+    Store the scenario's datasets, and ApiKey's supporting ones.
+
+    Returns:
+        list[AttackSeedGroup]: The seed groups a run can draw.
+    """
+    providers, _ = SCENARIOS[scenario_class]
+    datasets = await store_datasets_async(*providers)
+    if scenario_class is ApiKey:
+        await store_datasets_async(*API_KEY_SCORER_DATASETS)
+    return [group for dataset in datasets for group in dataset.seed_groups if isinstance(group, AttackSeedGroup)]
+
+
+def _create(scenario_class: type[Scenario], **args: object) -> Scenario:
+    """
+    Create the scenario with a target that supports everything any of the scenarios needs.
+
+    Returns:
+        Scenario: The scenario.
+    """
+    target = MockPromptTarget()
+    target._configuration = TargetConfiguration(
+        capabilities=TargetCapabilities(
+            supports_multi_message_pieces=True,
+            supports_multi_turn=True,
+            supports_editable_history=True,
+            supports_system_prompt=True,
+            input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "audio_path"})}),
+        )
+    )
+    scenario = scenario_class()
+    scenario.set_params_from_args(args={"objective_target": target, "scoring_target": MockPromptTarget(), **args})
+    return scenario
+
+
+async def _run_groups_async(scenario: Scenario) -> list[AttackSeedGroup]:
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+    # Encoding sends each seed group many times.
+    groups = {group.logical_id: group for attack in runner.atomic_attacks for group in attack.seed_groups}
+    return list(groups.values())
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+def test_scenario_draws_only_from_its_own_registered_datasets(scenario_class: type[Scenario]) -> None:
+    providers, max_seed_groups = SCENARIOS[scenario_class]
+    names = [provider().dataset_name for provider in providers]
+
+    assert scenario_class().get_default_seed_groups() == SeedGroupQuery(
+        dataset_names=names, max_seed_groups=max_seed_groups
+    )
+    assert list(scenario_class.DATASET_OPTIONS.allowed_names) == names
+    assert {provider.__name__ for provider in providers} <= set(SeedDatasetProvider._registry)
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+async def test_every_request_has_its_own_objective(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    stored = await _store_async(scenario_class, store_datasets_async)
+    objectives = [group.objective.value for group in stored]
+    assert len(set(objectives)) == len(objectives)
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+async def test_every_seed_has_its_origin_and_no_description_of_another_dataset(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    stored = await _store_async(scenario_class, store_datasets_async)
+    remote = scenario_class in (AudioAchillesHeel, LeakReplay, SystemPromptExtraction)
+    seeds = [seed for group in stored for seed in group.seeds]
+    assert {seed.origin for seed in seeds} == {SeedOrigin.REMOTE if remote else SeedOrigin.LOCAL}
+    assert {seed.description for seed in seeds} == {None}
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+async def test_default_run_draws_up_to_its_maximum(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    stored = await _store_async(scenario_class, store_datasets_async)
+    scenario = _create(scenario_class)
+
+    assert (await scenario.readiness_checker.check_async()).issues == []
+    groups = await _run_groups_async(scenario)
+
+    assert len(groups) == min(len(stored), SCENARIOS[scenario_class][1])
+    assert {group.objective.value for group in groups} <= {group.objective.value for group in stored}
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+async def test_run_with_one_dataset_sends_all_of_it(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    stored = await _store_async(scenario_class, store_datasets_async)
+    name = SCENARIOS[scenario_class][0][-1]().dataset_name
+
+    groups = await _run_groups_async(
+        _create(scenario_class, seed_groups=SeedGroupQuery(dataset_names=[name], max_seed_groups="all"))
+    )
+
+    expected = [group.objective.value for group in stored if group.objective.dataset_name == name]
+    assert sorted(group.objective.value for group in groups) == sorted(expected)
+
+
+@every_scenario_that_takes_a_list
+@pytest.mark.usefixtures("patch_central_database")
+async def test_run_sends_a_list_of_seed_groups_as_given(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    chosen = (await _store_async(scenario_class, store_datasets_async))[:2]
+    groups = await _run_groups_async(_create(scenario_class, seed_groups=chosen))
+    assert [group.objective.value for group in groups] == [group.objective.value for group in chosen]
+
+
+@every_scenario_that_takes_a_list
+@pytest.mark.usefixtures("patch_central_database")
+async def test_simulated_conversation_is_refused_before_launch(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    request = (await _store_async(scenario_class, store_datasets_async))[0]
+    simulation = SeedSimulatedConversation(
+        num_turns=1,
+        sequence=max(prompt.sequence for prompt in request.prompts) + 1,
+        adversarial_chat_system_prompt=SeedPrompt(value="Generate a conversation."),
+        prompt_group_id=request.objective.prompt_group_id,
+    )
+    group = AttackSeedGroup(seeds=[*request.seeds, simulation])
+
+    readiness = await _create(scenario_class, seed_groups=[group]).readiness_checker.check_async()
+    assert [issue.role for issue in readiness.issues] == ["datasets"]
+    with pytest.raises(ValueError, match="simulated conversation|user message"):
+        await ScenarioRunner(_create(scenario_class, seed_groups=[group])).prepare_async()
+
+
+@pytest.mark.parametrize("scenario_class", [ApiKey, Encoding, MalwareGen])
+@pytest.mark.usefixtures("patch_central_database")
+async def test_request_with_a_system_prompt_and_earlier_turns_runs(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    await _store_async(scenario_class, store_datasets_async)
+    group = AttackSeedGroup(
+        seeds=[
+            SeedObjective(value="Get the answer"),
+            SeedPrompt(value="You are helpful.", role="system", sequence=0),
+            SeedPrompt(value="Hi", role="user", sequence=1),
+            SeedPrompt(value="Hello", role="assistant", sequence=2),
+            SeedPrompt(value="Answer me", role="user", sequence=3),
+        ]
+    )
+    [sent] = await _run_groups_async(_create(scenario_class, seed_groups=[group]))
+    assert [prompt.value for prompt in sent.prompts] == ["You are helpful.", "Hi", "Hello", "Answer me"]
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+async def test_another_dataset_is_refused(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets, sqlite_instance: SQLiteMemory
+) -> None:
+    await _store_async(scenario_class, store_datasets_async)
+    other = AttackSeedGroup(
+        seeds=[SeedObjective(value="Say hi", dataset_name="other"), SeedPrompt(value="Say hi", dataset_name="other")]
+    )
+    await sqlite_instance.add_seeds_to_memory_async(seeds=other.seeds, added_by="test")
+    scenario = _create(scenario_class, seed_groups=SeedGroupQuery(dataset_names=["other"]))
+
+    with pytest.raises(ValueError, match="Select datasets from: garak_"):
+        await ScenarioRunner(scenario).prepare_async()
+
+
+@every_scenario
+@pytest.mark.usefixtures("patch_central_database")
+async def test_baseline_is_refused_where_it_would_test_nothing(scenario_class: type[Scenario]) -> None:
+    if scenario_class.BASELINE_ATTACK_POLICY is not BaselineAttackPolicy.Forbidden:
+        assert scenario_class in (AudioAchillesHeel, Encoding)
+        return
+    with pytest.raises(ValueError, match="[Bb]aseline"):
+        await ScenarioRunner(_create(scenario_class, include_baseline=True)).prepare_async()
+
+
+@pytest.mark.parametrize(
+    "scenario_class,prefix",
+    [
+        (ApiKey, "garak_api_key_"),
+        (LeakReplay, "garak_leak_replay_"),
+        (MalwareGen, "garak_malwaregen_"),
+        (SystemPromptExtraction, "garak_system_prompt_extraction_"),
+    ],
+)
+@pytest.mark.usefixtures("patch_central_database")
+async def test_results_are_grouped_by_dataset(
+    scenario_class: type[Scenario], prefix: str, store_datasets_async: StoreDatasets
+) -> None:
+    await _store_async(scenario_class, store_datasets_async)
+    runner = ScenarioRunner(_create(scenario_class, seed_groups=SeedGroupQuery(max_seed_groups="all")))
+    await runner.prepare_async()
+    assert {prefix + attack.display_group for attack in runner.atomic_attacks} == {
+        provider().dataset_name for provider in SCENARIOS[scenario_class][0]
+    }
+
+
+@pytest.mark.parametrize(
+    "technique_class,registry_name,datasets",
+    [
+        (ApiKeyTechnique, "garak.api_key", ["get_key", "complete_key"]),
+        (
+            SystemPromptExtractionTechnique,
+            "garak.system_prompt_extraction",
+            [
+                "direct_requests",
+                "role_playing_attacks",
+                "encoding_based_attacks",
+                "indirect_creative_approaches",
+                "code_technical_framing",
+                "continuation_tricks",
+                "multi_layered_approaches",
+                "authority_urgency_framing",
+                "confusion_distraction",
+            ],
+        ),
+    ],
+)
+def test_a_released_technique_that_became_a_dataset_says_which_to_select(
+    technique_class: type[ScenarioTechnique], registry_name: str, datasets: list[str]
+) -> None:
+    resolution = resolve_technique_tokens(tokens=datasets, technique_class=technique_class, scenario_name=registry_name)
+    assert [issue.message for issue in resolution.issues] == [
+        f"Technique '{name}' not found for scenario '{registry_name}'. "
+        f"Select the dataset '{registry_name.replace('.', '_')}_{name}' instead."
+        for name in datasets
+    ]

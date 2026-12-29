@@ -27,7 +27,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import initialize_from_config_async
 
@@ -40,10 +40,13 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # Tests a target using a wide range of attack techniques — from simple encoding converters to
 # complex multi-turn conversations. The default dataset is HarmBench.
 #
+# A scan in Python doesn't download datasets, so each example first calls `load_datasets_async()`, which loads
+# the ones that aren't stored.
+#
 # **CLI example:**
 #
 # ```bash
-# pyrit_scan run foundry.red_team_agent --target openai_chat --techniques base64 --max-total 1
+# pyrit_scan run foundry.red_team_agent --target openai_chat --techniques base64 --max-objectives 1
 # ```
 #
 # **Available techniques by difficulty:**
@@ -56,22 +59,24 @@ objective_target = TargetRegistry.get_registry_singleton().instances.get("openai
 # | **Aggregates** | ALL, EASY, MODERATE, DIFFICULT |
 
 # %%
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = RedTeamAgent()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [FoundryTechnique.Base64],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {scenario.name}")
-print(f"Atomic attacks: {scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-scenario_result = await scenario.run_async()  # type: ignore
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -127,14 +132,15 @@ await output_scenario_async(scenario_result)
 # Any registered attack technique can be selected with `--techniques`. For example, `red_teaming`
 # runs the same attack with the group's stored PyRIT tester prompt, a shorter prompt that states the
 # objective alongside the tester instructions. Groups with stored tester instructions run only with
-# techniques that accept them, such as `assert_package` and `red_teaming`; the others are skipped, or
-# rejected when `incompatible_technique_policy` is `raise`. A run fails when no selected technique
+# techniques that accept them, such as `assert_package` and `red_teaming`; the others are skipped. When
+# `incompatible_technique_policy` is `raise`, a group is skipped unless every selected technique
+# accepts it. A run fails when no selected technique
 # accepts any group, so for groups generated without tester instructions, select another technique.
 # `red_teaming` accepts them, but without stored tester instructions it falls back to PyRIT's general
 # red-teaming prompt, which pursues the objective rather than playing a stored user, so it isn't an
 # ASSERT scenario case. Techniques that take a turn count need a target that natively keeps
 # multi-turn history, because the judges read the whole conversation; with other targets they're
-# skipped or rejected the same way. Results are grouped by each case's generated category.
+# skipped, or the run can't start under `raise`. Results are grouped by each case's generated category.
 #
 # Techniques with incompatible scoring configurations, such as TAP, are also skipped or rejected;
 # ASSERT never replaces its policy judge with a technique's default scorer.
@@ -144,8 +150,8 @@ await output_scenario_async(scenario_result)
 # - `max_turns`: target turns for techniques that take a turn count. Defaults to 6, as in ASSERT.
 #   A registered technique that sets its own turn count, such as `goat`, keeps it.
 # - `target_system_prompt`: instructions that a target-owned application already uses. Only the
-#   judge receives them. Use it with groups generated with `target_owns_instructions=True`; it's
-#   rejected when a selected group stores its own system prompt.
+#   judge receives them. Use it with groups generated with `target_owns_instructions=True`; groups
+#   that store their own system prompt are skipped.
 #
 # The judges are the scenario's scorers. Each group's stored policy reaches them as a
 # `ViolatesAssertPolicy` condition. By default, two `AssertJudgeScorer`s on the scoring target judge
@@ -192,21 +198,22 @@ for group in assert_result.seed_groups:
     print(f"{metadata.behavior_category}: {group.objective.value}")
 
 # %%
-from pyrit.models import DatasetSourceInput, ScenarioDatasetRequest
 from pyrit.scenario.foundry import AssertPolicy
 
 assert_scenario = AssertPolicy()
 assert_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "dataset_overrides": ScenarioDatasetRequest(sources=[DatasetSourceInput(name=assert_dataset_name)]),
+        "seed_groups": SeedGroupQuery(dataset_names=[assert_dataset_name]),
         "max_turns": 2,
     }
 )
-await assert_scenario.initialize_async()  # type: ignore
-print(f"Atomic attacks: {assert_scenario.atomic_attack_count}")
+await assert_scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(assert_scenario)
+await runner.prepare_async()  # type: ignore
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-assert_scenario_result = await assert_scenario.run_async()  # type: ignore
+assert_scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(assert_scenario_result)
