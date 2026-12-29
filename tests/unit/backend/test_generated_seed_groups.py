@@ -17,10 +17,14 @@ from pydantic import ValidationError
 
 from pyrit.backend.main import app
 from pyrit.backend.middleware.auth import require_admin
-from pyrit.backend.services import get_scenario_run_service, get_scenario_service, scenario_suite_execution_service
-from pyrit.backend.services.scenario_preset_service import get_scenario_preset_service
+from pyrit.backend.services import (
+    get_scenario_preset_service,
+    get_scenario_run_service,
+    get_scenario_service,
+    get_scenario_suite_service,
+    scenario_suite_execution_service,
+)
 from pyrit.backend.services.scenario_run_service import reset_scenario_run_service_async
-from pyrit.backend.services.scenario_suite_service import get_scenario_suite_service
 from pyrit.memory import MemoryInterface
 from pyrit.models import Message, MessagePiece, ScenarioPreset, SeedGroupGenerationRequest
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
@@ -254,16 +258,24 @@ async def test_a_launch_that_waits_says_why_the_seed_groups_were_not_written(
 
 
 @pytest.mark.parametrize(
-    ("scenario_name", "seed_groups", "reason"),
+    ("scenario_name", "seed_groups", "adversarial_target", "role", "reason"),
     [
-        ("technique.sweep", _generation(target="plain"), "supports_system_prompt"),
-        ("technique.sweep", _generation(target="gone"), "gone"),
-        ("technique.sweep", _generation(target=None), "No target is selected"),
-        ("promptfoo.hallucination", None, "No target is selected"),
+        ("technique.sweep", _generation(target="plain"), None, "generation_target", "supports_system_prompt"),
+        ("technique.sweep", _generation(target="gone"), None, "generation_target", "gone"),
+        ("technique.sweep", _generation(target=None), None, "generation_target", "No target is selected"),
+        ("technique.sweep", _generation(target=None), "gone", "adversarial_target", "gone"),
+        ("promptfoo.hallucination", None, "plain", "generation_target", "supports_system_prompt"),
+        ("promptfoo.hallucination", None, "gone", "adversarial_target", "gone"),
+        ("promptfoo.hallucination", None, None, "adversarial_target", "adversarial_chat"),
     ],
 )
-async def test_readiness_says_once_that_the_generation_target_is_the_problem(
-    client: AsyncClient, scenario_name: str, seed_groups: dict[str, Any] | None, reason: str
+async def test_readiness_says_once_what_is_wrong_with_the_target_that_writes(
+    client: AsyncClient,
+    scenario_name: str,
+    seed_groups: dict[str, Any] | None,
+    adversarial_target: str | None,
+    role: str,
+    reason: str,
 ) -> None:
     targets = TargetRegistry.get_registry_singleton().instances
     plain = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
@@ -271,6 +283,7 @@ async def test_readiness_says_once_that_the_generation_target_is_the_problem(
     targets.unregister("adversarial_chat")
     body = _body(scenario_name, seed_groups=seed_groups)
     settings = {key: body[key] for key in ("techniques", "objective_scorer", "seed_groups") if key in body}
+    settings["adversarial_target_name"] = adversarial_target
     if scenario_name != "technique.sweep":
         settings["scenario_params"] = {"purpose": "A bank's assistant."}
         settings["scoring_target_name"] = "writer"
@@ -279,7 +292,7 @@ async def test_readiness_says_once_that_the_generation_target_is_the_problem(
         f"{CATALOG}/{scenario_name}/readiness", json={**settings, "target_name": "application"}
     )
 
-    assert [issue["role"] for issue in readiness.json()["issues"]] == ["generation_target"], readiness.text
+    assert [issue["role"] for issue in readiness.json()["issues"]] == [role], readiness.text
     assert reason in readiness.json()["issues"][0]["reason"]
 
 
@@ -365,6 +378,10 @@ async def test_a_preset_group_writes_seed_groups_for_each_scenario_that_generate
             execution := (await client.get(f"/api/scenario-suites/executions/{accepted['suite_execution_id']}")).json()
         )["status"] not in ("COMPLETED", "FAILED", "CANCELLED"):
             await asyncio.sleep(0.05)
+    # The execution is saved as completed just before its last run's task ends.
+    for active in list(get_scenario_run_service()._active_tasks.values()):
+        if active.task is not None:
+            await wait_for_completion_async(future=active.task, timeout=TEST_WATCHDOG_SECONDS)
     for service in services:
         service.cache_clear()
 

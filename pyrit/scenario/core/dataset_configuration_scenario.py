@@ -44,7 +44,7 @@ from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessCheck
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.datasets import SeedDatasetProvider
+    from pyrit.datasets import SeedDatasetProvider, SeedGroupGenerator
     from pyrit.models import AttackSeedGroup, PromptDataType, ScenarioDatasetSizeEstimate, SeedDatasetGroupProfile
     from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
     from pyrit.scenario.datasets.required_data import ScenarioRequiredData
@@ -140,7 +140,7 @@ class DatasetConfigurationScenario(Scenario):
         """
         return _to_query(self._get_default_dataset_config())
 
-    def _resolve_seed_groups(self, requested: Any) -> SeedGroupQuery | Sequence[AttackSeedGroup]:
+    def _resolve_seed_groups(self, requested: Any) -> SeedGroupQuery | SeedGroupGenerator | Sequence[AttackSeedGroup]:
         resolved = super()._resolve_seed_groups(requested)
         config = self._get_default_dataset_config().with_overrides()
         if isinstance(requested, SeedGroupQuery) and isinstance(resolved, SeedGroupQuery):

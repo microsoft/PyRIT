@@ -447,7 +447,7 @@ class ScenarioRunService:
         *,
         stored: ScenarioResult,
         request: RunScenarioRequest,
-        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None,
+        seed_groups: SeedGroupQuery | SeedGroupGenerationRequest | list[AttackSeedGroup] | None,
     ) -> None:
         """Do not silently substitute changed runtime defaults for saved components."""
         registry = ScenarioRegistry.get_registry_singleton()

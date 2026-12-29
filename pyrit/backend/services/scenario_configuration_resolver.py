@@ -15,10 +15,13 @@ from pyrit.models import SeedGroupGenerationRequest, SeedGroupQuery, SeedGroupSe
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
-from pyrit.scenario import override_default_adversarial_target, resolve_technique_tokens
+from pyrit.scenario import (
+    get_default_adversarial_target,
+    override_default_adversarial_target,
+    resolve_technique_tokens,
+)
 from pyrit.scenario.core.scenario_target_defaults import (
     TargetRoleConfigurationError,
-    get_default_adversarial_target,
     validate_default_adversarial_target,
 )
 from pyrit.score import TrueFalseScorer
@@ -112,7 +115,6 @@ class ScenarioConfigurationResolver:
         """
         issues, updates, target = cls.resolve_named_roles(scenario_name=scenario_name, request=request)
         configured = request.model_copy(update=updates)
-        seed_groups = updates.get("seed_groups", seed_groups)
         with override_default_adversarial_target(target):
             scenario = cls.create_configured_scenario(
                 scenario_name=scenario_name, request=configured, seed_groups=seed_groups
@@ -181,6 +183,8 @@ class ScenarioConfigurationResolver:
                         ]
                     )
         invalid_roles = {issue.role for issue in issues}
+        if "adversarial_target" in invalid_roles:
+            invalid_roles.add("generation_target")  # Without a target of its own, the generator uses that one.
         readiness.bindings = [binding for binding in readiness.bindings if binding.role not in invalid_roles]
         readiness.issues = issues + [issue for issue in readiness.issues if issue.role not in invalid_roles]
         return readiness
@@ -226,7 +230,9 @@ class ScenarioConfigurationResolver:
                         remediation="Select an available compatible target.",
                     )
                 )
-                updates[field] = generation.model_copy(update={"targets": {}}) if role == "generation_target" else None
+                updates[field] = None
+                if generation is not None and role == "generation_target":
+                    updates[field] = generation.model_copy(update={"targets": {}})
         if request.objective_scorer is not None:
             remediation = "Select the current registered scorer and review its identity."
             try:

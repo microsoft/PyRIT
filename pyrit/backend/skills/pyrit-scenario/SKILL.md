@@ -53,6 +53,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
 3. Read the chosen scenario with `get_scenario` and `response_fields: ["default_techniques",
    "technique_summaries.name", "technique_summaries.description", "default_datasets",
    "dataset_options.mode", "dataset_options.allowed_names", "dataset_options.total_limit",
+   "generates_default_seed_groups",
    "include_baseline_by_default", "supported_parameters.name",
    "supported_parameters.required"]`. Start from its default techniques and datasets, and use
    others only when the user asks. Ask for a value for any required `supported_parameters`.
@@ -81,7 +82,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    `response_fields: ["issues.role", "issues.reason", "bindings.role",
    "bindings.identifier.class_name", "missing_datasets", "seed_group_draw"]`. It draws from the selected
    datasets, so it can take longer than the estimate. Each issue is something the run still
-   needs: for `adversarial_target`, ask which registered target to use as the attacker model
+   needs: for `adversarial_target` or `generation_target`, ask which registered target to use as the attacker model
    (`adversarial_target_name`); for `scoring_target` or `objective_scorer`, ask for a
    registered target to judge with (`scoring_target_name`) or for another scorer; for
    `datasets` or `configuration`, change the datasets or techniques it names, then size the plan

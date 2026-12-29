@@ -283,7 +283,7 @@ export const useScenarioDetailStyles = makeStyles({
   parameterPreviewRow: {
     display: 'grid',
     // A long value wraps beside its name instead of squeezing the name.
-    gridTemplateColumns: 'fit-content(50%) minmax(0, 1fr)',
+    gridTemplateColumns: 'fit-content(70%) minmax(0, 1fr)',
     gap: tokens.spacingHorizontalS,
     '& > dt': {
       overflowWrap: 'anywhere',
