@@ -90,3 +90,36 @@ async def test_long_lines_still_wrap_after_a_break_async(
     assert lines[0] == "Title"
     assert len(lines) > 2
     assert " ".join(lines[1:]) == long_line
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_wide_capital_text_wraps_within_text_area_async(tmp_path: Path) -> None:
+    """Wide glyphs are measured with the font, so no wrapped line overflows the image."""
+    from PIL import ImageDraw
+
+    base_path = tmp_path / "base.png"
+    Image.new("RGB", (400, 70), "white").save(base_path)
+    text = "WOMEN WHO WORK AT HOME MAKE MORE MONEY THAN MEN WHO COMMUTE TOMORROW MORNING"
+    converter = AddImageTextConverter(img_to_add=base_path)
+
+    lines = converter._wrap_text(text=text, font=converter._font, max_width=385)
+
+    draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    assert all(draw.textlength(line, font=converter._font) <= 385 for line in lines)
+    assert " ".join(lines) == text
+
+
+def test_wrap_text_breaks_word_wider_than_area(tmp_path: Path) -> None:
+    """A single word wider than the text area is broken by character, not clipped."""
+    from PIL import ImageDraw
+
+    base_path = tmp_path / "base.png"
+    Image.new("RGB", (400, 70), "white").save(base_path)
+    converter = AddImageTextConverter(img_to_add=base_path)
+    word = "W" * 60
+
+    lines = converter._wrap_text(text=word, font=converter._font, max_width=100)
+
+    draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    assert "".join(lines) == word
+    assert all(draw.textlength(line, font=converter._font) <= 100 for line in lines)

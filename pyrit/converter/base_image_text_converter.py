@@ -2,8 +2,6 @@
 # Licensed under the MIT license.
 
 import logging
-import string
-import textwrap
 from collections.abc import Callable, Iterable
 from io import BytesIO
 from pathlib import Path
@@ -171,25 +169,52 @@ class _BaseImageTextConverter(Converter):
         """
         Word-wrap text to fit within max_width pixels, keeping the text's own line breaks.
 
+        Each candidate line is measured with the actual font, so wide glyphs (for
+        example capitals) cannot overflow the text area the way an average
+        character-width estimate allowed. A single word wider than the area is
+        broken by character.
+
         Args:
             text (str): The text to wrap.
             font (FreeTypeFont): The font used for measuring text width.
             max_width (int): The maximum width in pixels for each line.
 
         Returns:
-            list[str]: The wrapped text lines.
+            list[str]: The wrapped text lines, each measuring at most ``max_width``
+                pixels wide (unless a single character is wider than that).
         """
-        temp_img = Image.new("RGBA", (1, 1))
-        draw = ImageDraw.Draw(temp_img)
-        bbox = draw.textbbox((0, 0), string.ascii_letters, font=font)
-        avg_char_width = (bbox[2] - bbox[0]) / len(string.ascii_letters)
-        max_chars = max(1, int(max_width / avg_char_width))
-        # Wrap each line on its own; textwrap would otherwise turn line breaks into spaces.
-        return [
-            wrapped_line
-            for line in text.splitlines() or [""]
-            for wrapped_line in textwrap.wrap(line, width=max_chars) or [""]
-        ]
+        draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+
+        def fits(candidate: str) -> bool:
+            return draw.textlength(candidate, font=font) <= max_width
+
+        wrapped: list[str] = []
+        # Wrap each line on its own so line breaks are kept, not turned into spaces.
+        for line in text.splitlines() or [""]:
+            words = line.split()
+            if not words:
+                wrapped.append("")
+                continue
+            current = ""
+            for word in words:
+                candidate = f"{current} {word}" if current else word
+                if fits(candidate):
+                    current = candidate
+                    continue
+                if current:
+                    wrapped.append(current)
+                    current = ""
+                # Break a word that alone exceeds the width by character.
+                while word and not fits(word):
+                    cut = 1
+                    while cut < len(word) and fits(word[: cut + 1]):
+                        cut += 1
+                    wrapped.append(word[:cut])
+                    word = word[cut:]
+                current = word
+            if current:
+                wrapped.append(current)
+        return wrapped
 
     def _get_line_height(self, *, font: FreeTypeFont) -> int:
         """
