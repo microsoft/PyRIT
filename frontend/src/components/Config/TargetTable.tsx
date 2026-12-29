@@ -82,7 +82,7 @@ const COLUMN_TOOLTIPS = {
   endpoint: 'API endpoint URL the target sends requests to',
   inputs: 'Modalities the target accepts as input',
   outputs: 'Modalities the target can produce as output',
-  capabilities: 'Main features the target supports, gray when it does not. Hover over or select "more" for all of them.',
+  capabilities: 'The most important features the target supports. Hover over or select the last item for all of them.',
 } as const
 
 /** Render a row of modality icons; falls back to "—" when empty. Given file types, the file icon names them on hover. */

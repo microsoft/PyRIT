@@ -635,7 +635,7 @@ describe('TargetTable', () => {
 
     const tags = screen.getAllByRole('img', { name: /: supports / })
     expect(tags.map((tag) => tag.textContent)).toEqual(['Multi-turn', 'System Prompt', 'Tools', 'Web Search'])
-    expect(screen.getByRole('button', { name: '+1 more: Responses' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '+1 more: Replies' })).toBeInTheDocument()
   })
 
   it('should list every capability by name when the pointer reaches the button, and keep the list open on click', async () => {
@@ -656,7 +656,7 @@ describe('TargetTable', () => {
     expect(list).toBeInTheDocument()
     expect(within(list).getAllByRole('listitem')).toHaveLength(CAPABILITIES.length)
     const [supported, unsupported] = within(list).getAllByRole('list')
-    expect(supported).toHaveTextContent('Responses:')
+    expect(supported).toHaveTextContent('Replies:')
     expect(unsupported).toHaveTextContent('Log Probabilities:')
   })
 

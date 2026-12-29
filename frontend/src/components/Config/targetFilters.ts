@@ -66,7 +66,7 @@ const CAPABILITY_DETAILS: Readonly<Record<CapabilityKey, CapabilityDetails>> = {
   supports_logprobs: { label: 'Log Probabilities', tag: 'Logprobs', description: 'the log probability of each token in a reply' },
   supports_temperature: { label: 'Temperature', description: 'a temperature for each request' },
   supports_grammar: { label: 'Grammar', description: 'replies that follow a grammar' },
-  supports_responses: { label: 'Responses', description: 'replies to the requests it receives' },
+  supports_responses: { label: 'Replies', description: 'answering the requests it receives' },
 }
 
 export const CAPABILITIES = (Object.keys(CAPABILITY_DETAILS) as CapabilityKey[])
