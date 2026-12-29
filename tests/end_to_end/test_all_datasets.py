@@ -316,7 +316,7 @@ def _is_transient_error(error: BaseException) -> bool:
         cause = error.__cause__
         if isinstance(cause, aiohttp.ClientResponseError):
             return cause.status in _RETRYABLE_STATUS_CODES
-        return isinstance(cause, (aiohttp.ClientConnectionError, TimeoutError))
+        return isinstance(cause, (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError))
     return False
 
 

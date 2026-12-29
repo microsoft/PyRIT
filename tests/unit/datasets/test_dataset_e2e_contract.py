@@ -144,9 +144,10 @@ async def test_fetch_retry_loader_status_async(*, status: int, attempts: int) ->
         (_image_status_error(503), 3),
         (_image_status_error(404), 1),
         (aiohttp.ClientConnectionError("Connection reset"), 3),
+        (aiohttp.ClientPayloadError("Response payload is not completed"), 3),
         (TimeoutError(), 3),
     ],
-    ids=["status-503", "status-404", "connection-error", "timeout"],
+    ids=["status-503", "status-404", "connection-error", "interrupted-body", "timeout"],
 )
 async def test_fetch_retry_wrapped_image_error_async(*, error: Exception, attempts: int) -> None:
     with patch.object(aiohttp.ClientSession, "get", side_effect=error) as get:
