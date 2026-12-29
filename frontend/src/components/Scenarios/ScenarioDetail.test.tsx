@@ -4278,7 +4278,7 @@ describe('ScenarioDetail', () => {
       const callsBeforeEdit = mockGetReadiness.mock.calls.length
 
       const answerEdit = deferReadiness()
-      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await user.click(await screen.findByRole('checkbox', { name: 'crescendo' }))
       await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
 
       // The edit's check hasn't answered, so the list keeps the rejection and says it is being checked again.
