@@ -130,6 +130,26 @@ async def test_round_robin_keeps_its_capabilities_when_an_inner_target_fails_asy
     assert round_robin.capability_detection_error is None
 
 
+async def test_round_robin_is_left_alone_after_a_registered_inner_target_failed_async(registry: TargetRegistry) -> None:
+    first, second = _ProbedTarget(id="first"), _ProbedTarget(id="second")
+    round_robin = RoundRobinTarget(targets=[first, second])
+    declared = round_robin.capabilities
+    assert declared.supports_multi_turn
+    registry.instances.register(first, name="first")
+    registry.instances.register(second, name="second")
+    registry.instances.register(round_robin, name="round_robin")
+
+    def change(target: PromptTarget) -> dict[str, bool]:
+        if target is second:
+            raise CapabilityDiscoveryError("unavailable")
+        return {"supports_multi_turn": False}
+
+    # Checking the failed inner target again, or combining without it, would change what the round robin declares.
+    assert await _detect_async(_discover(change)) == [first, second]
+    assert not first.capabilities.supports_multi_turn
+    assert round_robin.capabilities == declared
+
+
 async def test_target_deleted_while_it_waits_is_sent_nothing_async(registry: TargetRegistry) -> None:
     first, second = _ProbedTarget(id="first"), _ProbedTarget(id="second")
     registry.instances.register(first, name="first")
