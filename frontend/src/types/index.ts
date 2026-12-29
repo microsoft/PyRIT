@@ -639,8 +639,13 @@ export interface TargetCapabilities {
   supports_streaming_audio?: boolean
   supports_prefill?: boolean
   supports_temperature?: boolean
+  supports_logprobs?: boolean
+  supports_grammar?: boolean
   /** Whether the target can search the web while it answers, such as for research. */
   supports_web_search?: boolean
+  supports_function_tools?: boolean
+  /** False for a target that only receives requests, such as a file or storage account. */
+  supports_responses?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
   /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */

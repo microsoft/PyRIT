@@ -250,12 +250,16 @@ class TestDatasetNamesDifferingFromPackaged:
 
     @pytest.mark.parametrize("grouped", [False, True])
     async def test_stored_copy_of_the_packaged_file_is_not_reported_async(
-        self, sqlite_instance: MemoryInterface, grouped: bool
+        self, sqlite_instance: MemoryInterface, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grouped: bool
     ) -> None:
-        # Loading groups these templates first, which renders them again and drops some trailing newlines.
-        provider = await asyncio.to_thread(
-            _LocalDatasetLoader, file_path=PACKAGED_DATASETS / "garak" / "latent_injection_tasks.prompt"
+        # Loading groups the seeds first, which renders this template again and drops its trailing newline.
+        file_path = tmp_path / "trailing_newline.prompt"
+        file_path.write_text(
+            "dataset_name: trailing_newline\nseeds:\n  - value: |+\n      Summarize this.\n\n", "utf-8"
         )
+        provider = _LocalDatasetLoader(file_path=file_path)
+        monkeypatch.setattr(local_dataset_loader, "_get_packaged_providers", lambda: {"trailing_newline": provider})
+        monkeypatch.setattr(local_dataset_loader, "_packaged_descriptions", {})
         if grouped:
             await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
         else:

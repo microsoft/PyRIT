@@ -220,7 +220,7 @@ class TestBuildAttackAsync:
         ("selected_hashes", "match"),
         [
             ([], "between 1 and 2"),
-            (["missing"], "unavailable or incompatible"),
+            (["missing"], r"unavailable or incompatible .+\. Drop scenario_result_id to start a new run\.$"),
             (["a", "b", "a"], "between 1 and 2"),
         ],
     )

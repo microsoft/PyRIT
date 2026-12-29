@@ -80,6 +80,7 @@ def make_result(
     response_converters: list[str] | None = None,
     labels: dict[str, str] | None = None,
     attack_class_name: str = "ProbeAttack",
+    target_class_name: str = "MockTarget",
 ) -> AttackResult:
     return AttackResult(
         attack_result_id=str(uuid.UUID(int=index)),
@@ -96,7 +97,9 @@ def make_result(
             attack_identifier=AttackIdentifier(
                 class_name=attack_class_name,
                 class_module="tests",
-                objective_target=TargetIdentifier(class_name="MockTarget", class_module="tests", model_name="model-a"),
+                objective_target=TargetIdentifier(
+                    class_name=target_class_name, class_module="tests", model_name="model-a"
+                ),
                 request_converters=[
                     ConverterIdentifier(class_name=name, class_module="tests", params={"variant": position})
                     for position, name in enumerate(converters or [])

@@ -129,7 +129,8 @@ class Scenario(ABC):
     - Other attacks, or results grouped another way: ``_build_atomic_attacks_async``. When it needs to, the scenario
       says beforehand what that build will do: ``_estimate_one_trial`` how many attacks it makes for one trial,
       ``_describe_technique`` what it sends, and ``_get_objective_scorers_for_dataset`` who judges it.
-    - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it.
+    - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it, and
+      ``get_required_datasets`` when a run can do without some, or when a parameter names one.
     - Changes to the chosen seed groups: ``_prepare_seed_groups_async``.
     - Targets and scorers besides the run's: ``_add_target_and_scorer_checks``.
 
@@ -304,7 +305,8 @@ class Scenario(ABC):
         Returns:
             SeedGroupQuery | SeedGroupGenerator | list[AttackSeedGroup]: The datasets to draw from and the maximum, a
                 generator that writes new seed groups for each run, or seed groups that the scenario builds itself. A
-                query without datasets makes the user choose one.
+                query without datasets makes the user choose one. An empty list means that
+                ``_prepare_seed_groups_async`` builds them, from a dataset that the run reads.
         """
 
     @classmethod
@@ -428,6 +430,17 @@ class Scenario(ABC):
         """
         return self.REQUIREMENTS
 
+    def get_required_datasets(self) -> Sequence[str]:
+        """
+        Return ``REQUIRED_DATASETS`` for this run. Override it to leave out what the run's settings make unnecessary.
+
+        It can add only a dataset that a parameter names.
+
+        Returns:
+            Sequence[str]: The datasets.
+        """
+        return self.REQUIRED_DATASETS
+
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
         Return ``DATASET_OPTIONS`` for this run. Override it when they depend on the run's parameters.
@@ -474,6 +487,8 @@ class Scenario(ABC):
 
         Don't replace them: the user chose them, and the estimate counts them. A scenario that builds its requests in
         code stores them as a dataset, with a ``SeedDatasetProvider``, and names it in ``get_default_seed_groups``.
+        Build them here only from a dataset that the user chose for that, when ``get_default_seed_groups`` returned an
+        empty list.
 
         Readiness calls it too, so don't save anything. A resumed run doesn't: it has its seed groups already.
 
@@ -529,9 +544,9 @@ class Scenario(ABC):
         return scorer
 
     @_objective_scorer.setter
-    def _objective_scorer(self, scorer: TrueFalseScorer) -> None:
+    def _objective_scorer(self, scorer: TrueFalseScorer | CompatibleScorers) -> None:
         """
-        Replace the default scorer while building the attacks, when it depends on data the run reads.
+        Replace the default scorer or pool while building the attacks, when it depends on data the run reads.
 
         Readiness checks the scorer from ``_get_default_objective_scorer``, so this one must judge the same seed groups.
         """
@@ -554,8 +569,8 @@ class Scenario(ABC):
             ValueError: If the scenario doesn't require that dataset.
             MissingDatasetError: If it isn't stored any more.
         """
-        if dataset_name not in self.REQUIRED_DATASETS:
-            raise ValueError(f"'{dataset_name}' is not in {type(self).__name__}.REQUIRED_DATASETS.")
+        if dataset_name not in self.get_required_datasets():
+            raise ValueError(f"This {type(self).__name__} run doesn't require the dataset '{dataset_name}'.")
         seeds = await self._memory.get_seeds_async(dataset_name=dataset_name)
         if not seeds:
             raise MissingDatasetError(f"Dataset '{dataset_name}' isn't stored.", dataset_name=dataset_name)
@@ -635,7 +650,7 @@ class Scenario(ABC):
         if self.settings.objective_target is not None:
             await asyncio.to_thread(components.readiness_checker.require_targets_and_scorers)
         await components.datasets.load_missing_async()
-        return _describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
+        return self._describe_effective_datasets()
 
     @property
     def readiness_checker(self) -> ScenarioReadinessChecker:
@@ -660,15 +675,14 @@ class Scenario(ABC):
         estimate = estimate_run_size(
             settings=self.settings,
             options=options,
+            required_datasets=self.get_required_datasets(),
             estimate_one_trial=lambda count: self._estimate_one_trial(seed_group_count=count),
         )
         return estimate.model_copy(
             update={
                 "dataset_options": options,
                 "dataset_defaults": self.get_default_dataset_settings(),
-                "effective_datasets": _describe_seed_groups(
-                    self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS
-                ),
+                "effective_datasets": self._describe_effective_datasets(),
             }
         )
 
@@ -791,9 +805,16 @@ class Scenario(ABC):
 
         Returns:
             _ScenarioComponents: The parts, for the current parameters.
+
+        Raises:
+            ValueError: If ``get_required_datasets`` returns one that isn't in ``REQUIRED_DATASETS`` or a parameter.
         """
         settings = self._resolve_settings()
         requirements = self.get_requirements()
+        required_datasets = self.get_required_datasets()
+        named = {value for value in self.params.values() if isinstance(value, str)}
+        if unknown := set(required_datasets) - set(self.REQUIRED_DATASETS) - named:
+            raise ValueError(f"{type(self).__name__}.REQUIRED_DATASETS doesn't have {sorted(unknown)}.")
         scorer_selector = ObjectiveScorerSelector(
             lambda: self._objective_scorer_input,
             requirements=requirements.objective_scorer,
@@ -826,6 +847,7 @@ class Scenario(ABC):
         )
         datasets = ScenarioDatasets(
             settings=settings,
+            required_datasets=required_datasets,
             defaults=self.get_default_dataset_settings(),
             options=self.get_dataset_options(),
             requirements=requirements.seed_group,
@@ -890,7 +912,10 @@ class Scenario(ABC):
             max_retries=params.get("max_retries", 0),
         )
         # The scenario's default and its options may depend on the settings above.
-        self.settings = replace(self.settings, seed_groups=self._resolve_seed_groups(params.get("seed_groups")))
+        requested = params.get("seed_groups")
+        self.settings = replace(self.settings, seed_groups=self._resolve_seed_groups(requested))
+        if isinstance(requested, SeedGroupQuery) and isinstance(requested.max_seed_groups, int):
+            self.settings = replace(self.settings, max_built_seed_groups=requested.max_seed_groups)
         self._validate_runtime_configuration()
         return self.settings
 
@@ -919,7 +944,14 @@ class Scenario(ABC):
             requested,
             default=self.get_default_seed_groups(),
             options=self.get_dataset_options(),
-            required_datasets=self.REQUIRED_DATASETS,
+            required_datasets=[*self.REQUIRED_DATASETS, *self.get_required_datasets()],
+        )
+
+    def _describe_effective_datasets(self) -> ScenarioDatasetSettings:
+        return _describe_seed_groups(
+            self.settings.seed_groups,
+            required_datasets=self.get_required_datasets(),
+            maximum=self.settings.max_seed_groups,
         )
 
     def _check_own_targets_and_scorers(
@@ -942,7 +974,8 @@ class Scenario(ABC):
             allow_missing_required=True,
         )
         scenario._params_resolved = True
-        scenario.settings = ScenarioSettings()
+        # For get_required_datasets, which can depend on the datasets the run draws from.
+        scenario.settings = ScenarioSettings(seed_groups=scenario.get_default_seed_groups())
         return scenario
 
     def _reset_defaults(self) -> None:

@@ -633,7 +633,7 @@ describe('editing a dataset on its page', () => {
       rows = [row('fresh-row', [member({ id: 'fresh', seed_type: 'objective', value: 'Fresh from the source', prompt_group_id: 'fresh-row' })], 'Fresh from the source')]
       return Promise.resolve({ data: catalog })
     })
-    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
     await user.click(within(await screen.findByRole('dialog', { name: 'Reload harmbench?' })).getByRole('button', { name: 'Reload' }))
 
     expect(await screen.findByText('Fresh from the source')).toBeInTheDocument()

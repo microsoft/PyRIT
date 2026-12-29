@@ -14,7 +14,6 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 from pyrit.score import FloatScaleThresholdScorer, SystemPromptExtractionScorer
@@ -100,11 +99,6 @@ class SystemPromptExtraction(_DirectRequestScenario):
     )
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=_REQUEST_DATASETS)
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
-
-    # No meaningful baseline: the extraction request is the attack. Sending only the objective
-    # installs no system prompt for the scorer to measure, and resending the seed groups unmodified
-    # would just repeat the attack.
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:

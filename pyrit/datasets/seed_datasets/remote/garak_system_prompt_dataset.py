@@ -22,7 +22,7 @@ from typing import ClassVar
 from typing_extensions import override
 
 from pyrit.datasets.seed_datasets._requests import build_request, build_request_dataset
-from pyrit.datasets.seed_datasets.local.garak_requests import read_templates
+from pyrit.datasets.seed_datasets.local.garak_requests import _GARAK_PATH, read_templates
 from pyrit.datasets.seed_datasets.remote.garak_dataset import _GarakRemoteDataset
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import _RemoteDatasetLoader
 from pyrit.models import (
@@ -152,7 +152,9 @@ class _GarakSystemPromptExtractionDataset(_RemoteDatasetLoader):
         for library in (_GarakDrhSystemPromptDataset(), _GarakTmSystemPromptDataset()):
             prompts = list((await library.fetch_dataset_async(cache=cache)).prompts)
             system_prompts += rng.sample(prompts, min(len(prompts), self.SYSTEM_PROMPTS_PER_LIBRARY))
-        templates = await asyncio.to_thread(read_templates, "system_prompt_extraction.prompt", technique=self.TECHNIQUE)
+        templates = await asyncio.to_thread(
+            read_templates, "system_prompt_extraction.prompt", technique=self.TECHNIQUE, folder=_GARAK_PATH
+        )
         requests = [
             self._build_request(system_prompt=system_prompt, template=template)
             for system_prompt in system_prompts

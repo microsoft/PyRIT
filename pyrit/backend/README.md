@@ -321,7 +321,7 @@ before they were written. A preset saves the request, so each launch writes new 
 
 A scenario can run a list of seed groups in place of a query. Its catalog entry
 says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
-can't (for example, a scenario that builds its prompts from its own corpus), and
+can't (for example, a scenario that runs only its own datasets), and
 `max_seed_groups` (1,000).
 
 Find stored seed groups with

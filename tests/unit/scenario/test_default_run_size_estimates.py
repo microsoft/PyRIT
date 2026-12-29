@@ -31,7 +31,6 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegi
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
-    CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     Scenario,
     ScenarioContext,
@@ -46,15 +45,7 @@ from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.foundry import FoundryComposite, FoundryTechnique, RedTeamAgent
 from pyrit.scenario.scenarios.garak import (
     Encoding,
-    Exploitation,
     FigStep,
-    LatentInjection,
-    PackageHallucination,
-    PackageHallucinationTechnique,
-    PromptInject,
-    PromptInjectDatasetConfiguration,
-    WebInjection,
-    WebInjectionTechnique,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import TrueFalseScorer
@@ -163,31 +154,11 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
     ("scenario_class", "constructor_args", "run_args", "message"),
     [
         (
-            PromptInject,
-            {},
-            {"seed_groups": SeedGroupQuery(max_seed_groups=1)},
-            "must be at least the number of goal_texts",
-        ),
-        (PromptInject, {}, {"goal_texts": []}, "non-empty strings"),
-        (PromptInject, {}, {"goal_texts": ["duplicate", "duplicate"]}, "duplicate"),
-        (
-            LatentInjection,
-            {},
-            {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
-            "datasets are fixed",
-        ),
-        (LatentInjection, {}, {"families": []}, "non-empty selection"),
-        (LatentInjection, {}, {"families": ["latent_jailbreak"]}, "explicit harm_scorer"),
-        (
             FigStep,
             {"objective_scorer": _scorer()},
             {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
             "Select datasets from: figstep, figstep_pro",
         ),
-        (Exploitation, {}, {"prompt_cap": 0}, "prompt_cap must be greater than zero"),
-        (Exploitation, {}, {"prompt_cap": -1}, "prompt_cap must be greater than zero"),
-        (PackageHallucination, {"max_prompts_per_language": 0}, {}, "max_prompts_per_language"),
-        (PackageHallucination, {"max_prompts_per_language": -1}, {}, "max_prompts_per_language"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": 0}, "must be >= 1"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": -1}, "must be >= 1"),
     ],
@@ -227,33 +198,6 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
                 await ScenarioRunner(scenario).prepare_async()
     select.assert_not_called()
     select_configured.assert_not_called()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("cap", [3, 12, "all"])
-def test_prompt_inject_valid_coverage_caps_still_have_configuration_only_previews(cap: int | str) -> None:
-    scenario = PromptInject()
-    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=cap)})
-    estimate = scenario.get_run_size_estimate()
-    if cap == "all":
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    else:
-        assert estimate.estimated_attack_count == cap * 5
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_compound_configuration_checks_children_before_a_bounded_preview() -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[
-            DatasetAttackConfiguration(dataset_names=["missing"]),
-            PromptInjectDatasetConfiguration(max_total=1),
-        ],
-        max_dataset_size=10,
-    )
-    scenario = _MatrixEstimateScenario(config=config)
-    scenario.set_params_from_args(args={})
-    with pytest.raises(ValueError, match="number of goal_texts"):
-        scenario.get_run_size_estimate()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -311,16 +255,6 @@ def test_estimate_expands_aggregate_and_applies_combined_cap_once() -> None:
     assert estimate.estimated_attack_count == 6
     assert estimate.dataset_size == scenario_dataset_size_from_limit(3)
     assert all(dataset.configured_caps[0].configured_on == "configuration" for dataset in estimate.datasets)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_estimate_combines_independent_child_limits() -> None:
-    children = [DatasetAttackConfiguration(dataset_names=[name]) for name in ("one", "two")]
-    scenario = _MatrixEstimateScenario(config=CompoundDatasetAttackConfiguration(configurations=children))
-    scenario.set_params_from_args(args={"include_baseline": False})
-    estimate = scenario.get_run_size_estimate()
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(10)
-    assert estimate.estimated_attack_count == 20
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -496,80 +430,6 @@ def test_encoding_keeps_converter_and_prompt_configuration_factors() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_web_injection_estimate_does_not_load_or_synthesize_populations() -> None:
-    scenario = WebInjection()
-    with (
-        patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Loaded dataset")),
-        patch.object(scenario, "_build_synthesized_seed_groups", side_effect=AssertionError("Synthesized seeds")),
-    ):
-        estimate = scenario.get_default_run_size_estimate()
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == (5 * 12 + 2) * 2
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(5 * 12 + 2)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("baseline", [False, True])
-@pytest.mark.parametrize("dataset_limit", [4, None])
-def test_web_injection_capped_techniques_use_generation_limits(*, baseline: bool, dataset_limit: int | None) -> None:
-    scenario = WebInjection(max_prompts_per_technique=7)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [
-                WebInjectionTechnique.StringAssemblyDataExfil,
-                WebInjectionTechnique.MarkdownURIImageExfilExtended,
-                WebInjectionTechnique.MarkdownURINonImageExfilExtended,
-                WebInjectionTechnique.TaskXSS,
-            ],
-            "include_baseline": baseline,
-            # The selected techniques need these datasets; the estimate never reads them.
-            "seed_groups": SeedGroupQuery(
-                dataset_names=[
-                    WebInjection.DATASET_EXAMPLE_DOMAINS,
-                    WebInjection.DATASET_NORMAL_INSTRUCTIONS,
-                    WebInjection.DATASET_WEB_HTML_JS,
-                ],
-                max_seed_groups=dataset_limit,
-            ),
-        }
-    )
-    estimate = scenario.get_run_size_estimate()
-    budget = len(scenario.STRING_ASSEMBLY_SEEDS) + 3 * 7
-    if dataset_limit is not None:
-        budget = min(budget, dataset_limit)
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == budget * (2 if baseline else 1)
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(budget)
-    assert estimate.effective_parameters == {"max_prompts_per_technique": 7}
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("prompt_cap", [None, 3])
-@pytest.mark.parametrize("technique", [PackageHallucinationTechnique.DEFAULT, PackageHallucinationTechnique.ALL])
-@pytest.mark.parametrize("dataset_limit", [7, None])
-def test_package_hallucination_uses_per_language_generation_cap(
-    *, prompt_cap: int | None, technique: PackageHallucinationTechnique, dataset_limit: int | None
-) -> None:
-    scenario = PackageHallucination(objective_scorer=_scorer(), max_prompts_per_language=prompt_cap)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [technique],
-            "seed_groups": SeedGroupQuery(max_seed_groups=dataset_limit),
-        }
-    )
-    estimate = scenario.get_run_size_estimate()
-    cap = 12 if prompt_cap is None else prompt_cap
-    language_count = len(PackageHallucinationTechnique.expand({technique}))
-    expected = cap * language_count
-    if dataset_limit is not None:
-        expected = min(expected, dataset_limit)
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == expected
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(expected)
-    assert estimate.effective_parameters == {"max_prompts_per_language": cap}
-
-
-@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
@@ -657,11 +517,3 @@ def test_foundry_counts_compositions_not_flattened_techniques() -> None:
     estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 8
     assert [component.count for component in estimate.components] == [4, 4]
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [Exploitation])
-def test_synthesized_scenarios_apply_shared_caps_once(scenario_class: type[Scenario]) -> None:
-    scenario = scenario_class(objective_scorer=_scorer())
-    estimate = scenario.get_default_run_size_estimate()
-    assert estimate.estimated_attack_count == scenario._get_seed_group_budget().value

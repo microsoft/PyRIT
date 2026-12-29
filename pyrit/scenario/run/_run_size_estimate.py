@@ -22,7 +22,7 @@ from pyrit.models import (
     SeedGroupQuery,
     scenario_dataset_size_from_limit,
 )
-from pyrit.scenario.core.scenario_settings import _describe_seed_groups, _get_selection_problem
+from pyrit.scenario.core.scenario_settings import _get_selection_problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -46,6 +46,7 @@ def estimate_run_size(
     *,
     settings: ScenarioSettings,
     options: ScenarioDatasetOptions,
+    required_datasets: Sequence[str],
     estimate_one_trial: Callable[[int], ScenarioRunSizeEstimate],
 ) -> ScenarioRunSizeEstimate:
     """
@@ -54,6 +55,7 @@ def estimate_run_size(
     Args:
         settings (ScenarioSettings): The run's settings.
         options (ScenarioDatasetOptions): What the scenario lets a run choose.
+        required_datasets (Sequence[str]): The datasets the run reads in full.
         estimate_one_trial (Callable[[int], ScenarioRunSizeEstimate]): The scenario's estimate, given the most seed
             groups the run keeps.
 
@@ -62,9 +64,9 @@ def estimate_run_size(
             run keeps every seed group it can use.
     """
     seed_groups = settings.seed_groups
-    if problem := _get_selection_problem(seed_groups, options=options):
+    if problem := _get_selection_problem(seed_groups, options=options, required_datasets=required_datasets):
         return ScenarioRunSizeEstimate.unavailable(note=problem)
-    maximum = _describe_seed_groups(seed_groups).max_seed_groups
+    maximum = settings.max_seed_groups
     return estimate_from_seed_group_count(
         scenario_dataset_size_from_limit(maximum),
         estimate_one_trial=estimate_one_trial,

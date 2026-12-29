@@ -92,8 +92,8 @@ every dataset PyRIT can download again whose newest stored seed is older than 30
 Reloading replaces the whole stored dataset, including manual edits. If the provider fails or returns invalid data, or
 someone changes the dataset during the reload, the stored copy stays. To reload from a provider you configured, pass it
 as `providers={"my_dataset": provider}`. Runs that already started keep the seed groups they planned. A few scenarios,
-such as `garak.prompt_inject`, build their attacks or scorers from separate datasets of templates or reference values;
-if reloading changes those, an unfinished run may not resume.
+such as `garak.package_hallucination`, build their attacks or scorers from separate datasets of reference values; if
+reloading changes those, an unfinished run may not resume.
 
 On the scanner page, selected datasets that aren't stored yet and have a provider load automatically when the page
 opens or when you select them, once per visit. A failed load shows its error with **Retry**. Estimating a scan never

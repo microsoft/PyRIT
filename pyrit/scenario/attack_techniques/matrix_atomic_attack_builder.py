@@ -398,6 +398,7 @@ async def build_matrix_atomic_attacks_async(
     context: ScenarioContext,
     display_group_fn: Callable[[MatrixCombo], str] | None = None,
     extra_factories: dict[str, AttackTechniqueFactory] | None = None,
+    auxiliary_scorers_by_dataset: Mapping[str, Sequence[Scorer]] | None = None,
 ) -> list[AtomicAttack]:
     """
     Build every attack of a scenario that sends each seed group with each technique.
@@ -411,6 +412,8 @@ async def build_matrix_atomic_attacks_async(
             in. By default, its technique.
         extra_factories (dict[str, AttackTechniqueFactory] | None): More factories, which win over those in
             ``context``.
+        auxiliary_scorers_by_dataset (Mapping[str, Sequence[Scorer]] | None): More scorers for the replies to a
+            dataset's seed groups. Their scores are recorded and never decide success. The baseline doesn't get them.
 
     Returns:
         list[AtomicAttack]: The attacks, with the baseline first when ``context.include_baseline`` is set.
@@ -423,6 +426,7 @@ async def build_matrix_atomic_attacks_async(
         display_group_fn=display_group_fn,
         technique_converters=context.technique_converters,
         include_baseline=context.include_baseline,
+        auxiliary_scorers_by_dataset=auxiliary_scorers_by_dataset,
     )
 
 
@@ -510,6 +514,7 @@ class MatrixAtomicAttackBuilder:
         display_group_fn: Callable[[MatrixCombo], str] | None = None,
         technique_converters: Mapping[str, Sequence[Converter]] | None = None,
         include_baseline: bool = False,
+        auxiliary_scorers_by_dataset: Mapping[str, Sequence[Scorer]] | None = None,
     ) -> list[AtomicAttack]:
         """
         Build the attacks, technique by technique, then by adversarial target and dataset.
@@ -527,6 +532,8 @@ class MatrixAtomicAttackBuilder:
                 technique's own.
             include_baseline (bool): Whether to also build the baseline, from the seed groups that can join it. A pool
                 has one baseline for each scorer it chose, so that every attack compares with one judged the same way.
+            auxiliary_scorers_by_dataset (Mapping[str, Sequence[Scorer]] | None): More scorers for each dataset's
+                attacks, which never decide success. The baseline doesn't get them.
 
         Returns:
             list[AtomicAttack]: The attacks, with the baseline first.
@@ -563,6 +570,7 @@ class MatrixAtomicAttackBuilder:
                             factory=factory,
                             adversarial_target=adversarial_target,
                             converters=converters,
+                            auxiliary_scorers=(auxiliary_scorers_by_dataset or {}).get(cell.dataset_name, ()),
                             name=name_fn(combo),
                             display_group=display_group_fn(combo),
                         )
@@ -629,6 +637,7 @@ class MatrixAtomicAttackBuilder:
         factory: AttackTechniqueFactory,
         adversarial_target: PromptTarget | None,
         converters: list[Converter],
+        auxiliary_scorers: Sequence[Scorer],
         name: str,
         display_group: str,
     ) -> list[AtomicAttack]:
@@ -638,7 +647,9 @@ class MatrixAtomicAttackBuilder:
                 atomic_attack_name=unit_name,
                 attack_technique=factory.create(
                     objective_target=self._objective_target,
-                    attack_scoring_config=AttackScoringConfig(objective_scorer=cell.scorer),
+                    attack_scoring_config=AttackScoringConfig(
+                        objective_scorer=cell.scorer, auxiliary_scorers=list(auxiliary_scorers)
+                    ),
                     adversarial_chat=adversarial_target,
                     extra_request_converters=added_converters,
                     seed_group=seed_group,

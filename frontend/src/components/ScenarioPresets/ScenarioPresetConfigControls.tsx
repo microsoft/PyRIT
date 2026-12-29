@@ -86,7 +86,7 @@ export default function ScenarioPresetConfigControls({
   const datasetMetadata = useScenarioDatasets(scenario.scenario_name)
   const datasetBaseline = useMemo(
     () => ({
-      defaults: datasetProjection?.dataset_defaults ?? scenarioDatasetDefaults(scenario),
+      defaults: scenarioDatasetDefaults(scenario, datasetProjection),
       options: datasetProjection?.dataset_options ?? scenarioDatasetOptions(scenario),
     }),
     [datasetProjection, scenario],

@@ -883,12 +883,16 @@ class ScenarioRunService:
 
         Raises:
             ScenarioRunConflictError: If the saved settings are invalid.
+            ValueError: If the scenario no longer accepts a saved parameter.
         """
+        defaults = None
+        if has_saved_dataset_fields(raw_request):
+            # Outside the try, because its error names a saved parameter that the scenario no longer has.
+            defaults = ScenarioRegistry.get_registry_singleton().get_dataset_defaults(
+                scenario_name, scenario_params=scenario_params
+            )
         try:
-            if has_saved_dataset_fields(raw_request):
-                defaults = ScenarioRegistry.get_registry_singleton().get_dataset_defaults(
-                    scenario_name, scenario_params=scenario_params
-                )
+            if defaults is not None:
                 raw_request = convert_saved_dataset_settings(raw_request, defaults=defaults)
             return _SAVED_SEED_GROUPS_ADAPTER.validate_json(json.dumps(raw_request.get("seed_groups")), strict=True)
         except ValueError as exc:

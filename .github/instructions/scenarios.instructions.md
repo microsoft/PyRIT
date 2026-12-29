@@ -155,7 +155,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - Declare the condition types the objective scorer must support in `objective_scorer` instead of checking
   `get_condition_types()` by hand: `conditions=frozenset({frozenset({OutputMatches, DisclosesSecret})})` needs
   at least one type from each inner set. Readiness reports a scorer, or any pool candidate, that lacks them, so
-  launch rejects it (see `ProPILE`). Techniques and dataset sources can't declare conditions.
+  launch rejects it (see `LeakReplay`). Techniques and dataset sources can't declare conditions.
 - Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
   Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
   reads one objective metadata key, or `objective_condition_type` when the objective must carry a condition of
@@ -183,8 +183,10 @@ def get_default_seed_groups(self) -> SeedGroupQuery:
 
 That is the only dataset code a scenario writes. It is an instance method, so it can read `self.params`
 (see `Psychosocial`, whose datasets follow its `sub_harm` parameter). Return a list of `AttackSeedGroup`
-instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A
-`SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
+instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A user's
+maximum draws from them (see `PromptInject`, whose `goal_texts` replace its datasets). Return an empty list
+when `_prepare_seed_groups_async` builds the seed groups from a dataset that a parameter names (see `ProPILE`).
+A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
 The caller passes a `SeedGroupQuery`, a list of `AttackSeedGroup`, or one `SeedGroupGenerator` that writes new seed
@@ -252,23 +254,24 @@ groups.
   `_validate_runtime_configuration()`, to reject parameter values.
 - `REQUIRED_DATASETS`, the datasets every run reads in full to build attacks, such as templates or a suffix list. They
   are never drawn from, don't count toward the maximum, and can't be deselected. Read one with
-  `await self._read_required_seeds_async(name)` (see `Suffix`).
+  `await self._read_required_seeds_async(name)` (see `Suffix`). Override `get_required_datasets()` to leave out what a
+  run doesn't need, or to add a dataset that a parameter names (see `ProPILE`).
 - `DATASET_OPTIONS`, or a parameter-aware `get_dataset_options()`: `ANY` for generic named
   populations, `SUBSET` for approved alternatives, `FIXED` for ingredients. Set `min_selected` when a
   scenario has no default datasets and can't run without one, so clients mark the selection required
   instead of checking the scenario name.
 
-Scenarios that still build their requests from a `DatasetAttackConfiguration` (some garak ones) subclass `DatasetConfigurationScenario`, which has hooks of its own such as
-`get_required_data()`. It is temporary, so don't write a new scenario with it.
+`DatasetConfigurationScenario`, which builds its requests from a `DatasetAttackConfiguration`, is temporary, so don't
+write a new scenario with it.
 
 ### Resume
 
 Resume keeps the seed groups stored when the run was planned, so a later change to a dataset doesn't
 change what it sends. It never draws again or calls `_prepare_seed_groups_async`. Compute state that
-depends on the planned groups, such as a scorer, in `_build_atomic_attacks_async` from
-`context.seed_groups`, which runs on new and resumed runs (see `LatentInjection`). Read a dataset there
-only for state the planned groups don't carry, and only that dataset (see `PromptInject`, which reads its
-technique templates).
+depends on the planned groups in `_build_atomic_attacks_async` from `context.seed_groups`, which runs on new
+and resumed runs. Choose scorers from the chosen datasets, not from the ones the draw kept: a run with other
+scorers can't resume (see `PackageHallucination`). Read a dataset there only for state the planned groups don't
+carry, and only that dataset (there, the package registries its scorers need).
 
 Scenario code must not call memory seed-read methods directly; the scenario contract test enforces it.
 

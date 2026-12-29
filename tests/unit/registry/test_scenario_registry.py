@@ -117,6 +117,9 @@ class _MetadataScenario:
     def get_default_seed_groups(self) -> SeedGroupQuery:
         return SeedGroupQuery(dataset_names=["sample"], max_seed_groups=4)
 
+    def get_required_datasets(self) -> list[str]:
+        return []
+
     def get_technique_unavailable_reason(self, technique: ScenarioTechnique) -> str | None:
         return None
 

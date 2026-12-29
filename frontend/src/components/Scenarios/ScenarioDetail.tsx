@@ -63,7 +63,6 @@ import type {
   RegisteredScenario,
   RunScenarioRequest,
   ScenarioDatasetOptions,
-  ScenarioDatasetSettings,
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSummary,
@@ -691,8 +690,9 @@ function ScenarioLaunchForm({
   })
   const estimateState = runEstimate.state
   const datasetProjection = runEstimate.datasetProjection
-  const datasetDefaults: ScenarioDatasetSettings = datasetProjection?.dataset_defaults
-    ?? scenarioDatasetDefaults(scenario)
+  const datasetDefaults = useMemo(
+    () => scenarioDatasetDefaults(scenario, datasetProjection), [scenario, datasetProjection],
+  )
   const datasetOptions: ScenarioDatasetOptions = datasetProjection?.dataset_options
     ?? scenarioDatasetOptions(scenario)
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
@@ -1499,7 +1499,7 @@ function ScenarioLaunchForm({
             exactList={exactList && { seedGroups: exactList, problems: exactListProblems }}
             generation={seedGroupGeneration}
             datasets={datasetQueryShown ? {
-              names: previewDatasets.length > 0 ? previewDatasets : scenario.default_datasets,
+              names: previewDatasets,
               custom: previewDatasets.length > 0,
               sizeLabel: datasetSizeLabel,
               harmCategories: previewHarmCategories,
