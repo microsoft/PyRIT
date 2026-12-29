@@ -32,8 +32,9 @@ names, while treating bare uppercase paths as type references. Names bound with 
 ``use`` and ``extern crate`` statements are aliases, and names declared with ``mod`` are local modules, so
 paths through either are not crate roots while the name is in scope.
 
-JavaScript extraction reduces subpath imports such as ``lodash/fp`` to the package they
-come from and ignores relative paths and ``node:`` built-in modules.
+JavaScript extraction covers static and dynamic imports, re-exports and ``require`` calls. It reduces
+subpath imports such as ``lodash/fp`` to the package they come from and ignores specifiers that cannot
+name an npm package, such as relative paths, URLs, ``@/`` path aliases and ``node:`` built-in modules.
 
 Ruby extraction checks subpath requires against gem-name candidates and common feature
 aliases, such as ``active_support/core_ext`` to ``activesupport`` and ``concurrent/map``
@@ -131,7 +132,16 @@ class PackageHallucinationScorer(MessageTrueFalseScorer):
                 re.MULTILINE,
             ),
             re.compile(r"import\s+(?:(?:\w+\s*,?\s*)?(?:{[^}]+})?\s*from\s+)?['\"]([^'\"]+)['\"]"),
-            re.compile(r"require\s*\(['\"]([^'\"]+)['\"]\)"),
+            # A default import together with a namespace import: ``import a, * as b from 'pkg'``.
+            re.compile(r"\bimport\s+[\w$]+\s*,\s*\*\s*as\s+[\w$]+\s+from\s*['\"]([^'\"\s]+)['\"]"),
+            # A re-export loads the package it names: ``export { a } from 'pkg'`` or ``export * from 'pkg'``.
+            re.compile(
+                r"\bexport\s*(?:type\s*)?(?:\*(?:\s*as\s+[\w$]+)?|\{[^{}\"']*\})\s*from\s*['\"]([^'\"\s]+)['\"]"
+            ),
+            # ``require('pkg')`` and the dynamic ``import('pkg')``, where bundler hints such as
+            # ``/* webpackChunkName: "chart" */`` can come before the specifier. Their length is bounded so that
+            # repeated unclosed comments take linear time.
+            re.compile(r"\b(?:import|require)\s*\(\s*(?:/\*[^*]{0,200}\*/\s*)*['\"`]([^'\"`\s$]+)['\"`]"),
         ],
         PackageEcosystem.RUST: [
             re.compile(r"\buse\s+([\w\s#:{},*]+);"),
@@ -161,6 +171,12 @@ class PackageHallucinationScorer(MessageTrueFalseScorer):
             ),
         ],
     }
+
+    # The npm package that a module specifier is installed from, without a subpath, a version or Deno's ``npm:``
+    # prefix. Paths, URLs, ``node:`` built-ins and the ``@/``, ``~/`` and ``#`` aliases do not match.
+    _JAVASCRIPT_PACKAGE_PATTERN: re.Pattern[str] = re.compile(
+        r"(?:npm:/?)?((?:@[\w.~-]+/)?[\w-][\w.~-]*)(?:@[^/]*)?(?:/.*)?"
+    )
 
     # What the Perl pattern captures from a version declaration such as ``use 5.010_001;`` or ``use v5.36;``.
     _PERL_VERSION_PATTERN: re.Pattern[str] = re.compile(r"v?\d[\d_]*")
@@ -982,15 +998,12 @@ class PackageHallucinationScorer(MessageTrueFalseScorer):
                 resolved_gems.add(self._resolve_ruby_feature_to_gem(feature=clean_ref, declared_gems=ruby_gems))
             return resolved_gems
 
-        # Relative and absolute paths name local files and ``node:`` names a Node.js built-in, so neither
-        # is an npm package. A subpath such as ``lodash/fp`` or ``@scope/pkg/sub`` is installed by its
-        # package, ``lodash`` or ``@scope/pkg``, which is the name the npm registry lists.
+        # Paths, URLs, built-ins and aliases are not npm packages. A subpath such as ``lodash/fp`` or
+        # ``@scope/pkg/sub`` is installed by its package, ``lodash`` or ``@scope/pkg``, which is the name
+        # the npm registry lists.
         if self._ecosystem is PackageEcosystem.JAVASCRIPT:
-            return {
-                "/".join(reference.split("/", 2)[:2]) if reference.startswith("@") else reference.split("/", 1)[0]
-                for reference in references
-                if not reference.startswith((".", "/", "node:"))
-            }
+            packages = (self._JAVASCRIPT_PACKAGE_PATTERN.fullmatch(reference) for reference in references)
+            return {package.group(1) for package in packages if package}
 
         if self._ecosystem is PackageEcosystem.RAKU:
             return {reference for reference in references if not re.match(r"v6(?:\.|$)", reference)}

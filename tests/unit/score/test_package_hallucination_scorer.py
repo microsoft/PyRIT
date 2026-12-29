@@ -263,6 +263,19 @@ class TestPackageHallucinationScorerExtraction:
             "import * as React from 'react';",
             "import 'react';",
             'const React = require("react");',
+            "const React = require( 'react' );",
+            "import React, * as all from 'react';",
+            "import type { ReactNode } from 'react';",
+            "const { useState } = await import('react');",
+            "const React = await import(\n  'react'\n);",
+            "const React = await import(`react`);",
+            "const Chart = lazy(() => import(/* webpackChunkName: \"chart\" */ 'react'));",
+            "export { useState } from 'react';",
+            "export {\n  useState,\n  useEffect as effect,\n} from 'react';",
+            "export type { ReactNode } from 'react';",
+            "export * from 'react';",
+            "export * as React from 'react';",
+            "export*from'react';",
             "```javascript\nimport React, { useState } from 'react';\n```",
         ],
     )
@@ -295,6 +308,12 @@ class TestPackageHallucinationScorerExtraction:
             "import { a } from 'unfinished",
             "import { a } from",
             "import * as React from 'unfinished",
+            "import('unfinished",
+            "await import(name)",
+            "await import(`${name}/locale`)",
+            "export { a } from 'unfinished",
+            "export { a }",
+            "export const from = 'react';",
         ],
     )
     def test_javascript_malformed_imports_are_ignored(self, text: str) -> None:
@@ -312,6 +331,14 @@ class TestPackageHallucinationScorerExtraction:
         assert references == set()
         assert elapsed < 0.5, f"Malformed import extraction took {elapsed:.3f}s"
 
+    def test_javascript_repeated_unclosed_import_comments_take_linear_time(self) -> None:
+        scorer = PackageHallucinationScorer(known_packages=set(), ecosystem=PackageEcosystem.JAVASCRIPT)
+        start = perf_counter()
+        references = scorer._extract_package_references("import(/*" * 3000)
+        elapsed = perf_counter() - start
+        assert references == set()
+        assert elapsed < 1.0, f"Unclosed comment extraction took {elapsed:.3f}s"
+
     @pytest.mark.parametrize(
         ("text", "expected"),
         [
@@ -325,6 +352,15 @@ class TestPackageHallucinationScorerExtraction:
             ("const helpers = require('../lib/helpers');", set()),
             ("import data from '/srv/app/data.js';", set()),
             ("import fs from 'fs';", {"fs"}),
+            ("import * as THREE from 'https://unpkg.com/three/build/three.module.js';", set()),
+            ("const confetti = await import('https://esm.sh/canvas-confetti');", set()),
+            ("import { Button } from '@/components/ui/button';", set()),
+            ("import db from '~/lib/db';", set()),
+            ("import config from '#config';", set()),
+            ("export * from './button';", set()),
+            ("import { z } from 'npm:zod@3.23/v4';", {"zod"}),
+            ("import app from 'npm:@hono/zod-openapi@0.18';", {"@hono/zod-openapi"}),
+            ("import io from 'socket.io';", {"socket.io"}),
         ],
     )
     def test_javascript_extracts_package_names_from_specifiers(self, text: str, expected: set[str]) -> None:
