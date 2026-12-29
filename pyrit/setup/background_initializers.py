@@ -25,6 +25,19 @@ _jobs = _create_jobs()
 _held: ContextVar[list[PyRITInitializer] | None] = ContextVar("held_background_initializers", default=None)
 
 
+def get_initializer_jobs() -> BackgroundJobs[PyRITInitializer, None]:
+    """
+    Get the jobs of the background initializers, to see which still run or to wait for one.
+
+    Each job's key is its initializer. One that has ended is no longer listed, and the log says how it ended.
+    Setting PyRIT up again replaces these jobs, so call this each time instead of keeping the result.
+
+    Returns:
+        BackgroundJobs[PyRITInitializer, None]: The jobs of the current setup.
+    """
+    return _jobs
+
+
 @contextmanager
 def hold_background_initializers() -> Generator[Callable[[], None], None, None]:
     """

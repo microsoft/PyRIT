@@ -9,7 +9,13 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from pyrit.setup import IN_MEMORY, ConfigurationLoader, background_initializers, initialize_pyrit_async
+from pyrit.setup import (
+    IN_MEMORY,
+    ConfigurationLoader,
+    background_initializers,
+    get_initializer_jobs,
+    initialize_pyrit_async,
+)
 from pyrit.setup.background_initializers import hold_background_initializers, stop_background_initializers_async
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
@@ -53,7 +59,7 @@ async def _initialize_async(*initializers: PyRITInitializer) -> None:
 
 
 async def _finish_async() -> None:
-    jobs = background_initializers._jobs
+    jobs = get_initializer_jobs()
     for key in jobs.active_keys():
         await jobs.wait_async(key)
 
@@ -74,6 +80,23 @@ async def test_setup_starts_background_initializers_last_and_does_not_wait_async
     gate.set()
     await _finish_async()
     assert ran == ["normal", "quick", "slow"]
+
+
+async def test_a_caller_can_see_what_still_runs_and_wait_for_it_async() -> None:
+    ran: list[str] = []
+    gate = asyncio.Event()
+    slow = _RecordInBackground(ran=ran, name="slow", gate=gate)
+    quick = _RecordInBackground(ran=ran, name="quick")
+    await _initialize_async(slow, quick)
+    assert get_initializer_jobs().active_keys() == {slow, quick}
+
+    await get_initializer_jobs().wait_async(quick)
+    assert get_initializer_jobs().active_keys() == {slow}
+
+    gate.set()
+    await get_initializer_jobs().wait_async(slow)
+    assert not get_initializer_jobs().has_active_work()
+    assert ran == ["quick", "slow"]
 
 
 async def test_turning_background_off_makes_setup_wait_async() -> None:

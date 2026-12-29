@@ -136,6 +136,8 @@ initializers:
 
 `background: true` is an error for the other built-in initializers, because PyRIT needs what they set up. A custom initializer can opt in by setting `background = True` on its class.
 
+From Python, `get_initializer_jobs()` in `pyrit.setup` shows which are still running. To wait for one, call `await get_initializer_jobs().wait_async(initializer)` with the initializer you passed to `initialize_pyrit_async`.
+
 ```{important}
 The default initializers were consolidated and renamed as part of the cleanup leading up to the **v1.0.0** release. Configurations created before v1.0.0 may still reference the removed names `simple`, `airt`, `scenario_technique`, or `scenario_objective_list` — replace them with the current initializers listed above.
 ```

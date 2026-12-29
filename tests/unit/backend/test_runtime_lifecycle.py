@@ -1156,7 +1156,7 @@ async def test_startup_restores_an_entry_that_uses_a_startup_target_async(
 
 
 async def _finish_background_initializers_async() -> None:
-    jobs = background_initializers._jobs
+    jobs = background_initializers.get_initializer_jobs()
     for key in jobs.active_keys():
         await jobs.wait_async(key)
 
@@ -1178,7 +1178,7 @@ async def test_closing_services_stops_background_initializers_async() -> None:
     await close_services_async()
 
     assert stopped.is_set()
-    assert not background_initializers._jobs.has_active_work()
+    assert not background_initializers.get_initializer_jobs().has_active_work()
 
 
 @pytest.mark.usefixtures("patch_central_database")

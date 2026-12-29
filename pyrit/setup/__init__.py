@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.setup.background_initializers import get_initializer_jobs
     from pyrit.setup.background_jobs import (
         BackgroundJobs,
         JobAdmissionClosedError,
@@ -29,6 +30,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "MemoryDatabaseType": "pyrit.setup.initialization",
     "ConfigurationLoader": "pyrit.setup.configuration_loader",
     "BackgroundJobs": "pyrit.setup.background_jobs",
+    "get_initializer_jobs": "pyrit.setup.background_initializers",
     "JobAdmissionClosedError": "pyrit.setup.background_jobs",
     "JobConflictError": "pyrit.setup.background_jobs",
     "JobEnding": "pyrit.setup.background_jobs",
