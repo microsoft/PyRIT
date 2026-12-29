@@ -20,8 +20,6 @@ import {
   mergeClasses,
 } from '@fluentui/react-components'
 import {
-  CheckmarkCircleFilled,
-  DismissCircleFilled,
   ChevronRightRegular,
   ChevronDownRegular,
   EyeOffRegular,
@@ -49,8 +47,8 @@ import {
   targetUnderlyingModelName,
 } from '@/utils/targetIdentity'
 
+import CapabilityTags from './CapabilityTags'
 import {
-  CAPABILITY_COLUMNS,
   DEFAULT_TARGET_FILTERS,
   TARGET_ACCOUNT_LABELS,
   getTargetFilterOptions,
@@ -84,6 +82,7 @@ const COLUMN_TOOLTIPS = {
   endpoint: 'API endpoint URL the target sends requests to',
   inputs: 'Modalities the target accepts as input',
   outputs: 'Modalities the target can produce as output',
+  capabilities: 'The most important features the target supports. Hover over or select the last item for all of them.',
 } as const
 
 /** Render a row of modality icons; falls back to "—" when empty. Given file types, the file icon names them on hover. */
@@ -95,18 +94,6 @@ function ModalityCell({ modalities, fileTypes }: { modalities: string[] | undefi
     ? (modality: string, name: string) => (modality === 'binary_path' ? `${name}: ${describeFileTypes(fileTypes)}` : name)
     : undefined
   return <ModalityIcons modalities={modalities} labelFor={labelFor} />
-}
-
-/** Render a capability indicator: ✓ (green) / ✗ (red) / — (unknown). */
-function CapabilityCell({ value }: { value: boolean | undefined }) {
-  const styles = useTargetTableStyles()
-  if (value === undefined) {
-    return <Text size={200}>—</Text>
-  }
-  if (value) {
-    return <CheckmarkCircleFilled className={styles.capabilityIconSupported} />
-  }
-  return <DismissCircleFilled className={styles.capabilityIconUnsupported} />
 }
 
 /** Render the model cell with a tooltip when underlying model differs. */
@@ -247,22 +234,6 @@ function AccountCell({ target }: { target: TargetInstance }) {
   )
 }
 
-/** Render capability cells for a target. */
-function CapabilityCells({ target }: { target: TargetInstance }) {
-  const styles = useTargetTableStyles()
-  return (
-    <>
-      {CAPABILITY_COLUMNS.map(({ key }) => (
-        <TableCell key={key} className={styles.capabilityCell}>
-          <CapabilityCell
-            value={target.capabilities?.[key]}
-          />
-        </TableCell>
-      ))}
-    </>
-  )
-}
-
 /** Render expandable sub-rows for a RoundRobinTarget's inner targets. */
 function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, detectionVisible }: {
   parentKey: string
@@ -302,7 +273,9 @@ function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, d
           <TableCell className={styles.modalityCell}>
             <ModalityCell modalities={inner.capabilities?.supported_output_modalities} />
           </TableCell>
-          <CapabilityCells target={inner} />
+          <TableCell className={styles.capabilitiesCell}>
+            <CapabilityTags capabilities={inner.capabilities} />
+          </TableCell>
           <TableCell className={mergeClasses(styles.actionCell, detectionVisible && styles.actionCellBeforeDetection)} />
           {detectionVisible && <TableCell className={styles.detectionCell} />}
         </TableRow>
@@ -511,7 +484,7 @@ export default function TargetTable({
                   />
                 </TableHeaderCell>
               )}
-              <TableHeaderCell style={{ width: '280px' }}>
+              <TableHeaderCell style={{ width: '210px' }}>
                 <Tooltip content={COLUMN_TOOLTIPS.registryName} relationship="description">
                   <span className={styles.helpHeader}>Registry Name</span>
                 </Tooltip>
@@ -529,7 +502,7 @@ export default function TargetTable({
                   <span className={styles.helpHeader}>Model</span>
                 </Tooltip>
               </TableHeaderCell>
-              <TableHeaderCell style={{ width: '280px' }}>
+              <TableHeaderCell style={{ width: '200px' }}>
                 <Tooltip content={COLUMN_TOOLTIPS.endpoint} relationship="description">
                   <span className={styles.helpHeader}>Endpoint</span>
                 </Tooltip>
@@ -544,13 +517,11 @@ export default function TargetTable({
                   <span className={styles.helpHeader}>Outputs</span>
                 </Tooltip>
               </TableHeaderCell>
-              {CAPABILITY_COLUMNS.map(({ key, label, tooltip }) => (
-                <TableHeaderCell key={key} className={styles.capabilityCell}>
-                  <Tooltip content={tooltip} relationship="description">
-                    <span className={styles.helpHeader}>{label}</span>
-                  </Tooltip>
-                </TableHeaderCell>
-              ))}
+              <TableHeaderCell className={styles.capabilitiesCell}>
+                <Tooltip content={COLUMN_TOOLTIPS.capabilities} relationship="description">
+                  <span className={styles.helpHeader}>Capabilities</span>
+                </Tooltip>
+              </TableHeaderCell>
               <TableHeaderCell className={actionCellClassName}>
                 Actions
               </TableHeaderCell>
@@ -571,7 +542,7 @@ export default function TargetTable({
                   name={target.target_registry_name}
                   identity={target.identifier}
                   identityHeading={originHeading(target.origin, 'target')}
-                  columns={8 + CAPABILITY_COLUMNS.length + Number(selectionVisible) + Number(detectionVisible)}
+                  columns={9 + Number(selectionVisible) + Number(detectionVisible)}
                   expanded={expandedIdentities.has(target.target_registry_name)}
                   onToggle={() => toggleIdentity(target.target_registry_name)}
                   leadingCell={selectionVisible && (
@@ -645,7 +616,9 @@ export default function TargetTable({
                   <TableCell className={styles.modalityCell}>
                     <ModalityCell modalities={target.capabilities?.supported_output_modalities} />
                   </TableCell>
-                  <CapabilityCells target={target} />
+                  <TableCell className={styles.capabilitiesCell}>
+                    <CapabilityTags capabilities={target.capabilities} />
+                  </TableCell>
                   <TableCell className={actionCellClassName}>
                     <div className={styles.rowActions}>
                       <Tooltip

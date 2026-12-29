@@ -135,7 +135,8 @@ def match_attacks_to_plan(
     if missing_groups:
         raise ValueError(
             f"Scenario result id '{scenario_result_id}' cannot resume: "
-            f"{len(missing_groups)} planned atomic group(s) are no longer reconstructable."
+            f"{len(missing_groups)} planned atomic group(s) are no longer reconstructable. "
+            "Drop scenario_result_id to start a new run."
         )
     for planned_group in stored_plan.atomic_groups:
         rebuilt = {seed_group.logical_id for seed_group in current_by_id[planned_group.id].seed_groups}

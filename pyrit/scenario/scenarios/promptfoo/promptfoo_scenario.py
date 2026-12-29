@@ -82,6 +82,9 @@ class PromptfooScenario(DatasetConfigurationScenario):
     """
 
     VERSION: int
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Promptfoo scenarios run only tests from datasets that store the rubric to grade them with."
+    )
     DEFAULT_NUM_TESTS: ClassVar[int] = 5
     #: ``basic`` already sends each test unchanged, so a baseline would repeat it.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled

@@ -25,6 +25,8 @@ export interface ReadinessCheck {
   shown: ScenarioReadiness | null
   /** Check the current request again, such as after a server or network failure. */
   retry: () => void
+  /** Take a refused launch as the answer to the current request, since a launch checks more than readiness does. */
+  refuse: (err: unknown) => void
 }
 
 /** A failed check. */
@@ -137,8 +139,11 @@ export function useReadinessCheck<Request>({
   const retry = useCallback(() => {
     setAttempt((value) => value + 1)
   }, [])
-  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, shown: null, retry }
+  const refuse = useCallback((err: unknown) => {
+    if (requestKey !== null) setAnswer({ requestKey, attempt, readiness: readinessFailure(err) })
+  }, [requestKey, attempt])
+  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, shown: null, retry, refuse }
   const readiness = answer?.requestKey === requestKey && answer.attempt === attempt ? answer.readiness : LOADING
   const shown = readiness.state === 'ready' ? readiness.readiness : readiness.state === 'loading' ? lastAnswer : null
-  return { readiness, shown, retry }
+  return { readiness, shown, retry, refuse }
 }

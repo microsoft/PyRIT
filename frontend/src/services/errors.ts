@@ -196,6 +196,14 @@ export function seedGroupSelectionProblems(error: ApiError): SeedGroupSelectionP
   return data.problems.filter(isSeedGroupSelectionProblem)
 }
 
+/**
+ * What a refused selection says, each reason once and without the positions and IDs the error's detail names its
+ * entries by, since the form marks their rows. Null when the refusal names no entry.
+ */
+export function selectionProblemsMessage(problems: readonly SeedGroupSelectionProblem[]): string | null {
+  return [...new Set(problems.map(({ detail }) => detail))].join(' ') || null
+}
+
 /** Problem type the backend gives a scenario delete it refused because presets use the scenario. */
 const SCENARIO_PRESET_IN_USE_ERROR_TYPE = '/errors/scenario-preset-in-use'
 
