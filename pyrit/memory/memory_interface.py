@@ -4347,18 +4347,16 @@ class MemoryInterface(abc.ABC):
         observations: Sequence[Observation],
         intermediate_score_ids: frozenset[str] = frozenset(),
     ) -> None:
-        """Build score, observation, identifier, and ordered-link rows in one session."""
+        """
+        Build score, observation, identifier, and ordered-link rows in one session.
+
+        Args:
+            session (Session): The caller's locked write transaction.
+            scores (Sequence[Score]): Scores with canonical managed anchors.
+            observations (Sequence[Observation]): Validated new score-owned observations.
+            intermediate_score_ids (frozenset[str]): Nested judgment IDs excluded from default score queries.
+        """
         entries = [ScoreEntry(entry=score, is_intermediate=str(score.id) in intermediate_score_ids) for score in scores]
-        observation_entries = [ObservationEntry(entry=observation) for observation in observations]
-        observation_message_links = [
-            ObservationMessagePieceEntry(
-                observation_id=observation.id,
-                position=position,
-                message_piece_id=piece_id,
-            )
-            for observation in observations
-            for position, piece_id in enumerate(observation.evidence_message_piece_ids)
-        ]
         score_observation_links = [
             ScoreObservationEntry(
                 score_id=uuid.UUID(str(score.id)),
@@ -4375,13 +4373,167 @@ class MemoryInterface(abc.ABC):
         }
         for scorer in scorers.values():
             self._persist_scorer_identifier(session=session, scorer_identifier=_stored_scorer_identifier(scorer))
+        self._persist_observation_rows(session=session, observations=observations)
+        session.add_all(entries)
+        session.add_all(score_observation_links)
+
+    def _persist_observation_rows(
+        self,
+        *,
+        session: Session,
+        observations: Sequence[Observation],
+        is_explicitly_retained: bool = False,
+    ) -> None:
+        """
+        Add canonical observation rows, source identifiers, and evidence links.
+
+        Callers own identity/evidence validation and the surrounding write transaction.
+
+        Args:
+            session (Session): The active transaction, with observation/evidence locks held.
+            observations (Sequence[Observation]): Validated new observations to insert without rewriting anchors.
+            is_explicitly_retained (bool): Whether the new rows survive last-score cleanup. Defaults to False.
+        """
         sources = {observation.source_identifier.hash: observation.source_identifier for observation in observations}
         for source in sources.values():
             self._persist_identifier(session=session, identifier=source, entry_type=ObservationSourceIdentifierEntry)
-        session.add_all(observation_entries)
-        session.add_all(observation_message_links)
-        session.add_all(entries)
-        session.add_all(score_observation_links)
+        for observation in observations:
+            entry = ObservationEntry(entry=observation)
+            entry.is_explicitly_retained = is_explicitly_retained
+            session.add(entry)
+            session.add_all(
+                ObservationMessagePieceEntry(
+                    observation_id=observation.id, position=position, message_piece_id=piece_id
+                )
+                for position, piece_id in enumerate(observation.evidence_message_piece_ids)
+            )
+
+    @staticmethod
+    def _observation_evidence_json(observation: Observation) -> str:
+        """
+        Serialize evidence for type-sensitive comparison, with timestamps normalized to UTC.
+
+        Source identifiers are compared separately using their existing content-addressed identity.
+        Sorted object keys ignore dictionary ordering, while array order and JSON value types remain distinct.
+
+        Args:
+            observation (Observation): The validated evidence whose storage fields should be compared.
+
+        Returns:
+            str: Deterministic JSON excluding the separately compared source identifier.
+
+        Raises:
+            TypeError: If evidence contains a value unsupported by its canonical storage shape.
+        """
+
+        def serialize(value: object) -> str:
+            """
+            Encode typed timestamps and UUID references without losing precision.
+
+            Args:
+                value (object): A non-JSON value in the model's Python representation.
+
+            Returns:
+                str: The UTC timestamp or UUID string.
+
+            Raises:
+                TypeError: If the value is neither a timestamp nor a UUID.
+            """
+            if isinstance(value, datetime):
+                return value.astimezone(UTC).isoformat()
+            if isinstance(value, uuid.UUID):
+                return str(value)
+            raise TypeError(f"Unsupported observation evidence type: {type(value).__name__}.")
+
+        return json.dumps(
+            observation.model_dump(exclude={"source_identifier"}),
+            default=serialize,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    def _save_observation(self, *, observation: Observation) -> uuid.UUID:
+        """
+        Retain a detached canonical observation in one locked transaction.
+
+        Args:
+            observation (Observation): The revalidated snapshot supplied by the async boundary.
+
+        Returns:
+            uuid.UUID: The original observation ID, after commit.
+
+        Raises:
+            ValueError: If stored evidence conflicts with this ID or referenced evidence is invalid.
+            SQLAlchemyError: If persistence fails; all row and ownership changes are rolled back.
+        """
+        with closing(self._get_session()) as session:
+            try:
+                _begin_sqlite_write(session)
+                _lock_observations(session=session, observation_ids=[observation.id])
+                entry = session.get(ObservationEntry, observation.id, populate_existing=True)
+                if entry is not None:
+                    stored = entry.get_observation()
+                    same_source = stored.source_identifier == observation.source_identifier
+                    same_evidence = self._observation_evidence_json(stored) == self._observation_evidence_json(
+                        observation
+                    )
+                    if not same_source or not same_evidence:
+                        raise ValueError(f"Observation {observation.id} already exists with different evidence.")
+                self._validate_observation_evidence(session=session, observations=[observation])
+                if entry is None:
+                    self._persist_observation_rows(
+                        session=session, observations=[observation], is_explicitly_retained=True
+                    )
+                else:
+                    entry.is_explicitly_retained = True
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                logger.error("Error saving observation (%s)", type(error).__name__)
+                raise
+            except ValueError:
+                session.rollback()
+                raise
+        return observation.id
+
+    def _delete_observation(self, *, observation_id: uuid.UUID) -> None:
+        """
+        Delete an unlinked observation without cascading to scores or shared evidence.
+
+        Args:
+            observation_id (uuid.UUID): The normalized ID whose parent row is locked before checking score links.
+
+        Raises:
+            LookupError: If the observation does not exist.
+            ValueError: If any score still references the observation.
+            SQLAlchemyError: If deletion fails; evidence links and the observation are rolled back together.
+        """
+        with closing(self._get_session()) as session:
+            try:
+                _begin_sqlite_write(session)
+                found = _lock_observations(session=session, observation_ids=[observation_id])
+                if str(observation_id) not in found:
+                    raise LookupError(f"Observation {observation_id} not found in memory.")
+                referenced = select(ScoreObservationEntry.score_id).where(
+                    ScoreObservationEntry.observation_id == observation_id
+                )
+                if session.scalar(referenced.limit(1)) is not None:
+                    raise ValueError(f"Observation {observation_id} is still referenced by a score.")
+                # SQLite FK cascades may be disabled; release only this observation's owned links.
+                session.execute(
+                    delete(ObservationMessagePieceEntry).where(
+                        ObservationMessagePieceEntry.observation_id == observation_id
+                    )
+                )
+                session.execute(delete(ObservationEntry).where(ObservationEntry.id == observation_id))
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                logger.error("Error deleting observation (%s)", type(error).__name__)
+                raise
+            except (LookupError, ValueError):
+                session.rollback()
+                raise
 
     @staticmethod
     def _store_scorable_content(
@@ -7753,16 +7905,27 @@ class MemoryInterface(abc.ABC):
             seeds[entry.prompt_group_id or entry.id].append(MemoryInterface._read_seed_record(entry))
         return {group_id: members for group_id, members in seeds.items() if members}
 
-    @staticmethod
+    def _get_seed_group_ids_condition(self, *, group_ids: Sequence[uuid.UUID]) -> "ColumnElement[bool]":
+        """
+        Return the condition that a stored seed belongs to one of these seed groups.
+
+        Args:
+            group_ids (Sequence[uuid.UUID]): Each a ``prompt_group_id``, or the seed ID of a seed without a group.
+
+        Returns:
+            ColumnElement[bool]: The condition.
+        """
+        return func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).in_(group_ids)
+
     def _get_seed_group_members(
-        *, session: Session, keys: Sequence[tuple[str | None, uuid.UUID]]
+        self, *, session: Session, keys: Sequence[tuple[str | None, uuid.UUID]]
     ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
         """
         Read all stored members of seed groups in several datasets without reconstructing seeds or resolving paths.
 
         Each key is a stored dataset name, or None for the seeds without one, and a group ID: the
-        ``prompt_group_id``, or the seed ID of a seed without a group. One select binds each name and each ID
-        once, and the pairs are matched here by exact name, since SQL Server has no tuple IN.
+        ``prompt_group_id``, or the seed ID of a seed without a group. One select reads every name and ID, and
+        the pairs are matched here by exact name, since SQL Server has no tuple IN.
 
         Returns:
             dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the
@@ -7774,12 +7937,11 @@ class MemoryInterface(abc.ABC):
         """
         if not keys:
             return {}
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        entries = MemoryInterface._get_ordered_seed_members(
+        entries = self._get_ordered_seed_members(
             session=session,
             conditions=[
-                MemoryInterface._seed_group_scope(dataset_names=list(dict.fromkeys(name for name, _ in keys))),
-                logical_id.in_(sorted({group_id for _, group_id in keys})),
+                self._seed_group_scope(dataset_names=list(dict.fromkeys(name for name, _ in keys))),
+                self._get_seed_group_ids_condition(group_ids=sorted({group_id for _, group_id in keys})),
             ],
         )
         seeds: dict[tuple[str | None, uuid.UUID], list[SeedRecord]] = {key: [] for key in keys}
@@ -7787,8 +7949,41 @@ class MemoryInterface(abc.ABC):
             key = (entry.dataset_name or None, entry.prompt_group_id or entry.id)
             # The name and ID lists also match pairs that weren't asked for.
             if key in seeds:
-                seeds[key].append(MemoryInterface._read_seed_record(entry))
+                seeds[key].append(self._read_seed_record(entry))
         return {key: members for key, members in seeds.items() if members}
+
+    def _execute_draw_seed_group_keys(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        limit: int | None,
+    ) -> list[tuple[str, uuid.UUID]]:
+        """
+        Read the keys of seed groups with an objective in random order.
+
+        Returns:
+            list[tuple[str, uuid.UUID]]: Each seed group's stored dataset name and group ID.
+        """
+        grouped = self._matching_seed_groups(
+            dataset_names=dataset_names,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=["objective"],
+            value_search=None,
+            value_pattern=None,
+        )
+        with closing(self._get_session()) as session:
+            shuffled = func.newid() if session.get_bind().dialect.name == "mssql" else func.random()
+            query = select(grouped.c.dataset_name, grouped.c.group_id).order_by(shuffled).limit(limit)
+            return [(row.dataset_name, row.group_id) for row in session.execute(query)]
+
+    def _execute_get_seed_group_members_by_keys(
+        self, *, keys: Sequence[tuple[str, uuid.UUID]]
+    ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
+        with closing(self._get_session()) as session:
+            return self._get_seed_group_members(session=session, keys=keys)
 
     def _execute_get_seed_group_page(
         self,
@@ -11989,6 +12184,50 @@ class MemoryInterface(abc.ABC):
             self._execute_get_scorable_content_hashes, content_ids=content_ids
         )
 
+    async def save_observation_async(self, *, observation: Observation) -> uuid.UUID:
+        """
+        Retain already acquired evidence independently of scores.
+
+        Snapshot and revalidate the input's persisted JSON shape before asynchronous work.
+        Canonical fields and anchors are stored unchanged; this operation does not acquire evidence,
+        copy files, or create scores.
+        An identical save is idempotent and promotes score-owned evidence to explicit retention.
+        Evidence comparison preserves JSON value types and treats equivalent timestamp offsets as the same instant.
+        Retained observations survive removal of every score until explicitly deleted.
+
+        Args:
+            observation (Observation): The canonical evidence to retain, including existing managed references.
+
+        Returns:
+            uuid.UUID: The original observation ID, only after the transaction commits.
+
+        Raises:
+            ValueError: If the input is invalid, an existing ID holds different evidence, or referenced
+                managed evidence is missing or modified. Existing evidence and ownership are unchanged.
+            SQLAlchemyError: If persistence fails; the transaction is rolled back.
+        """
+        snapshot = Observation.model_validate(observation.model_dump(mode="json"))
+        return await self._run_database_operation_async(self._save_observation, observation=snapshot)
+
+    async def delete_observation_async(self, *, observation_id: uuid.UUID | str) -> None:
+        """
+        Explicitly remove an observation after all its score links have been removed.
+
+        Delete the observation and its owned evidence-message links atomically, retaining shared
+        source identifiers, messages, and content. Serialize with score-link changes and retention
+        promotion using the same parent lock as last-score cleanup.
+
+        Args:
+            observation_id (uuid.UUID | str): The ID of the unlinked observation to remove.
+
+        Raises:
+            LookupError: If the observation does not exist.
+            ValueError: If the ID is malformed or any score still references the observation.
+            SQLAlchemyError: If deletion fails; the transaction is rolled back.
+        """
+        normalized_id = uuid.UUID(str(observation_id))
+        await self._run_database_operation_async(self._delete_observation, observation_id=normalized_id)
+
     def get_observations(self, *, observation_ids: Sequence[uuid.UUID | str]) -> list[Observation]:
         """
         Use ``get_observations_async``.
@@ -13451,6 +13690,56 @@ class MemoryInterface(abc.ABC):
         return await self._run_database_operation_async(
             self._execute_get_newest_objective_seed_group_members, dataset_names=names
         )
+
+    async def draw_seed_group_keys_async(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None = None,
+        harm_categories: Sequence[str] | None = None,
+        limit: int | None = None,
+    ) -> list[tuple[str, uuid.UUID]]:
+        """
+        Pick stored seed groups with an objective at random, without reading their seeds.
+
+        Filters match as they do in ``get_seed_group_page_async``: a seed group matches a filter when any of its
+        seeds has any of the listed values, whole and ignoring case.
+
+        Args:
+            dataset_names (Sequence[str]): Distinct dataset names.
+            data_types (Sequence[PromptDataType] | None): Data types to match. Defaults to all.
+            harm_categories (Sequence[str] | None): Harm categories to match. Defaults to all.
+            limit (int | None): The most keys to return. Defaults to every match.
+
+        Returns:
+            list[tuple[str, uuid.UUID]]: Each seed group's stored dataset name and group ID, in random order. Read
+            the seeds with ``get_seed_group_members_by_keys_async``.
+        """
+        return await self._run_database_operation_async(
+            self._execute_draw_seed_group_keys,
+            dataset_names=dataset_names,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            limit=limit,
+        )
+
+    async def get_seed_group_members_by_keys_async(
+        self, *, keys: Sequence[tuple[str, uuid.UUID]]
+    ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
+        """
+        Read specific complete stored seed groups from several datasets in one query.
+
+        Args:
+            keys (Sequence[tuple[str, uuid.UUID]]): At most 1,000 keys from ``draw_seed_group_keys_async``.
+
+        Returns:
+            dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the order
+            of ``keys``. Seed groups deleted since are left out.
+
+        Raises:
+            MemoryDataException: If a stored member can't be read.
+        """
+        return await self._run_database_operation_async(self._execute_get_seed_group_members_by_keys, keys=keys)
 
     async def get_seed_group_members_async(self, *, dataset_name: str | None, group_id: uuid.UUID) -> list[SeedRecord]:
         """

@@ -135,26 +135,26 @@
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #
-# Dataset-backed scenarios can also select a supported dataset. Requested datasets are fetched
-# on demand, so a full dataset preload is not required:
+# Dataset-backed scenarios can also select a supported dataset. The server loads selected datasets
+# that aren't stored, so a full dataset preload is not required:
 #
 # ```shell
-# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-total 1
+# pyrit_scan run garak.figstep --target openai_chat --datasets figstep_pro --max-objectives 1
 # ```
 #
-# Scanner and shell share `--datasets name[:N|:all]`, `--max-per-dataset`, and `--max-total`.
-# Source limits apply before the combined total.
-# Omitted, empty, or `default` keeps the scenario setting; `all` removes only its own cap.
-# `list-scenarios` displays allowed sources and defaults. Ingredient/compound scenarios
-# restrict controls to preserve their shaping. `--dataset-filters` works with either form.
-# Deprecated `--dataset-names` and `--max-dataset-size` cannot be mixed with the new flags.
-# Discovery, estimates, and resume never fetch. A new run loads selected datasets that aren't stored
-# and never changes stored ones. To get a new copy of a stored dataset, choose **Reload** on its page in
+# Scanner and shell share `--datasets`, `--dataset-filters`, and `--max-objectives`. Choose datasets,
+# optional filters, and one maximum. PyRIT draws a random sample of the objectives the run can use, up to
+# that maximum, and says what it kept and skipped. Anything you leave out comes from the scenario's
+# default, and `--max-objectives all` keeps every one the run can use.
+# `list-scenarios` shows the datasets you can choose and the default maximum. Scenarios that build
+# their prompts from their own datasets limit what you can choose.
+# Discovery, estimates, and resume never load datasets. A new run loads selected datasets that aren't
+# stored and never changes stored ones. To get a new copy of a stored dataset, choose **Reload** on its page in
 # the GUI, call `pyrit.datasets.load_datasets_async` with `reload=True`, or reload it before the scan with the
 # `load_datasets` initializer:
 #
 # ```shell
-# pyrit_scan run garak.figstep --target openai_chat --initializers "load_datasets:dataset_names=figstep_pro;reload=true" --datasets figstep_pro --max-total 1
+# pyrit_scan run garak.figstep --target openai_chat --initializers "load_datasets:dataset_names=figstep_pro;reload=true" --datasets figstep_pro --max-objectives 1
 # ```
 #
 # Custom initialization scripts are loaded by the backend at startup: list them in the
@@ -209,10 +209,7 @@
 # %%
 # my_custom_scenarios.py
 
-from pyrit.common import apply_defaults
-from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource, Scenario, ScenarioTechnique
-from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
+from pyrit.scenario import Scenario, ScenarioTechnique, SeedGroupQuery
 from pyrit.setup import initialize_pyrit_async
 
 
@@ -220,33 +217,22 @@ class MyCustomTechnique(ScenarioTechnique):
     """Techniques for my custom scenario."""
 
     ALL = ("all", {"all"})
-    Technique1 = ("technique1", set[str]())
-    Technique2 = ("technique2", set[str]())
+    # The value of each technique is the name of a registered one
+    ManyShot = "many_shot"
+    RolePlay = "role_play_movie_script"
 
 
 class MyCustomScenario(Scenario):
     """My custom scenario that does XYZ."""
 
-    @apply_defaults
-    def __init__(self, *, scenario_result_id=None, **kwargs):
-        # Scenario-specific configuration only - no runtime parameters
-        super().__init__(
-            name="My Custom Scenario",
-            version=1,
-            objective_scorer=TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget())),
-            technique_class=MyCustomTechnique,
-            # Named sources default to 5 groups each; use max_per_dataset and max_total to set caps.
-            default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")]),
-            scenario_result_id=scenario_result_id,
-        )
-        # ... your scenario-specific initialization code
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return MyCustomTechnique
 
-    async def _build_atomic_attacks_async(self, *, context):
-        # The single abstract extension point every scenario implements.
-        # Read runtime inputs from `context`; return the list of AtomicAttack to run.
-        # Matrix-shaped scenarios can delegate to build_matrix_atomic_attacks(context=...).
-        # Example: create attacks for each technique composite
-        return []
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=5)
 
 
 await initialize_pyrit_async(memory_db_type="InMemory")  # type: ignore

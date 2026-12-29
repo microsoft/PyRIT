@@ -189,9 +189,7 @@ export default function DatasetSelection() {
       </div>
       {editable && (
         <SeedEditDrawer
-          datasetName={dataset.name}
-          stored={dataset.loaded}
-          providerAvailable={dataset.provider_available}
+          dataset={{ name: dataset.name, stored: dataset.loaded, providerAvailable: dataset.provider_available }}
           state={editor.editor}
           harmCategories={dataset.harm_categories}
           onChange={editor.change}

@@ -54,8 +54,9 @@ suite_registry = ScenarioSuiteRegistry.get_registry_singleton()
 # Only the jailbreak preset includes a baseline, and these presets are hidden from the
 # individual Scanner list. Scoring follows the existing scenario defaults.
 #
-# The presets fetch `airt_harms` only if it is missing from memory. To get a new copy,
-# run the `load_datasets` initializer with `dataset_names=airt_harms;reload=true` before launch.
+# The suite loads `airt_harms` if it isn't stored yet. To get a new copy, choose **Reload** on its
+# page under Datasets, or run the `load_datasets` initializer with
+# `dataset_names=airt_harms;reload=true`.
 
 # %%
 await ScenarioSuiteInitializer().initialize_async()  # type: ignore
@@ -89,7 +90,7 @@ for entry in suite.entries:
 # backs the GUI Scanner, preflights every entry before submitting any of them. It then queues
 # each preset as an ordinary scenario run against `openai_chat`, in order. Runs use the
 # configured default adversarial and scoring roles unless the request overrides them. Each
-# run fetches the shared objective dataset on demand and records the suite identity on its
+# run loads the shared objective dataset if it isn't stored, and records the suite identity on its
 # scenario result. The initializer itself never executes attacks.
 
 # %%

@@ -114,7 +114,7 @@ metadata = RequestGenerationConfig(grammar=grammar).to_metadata()
 
 A `PromptTarget` is a generic place to send a prompt. With PyRIT, the idea is that it will eventually be consumed by an AI application, but that doesn't have to be immediate. For example, you could have a SharePoint target. Everything you send a prompt to is a `PromptTarget`. Most attacks need the target's responses, so they require `supports_responses`. `PromptSendingAttack` and the attacks built on it also work with write-only targets such as `TextTarget` and `AzureBlobStorageTarget`: the request is never scored as a response, and only scorers that judge side effects (such as `FileWriteScorer`) decide the outcome.
 
-With some algorithms, you want to send a prompt, set a system prompt, and modify conversation history (including PAIR [@chao2023pair], TAP [@mehrotra2023tap], and flip attack [@liu2024flipattack]). These algorithms require a target whose [`TargetCapabilities`](#target-capabilities) declare both `supports_multi_turn=True` and `supports_editable_history=True` — i.e. you can modify a conversation history. Consumers express this requirement via `CHAT_TARGET_REQUIREMENTS` and validate it against `target.configuration` at construction time. See [Target Capabilities](#target-capabilities) below for the full list of capabilities and how they compose into a `TargetConfiguration`.
+With some algorithms, you want to send a prompt, set a system prompt, and modify conversation history (including PAIR [@chao2023pair], TAP [@mehrotra2023tap], and flip attack [@liu2024flipattack]). These algorithms require a target whose [`TargetCapabilities`](#target-capabilities) declare both `supports_multi_turn=True` and `supports_editable_history=True` — i.e. you can modify a conversation history. Consumers express this requirement via `CHAT_TARGET_REQUIREMENTS` and validate it against `target.configuration` at construction time. See [Target Capabilities](#target-capabilities) below for the full list.
 
 Note: The previous `PromptChatTarget` class has been **removed**. Use `PromptTarget` directly with a `TargetConfiguration` declaring `supports_multi_turn=True` and `supports_editable_history=True`. See [Target Capabilities](#target-capabilities) for details.
 
@@ -313,17 +313,7 @@ response, not just a non-empty error. It does not create Azure resources.
 (target-capabilities)=
 ## Target Capabilities
 
-Every `PromptTarget` exposes a `TargetConfiguration` (via `target.configuration`) that declares what the target natively supports. This lets attacks, converters, and scorers reason about whether a given target is suitable for a given workflow — and, where possible, adapt automatically when a capability is missing.
-
-A `TargetConfiguration` composes three concerns:
-
-- **`TargetCapabilities`** — an immutable, declarative description of what the target natively supports.
-- **`CapabilityHandlingPolicy`** — for each capability that *can* be adapted, whether to `ADAPT` (apply a normalization step to work around the gap) or `RAISE` (fail immediately).
-- **`ConversationNormalizationPipeline`** — the ordered set of normalizers derived from the gap between the declared capabilities and the policy.
-
-### Capabilities
-
-`TargetCapabilities` declares the following flags:
+A target declares what it can do in `TargetCapabilities`, so scenarios, attacks, converters, and scorers can tell whether it suits them before they send anything:
 
 | Capability                       | Meaning                                                                                                                                  |
 |----------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
@@ -331,111 +321,27 @@ A `TargetConfiguration` composes three concerns:
 | `supports_multi_message_pieces`  | The target accepts more than one `MessagePiece` in a single request (e.g. text + image in one message).                                  |
 | `supports_editable_history`      | The conversation history can be modified after the fact. Implies `supports_multi_turn`. Required for attacks that rewrite prior turns.   |
 | `supports_system_prompt`         | The target natively supports a system-role message.                                                                                      |
+| `supports_prefill`               | The target can send a reply that the caller has started, for the model to continue.                                                      |
 | `supports_json_output`           | The target supports a "json" response format that guarantees valid JSON output.                                                          |
 | `supports_json_schema`           | The target supports constraining output to a caller-provided JSON schema.                                                                |
 | `supports_temperature`           | The adapter and configured model mode support per-request temperature overrides.                                                        |
+| `supports_logprobs`              | The target can return the log probability of each token in a reply.                                                                      |
 | `supports_grammar`               | The adapter can constrain one request's output with a request-local grammar (`GrammarSpec`).                                             |
+| `supports_streaming_audio`       | The target can stream audio in a live session, which `BargeInAttack` needs.                                                              |
+| `supports_web_search`            | Web search is set up and available to the model.                                                                                         |
 | `supports_function_tools`        | Function tools are configured and advertised to the model. OpenAI and LiteLLM targets set this from their configured and declared tools. |
 | `supports_responses`             | The target replies to requests. Defaults to `True`; write-only targets such as `TextTarget` and `AzureBlobStorageTarget` declare `False`. |
 | `input_modalities`               | The set of input modality combinations the target accepts (e.g. `{text}`, `{text, image_path}`).                                         |
 | `output_modalities`              | The set of output modality combinations the target produces.                                                                             |
 | `input_file_types`               | The file types accepted as `binary_path` input: MIME types (`application/pdf`), families (`text/*`), or `*/*` (the default) for any file. |
 
-Each target class defines defaults; instances can override individual capabilities when they depend on deployment configuration (e.g. `HTTPTarget`, `PlaywrightTarget`).
+Each target class has defaults, and you can change them for one target. Temperature also depends on that target's settings, as [Runtime generation configuration](#runtime-generation-configuration) explains.
 
-For well-known underlying models, you can look up a profile with `get_known_capabilities(underlying_model="gpt-4o")` from `pyrit.prompt_target`.
-Profiles alone do not determine runtime temperature support; check the instance's
-capabilities and `generation_range(capability=CapabilityName.TEMPERATURE)` as described under
-[Runtime generation configuration](#runtime-generation-configuration).
+These guides have examples you can run:
 
-Tool-call history uses the existing `function_call` and `function_call_output` input
-modalities. These describe acceptance of prior calls and results, not tool execution.
-See [Target Capabilities](./6_1_target_capabilities.ipynb) for examples.
-
-### How consumers use capabilities
-
-Components that need a particular capability declare it as a `TargetRequirements` and validate at construction time:
-
-```python
-from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS
-
-CHAT_TARGET_REQUIREMENTS.validate(target=target)
-```
-
-`TargetRequirements.validate` collects every missing capability and raises a single `ValueError`. For one-off checks against a single capability you can also call `target.configuration.ensure_can_handle(capability=...)` directly.
-
-`TargetRequirements` can also enforce **modality** constraints via `required_input_modalities` and `required_output_modalities`. Each entry is a set of `PromptDataType` values the consumer needs the target to accept (or produce). At least one of the target's modality combos must be a superset of each required combo:
-
-```python
-from pyrit.prompt_target import TargetRequirements
-
-# A consumer that requires image input and text output
-VISION_REQUIREMENTS = TargetRequirements(
-    required_input_modalities=frozenset({frozenset({"image_path"})}),
-    required_output_modalities=frozenset({frozenset({"text"})}),
-)
-VISION_REQUIREMENTS.validate(target=target)
-```
-
-A consumer that sends files lists their MIME types in `required_input_file_types`. The target must accept `binary_path` input, and its `input_file_types` must cover each listed type:
-
-```python
-PDF_REQUIREMENTS = TargetRequirements(required_input_file_types=frozenset({"application/pdf"}))
-PDF_REQUIREMENTS.validate(target=target)
-```
-
-### Adapting vs raising
-
-Some capability gaps can be papered over by PyRIT itself. For example, a single-turn target can be made to *appear* multi-turn by flattening the conversation history into a single prompt before sending. The `CapabilityHandlingPolicy` controls this on a per-capability basis:
-
-- `UnsupportedCapabilityBehavior.RAISE` — fail at construction time. This is the safe default.
-- `UnsupportedCapabilityBehavior.ADAPT` — run the corresponding normalizer in the conversation pipeline before the target sees the messages.
-
-Non-adaptable capabilities (e.g. `supports_editable_history`) are not represented in the policy at all; requesting them on a target that lacks them always raises.
-
-### Overriding capabilities per instance
-
-For targets whose capabilities depend on deployment (HTTP endpoints, Playwright-driven UIs, custom backends), pass a `TargetConfiguration` to the constructor:
-
-```python
-from pyrit.prompt_target.common.target_capabilities import TargetCapabilities
-from pyrit.prompt_target.common.target_configuration import TargetConfiguration
-
-config = TargetConfiguration(
-    capabilities=TargetCapabilities(
-        supports_multi_turn=True,
-        supports_editable_history=True,
-        supports_system_prompt=True,
-    ),
-)
-target = MyHTTPTarget(custom_configuration=config, ...)
-```
-
-The full implementation lives in [`pyrit/prompt_target/common/target_capabilities.py`](https://github.com/microsoft/PyRIT/blob/main/pyrit/prompt_target/common/target_capabilities.py) and [`pyrit/prompt_target/common/target_configuration.py`](https://github.com/microsoft/PyRIT/blob/main/pyrit/prompt_target/common/target_configuration.py). For runnable examples — inspecting capabilities on a real target, comparing known model profiles, and `ADAPT` vs `RAISE` in action — see [Target Capabilities](./6_1_target_capabilities.ipynb).
-
-### Discovering live target capabilities
-
-Declared capabilities describe what a target *should* support. For deployments where actual behavior is uncertain — custom OpenAI-compatible endpoints, gateways that strip features, models whose support drifts — you can probe what the target *actually* accepts at runtime:
-
-```python
-from pyrit.prompt_target import discover_target_capabilities_async
-
-# Probe boolean capabilities and input modalities, returning a
-# best-effort TargetCapabilities:
-queried = await discover_target_capabilities_async(target=target)
-```
-
-Each probe sends a minimal request (bounded by `per_probe_timeout_s`, default 30s, with one retry on transient errors) and only marks a capability or modality as supported if the call returns cleanly. `discover_target_capabilities_async` returns a merged view: probed where possible, declared where probing is unavailable or out of scope. "Supported" here means *the request was accepted* — a target that silently ignores a system prompt or `response_format` directive is still reported as supporting it, so validate response content out of band when the distinction matters. This function is not safe to call concurrently with other operations on the same target instance: it temporarily mutates `target._configuration` and writes probe rows to memory (rows are tagged with `prompt_metadata["capability_probe"] == "1"` for filtering). See [Target Capabilities](./6_1_target_capabilities.ipynb) for runnable examples.
-
-Use `raise_on_error=True` when you apply results automatically. This shared discovery mode first requires a successful control request with a declared input, so a general request rejection does not become negative capability results. After a successful control, a confirmed rejection of a tested tool-history combination removes that combination even if it was declared; unavailable probes and untested declarations are preserved. If the control or an operational check fails, discovery raises `CapabilityDiscoveryError` and does not apply changes, even with `apply=True`. The default mode remains best-effort, retains declared tool-history support when its probe is inconclusive, and does not change the target unless you set `apply=True`.
-
-After the control request passes, a probe that fails with HTTP 400, 404, 415, 422, or 501 counts as the provider rejecting that feature or input, because the same endpoint, model, and credentials just worked. Providers differ in which of these they send; for example, OpenRouter answers unsupported image or audio input with 404. Authentication, permission, timeout, throttling, and other server or network errors stay inconclusive. The status is read from the error or its cause, so it survives PyRIT and LiteLLM error wrapping.
-
-Strict discovery only probes features with a verified adapter contract (OpenAI Chat, Responses, and LiteLLM). Other adapters, such as text-to-speech, receive a control request but retain their declared capabilities: accepting a text request does not prove that the adapter transmitted history, JSON constraints, or media. Image probe assets are checked for integrity and decodability before use; invalid or unavailable assets preserve existing declarations.
-
-`RoundRobinTarget` normalizes against its own configuration. During each child dispatch, capability reads use the parent's flags in a task-local scope, so detected support can reach the provider without changing independently registered children. Child configurations, identities, and independent sends retain their own settings; the dispatch scope is restored on success, failure, or cancellation.
-
-The backend snapshots capabilities when a manual chat selects a target, with or without a temperature override. Default-temperature chats use their saved flags in a task-local `PromptTarget.capabilities_scope` for normalization, validation, replay, and provider serialization. They continue using the original live target and its conversation state, without reconstruction or cleanup of caller-owned targets. Saved chats expose the same flags and effective replay support when reopened. Legacy chats without a snapshot use the source's pre-detection flags only within the detecting backend session; new chats take the current detected capabilities.
+- [Target Capabilities](./6_1_target_capabilities.ipynb) shows how to read, set, require, and adapt to them.
+- [Discover Target Capabilities](./6_2_discover_target_capabilities.ipynb) asks an endpoint what it supports.
+- [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md) explains how PyRIT uses them.
 
 ## Target health checks
 

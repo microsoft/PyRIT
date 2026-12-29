@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
 
 export const useScenarioDatasetTableStyles = makeStyles({
   root: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalM },
@@ -12,16 +12,7 @@ export const useScenarioDatasetTableStyles = makeStyles({
   chip: { ...mobileTouchTarget, padding: tokens.spacingHorizontalXXS, minWidth: 'unset' },
   actionsCell: { width: '3em' },
   datasetName: { overflowWrap: 'anywhere' },
-  limitButton: {
-    ...mobileTouchTarget,
-    justifyContent: 'flex-start',
-    paddingLeft: tokens.spacingHorizontalXS,
-    paddingRight: tokens.spacingHorizontalXS,
-    color: tokens.colorBrandForeground1,
-    ':hover': { textDecorationLine: 'underline' },
-  },
-  limitEditor: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalM, maxWidth: '24em' },
-  totalLimit: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: tokens.spacingHorizontalXS },
+  limitInput: { maxWidth: '10rem', ...mobileTouchTargetHeight },
   loadingHint: { color: tokens.colorNeutralForeground3 },
   visuallyHidden: {
     position: 'absolute',
@@ -35,4 +26,6 @@ export const useScenarioDatasetTableStyles = makeStyles({
     border: 0,
   },
   button: { ...mobileTouchTarget },
+  // Lines the chevron up with the text of the table below.
+  listToggle: { alignSelf: 'flex-start', paddingLeft: tokens.spacingHorizontalS, ...mobileTouchTarget },
 })
