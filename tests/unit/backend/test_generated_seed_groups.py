@@ -123,7 +123,9 @@ async def client(
 
 
 def _chat(name: str) -> _Chat:
-    return TargetRegistry.get_registry_singleton().instances.get(name)  # type: ignore[return-value]
+    chat = TargetRegistry.get_registry_singleton().instances.get(name)
+    assert isinstance(chat, _Chat)
+    return chat
 
 
 def _generation(*, target: str | None = "writer", count: int = len(OBJECTIVES)) -> dict[str, Any]:
