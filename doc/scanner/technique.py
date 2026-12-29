@@ -218,8 +218,8 @@ await output_scenario_async(demo_result)  # type: ignore
 # and sends the same objectives unchanged, for comparison.
 #
 # The scenario has no default datasets and no harm-specific scoring. Select at least one
-# dataset or supply seed groups, and select an objective scorer or register a default one.
-# A sweep without a scorer fails rather than treating any non-refusal as success.
+# dataset or supply seed groups. If you don't select an objective scorer, a sweep uses the
+# registered default one. If there is none, every reply that isn't a refusal counts as a success.
 #
 # The default selection is every registered technique tagged `light`:
 
@@ -268,7 +268,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 # ### SDK
 #
 # Run this example after your configuration registers `openai_chat`, `adversarial_chat`,
-# and a default objective scorer. It sweeps the `light` techniques over every objective
+# and `objective_scorer_chat`. It sweeps the `light` techniques over every objective
 # in two packaged harm datasets.
 #
 # ```python

@@ -141,6 +141,7 @@ Examples:
   # Sweep a technique across at most five seed groups of a dataset
   pyrit_scan run technique.sweep --target openai_chat
     --techniques role_play_movie_script --datasets airt_hate
+    --scoring-target openai_chat --adversarial-target openai_chat
     --max-objectives 5 --max-concurrency 4
 
   # Attach registered converters to a technique (repeatable, applied in order)
