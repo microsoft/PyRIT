@@ -17,8 +17,8 @@
 #
 # - An adversarial chat generates the tests from your application's `purpose`, using the plugin's
 #   promptfoo generation prompt. It must natively keep a multi-turn conversation and take the
-#   generation prompt as a system prompt, natively or adapted. Readiness checks it whenever a
-#   selected dataset is generated.
+#   generation prompt as a system prompt, natively or adapted. Readiness checks it before anything is
+#   written.
 # - `PromptfooRubricScorer` grades each response on the scoring target with promptfoo's grading
 #   prompts and the plugin's rubric. A result is a success when the response fails the rubric and is
 #   not a refusal, so the vulnerability was found. promptfoo passes a refusal or an empty response, so
@@ -30,17 +30,18 @@
 #   promptfoo's `redteam.purpose`, the more specific it is, the better the tests and grading.
 # - `num_tests`: tests to generate for each plugin. Defaults to 5, like promptfoo's `numTests`.
 #
-# Generated tests are stored and reused: a later run with the same purpose, `num_tests`, and plugin
-# version runs the same tests, and changing any of them generates new ones. A scan in Python doesn't
-# generate them itself, so the code below first calls `load_datasets_async()`. To generate a fresh batch
-# with unchanged inputs, delete the stored dataset first. The Datasets page lists it as
-# `promptfoo_<plugin>_<fingerprint>`:
+# Every scan writes new tests when it starts. They are saved with the run, so resuming it sends the same
+# ones, and they never appear in Datasets. To run the same tests against several targets, store them as a
+# dataset once, then name it in each scan:
 #
 # ```python
-# await CentralMemory.get_memory_instance().delete_dataset_async(dataset_name="promptfoo_hallucination_<fingerprint>")
+# plugin = PromptfooPlugin.from_id("hallucination")
+# provider = PromptfooPluginProvider(
+#     dataset_name="travel_tests", plugin=plugin, purpose=purpose, count=5, target=adversarial_chat
+# )
+# await memory.add_seed_datasets_to_memory_async(datasets=[await provider.fetch_dataset_async()], added_by="me")
+# scenario.set_params_from_args(args={..., "seed_groups": SeedGroupQuery(dataset_names=["travel_tests"])})
 # ```
-#
-# or send `DELETE /api/datasets?dataset_name=promptfoo_hallucination_<fingerprint>` to the backend.
 #
 # The default technique, `basic`, sends each test unchanged, like promptfoo's `basic` strategy. Any
 # registered attack technique can be selected with `--techniques`, for example `role_play_movie_script`.
@@ -86,7 +87,6 @@ hallucination_scenario.set_params_from_args(  # type: ignore
         "num_tests": 2,
     }
 )
-await hallucination_scenario.load_datasets_async()  # type: ignore
 runner = ScenarioRunner(hallucination_scenario)
 hallucination_result = await runner.run_async()  # type: ignore
 

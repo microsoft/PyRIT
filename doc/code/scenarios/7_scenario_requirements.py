@@ -189,12 +189,10 @@ print("Ready:", readiness.ready)
 print(readiness.seed_group_draw.text)
 
 # %% [markdown]
-# For now, there are three limits:
+# For now, there are two limits:
 #
-# - **`seed_groups` doesn't take a generator.** Pass a `SeedGroupQuery` or a list. To use generated seed groups,
-#   [store them as a dataset](../datasets/6_generated_datasets.ipynb) first.
-# - **Promptfoo's scenarios, and a few of garak's,** stop the run if any seed group in the datasets you picked doesn't
-#   fit. They should skip it, as the others do.
+# - **A few of garak's scenarios** stop the run if any seed group in the datasets you picked doesn't fit. They should
+#   skip it, as the others do.
 # - **`pyrit_scan` and `pyrit_shell`** report problems only when the run launches.
 #
 # ## Before you add a requirement

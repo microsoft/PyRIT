@@ -98,7 +98,7 @@ if reloading changes those, an unfinished run may not resume.
 On the scanner page, selected datasets that aren't stored yet and have a provider load automatically when the page
 opens or when you select them, once per visit. A failed load shows its error with **Retry**. Estimating a scan never
 loads data. **Launch scan** stays usable while datasets load: the run is saved first, shown as **Preparing
-datasets**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
+seed groups**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
 has no provider. If loading fails, the run fails before any attack executes and can't be resumed; use **Rerun with
 changes** to start a new run. A scan that selects no dataset launches directly, and an API launch that doesn't ask
 for background preparation loads its datasets before the run starts. A scan started from Python loads nothing:
