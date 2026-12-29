@@ -11,35 +11,107 @@ broken. A 404, a link with no response, or a broken local reference still fails.
 
 With ``--file-issue`` the links that are still unresolved are reported in one
 GitHub issue, which is created or commented on through the ``gh`` CLI.
+
+MyST reads only the status of each external link, never the body, so every
+checked link leaves a connection open, and MyST does not exit after a build that
+passed until each of those servers closes it; on CI that has run into the
+six-hour job limit. MyST writes ``_build/logs/myst.build.json`` only
+once a build has passed, so a build that wrote it and is still running after a
+short grace is stopped and counts as passed. An attempt that does not finish in
+time is stopped and fails.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import IO
 
 BUILD_COMMAND = ["jupyter-book", "build", "--site", "--strict", "--check-links"]
 DOC_ROOT = Path(__file__).resolve().parent.parent / "doc"
+BUILD_LOG = DOC_ROOT / "_build" / "logs" / "myst.build.json"
 ISSUE_TITLE = "Docs link check: unresolved external links"
+EXIT_GRACE_SECONDS = 30.0
+ATTEMPT_TIMEOUT_SECONDS = 180.0
+TIMED_OUT = 124  # The status coreutils `timeout` reports.
 
 _ERROR_COUNT = re.compile(r"^Site has (\d+) errors? ", re.MULTILINE)
 _UNRESOLVED_LINK = re.compile(r'^  - .*Link for "([^"]+)" did not resolve\.(?: \((\d{3}), ([^)]*)\))?', re.MULTILINE)
 
 
-def run_build(*, command: list[str] = BUILD_COMMAND, cwd: Path = DOC_ROOT) -> tuple[int, str]:
-    """Run the build, echo each output line as it arrives, and return its exit status and output."""
-    lines = []
-    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-        for line in process.stdout or []:
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
-            lines.append(line)
-    return process.returncode, b"".join(lines).decode("utf-8", errors="replace")
+def run_build(
+    *,
+    command: list[str] = BUILD_COMMAND,
+    cwd: Path = DOC_ROOT,
+    build_log: Path = BUILD_LOG,
+    exit_grace: float = EXIT_GRACE_SECONDS,
+    timeout: float = ATTEMPT_TIMEOUT_SECONDS,
+) -> tuple[int, str]:
+    """
+    Run the build, echo each output line as it arrives, and return its exit status and output.
+
+    A build that wrote ``build_log`` and is still running ``exit_grace`` seconds later
+    is stopped and returns 0. One still running after ``timeout`` seconds is stopped
+    and returns ``TIMED_OUT``.
+    """
+    build_log.unlink(missing_ok=True)
+    lines: list[bytes] = []
+    # A new session lets _stop end the node process jupyter-book starts along with it.
+    with subprocess.Popen(
+        command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
+    ) as process:
+        echo = threading.Thread(target=_echo, args=(process.stdout, lines), daemon=True)
+        echo.start()
+        try:
+            status = _wait(process, build_log=build_log, exit_grace=exit_grace, timeout=timeout)
+        finally:
+            if process.poll() is None:
+                _stop(process)
+        echo.join()
+    return status, b"".join(lines).decode("utf-8", errors="replace")
+
+
+def _echo(stream: IO[bytes] | None, lines: list[bytes]) -> None:
+    for line in stream or []:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+        lines.append(line)
+
+
+def _wait(process: subprocess.Popen[bytes], *, build_log: Path, exit_grace: float, timeout: float) -> int:
+    deadline = time.monotonic() + timeout
+    passed_at = None
+    while (status := process.poll()) is None:
+        now = time.monotonic()
+        if passed_at is None and build_log.exists():
+            passed_at = now
+        if passed_at is not None and now >= passed_at + exit_grace:
+            print(f"::notice::The build passed but did not exit after {exit_grace:g} seconds; stopping it.", flush=True)
+            return 0
+        if now >= deadline:
+            print(f"::warning::The build did not finish within {timeout:g} seconds; stopping it.", flush=True)
+            return TIMED_OUT
+        time.sleep(0.5)
+    return status
+
+
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    """Stop the build and every process it started."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False, capture_output=True)
+    else:
+        # The build may exit between the caller's check and this call.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
 
 
 def unresolved_links(output: str) -> list[str]:

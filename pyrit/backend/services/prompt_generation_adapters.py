@@ -338,7 +338,7 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in ASSERT seed metadata, as a scan that regenerates reads it.
+        Read the generation request stored in ASSERT seed metadata.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed has ASSERT metadata.
@@ -408,8 +408,11 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
     def validate_targets(
         self, *, request: Mapping[str, Any], checkpoint: Mapping[str, Any] | None, targets: Mapping[str, PromptTarget]
     ) -> None:
-        """Construct the generator, which checks the target and bundled prompt."""
-        TargetObjectiveGenerator(target=targets[TargetObjectiveGenerator.GENERATION_ROLE])
+        """Construct the generator, which checks the bundled prompt, and check the target when objectives remain."""
+        target = targets[TargetObjectiveGenerator.GENERATION_ROLE]
+        TargetObjectiveGenerator(target=target)
+        if checkpoint is None:
+            TargetObjectiveGenerator.TARGET_REQUIREMENTS.validate(target=target)
 
     def estimate(self, *, request: Mapping[str, Any], checkpoint: Mapping[str, Any] | None) -> PromptGenerationEstimate:
         """
@@ -491,7 +494,7 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in objective metadata, as a scan that regenerates reads it.
+        Read the generation request stored in objective metadata.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed records a valid one.

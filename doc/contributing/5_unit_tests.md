@@ -42,21 +42,24 @@ original outcome. This avoids short wall-clock deadlines expiring during unrelat
 
 ## Windows event loops
 
-Windows unit tests keep a native Proactor event loop for each test. Each Windows
-event loop uses a private TCP socket pair for thread wakeups. Normal closure can
-leave these connections in `TIME_WAIT`, which can exhaust ephemeral ports during
-the full suite and fail a later test before its body runs.
+Windows unit tests keep a native Proactor event loop for each test. On Windows,
+asyncio connects each loop's private wakeup channel over loopback TCP. Creating a
+loop then takes TCP ports, and any test that starts a loop can fail when Windows
+cannot bind or connect that socket.
 
-A session fixture in `tests/unit/conftest.py` sets abortive close on those two
-internal sockets when any event loop creates them. This covers pytest-asyncio
-runners, `asyncio.run`, Starlette `TestClient` and anyio portals, loops that product
-code creates, and loops that are never closed, so new loop creators need no extra
-setup. Application sockets, subprocess support, cancellation, the event-loop policy,
-and function-scoped loop isolation stay unchanged. Do not share loops between tests
-or retry loop creation to hide socket allocation failures.
+While tests run, a session fixture in `tests/unit/conftest.py` gives every Proactor
+loop a private named pipe instead, so creating a loop takes no port. This covers
+pytest-asyncio runners, `asyncio.run`, Starlette `TestClient` and anyio portals,
+and loops that product code creates, so new loop creators need no extra setup.
+Application sockets, subprocess support, cancellation, the event-loop policy, and
+function-scoped loop isolation stay unchanged. Do not share loops between tests or
+retry loop creation to hide allocation failures.
 
-`tests/unit/test_event_loop.py` checks each loop source with `netstat`, so a Python
-or plugin upgrade that changes how loops create their wakeup sockets fails explicitly.
+The fixture replaces a private asyncio method. `tests/test_support/event_loop.py`
+lists the asyncio members it uses, the Python versions they were compared on, and
+when to remove it. `tests/unit/test_event_loop.py` checks that creating a loop
+makes no TCP bind or connect call, so a Python or plugin upgrade that bypasses the
+pipe fails explicitly.
 
 If loop creation fails while an async fixture is being set up, pytest 9.1 and later
 can turn that one error into an `assert not self._finalizers` setup error for every
@@ -77,6 +80,19 @@ Run `uv sync --extra all` before validating fixture changes with `make unit-test
 
 To avoid replaying the migration history for every ordinary test, `sqlite_template` runs the real Alembic migrations and schema check once per pytest session (once in each xdist worker). SQLite's backup API copies that private, read-only template into each test's database. Rows, schema changes, temporary tables, and result files are not shared between tests.
 
-Tests of initialization, upgrades, downgrades, schema checks, and `reset_database()` must still call those production paths explicitly. The fixture does not replace or patch migration or reset APIs.
+When a test needs a database file, for example to open several connections or to reopen it, declare `migrated_db_path`. It copies the same template into a file in `tmp_path`. Opening a new file instead replays every migration. `SQLiteMemory(...)` returns the registered instance when one exists, so create a separate one and dispose it:
+
+```python
+memory = SQLiteMemory.__new__(SQLiteMemory)
+with patch.object(memory, "cleanup"):  # Do not register a process-exit hook.
+    memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
+memory.results_path = str(migrated_db_path.parent)  # The default is the shared dbdata/ directory.
+try:
+    ...
+finally:
+    await memory.dispose_engine_async()
+```
+
+Tests of initialization, upgrades, downgrades, schema checks, and `reset_database()` must still call those production paths explicitly. The fixtures do not replace or patch migration or reset APIs. When many tests upgrade from the same older revision, replay the history up to that revision once and give each test a copy, as `test_inline_identifier_migration.py` does.
 
 `tests/unit/conftest.py` turns off fsync (`PRAGMA synchronous=OFF`) when a unit test opens a SQLite connection, including file-backed databases in `tmp_path`. A commit then does not wait for the disk, so a loaded CI disk cannot keep SQLite's write lock for seconds and push concurrent writers past the busy timeout. Locking and transactions do not change. If another connection holds an exclusive lock at that time, the new connection does not wait and keeps fsync. When a statement fails with `SQLITE_BUSY`, the error has a note with the time that SQLite waited for the lock. A wait near the busy timeout shows lock contention. A wait near 0 s shows that SQLite did not wait.

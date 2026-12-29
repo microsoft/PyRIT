@@ -362,11 +362,14 @@ async def test_explicit_conditions_do_not_default_missing_objective_after_projec
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("float_scale", [False, True])
 def test_video_validates_transformed_audio_context_before_acquisition(*, float_scale: bool) -> None:
-    child = _ObjectiveTrueFalseScorer()
     video = (
-        VideoFloatScaleScorer(image_capable_scorer=_ObjectiveFloatScaleScorer(), audio_scorer=child)
+        VideoFloatScaleScorer(
+            image_capable_scorer=_ObjectiveFloatScaleScorer(), audio_scorer=_ObjectiveFloatScaleScorer()
+        )
         if float_scale
-        else VideoTrueFalseScorer(image_capable_scorer=_ObjectiveTrueFalseScorer(), audio_scorer=child)
+        else VideoTrueFalseScorer(
+            image_capable_scorer=_ObjectiveTrueFalseScorer(), audio_scorer=_ObjectiveTrueFalseScorer()
+        )
     )
     with (
         patch.object(video._video_helper, "_extract_frames") as extract,

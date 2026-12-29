@@ -15,8 +15,7 @@ from typing import TYPE_CHECKING
 from pyrit.models import AtomicAttackEvaluationIdentifier, AtomicAttackIdentifier
 
 if TYPE_CHECKING:
-    from pyrit.memory import MemoryInterface
-    from pyrit.models import AttackResult, AttackSeedGroup, ComponentIdentifier
+    from pyrit.models import AttackSeedGroup, ComponentIdentifier
 
 
 @dataclass(frozen=True)
@@ -25,8 +24,10 @@ class AttackResultAttribution:
     Attribution copied onto an ``AttackResult`` by the persistence path so the
     DB row records its lineage.
 
-    All fields are opaque to the attack layer; the orchestrator chooses what
-    they mean. Together, ``(parent_collection, parent_eval_hash)`` form the
+    The orchestrator chooses what the fields mean; the attack layer copies them
+    onto results. The one reader is ``SequentialAttack``, which finds the attempts
+    an earlier run finished by ``parent_id`` (the scenario result ID its rows are
+    persisted against) and the other fields. Together, ``(parent_collection, parent_eval_hash)`` form the
     "what was running" key the orchestrator can use to scope per-parent
     work on resume. Two ``AtomicAttack`` instances sharing a name but using
     different techniques (e.g. base64 vs hex encoders) get distinct
@@ -66,32 +67,23 @@ class AttackResultAttribution:
     attempt_index: int | None = None
 
 
-async def enrich_attack_result_identifier_async(
+def build_technique_result_identifier(
     *,
-    result: AttackResult,
     technique_identifier: ComponentIdentifier,
     seed_group: AttackSeedGroup,
-    memory: MemoryInterface,
-) -> None:
+) -> ComponentIdentifier:
     """
-    Enrich a result with its packaged technique and source seeds.
-
-    Results with an ID are updated in memory before their in-process identity is changed.
+    Build the identity a result records for a packaged technique and its source seeds.
 
     Args:
-        result (AttackResult): The result to enrich.
         technique_identifier (ComponentIdentifier): The configured technique identity.
         seed_group (AttackSeedGroup): Source seeds, before technique seeds are merged.
-        memory (MemoryInterface): Memory holding the result.
+
+    Returns:
+        ComponentIdentifier: The atomic attack identity, with its evaluation hash.
     """
     identifier = AtomicAttackIdentifier.build(
         technique_identifier=technique_identifier,
         seed_group=seed_group,
     )
-    identifier = identifier.with_eval_hash(AtomicAttackEvaluationIdentifier(identifier).eval_hash)
-    if result.attack_result_id:
-        await memory.update_attack_result_by_id_async(
-            attack_result_id=result.attack_result_id,
-            update_fields={"atomic_attack_identifier": identifier.model_dump()},
-        )
-    result.atomic_attack_identifier = identifier
+    return identifier.with_eval_hash(AtomicAttackEvaluationIdentifier(identifier).eval_hash)

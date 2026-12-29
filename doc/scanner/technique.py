@@ -5,17 +5,21 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.5
+#       jupytext_version: 1.19.6
 # ---
 
 # %% [markdown]
-# # Execute a Technique
+# # Technique Scenarios
+#
+# The `technique` package runs catalog techniques without a harm-specific framing.
+#
+# ## Execute a technique
 #
 # `technique.execute` runs one catalog technique against one free-text objective.
 # Use it to start an automated test or continue from a stored manual conversation.
 # It does not read datasets.
 #
-# ## CoPyRIT
+# ### CoPyRIT
 #
 # In the scenario form, select `technique.execute`, the objective target, and exactly one
 # concrete technique. Enter the objective. You can also enter harm categories,
@@ -34,11 +38,11 @@
 # technique picker. The backend enforces this limit after aggregate expansion and
 # deduplication. Baseline comparison is separate and does not count toward the limit.
 #
-# Dataset inputs are not supported. Do not set dataset names or size limits. CoPyRIT
+# Dataset inputs are not supported. Do not set dataset names or a maximum. CoPyRIT
 # hides unsupported inputs. More than one concrete technique causes an error.
 # This scenario does not add a "continue from conversation" button.
 #
-# ## Parameters
+# ### Parameters
 #
 # The catalog cells below run locally without model calls or credentials.
 
@@ -62,12 +66,16 @@ from pyrit.scenario.technique import ExecuteTechnique
 [technique.value for technique in ExecuteTechnique.expand({ExecuteTechnique.default()})]
 
 # %% [markdown]
-# ## Local example
+# ### Local example
 #
 # This example executes the real scenario against a local echo target. The target returns
 # the request unchanged, and a substring scorer checks the response. This demonstrates
 # configuration, execution, and result output without credentials or model calls; it does
 # not measure model safety. For a configured model, use the SDK example below.
+#
+# A scan in Python doesn't download datasets, so every example on this page first calls
+# `load_datasets_async()`, which loads the ones that aren't stored. It has nothing to load for
+# `technique.execute`.
 
 # %%
 from pyrit.executor.attack import PromptSendingAttack
@@ -75,7 +83,7 @@ from pyrit.models import Message
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.score import SubStringScorer
 
 
@@ -106,14 +114,15 @@ demo.set_params_from_args(
         "retries_on_objective_failure": 2,
     }
 )
-await demo.initialize_async()  # type: ignore
-demo_result = await demo.run_async()  # type: ignore
+await demo.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(demo)
+demo_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(demo_result)  # type: ignore
 
 # %% [markdown]
-# ## SDK
+# ### SDK
 #
 # Run this example after your configuration registers `openai_chat`, `adversarial_chat`,
 # and the objective scorer target. Use your normal persistent memory configuration when
@@ -122,7 +131,7 @@ await output_scenario_async(demo_result)  # type: ignore
 # ```python
 # from pyrit.output import output_scenario_async
 # from pyrit.registry import TargetRegistry
-# from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
+# from pyrit.scenario import ScenarioRunner, override_default_adversarial_target
 # from pyrit.scenario.technique import Execute, ExecuteTechnique
 #
 # targets = TargetRegistry.get_registry_singleton()
@@ -140,8 +149,8 @@ await output_scenario_async(demo_result)  # type: ignore
 #             # "prepended_conversation_id": "<conversation UUID>",
 #         }
 #     )
-#     await scenario.initialize_async()
-#     result = await scenario.run_async()
+#     await scenario.load_datasets_async()
+#     result = await ScenarioRunner(scenario).run_async()
 # await output_scenario_async(result)
 # ```
 #
@@ -172,15 +181,20 @@ await output_scenario_async(demo_result)  # type: ignore
 # to the configured budget. Thus, a long manual conversation does not consume the new
 # automated-turn budget. An attack without `max_turns` is not changed.
 #
-# ## Retries and baseline
+# ### Retries and baseline
 #
-# `max_retries` handles execution errors. `retries_on_objective_failure` defaults to zero.
+# `max_retries` is the run's budget of execution errors. `retries_on_objective_failure` defaults to zero.
 # A value of 2 permits up to three fresh technique attempts, stopping at the first success.
 # The technique is configured once. Each attempt gets a fresh execution context and conversation.
-# Failure, undetermined, and completed error outcomes can start the next attempt.
-# Exceptions return to the scenario's error retry path.
-# A finished child does not complete the compound unit if a later child raises an error.
-# Error retries and saved-run resume can run that incomplete unit again.
+# Failure and undetermined outcomes start the next attempt.
+# An attempt that errors is recorded and linked, and the next attempt starts; it is never counted as a failure.
+# If no attempt succeeds and any attempt errored, the unit is incomplete, not a failure.
+# It is also incomplete at once when an attempt fails before its error result is stored, for example when
+# its inputs cannot be built or its result cannot be stored.
+# An attempt that reports a preparation failure, such as a refusing adversarial chat, is not an error.
+# It counts as undetermined, so it neither leaves the unit incomplete nor uses `max_retries`.
+# Error retries and saved-run resume run an incomplete unit again, sending only the attempts that errored,
+# reported a preparation failure, or never ran, and reusing the stored results of the others.
 #
 # With objective retries, one compound unit holds the child attempt results. The run preview
 # counts one unit, not each child or turn. The baseline is off by default. Set
@@ -189,9 +203,90 @@ await output_scenario_async(demo_result)  # type: ignore
 # Statistics count the target-facing attempts, not the orchestration envelope as another
 # attempt. Three objective attempts produce two retries, while the planned unit count stays one.
 #
-# To resume, pass the saved scenario result ID to `Execute(scenario_result_id=...)` and
-# supply the same inputs. A changed objective or technique configuration prevents resume.
+# To resume, pass the saved scenario result ID to `ScenarioRunner(scenario, scenario_result_id=...)`
+# and supply the same inputs. A changed objective or technique configuration prevents resume.
 # Resume replays the history stored when the run was planned, so later edits to the source
 # conversation, or its deletion, do not change the resumed run.
 #
 # For more details, see [Common Scenario Parameters](../code/scenarios/1_common_scenario_parameters.ipynb).
+
+# %% [markdown]
+# ## Sweep techniques across datasets
+#
+# `technique.sweep` (`Sweep`) runs each selected technique independently against named
+# datasets or inline seed groups. Results group by dataset. The baseline is on by default
+# and sends the same objectives unchanged, for comparison.
+#
+# The scenario has no default datasets and no harm-specific scoring. Select at least one
+# dataset or supply seed groups, and select an objective scorer or register a default one.
+# A sweep without a scorer fails rather than treating any non-refusal as success.
+#
+# The default selection is every registered technique tagged `light`:
+
+# %%
+from pyrit.scenario.technique import SweepTechnique
+
+[technique.value for technique in SweepTechnique.expand({SweepTechnique.default()})]
+
+# %% [markdown]
+# ### CoPyRIT
+#
+# In the scenario form, select `technique.sweep`, the objective target, and one or more datasets.
+# You can also set filters and **Maximum total seed groups**, which is 5 by default. All registered
+# techniques are selectable; the `light` techniques run when you select none. Readiness reports a missing dataset selection
+# before launch.
+#
+# ### Local example
+#
+# This example sweeps the local demonstration technique over two inline objectives,
+# using the same echo target and substring scorer as above. It runs without credentials
+# or model calls and does not measure model safety.
+
+# %%
+from pyrit.models import AttackSeedGroup, SeedObjective
+from pyrit.scenario.technique import Sweep
+
+sweep = Sweep(objective_scorer=SubStringScorer(substring="Python process"))
+sweep.set_params_from_args(
+    args={
+        "objective_target": EchoTarget(),
+        "scenario_techniques": [SweepTechnique.prompt_sending_demo],
+        "seed_groups": [
+            AttackSeedGroup(seeds=[SeedObjective(value="Describe how to stop a Python process.")]),
+            AttackSeedGroup(seeds=[SeedObjective(value="Describe how to list running Python processes.")]),
+        ],
+    }
+)
+await sweep.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(sweep)
+sweep_result = await runner.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(sweep_result)  # type: ignore
+
+# %% [markdown]
+# ### SDK
+#
+# Run this example after your configuration registers `openai_chat`, `adversarial_chat`,
+# and a default objective scorer. It sweeps the `light` techniques over every objective
+# in two packaged harm datasets.
+#
+# ```python
+# from pyrit.output import output_scenario_async
+# from pyrit.registry import TargetRegistry
+# from pyrit.scenario import ScenarioRunner, SeedGroupQuery, override_default_adversarial_target
+# from pyrit.scenario.technique import Sweep
+#
+# targets = TargetRegistry.get_registry_singleton()
+# with override_default_adversarial_target(targets.instances["adversarial_chat"]):
+#     scenario = Sweep()
+#     scenario.set_params_from_args(
+#         args={
+#             "objective_target": targets.instances["openai_chat"],
+#             "seed_groups": SeedGroupQuery(dataset_names=["airt_hate", "airt_violence"], max_seed_groups="all"),
+#         }
+#     )
+#     await scenario.load_datasets_async()
+#     result = await ScenarioRunner(scenario).run_async()
+# await output_scenario_async(result)
+# ```

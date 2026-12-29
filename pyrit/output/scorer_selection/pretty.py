@@ -52,6 +52,7 @@ class PrettyScorerSelectionReportPrinter(_PrettyPrinterMixin, PrinterBase):
         if entry.technique is not None:
             details.append(f"technique {entry.technique}")
         needs = [capability.value for capability in entry.required_capabilities]
+        needs.extend(f"condition {' or '.join(options)}" for options in entry.required_conditions)
         if entry.required_evaluation is not None:
             needs.append(f"evaluation '{entry.required_evaluation}'")
         details.append(f"requires {', '.join(needs)}" if needs else "no requirements")

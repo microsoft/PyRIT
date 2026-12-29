@@ -71,6 +71,7 @@ export function useScenarioRunProgress(scenarioResultId: string): UseScenarioRun
           { ...(since ? { since } : {}), limit: PROGRESS_PAGE_LIMIT },
           controller.signal,
         )
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active and the stop ref during the await; TS narrowing cannot see assignments from other closures
         if (!active || pollingStoppedRef.current) {
           return
         }
@@ -107,6 +108,7 @@ export function useScenarioRunProgress(scenarioResultId: string): UseScenarioRun
         }
         schedulePoll()
       } catch (error: unknown) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
         if (!active || controller.signal.aborted) {
           return
         }

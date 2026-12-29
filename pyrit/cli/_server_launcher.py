@@ -867,7 +867,8 @@ class ServerLauncher:
                 preload_message = (
                     " Recent logs include dataset preload activity, which can extend startup. Check the complete log "
                     "to see what the backend was doing when the timeout occurred. For normal on-demand fetching, "
-                    "remove load_default_datasets. For intentional preload, retry with a larger server.startup_timeout."
+                    "remove load_datasets (formerly load_default_datasets). For intentional preload, set "
+                    "background: true on load_datasets or retry with a larger server.startup_timeout."
                 )
             raise RuntimeError(
                 f"pyrit_backend did not become healthy within {plan.startup_timeout}s. "

@@ -1,4 +1,4 @@
-import type { RegisteredScenario, TargetInstance } from '@/types'
+import type { RegisteredScenario, RunScenarioRequest, SeedGroupSelectionEntry, TargetInstance } from '@/types'
 
 import {
   initialScenarioLaunchForm,
@@ -20,8 +20,9 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     adversarialTargetName: '',
     selectedTechniques: ['a'],
     baselineChecked: false,
-    datasetEdits: {},
-    datasetError: null,
+    seedGroupEdits: {},
+    seedGroupList: null,
+    datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
     scenarioParamValues: {},
@@ -138,10 +139,65 @@ describe('scenario launch form', () => {
     expect(next).toBe(current)
   })
 
+  it('clears every technique, preset tokens included, and a baseline the user can uncheck', () => {
+    const next = reduce(state({ selectedTechniques: ['a', 'preset:token'], baselineChecked: true }), [
+      { type: 'clearTechniques', includesBaseline: true },
+    ], { ...RULES, presetTokens: new Set(['preset:token']) })
+
+    expect(next.selectedTechniques).toEqual([])
+    expect(next.baselineChecked).toBe(false)
+  })
+
+  it('clears every technique and leaves a locked baseline alone', () => {
+    const next = reduce(state({ selectedTechniques: ['a', 'b'], baselineChecked: true }), [
+      { type: 'clearTechniques', includesBaseline: false },
+    ])
+
+    expect(next.selectedTechniques).toEqual([])
+    expect(next.baselineChecked).toBe(true)
+  })
+
   it('drops techniques that are no longer offered', () => {
     const next = reduce(state({ selectedTechniques: ['a', 'removed'] }), [{ type: 'keepAvailableTechniques' }])
 
     expect(next.selectedTechniques).toEqual(['a'])
+  })
+
+  describe('a saved run with exact seed groups', () => {
+    const selection: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'ds', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
+      { objective: 'Typed objective' },
+    ]
+    const initialForm = (run: Partial<RunScenarioRequest>, datasetNames?: string[]): ScenarioLaunchFormState =>
+      initialScenarioLaunchForm({
+        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        targets: [],
+        defaultObjectiveTarget: null,
+        adversarialTargets: [],
+        defaultAdversarialTarget: null,
+        defaultTechniques: ['a'],
+        dynamicParameters: [],
+        initialConversationId: '',
+        initialRun: { scenario_name: 'scenario', seed_groups: selection, ...run },
+        ...(datasetNames ? { datasetNames } : {}),
+      })
+
+    it('keeps them unchanged until the scan returns to datasets', () => {
+      const initial = initialForm({})
+
+      expect(initial.seedGroupList).toEqual(selection)
+      expect(initial.seedGroupEdits).toEqual({})
+      const next = reduce(initial, [{ type: 'useDatasets' }])
+      expect(next.seedGroupList).toBeNull()
+      expect(next.seedGroupEdits).toEqual({})
+    })
+
+    it('replaces them with datasets a link names', () => {
+      const initial = initialForm({}, ['linked'])
+
+      expect(initial.seedGroupList).toBeNull()
+      expect(initial.seedGroupEdits).toEqual({ dataset_names: ['linked'] })
+    })
   })
 
   it('clears a saved conversation together with its converter switch', () => {

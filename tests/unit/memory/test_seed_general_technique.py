@@ -207,8 +207,8 @@ class TestSeedGeneralTechnique:
         seed = SeedPrompt(value="Record projection test", is_general_technique=True, dataset_name="projection")
         await sqlite_instance.add_seeds_to_memory_async(seeds=[seed], added_by="operator")
 
-        examples = await sqlite_instance.get_seed_example_async(dataset_name="projection", example_id=seed.id)
-        assert len(examples) == 1
-        record = examples[0]
+        members = await sqlite_instance.get_seed_group_members_async(dataset_name="projection", group_id=seed.id)
+        assert len(members) == 1
+        record = members[0]
         assert isinstance(record, SeedRecord)
         assert record.is_general_technique is True

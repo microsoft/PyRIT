@@ -5,22 +5,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from typing import TYPE_CHECKING
 
 from pyrit._code_execution import ExecutionInfrastructureError, ExecutionInputError
+from pyrit.common.utils import to_sha256
 from pyrit.converter import ProgramSelectionError
-from pyrit.memory import CentralMemory
-from pyrit.models import (
-    Acquisition,
-    ComponentIdentifier,
-    ContentScorable,
-    MessageScorable,
-    Observation,
-    ProgramExecutionObservationPayload,
-)
-from pyrit.score.message_scorable_resolver import MessageScorableResolver
+from pyrit.models import Acquisition, ComponentIdentifier, Observation, ProgramExecutionObservationPayload
+from pyrit.score.observation.program_text_resolver import _NoProgramError, _ProgramTextResolver
 
 if TYPE_CHECKING:
     from pyrit._code_execution import ExecutionClient
@@ -29,10 +21,6 @@ if TYPE_CHECKING:
     from pyrit.models.code_execution import _ProgramExecutionEvent
 
 logger = logging.getLogger(__name__)
-
-
-class _NoProgramError(Exception):
-    """The named evidence holds nothing that can be submitted as a program."""
 
 
 class ProgramExecutionSource:
@@ -87,14 +75,9 @@ class ProgramExecutionSource:
                 "ProgramExecutionSource needs an execution client that runs every invocation in a fresh "
                 "environment; this client does not declare fresh_per_invocation."
             )
-        if message_program_converter is not None and (
-            not message_program_converter.input_supported("text")
-            or not message_program_converter.output_supported("text")
-        ):
-            raise ValueError("message_program_converter must accept and produce text.")
         self._client = client
         self._max_output_chars = max_output_chars
-        self._message_program_converter = message_program_converter
+        self._program_resolver = _ProgramTextResolver(message_program_converter=message_program_converter)
 
     def get_identifier(self) -> ComponentIdentifier:
         """
@@ -108,11 +91,7 @@ class ProgramExecutionSource:
             params={"acquisition_version": 3, "max_output_chars": self._max_output_chars},
             children={
                 "client": self._client.get_identifier(),
-                "message_program_converter": (
-                    self._message_program_converter.get_identifier()
-                    if self._message_program_converter is not None
-                    else None
-                ),
+                "message_program_converter": self._program_resolver.converter_identifier,
             },
         )
 
@@ -138,7 +117,7 @@ class ProgramExecutionSource:
                 f"available names: {sorted(available)}."
             )
         try:
-            program = await self._resolve_program_async(scorable=scorable)
+            program = await self._program_resolver.resolve_async(scorable=scorable)
         except (_NoProgramError, ProgramSelectionError) as error:
             return self._observation(scorable=scorable, acquisition=Acquisition.UNAVAILABLE, reasons=(str(error),))
         try:
@@ -161,7 +140,7 @@ class ProgramExecutionSource:
         events = tuple(self._bounded(event) for event in run.events)
         if any(event.invocation_index >= len(scorable.invocations) for event in events):
             raise ValueError("The client returned an event for an invocation it was not given.")
-        program_sha256 = hashlib.sha256(program.encode("utf-8")).hexdigest()
+        program_sha256 = to_sha256(program)
         if len(events) == len(scorable.invocations):
             observation = self._observation(
                 scorable=scorable, acquisition=Acquisition.COMPLETE, events=events, program_sha256=program_sha256
@@ -179,40 +158,6 @@ class ProgramExecutionSource:
         if run.warnings:
             observation = observation.model_copy(update={"metadata": {"sandbox_warnings": "; ".join(run.warnings)}})
         return observation
-
-    async def _resolve_program_async(self, *, scorable: ProgramExecutionScorable) -> str:
-        """
-        Read the program text the scorable names.
-
-        Returns:
-            str: The resolved program, converted only for a message reference when configured.
-
-        Raises:
-            _NoProgramError: If the named message holds a blocked or failed response.
-            ValueError: If the reference cannot be resolved to one text piece, or stored
-                content is missing.
-        """
-        reference = scorable.program
-        if isinstance(reference, ContentScorable):
-            return reference.value
-        if isinstance(reference, MessageScorable) and len(reference.message_piece_ids) != 1:
-            raise ValueError("A program message reference must name exactly one message piece.")
-        message = await MessageScorableResolver().resolve_async(
-            scorable=reference, memory=CentralMemory.get_memory_instance()
-        )
-        piece = message.get_piece()
-        if piece.has_error():
-            raise _NoProgramError(f"the program message holds a {piece.response_error} response, not a program")
-        if piece.converted_value_data_type != "text":
-            raise ValueError(f"A program must be text, not {piece.converted_value_data_type}.")
-        if isinstance(reference, MessageScorable) and self._message_program_converter is not None:
-            converted = await self._message_program_converter.convert_async(
-                prompt=piece.converted_value, input_type="text"
-            )
-            if converted.output_type != "text":
-                raise ValueError(f"A converted program must be text, not {converted.output_type}.")
-            return converted.output_text
-        return piece.converted_value
 
     def _bounded(self, event: _ProgramExecutionEvent) -> _ProgramExecutionEvent:
         """

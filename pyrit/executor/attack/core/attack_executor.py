@@ -9,18 +9,20 @@ This is the new, cleaner design that leverages the params_type architecture.
 
 import asyncio
 import copy
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
     Any,
     Generic,
+    Protocol,
     TypeVar,
 )
 
+from pyrit.common import print_deprecation_message
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
 from pyrit.executor.attack.core.attack_strategy import (
@@ -29,21 +31,31 @@ from pyrit.executor.attack.core.attack_strategy import (
     AttackStrategyContextT,
     AttackStrategyResultT,
 )
-from pyrit.models import AtomicAttackIdentifier, AttackSeedGroup
+from pyrit.models import (
+    AtomicAttackIdentifier,
+    AttackSeedGroup,
+)
+from pyrit.prompt_target import ensure_targets_healthy_async, target_health_checks_enabled
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import TrueFalseScorer
 
 AttackResultT = TypeVar("AttackResultT")
-_interrupted_observer: ContextVar[Callable[[AttackContext[Any], datetime], None] | None] = ContextVar(
-    "interrupted_attack_observer", default=None
-)
+
+
+class _InterruptedObserver(Protocol):
+    """Called when a running attack is cancelled."""
+
+    def __call__(self, context: AttackContext[Any], *, started_at: datetime) -> None: ...
+
+
+_interrupted_observer: ContextVar[_InterruptedObserver | None] = ContextVar("interrupted_attack_observer", default=None)
 
 
 @contextmanager
 def _observe_interrupted_executions(
-    observer: Callable[[AttackContext[Any], datetime], None],
+    observer: _InterruptedObserver,
 ) -> Generator[None, None, None]:
     """Collect interrupted execution provenance in the caller's SDK scope."""
     token = _interrupted_observer.set(observer)
@@ -239,6 +251,43 @@ class AttackExecutor:
             self._semaphore_loop = loop
         return self._semaphore
 
+    @staticmethod
+    def get_seed_group_targets(
+        *,
+        attack: AttackStrategy[Any, Any],
+        seed_groups: Sequence[AttackSeedGroup],
+        adversarial_chat: "PromptTarget | None" = None,
+        overrides: Mapping[str, Any] | None = None,
+    ) -> "list[PromptTarget]":
+        """
+        Get every target that executing an attack on seed groups sends to.
+
+        These are the attack's targets for each seed group's scoring expectation (see
+        ``AttackStrategy.get_targets``) and, for a seed group with a simulated conversation, the adversarial chat
+        that writes it and plays the simulated target.
+
+        Args:
+            attack: The attack to execute.
+            seed_groups: The seed groups to execute it on.
+            adversarial_chat: The chat target that generates simulated conversations.
+            overrides: Fields applied to every seed group, as ``execute_attack_from_seed_groups_async`` takes them.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the attack's objective target first.
+        """
+        takes_expectation = "expectation" in {param.name for param in fields(attack.params_type)}
+        targets: list[PromptTarget] = []
+        for seed_group in seed_groups:
+            expectation = (
+                AttackParameters._resolve_seed_expectation(seed_group=seed_group, overrides=dict(overrides or {}))
+                if takes_expectation
+                else None
+            )
+            targets.extend(attack.get_targets(expectation=expectation))
+            if seed_group.has_simulated_conversation and adversarial_chat is not None:
+                targets.append(adversarial_chat)
+        return list({id(target): target for target in targets}.values())
+
     async def execute_attack_from_seed_groups_async(
         self,
         *,
@@ -266,8 +315,7 @@ class AttackExecutor:
             adversarial_chat: Optional chat target for generating adversarial prompts
                 or simulated conversations. Required when seed groups contain
                 SeedSimulatedConversation configurations.
-            objective_scorer: Optional scorer for evaluating simulated conversations.
-                Required when seed groups contain SeedSimulatedConversation configurations.
+            objective_scorer: Deprecated and unused. The attack's own scoring configuration judges it.
             field_overrides: Optional per-seed-group field overrides. If provided,
                 must match the length of seed_groups. Each dict is passed to
                 from_seed_group() as overrides.
@@ -297,6 +345,12 @@ class AttackExecutor:
                 match, or shared and per-task attribution are both provided.
             BaseException: If return_partial_on_failure=False and any objective fails.
         """
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item="AttackExecutor.execute_attack_from_seed_groups_async(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         if not seed_groups:
             raise ValueError("At least one seed_group must be provided")
 
@@ -331,14 +385,23 @@ class AttackExecutor:
         semaphore = self._get_semaphore()
 
         async def build_params_async(*, i: int, sg: AttackSeedGroup) -> AttackParameters:
+            combined_overrides = dict(broadcast_fields)
+            if field_overrides is not None:
+                combined_overrides.update(field_overrides[i])
+            # A target that can't be used fails this seed group before its simulated conversation is generated.
+            if target_health_checks_enabled():
+                await ensure_targets_healthy_async(
+                    targets=self.get_seed_group_targets(
+                        attack=attack,
+                        seed_groups=[sg],
+                        adversarial_chat=adversarial_chat,
+                        overrides=combined_overrides,
+                    )
+                )
             async with semaphore:
-                combined_overrides = dict(broadcast_fields)
-                if field_overrides is not None:
-                    combined_overrides.update(field_overrides[i])
                 return await params_type.from_seed_group_async(
                     seed_group=sg,
                     adversarial_chat=adversarial_chat,
-                    objective_scorer=objective_scorer,
                     objective_target=attack.get_objective_target(),
                     **combined_overrides,
                 )
@@ -524,7 +587,7 @@ class AttackExecutor:
                 except asyncio.CancelledError:
                     observer = _interrupted_observer.get()
                     if observer is not None and context.attack_result_id is not None:
-                        observer(context, started_at)
+                        observer(context, started_at=started_at)
                     raise
                 finally:
                     persisted_result_ids[index] = context._persisted_attack_result_id

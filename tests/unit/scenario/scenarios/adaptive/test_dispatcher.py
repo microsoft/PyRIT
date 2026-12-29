@@ -92,6 +92,16 @@ class TestDispatcherInit:
                 selector=selector,
             )
 
+    @pytest.mark.usefixtures("patch_central_database")
+    def test_objective_scorer_is_deprecated(self, target, selector):
+        with pytest.warns(DeprecationWarning, match="AdaptiveTechniqueDispatcher.objective_scorer=...."):
+            AdaptiveTechniqueDispatcher(
+                objective_target=target,
+                techniques={"a": _make_bundle(name="a", outcomes=[AttackOutcome.SUCCESS])},
+                selector=selector,
+                objective_scorer=MagicMock(),
+            )
+
     @pytest.mark.parametrize("bad_max", [0, -1])
     @pytest.mark.usefixtures("patch_central_database")
     def test_init_rejects_invalid_max_attempts(self, target, selector, bad_max):
@@ -464,8 +474,8 @@ class TestEvalHashRoundTrip:
         matching_rows = [
             r
             for r in rows
-            if r.atomic_attack_identifier
-            and r.atomic_attack_identifier.get("children", {})
+            if r.atomic_attack_identifier_entry is not None
+            and r.atomic_attack_identifier_entry.identifier_json.get("children", {})
             .get("attack_technique", {})
             .get("children", {})
             .get("attack", {})
@@ -474,10 +484,10 @@ class TestEvalHashRoundTrip:
         ]
         assert matching_rows, (
             f"Expected at least one persisted row whose inner attack is PromptSendingAttack; "
-            f"found rows: {[(r.id, r.atomic_attack_identifier) for r in rows]}"
+            f"found rows: {[(r.id, r.atomic_attack_identifier_hash) for r in rows]}"
         )
         for row in matching_rows:
-            stamped_hash = row.atomic_attack_identifier["eval_hash"]
+            stamped_hash = row.atomic_attack_eval_hash
             assert stamped_hash == predicted_hash, (
                 f"Selector-side eval_hash ({predicted_hash}) drifted from executor-stamped "
                 f"eval_hash ({stamped_hash}) on persisted row {row.id}. "

@@ -1,7 +1,7 @@
 import type { Ref } from 'react'
 
-import { Button, MessageBar, MessageBarActions, MessageBarBody, Text } from '@fluentui/react-components'
-import { ArrowClockwiseRegular, ArrowDownloadRegular, DismissRegular, PlayRegular, StopRegular } from '@fluentui/react-icons'
+import { Button, MessageBar, MessageBarBody, Text } from '@fluentui/react-components'
+import { ArrowClockwiseRegular, ArrowDownloadRegular, PlayRegular, StopRegular } from '@fluentui/react-icons'
 import { Link } from 'react-router'
 
 import OperationParentLink from '@/components/Operations/OperationParentLink'
@@ -59,19 +59,8 @@ export default function ScenarioRunHeader({ run, active, controls, headerRef }: 
           )}
         </div>
       </header>
-      {controls.downloadFilename && <MessageBar intent="success" role="status" aria-live="polite" aria-label="Artifact download confirmation">
-        <MessageBarBody>
-          Download started: <Text weight="semibold">{controls.downloadFilename}</Text>.
-          Check your browser's download location (usually Downloads), or the folder you chose in a Save as dialog.
-          The browser does not expose the exact saved path to this page.
-        </MessageBarBody>
-        <MessageBarActions>
-          <Button appearance="transparent" icon={<DismissRegular />} className={styles.touchTarget}
-            aria-label="Dismiss download confirmation" onClick={controls.dismissDownload} />
-        </MessageBarActions>
-      </MessageBar>}
       {controls.downloadError && <MessageBar intent="error"><MessageBarBody>
-        {controls.downloadError}
+        Could not download artifacts: {controls.downloadError}
       </MessageBarBody></MessageBar>}
       {controls.controlError && <MessageBar intent="error"><MessageBarBody>
         {controls.controlError}
