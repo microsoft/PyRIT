@@ -331,10 +331,13 @@ class AdaptiveTechniqueDispatcher:
             raise ValueError(f"Adaptive selection must contain between 1 and {self._max_attempts} technique hashes.")
         unavailable = set(chosen_hashes) - set(bound)
         if unavailable:
-            raise ValueError(
+            message = (
                 f"Selected adaptive techniques are unavailable or incompatible with seed group "
                 f"'{seed_group.logical_id}': {sorted(unavailable)}."
             )
+            if selected_technique_eval_hashes is not None:
+                message += " Drop scenario_result_id to start a new run."
+            raise ValueError(message)
 
         child_attacks: list[SequentialChildAttack] = []
         self._selected_technique_eval_hashes = chosen_hashes
