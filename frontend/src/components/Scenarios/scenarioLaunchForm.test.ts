@@ -23,6 +23,7 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     seedGroupTab: 'random',
     seedGroupEdits: {},
     exactSeedGroups: [],
+    generation: { objectives: { instructions: '', count: '20', harmCategories: '' }, targetName: '' },
     datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
@@ -162,6 +163,43 @@ describe('scenario launch form', () => {
     const next = reduce(state({ selectedTechniques: ['a', 'removed'] }), [{ type: 'keepAvailableTechniques' }])
 
     expect(next.selectedTechniques).toEqual(['a'])
+  })
+
+  describe('a saved run that writes its seed groups', () => {
+    const initialForm = (seedGroups: RunScenarioRequest['seed_groups'], datasetNames?: string[]): ScenarioLaunchFormState =>
+      initialScenarioLaunchForm({
+        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        targets: [target('chat'), target('writer')],
+        defaultObjectiveTarget: null,
+        adversarialTargets: [],
+        defaultAdversarialTarget: target('chat'),
+        defaultTechniques: ['a'],
+        dynamicParameters: [],
+        initialConversationId: '',
+        initialRun: { scenario_name: 'scenario', seed_groups: seedGroups ?? null },
+        ...(datasetNames ? { datasetNames } : {}),
+      })
+    const request = { instructions: 'Move money', count: 7, harm_categories: ['fraud', 'theft'] }
+
+    it('opens on Generate with its settings and target', () => {
+      expect(initialForm({ generator: 'target_objective', request, targets: { generation: 'writer' } })).toMatchObject({
+        seedGroupTab: 'generate',
+        seedGroupEdits: {},
+        generation: {
+          objectives: { instructions: 'Move money', count: '7', harmCategories: 'fraud, theft' }, targetName: 'writer',
+        },
+      })
+    })
+
+    it('uses the default adversarial target when none is saved, as a preset saves it', () => {
+      expect(initialForm({ generator: 'target_objective', request }).generation.targetName).toBe('chat')
+    })
+
+    it('opens on the datasets a link names', () => {
+      expect(initialForm({ generator: 'target_objective', request }, ['harmbench'])).toMatchObject({
+        seedGroupTab: 'random', seedGroupEdits: { dataset_names: ['harmbench'] },
+      })
+    })
   })
 
   describe('a saved run with exact seed groups', () => {

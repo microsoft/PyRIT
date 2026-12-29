@@ -79,6 +79,7 @@ import {
 import { targetModelName } from '@/utils/targetIdentity'
 
 import ExactSeedGroupList from './ExactSeedGroupList'
+import GenerateSeedGroupsTab from './GenerateSeedGroupsTab'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioLaunchProblems from './ScenarioLaunchProblems'
@@ -515,13 +516,16 @@ function ScenarioLaunchForm({
     seedGroupTab,
     seedGroupEdits,
     exactSeedGroups,
+    generation,
     datasetProblems,
     maxConcurrency,
     maxRetries,
     scenarioParamValues,
   } = form
-  // Null while the scan draws from datasets. Each tab keeps its choices, and only the open one's are sent.
+  // Each tab keeps its choices, and only the open one's are sent. The others are null.
+  const drawsFromDatasets = seedGroupTab === 'random'
   const exactList = seedGroupTab === 'exact' ? exactSeedGroups : null
+  const seedGroupGeneration = seedGroupTab === 'generate' ? generation : null
   const seedGroupList = useMemo(() => exactList?.map(({ entry }) => entry) ?? null, [exactList])
   const setSeedGroupEdits = useCallback(
     (edits: SeedGroupQuery) => dispatch({ type: 'setSeedGroupEdits', edits }),
@@ -603,6 +607,7 @@ function ScenarioLaunchForm({
     presetScenarioParams,
     seedGroupEdits,
     seedGroupList,
+    seedGroupGeneration,
     datasetProblems,
     linkedDatasetError,
     maxConcurrency,
@@ -615,6 +620,7 @@ function ScenarioLaunchForm({
     baselineChecked,
     seedGroupEdits,
     seedGroupList,
+    seedGroupGeneration,
     datasetProblems,
     dynamicParameters,
     isBaselineForbidden,
@@ -690,14 +696,14 @@ function ScenarioLaunchForm({
   const datasetOptions: ScenarioDatasetOptions = datasetProjection?.dataset_options
     ?? scenarioDatasetOptions(scenario)
   const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
-  // An exact list's datasets are already named by its seed groups, so none are chosen or loaded here.
-  const selectedDatasetNames = queriedDatasetNames(seedGroupEdits, datasetDefaults).filter(() => seedGroupList === null)
+  // The other tabs choose no datasets, so none are loaded here.
+  const selectedDatasetNames = queriedDatasetNames(seedGroupEdits, datasetDefaults).filter(() => drawsFromDatasets)
   const chosenDatasetNames = selectedDatasetNames.filter((name) => !datasetDefaults.required_datasets.includes(name))
   const datasetDifferences = useDatasetsDifferingFromPackaged(selectedDatasetNames)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
   // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
-  const datasetPickerShown = supportsDatasets && seedGroupList === null && datasetOptions.supports_overrides
+  const datasetPickerShown = supportsDatasets && drawsFromDatasets && datasetOptions.supports_overrides
     && datasetOptions.mode !== 'fixed'
   const datasetSelectionMessage = datasetPickerShown && chosenDatasetNames.length < minimumDatasets
     ? minimumSelectionMessage(minimumDatasets)
@@ -729,7 +735,10 @@ function ScenarioLaunchForm({
     enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
-  const datasetsShown = supportsDatasets || queriedDatasetNames({}, datasetDefaults).length > 0 || seedGroupList !== null
+  // A scenario that writes its own seed groups takes what it needs under Parameters.
+  const datasetsShown = !drawsFromDatasets || (supportsDatasets && !scenario.generates_default_seed_groups)
+    || queriedDatasetNames(seedGroupEdits, datasetDefaults).length > 0
+  const datasetQueryShown = supportsDatasets && datasetsShown && drawsFromDatasets
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,
   // because Retry may pass. As the last answer's issues are, the rejection is kept while the next edit is checked.
@@ -994,7 +1003,7 @@ function ScenarioLaunchForm({
   )
   const datasetSelectionLimit = datasetTotalLimit(seedGroupEdits, datasetDefaults)
   const datasetSizeLabel = !datasetOptions.total_limit ? 'Not applicable'
-    : seedGroupList !== null || datasetSelectionLimit === 'all' ? 'No total limit' : String(datasetSelectionLimit)
+    : datasetSelectionLimit === 'all' ? 'No total limit' : String(datasetSelectionLimit)
 
   const handleTechniqueChange = (technique: SelectableTechnique, checked: boolean): void => {
     if (technique.isBaseline) {
@@ -1044,7 +1053,6 @@ function ScenarioLaunchForm({
   const techniqueIssues = listedAt('techniques', [techniqueSelectionError])
   const selectedTechniqueCount = (supportsTechniques ? selectedTechniques.length : 0)
     + (supportsBaseline && baselineChecked && !isBaselineForbidden ? 1 : 0)
-  // All of an exact list runs, so it has no maximum or filters. A typed seed group belongs to no dataset.
   const previewDatasets = queriedDatasetNames(seedGroupEdits, datasetDefaults)
   const previewHarmCategories = seedGroupEdits.harm_categories ?? datasetDefaults.harm_categories
   const previewDataTypes = seedGroupEdits.data_types ?? datasetDefaults.data_types
@@ -1296,16 +1304,16 @@ function ScenarioLaunchForm({
               <div className={styles.sectionHeader}>
                 <Text id="datasets-section-title" as="h2" aria-label="Datasets" size={400} weight="semibold">
                   <ContextualHelpLabel term="Datasets" labelProps={{ weight: 'semibold' }}>
-                    {exactList !== null
-                      ? 'Seed groups used by this scan. It runs each of them, without limits or filters.'
-                      : 'Seed groups used by this scan. Limits and filters control which seed groups are selected.'}
+                    {drawsFromDatasets
+                      ? 'Seed groups used by this scan. Limits and filters control which seed groups are selected.'
+                      : 'Seed groups used by this scan. It runs each of them, without limits or filters.'}
                   </ContextualHelpLabel>
                 </Text>
                 {/* A generated dataset is picked on the Random tab, and opening the generator would leave the
                     page with the exact list on it. */}
                 <DatasetActions
                   scenarioName={scenario.scenario_name}
-                  canGenerate={exactList === null && acceptsAnyNamedDataset(scenario, datasetOptions)}
+                  canGenerate={drawsFromDatasets && acceptsAnyNamedDataset(scenario, datasetOptions)}
                 />
               </div>
               {scenario.exact_selection.unsupported_reason === null && (
@@ -1313,10 +1321,11 @@ function ScenarioLaunchForm({
                   onTabSelect={(_event, data) => dispatch({ type: 'setSeedGroupTab', tab: data.value as SeedGroupTab })}>
                   <Tab value="random">Random from datasets</Tab>
                   <Tab value="exact">Exact list</Tab>
+                  {scenario.supports_generated_objectives && <Tab value="generate">Generate</Tab>}
                 </TabList>
               )}
               {/* Shown beside the selection it changed, like the listing's loading, error and empty states. */}
-              {exactList === null && omittedLinkedNames !== null && omittedLinkedNames.length > 0 && (
+              {drawsFromDatasets && omittedLinkedNames !== null && omittedLinkedNames.length > 0 && (
                 <MessageBar intent="warning" data-testid="omitted-linked-datasets">
                   <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
                 </MessageBar>
@@ -1338,6 +1347,9 @@ function ScenarioLaunchForm({
                 datasetsLoading={datasetMetadata.loading || datasetMetadata.loadingNames.length > 0}
                 datasetsError={datasetMetadata.error}
                 onReloadDatasets={datasetMetadata.reload} disabled={submitting} onChange={changeExactSeedGroups}
+              /> : seedGroupGeneration !== null ? <GenerateSeedGroupsTab
+                value={seedGroupGeneration} targets={targets} disabled={submitting}
+                onChange={(value) => dispatch({ type: 'setGeneration', generation: value })}
               /> : <ScenarioDatasetTable
                 request={seedGroupEdits} defaults={datasetDefaults}
                 options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
@@ -1405,7 +1417,7 @@ function ScenarioLaunchForm({
 
             <ScenarioEstimateSection
               state={estimateState}
-              showDatasetSize={supportsDatasets && seedGroupList === null}
+              showDatasetSize={datasetQueryShown}
               datasetSizeLabel={datasetSizeLabel}
               showTechniqueCount={supportsTechniques || supportsBaseline}
               techniqueCount={selectedTechniqueCount}
@@ -1485,7 +1497,8 @@ function ScenarioLaunchForm({
             } : null}
             techniqueOverride={techniqueEditor.override}
             exactList={exactList && { seedGroups: exactList, problems: exactListProblems }}
-            datasets={supportsDatasets && seedGroupList === null ? {
+            generation={seedGroupGeneration}
+            datasets={datasetQueryShown ? {
               names: previewDatasets.length > 0 ? previewDatasets : scenario.default_datasets,
               custom: previewDatasets.length > 0,
               sizeLabel: datasetSizeLabel,

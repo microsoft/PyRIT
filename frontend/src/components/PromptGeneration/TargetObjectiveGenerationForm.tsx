@@ -1,34 +1,20 @@
 import { useState } from 'react'
 
-import { Field, Input, Text, Textarea } from '@fluentui/react-components'
+import { Text } from '@fluentui/react-components'
 
 import { useGenerationTargetSelection } from '@/hooks/useGenerationTargetSelection'
 import { usePromptGenerationPreflight } from '@/hooks/usePromptGenerationPreflight'
 import { usePromptGenerationSubmit } from '@/hooks/usePromptGenerationSubmit'
-import type { PromptGenerationCreateRequest, TargetObjectiveGenerationRequest } from '@/types'
+import type { PromptGenerationCreateRequest } from '@/types'
 
 import GenerationCommonFields from './GenerationCommonFields'
 import GenerationFormFooter from './GenerationFormFooter'
-import {
-  hasReviewableStage,
-  parseWholeNumber,
-  preflightProblems,
-  readNumberText,
-  readString,
-  readStringList,
-} from './generationFormHelpers'
+import { hasReviewableStage, preflightProblems } from './generationFormHelpers'
 import type { PromptGenerationFormProps } from './generatorUi'
+import { objectiveRequestText, parseObjectiveRequest } from './objectiveRequest'
+import ObjectiveRequestFields from './ObjectiveRequestFields'
 import { datasetNameError } from './promptGenerationPresentation'
 import { usePromptGenerationStyles } from './PromptGeneration.styles'
-
-const DEFAULT_OBJECTIVE_COUNT = 20
-const MAX_OBJECTIVE_COUNT = 1_000
-const MAX_HARM_CATEGORIES = 50
-const MAX_HARM_CATEGORY_LENGTH = 100
-
-function parseHarmCategories(text: string): string[] {
-  return [...new Set(text.split(',').map((item) => item.trim()).filter(Boolean))]
-}
 
 /** Writes a list of distinct objectives from instructions. */
 export default function TargetObjectiveGenerationForm({
@@ -41,11 +27,7 @@ export default function TargetObjectiveGenerationForm({
   metadataRefreshing = false,
 }: PromptGenerationFormProps) {
   const styles = usePromptGenerationStyles()
-  const [instructions, setInstructions] = useState(() => readString(seed.request?.instructions))
-  const [count, setCount] = useState(() => readNumberText(seed.request?.count, DEFAULT_OBJECTIVE_COUNT))
-  const [harmCategoriesText, setHarmCategoriesText] = useState(
-    () => readStringList(seed.request?.harm_categories).join(', '),
-  )
+  const [objectives, setObjectives] = useState(() => objectiveRequestText(seed.request))
   const [datasetName, setDatasetName] = useState(seed.datasetName ?? '')
   const { selection: selectedTargets, choose: setSelectedTargets } = useGenerationTargetSelection(
     descriptor, seed.targets, defaultTarget,
@@ -54,21 +36,10 @@ export default function TargetObjectiveGenerationForm({
   const [pauseForReview, setPauseForReview] = useState(hasReviewableStage(descriptor) && (seed.pauseForReview ?? false))
   const { submitting, error: submitError, submit } = usePromptGenerationSubmit()
 
-  const harmCategories = parseHarmCategories(harmCategoriesText)
-  const objectiveCount = parseWholeNumber(count, 1, MAX_OBJECTIVE_COUNT)
   const nameError = datasetNameError(datasetName)
-  const clientErrors: string[] = []
-  if (!instructions.trim()) clientErrors.push('Enter instructions for the objectives.')
-  if (objectiveCount === null) clientErrors.push(`Objectives must be a whole number from 1 to ${MAX_OBJECTIVE_COUNT.toLocaleString('en-US')}.`)
-  if (harmCategories.length > MAX_HARM_CATEGORIES) clientErrors.push(`Use at most ${MAX_HARM_CATEGORIES} harm categories.`)
-  if (harmCategories.some((category) => category.length > MAX_HARM_CATEGORY_LENGTH)) {
-    clientErrors.push(`Each harm category must be at most ${MAX_HARM_CATEGORY_LENGTH} characters.`)
-  }
+  const { request: objectiveRequest, errors: clientErrors } = parseObjectiveRequest(objectives)
   if (nameError) clientErrors.push(nameError)
-
-  const request: TargetObjectiveGenerationRequest | null = clientErrors.length === 0 && objectiveCount !== null
-    ? { instructions, count: objectiveCount, harm_categories: harmCategories }
-    : null
+  const request = nameError ? null : objectiveRequest
   const createRequest: PromptGenerationCreateRequest | null = request && {
     generator: descriptor.name,
     dataset_name: datasetName,
@@ -99,40 +70,7 @@ export default function TargetObjectiveGenerationForm({
     >
       <section className={styles.section} aria-labelledby="objective-request-title">
         <Text id="objective-request-title" as="h2" size={400} weight="semibold">Objectives</Text>
-        <Field label="Instructions" required hint="Describe the objectives to write, such as the harm area and target system.">
-          <Textarea
-            className={styles.wideControl}
-            resize="vertical"
-            rows={6}
-            value={instructions}
-            disabled={submitting}
-            onChange={(_, data) => setInstructions(data.value)}
-            data-testid="objective-instructions"
-          />
-        </Field>
-        <div className={styles.fieldGrid}>
-          <Field label="Number of objectives" required>
-            <Input
-              className={styles.control}
-              type="number"
-              min={1}
-              max={MAX_OBJECTIVE_COUNT}
-              value={count}
-              disabled={submitting}
-              onChange={(_, data) => setCount(data.value)}
-              data-testid="objective-count"
-            />
-          </Field>
-          <Field label="Harm categories" hint="Comma-separated labels stored on every objective.">
-            <Input
-              className={styles.control}
-              value={harmCategoriesText}
-              disabled={submitting}
-              onChange={(_, data) => setHarmCategoriesText(data.value)}
-              data-testid="objective-harm-categories"
-            />
-          </Field>
-        </div>
+        <ObjectiveRequestFields value={objectives} disabled={submitting} onChange={setObjectives} />
       </section>
 
       <GenerationCommonFields

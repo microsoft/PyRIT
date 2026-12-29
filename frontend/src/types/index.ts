@@ -2046,8 +2046,16 @@ export interface SeedGroupInput {
 /** One entry of an exact selection: a stored seed group or a typed one. */
 export type SeedGroupSelectionEntry = StoredSeedGroupReference | SeedGroupInput
 
-/** A query that seed groups are drawn from, or a list of seed groups that all run. */
-export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
+/** New seed groups to write when a scan starts. They are saved with the scan, not in a dataset. */
+export interface SeedGroupGenerationRequest {
+  generator: 'target_objective'
+  request: TargetObjectiveGenerationRequest
+  /** Omitted for the scan's adversarial target. */
+  targets?: { generation?: string }
+}
+
+/** A query that seed groups are drawn from, a generator that writes them, or a list of seed groups that all run. */
+export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupGenerationRequest | SeedGroupSelectionEntry[]
 
 /** One entry of an exact selection that the server can't use as given. */
 export interface SeedGroupSelectionProblem {
@@ -2159,6 +2167,10 @@ export interface RegisteredScenario {
   dataset_defaults?: ScenarioDatasetSettings
   /** Whether the scenario can run an exact list of seed groups, and how many it can hold. */
   exact_selection: { unsupported_reason: string | null; max_seed_groups: number }
+  /** Whether the scenario can run objectives written when the scan starts. */
+  supports_generated_objectives: boolean
+  /** Whether the scenario writes its own seed groups, from its parameters, unless a scan names datasets. */
+  generates_default_seed_groups: boolean
   baseline_policy: 'enabled' | 'disabled' | 'forbidden'
   include_baseline_by_default: boolean
   uses_default_adversarial_target: boolean
@@ -2233,8 +2245,8 @@ export interface ScenarioPreset {
    */
   show_in_scanner?: boolean
   techniques?: string[] | null
-  /** Which datasets to draw from, and how many seed groups. Omit to use the scenario's default. */
-  seed_groups?: SeedGroupQuery | null
+  /** Which datasets to draw from and how many seed groups, or what to generate. Omit to use the scenario's default. */
+  seed_groups?: SeedGroupQuery | SeedGroupGenerationRequest | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
   /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */

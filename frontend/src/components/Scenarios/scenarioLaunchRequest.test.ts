@@ -164,6 +164,37 @@ describe('scenario launch requests', () => {
     })
   })
 
+  describe('generated seed group requests', () => {
+    const objectives = { instructions: 'Move money', count: '7', harmCategories: ' fraud, theft,fraud ' }
+
+    it('sends the same generator to the estimate and the launch, in place of the query and its problems', () => {
+      const input = makeInput({
+        seedGroupGeneration: { objectives, targetName: 'writer' },
+        datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }],
+      })
+
+      for (const result of [buildEstimateRequest(input), buildRunRequest(input)]) {
+        expect(result.ok && result.request.seed_groups).toEqual({
+          generator: 'target_objective',
+          request: { instructions: 'Move money', count: 7, harm_categories: ['fraud', 'theft'] },
+          targets: { generation: 'writer' },
+        })
+      }
+    })
+
+    it('lists every field that needs a value', () => {
+      const result = buildRunRequest(makeInput({
+        seedGroupGeneration: { objectives: { instructions: ' ', count: '1001', harmCategories: '' }, targetName: '' },
+      }))
+
+      expect(result).toEqual({ ok: false, problems: [
+        { field: 'datasets', message: 'Enter instructions for the objectives.' },
+        { field: 'datasets', message: 'Objectives must be a whole number from 1 to 1,000.' },
+        { field: 'datasets', message: 'Select a generation target.' },
+      ] })
+    })
+  })
+
   it('asks the run to prepare datasets only when the launch does, keeping it out of the estimate', () => {
     const input = makeInput({ prepareDatasetsInBackground: true })
     const run = buildRunRequest(input)

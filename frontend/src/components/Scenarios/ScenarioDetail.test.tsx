@@ -655,6 +655,63 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
   })
 
+  describe('seed groups written when the scan starts', () => {
+    const generating = makeScenario({
+      exact_selection: { unsupported_reason: null, max_seed_groups: 1_000 }, supports_generated_objectives: true,
+    })
+
+    it('previews and launches the generator instead of the datasets', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(generating)
+      renderDetail('/scanner/launch/foundry.red_team_agent', { defaultAdversarialTarget: makeTarget('target-b') })
+
+      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+      expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Generate datasets' })).not.toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: 'Generation target' })).toHaveValue('target-b')
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('Enter instructions for the objectives.')
+
+      await user.type(screen.getByRole('textbox', { name: 'Instructions' }), 'Move money')
+      await user.type(screen.getByRole('textbox', { name: 'Harm categories' }), 'fraud')
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Move money')).toBeInTheDocument()
+      expect(within(dialog).queryByText('Dataset filters')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(mockStartRun.mock.calls[0][0]).toMatchObject({
+        seed_groups: {
+          generator: 'target_objective',
+          request: { instructions: 'Move money', count: 20, harm_categories: ['fraud'] },
+          targets: { generation: 'target-b' },
+        },
+        // The run page opens at once, and the seed groups are written while it's open.
+        prepare_in_background: true,
+      })
+    })
+
+    it('offers no Generate tab for a scenario that needs more than an objective', async () => {
+      mockGetScenario.mockResolvedValue({ ...generating, supports_generated_objectives: false })
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      expect(await screen.findByRole('tab', { name: 'Exact list' })).toBeInTheDocument()
+      expect(screen.queryByRole('tab', { name: 'Generate' })).not.toBeInTheDocument()
+    })
+
+    it('shows no Datasets section for a scenario that writes its own, unless a link names datasets', async () => {
+      mockGetScenario.mockResolvedValue(makeScenario({ default_datasets: [], generates_default_seed_groups: true }))
+      const { unmount } = renderDetail('/scanner/launch/foundry.red_team_agent')
+      expect(await screen.findByTestId('launch-scenario-btn')).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Datasets' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+      unmount()
+
+      renderDetail('/scanner/launch/foundry.red_team_agent?dataset=harmbench')
+      expect(await screen.findByRole('region', { name: 'Datasets' })).toBeInTheDocument()
+    })
+  })
+
   describe('an exact list of seed groups', () => {
     const groupId = (index: number): string => `00000000-0000-0000-0000-00000000000${index}`
     const seedGroupList: SeedGroupSelectionEntry[] = [

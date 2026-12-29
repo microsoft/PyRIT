@@ -272,7 +272,7 @@ for (const fixed of [false, true]) {
       const run: ScenarioRunSummary = await started.json()
       expect(run.dataset_preparation_pending).toBe(true)
       await expect(page).toHaveURL(new RegExp(`${scenarioRunRoutePath(run.scenario_result_id)}$`))
-      await expect(page.getByTestId('run-state-badge')).toHaveText('Preparing datasets')
+      await expect(page.getByTestId('run-state-badge')).toHaveText('Preparing seed groups')
       // With the automatic load in flight, the run waits for that writer and then finds the dataset stored,
       // rather than fetching it again.
       await expect.poll(async () => (await control(request, 'status')).preparations).toBe(2)
@@ -280,7 +280,7 @@ for (const fixed of [false, true]) {
       expect(held.provider_calls).toBe(1)
       expect(held.sent).toEqual([])
       await expect(page.getByText(/saved execution plan is incomplete/)).toHaveCount(0)
-      await expect(page.getByText('Preparing selected datasets. Execution will start when loading finishes.', { exact: true }))
+      await expect(page.getByText('Preparing seed groups. Execution will start when they are ready.', { exact: true }))
         .toBeVisible()
       await capture(page, testInfo, 'preparing-run-provider-held', page.getByTestId('run-state-badge'))
       await control(request, 'release_provider')

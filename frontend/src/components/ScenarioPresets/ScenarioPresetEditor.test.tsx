@@ -652,6 +652,35 @@ describe('ScenarioPresetEditor edit mode', () => {
     expect(saved.seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'], max_seed_groups: 25 })
   })
 
+  it('saves what to generate in place of the datasets, without a target', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({ supports_generated_objectives: true }))
+    renderEdit()
+
+    await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Generation target' })).not.toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'Instructions' }), 'Move money')
+    // The other tab keeps its choices, and coming back loses nothing.
+    await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'Generate' }))
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+    const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
+    expect(saved.seed_groups).toEqual({
+      generator: 'target_objective', request: { instructions: 'Move money', count: 20, harm_categories: [] },
+    })
+  })
+
+  it('offers no Generate tab when the scenario needs more than an objective', async () => {
+    renderEdit()
+
+    expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+  })
+
   it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
     renderEdit()
 

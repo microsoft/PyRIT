@@ -7,10 +7,12 @@ import type {
   Parameter,
   RegisteredScenario,
   ScenarioTechniqueSummary,
+  SeedGroupGenerationRequest,
   SeedGroupQuery,
 } from '@/types'
 
 import { scenarioDynamicParameters } from './scenarioLaunchRequest'
+import { parseGenerationDraft, type SeedGroupGenerationDraft } from './seedGroupGeneration'
 
 export const BASELINE_TECHNIQUE: ScenarioTechniqueSummary = {
   name: 'baseline',
@@ -29,6 +31,8 @@ export interface ScenarioConfigFormState {
   techniques: string[]
   includeBaseline: boolean
   seed_groups: SeedGroupQuery
+  /** What the preset writes in place of the query; null while it draws from datasets. */
+  generation: SeedGroupGenerationDraft | null
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -36,7 +40,7 @@ export interface ScenarioConfigFormState {
 export interface ScenarioConfigFields {
   techniques: string[]
   include_baseline: boolean
-  seed_groups?: SeedGroupQuery
+  seed_groups?: SeedGroupQuery | SeedGroupGenerationRequest
   scenario_params?: Record<string, unknown>
 }
 
@@ -98,6 +102,7 @@ export function initialScenarioConfigState(scenario: RegisteredScenario): Scenar
     techniques: uniqueTechniqueOptions(scenario).defaultTechniques,
     includeBaseline: scenario.baseline_policy !== 'forbidden' && scenario.include_baseline_by_default,
     seed_groups: {},
+    generation: null,
     scenarioParamValues: getInitialFormValues(scenarioDynamicParameters(scenario)),
   }
 }
@@ -107,6 +112,7 @@ interface BuildScenarioConfigInput {
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   seed_groups: SeedGroupQuery
+  generation?: SeedGroupGenerationDraft | null
   includeBaseline: boolean
 }
 
@@ -120,6 +126,7 @@ export function buildScenarioConfig({
   dynamicParameters,
   scenarioParamValues,
   seed_groups: seedGroups,
+  generation = null,
   includeBaseline,
 }: BuildScenarioConfigInput): BuildScenarioConfigResult {
   if (techniques.length === 0) {
@@ -136,7 +143,11 @@ export function buildScenarioConfig({
   }
 
   const config: ScenarioConfigFields = { techniques, include_baseline: includeBaseline }
-  if (!seedGroupQueryIsEmpty(seedGroups)) {
+  if (generation) {
+    const generated = parseGenerationDraft(generation)
+    if (!generated.generation) return { ok: false, error: generated.errors.join(' ') }
+    config.seed_groups = generated.generation
+  } else if (!seedGroupQueryIsEmpty(seedGroups)) {
     config.seed_groups = seedGroups
   }
   if (scenarioParams) {

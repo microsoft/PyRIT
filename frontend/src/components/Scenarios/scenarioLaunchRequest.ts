@@ -13,6 +13,7 @@ import type {
 } from '@/types'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
+import { parseGenerationDraft, type SeedGroupGenerationDraft } from './seedGroupGeneration'
 
 /**
  * Common/opaque parameters the base scenario declares via
@@ -140,6 +141,8 @@ export interface ScenarioLaunchInput {
   seedGroupEdits: SeedGroupQuery
   /** The exact list, sent in place of the query; null while the form draws from datasets. */
   seedGroupList?: SeedGroupSelectionEntry[] | null
+  /** What to write when the scan starts, sent in place of the query; null while the form doesn't generate. */
+  seedGroupGeneration?: SeedGroupGenerationDraft | null
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
   /**
@@ -220,6 +223,7 @@ export function buildEstimateRequest({
   presetScenarioParams = {},
   seedGroupEdits,
   seedGroupList = null,
+  seedGroupGeneration = null,
   datasetProblems,
   includeBaseline,
   techniqueOverride,
@@ -236,10 +240,13 @@ export function buildEstimateRequest({
   }
   const supportsSeedGroups = supportsParameter(scenario, 'seed_groups')
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  if (supportsSeedGroups && seedGroupList === null) {
+  if (supportsSeedGroups && seedGroupList === null && seedGroupGeneration === null) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
   if (seedGroupList?.length === 0) addProblem('datasets', 'Add at least one seed group.')
+  const generated = seedGroupGeneration && parseGenerationDraft(seedGroupGeneration)
+  for (const error of generated?.errors ?? []) addProblem('datasets', error)
+  if (seedGroupGeneration?.targetName === '') addProblem('datasets', 'Select a generation target.')
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
   addProblem('scorer', scorerError)
@@ -285,6 +292,8 @@ export function buildEstimateRequest({
   }
   if (seedGroupList !== null) {
     request.seed_groups = seedGroupList
+  } else if (generated?.generation) {
+    request.seed_groups = generated.generation
   } else if (supportsSeedGroups && Object.keys(seedGroupEdits).length > 0) {
     request.seed_groups = seedGroupEdits
   }

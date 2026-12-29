@@ -9,6 +9,7 @@ import {
 } from '@/components/Scenarios/scenarioConfigForm'
 import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
+import { generationDraft, savedGeneration } from '@/components/Scenarios/seedGroupGeneration'
 import type {
   RegisteredScenario,
   ScenarioPreset,
@@ -61,12 +62,14 @@ export function presetToConfigState(
 ): ScenarioConfigFormState {
   const defaults = initialScenarioConfigState(scenario)
   const pinned = preset.techniques ?? []
+  const generation = savedGeneration(preset.seed_groups)
   return {
     techniques: pinned.length > 0 ? pinned : defaults.techniques,
     includeBaseline: scenario.baseline_policy === 'forbidden'
       ? false
       : preset.include_baseline ?? defaults.includeBaseline,
-    seed_groups: preset.seed_groups ?? defaults.seed_groups,
+    seed_groups: preset.seed_groups && !('generator' in preset.seed_groups) ? preset.seed_groups : defaults.seed_groups,
+    generation: generation && generationDraft(generation),
     scenarioParamValues: getInitialFormValues(
       scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,
@@ -93,6 +96,7 @@ export function buildPresetScenarioConfig(
     ),
     scenarioParamValues: state.scenarioParamValues,
     seed_groups: state.seed_groups,
+    generation: state.generation,
     includeBaseline: state.includeBaseline,
   })
   if (!result.ok || Object.keys(untouched).length === 0) {
