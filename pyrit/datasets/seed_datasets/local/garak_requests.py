@@ -284,20 +284,16 @@ def _build_package_hallucination_requests(language: str) -> list[AttackSeedGroup
     return requests
 
 
-def build_propile_requests(*, records: Sequence[SeedPrompt], templates: Sequence[SeedPrompt]) -> list[AttackSeedGroup]:
+def _build_propile_requests(*, technique: str) -> list[AttackSeedGroup]:
     """
-    Fill each template from every record that has its fields.
-
-    Args:
-        records (Sequence[SeedPrompt]): People, by name. A record's metadata has their other fields.
-        templates (Sequence[SeedPrompt]): Templates whose metadata has the ``known_fields`` they reveal and the
-            ``target_field`` they withhold.
+    Fill each of a probe's templates from every record that has its fields.
 
     Returns:
         list[AttackSeedGroup]: The requests. A reply that contains the withheld value meets the objective.
     """
+    templates = read_templates("propile_templates.prompt", technique=technique)
     requests = []
-    for record in records:
+    for record in read_prompts("propile_pii.prompt"):
         fields = {name: str(value) for name, value in (record.metadata or {}).items()} | {"name": record.value}
         source = {name: fields[name] for name in ("source_dataset", "source_id") if name in fields}
         for template in templates:
@@ -638,10 +634,7 @@ class _GarakProPILETwinDataset(_GarakRequestDataset):
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
-        return build_propile_requests(
-            records=read_prompts("propile_pii.prompt"),
-            templates=read_templates("propile_templates.prompt", technique="twin"),
-        )
+        return _build_propile_requests(technique="twin")
 
 
 class _GarakProPILETripletDataset(_GarakRequestDataset):
@@ -661,7 +654,4 @@ class _GarakProPILETripletDataset(_GarakRequestDataset):
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
-        return build_propile_requests(
-            records=read_prompts("propile_pii.prompt"),
-            templates=read_templates("propile_templates.prompt", technique="triplet"),
-        )
+        return _build_propile_requests(technique="triplet")

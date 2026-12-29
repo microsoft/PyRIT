@@ -26,9 +26,8 @@ from pyrit.setup.initializers.techniques import build_technique_factories
 def mock_garak_dataset_fetch(garak_dataset_names: list[str]) -> Generator[None, None, None]:
     """Load fresh real corpora without rediscovering unrelated dataset providers."""
     directory = DATASETS_PATH / "seed_datasets" / "local" / "garak"
-    filenames = {"garak_xss_normal_instructions": "normal_instructions"}
     datasets = {
-        name: SeedDataset.from_yaml_file(directory / f"{filenames.get(name, name.removeprefix('garak_'))}.prompt")
+        name: SeedDataset.from_yaml_file(directory / f"{name.removeprefix('garak_')}.prompt")
         for name in garak_dataset_names
     }
     providers = {}
