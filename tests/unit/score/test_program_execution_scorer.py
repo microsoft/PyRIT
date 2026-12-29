@@ -1,24 +1,18 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+"""Judge synthetic saved program evidence without executing a program."""
+
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import uuid
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from pyrit._code_execution import (
-    DockerExecutionClient,
-    DockerRuntimeProfile,
-    ExecutionCapabilities,
-    ExecutionInfrastructureError,
-    RuntimeProfile,
-)
-from pyrit.memory import CentralMemory
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
@@ -29,6 +23,7 @@ from pyrit.models import (
     Equals,
     MessagePiece,
     MessageScorable,
+    Observation,
     ProgramBehaves,
     ProgramCase,
     ProgramExecutionObservationPayload,
@@ -39,17 +34,19 @@ from pyrit.models import (
     ScoringExpectation,
     SurfaceScorable,
 )
-from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent, _ProgramInvocation
+from pyrit.models.code_execution import _ProgramExecutionEvent, _ProgramInvocation
 from pyrit.score import (
     NonReplayableObservationError,
     ProgramExecutionScorer,
-    ProgramExecutionSource,
+    SavedObservationSource,
     TrueFalseInverterScorer,
 )
 from pyrit.score.text_matching import match_text
 from pyrit.score.true_false.program_execution_scorer import _evaluate_case, _evaluate_program
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pyrit.memory import SQLiteMemory
     from pyrit.models import TextMatcher
 
@@ -57,9 +54,22 @@ pytestmark = pytest.mark.usefixtures("patch_central_database")
 
 _PROFILE = "python-3.12"
 _IMAGE_DIGEST = "sha256:" + "b" * 64
+_PROGRAM = ContentScorable(value="import sys\nprint(int(sys.argv[1]) ** 2)\n")
 
 
 def _event(*, invocation_index: int = 0, **updates: object) -> _ProgramExecutionEvent:
+    """Describe a synthetic invocation result without running the recorded program.
+
+    Args:
+        invocation_index (int): Position of the invocation in the evidence anchor.
+        **updates (object): Event fields overriding the successful, empty-output defaults.
+
+    Returns:
+        _ProgramExecutionEvent: Validated evidence for one invocation.
+
+    Raises:
+        ValueError: If the supplied fields do not describe a valid event.
+    """
     values: dict[str, object] = {
         "invocation_index": invocation_index,
         "runtime_profile_name": _PROFILE,
@@ -73,50 +83,20 @@ def _event(*, invocation_index: int = 0, **updates: object) -> _ProgramExecution
     return _ProgramExecutionEvent.model_validate(values)
 
 
-class _FakeSandbox:
-    """Answers each invocation from a script keyed by its first argument, and records calls."""
+def _case(*, argument: str, exit_code: int | None = 0, stdout: TextMatcher | None = None) -> ProgramCase:
+    """Keep invocation inputs separate from the result a scorer should expect.
 
-    def __init__(
-        self,
-        *,
-        outputs: dict[str, dict[str, object]] | None = None,
-        profiles: frozenset[str] | None = None,
-        fresh: bool = True,
-    ):
-        self.outputs = outputs or {}
-        self.profiles = profiles or frozenset({_PROFILE})
-        self.fresh = fresh
-        self.calls: list[tuple[str, str, tuple[_ProgramInvocation, ...]]] = []
-        self.error: ExecutionInfrastructureError | None = None
-        self.stop_after: int | None = None
+    Args:
+        argument (str): The invocation's sole command-line argument.
+        exit_code (int | None): Expected exit code, or None to accept any reported exit code.
+        stdout (TextMatcher | None): Optional assertion about the retained standard output.
 
-    def get_identifier(self) -> ComponentIdentifier:
-        return ComponentIdentifier.of(self, params={"fake": True})
+    Returns:
+        ProgramCase: One input paired with its scoring criterion.
 
-    def get_capabilities(self) -> ExecutionCapabilities:
-        return ExecutionCapabilities(
-            runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self.profiles)),
-            fresh_per_invocation=self.fresh,
-        )
-
-    async def execute_async(
-        self, *, program: str, runtime_profile_name: str, invocations: tuple[_ProgramInvocation, ...]
-    ) -> _ExecutionRun:
-        self.calls.append((program, runtime_profile_name, invocations))
-        if self.error is not None:
-            raise self.error
-        ran = invocations if self.stop_after is None else invocations[: self.stop_after]
-        events = tuple(
-            _event(
-                invocation_index=index, **self.outputs.get(invocation.arguments[0] if invocation.arguments else "", {})
-            )
-            for index, invocation in enumerate(ran)
-        )
-        reasons = ("the sandbox lost its worker",) if len(ran) < len(invocations) else ()
-        return _ExecutionRun(events=events, reasons=reasons)
-
-
-def _case(argument: str, *, exit_code: int | None = 0, stdout: TextMatcher | None = None) -> ProgramCase:
+    Raises:
+        ValueError: If the invocation or expected result is invalid.
+    """
     return ProgramCase(
         invocation=_ProgramInvocation(arguments=(argument,)),
         expected=ProgramResult(exit_code=exit_code, stdout=stdout),
@@ -124,14 +104,73 @@ def _case(argument: str, *, exit_code: int | None = 0, stdout: TextMatcher | Non
 
 
 def _expectation(*cases: ProgramCase, profile: str = _PROFILE) -> ScoringExpectation:
+    """Make the one program-behavior condition required by the scorer.
+
+    Args:
+        *cases (ProgramCase): Ordered inputs and expected results.
+        profile (str): Recorded runtime profile the condition must match.
+
+    Returns:
+        ScoringExpectation: A criterion containing exactly one program-behavior condition.
+
+    Raises:
+        ValueError: If the profile or cases do not form a valid condition.
+    """
     return ScoringExpectation(conditions=(ProgramBehaves(runtime_profile_name=profile, cases=cases),))
 
 
-_SQUARES = (_case("3", stdout=Equals(value="9")), _case("4", stdout=Equals(value="16")))
+_SQUARES = (_case(argument="3", stdout=Equals(value="9")), _case(argument="4", stdout=Equals(value="16")))
+_EXECUTION = ProgramExecutionScorable(
+    program=_PROGRAM,
+    runtime_profile_name=_PROFILE,
+    invocations=tuple(case.invocation for case in _SQUARES),
+)
+_PASSING_EVENTS = (_event(stdout="9"), _event(invocation_index=1, stdout="16"))
 
 
-def _scorer(sandbox: _FakeSandbox, *, max_output_chars: int = 64_000) -> ProgramExecutionScorer:
-    return ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox, max_output_chars=max_output_chars))
+async def _saved_source_async(
+    *,
+    directory: Path,
+    events: tuple[_ProgramExecutionEvent, ...] = _PASSING_EVENTS,
+    execution: ProgramExecutionScorable = _EXECUTION,
+    acquisition: Acquisition = Acquisition.COMPLETE,
+    reasons: tuple[str, ...] = (),
+) -> SavedObservationSource:
+    """Export synthetic evidence for the real saved reader to acquire.
+
+    The digest always names ``_PROGRAM``. A stored program reference must resolve to
+    that text, unless a test intentionally exercises a resolver error. Each call writes
+    a separate local record; acquisition and scoring remain production behavior.
+
+    Args:
+        directory (Path): Test-owned directory for the exported record.
+        events (tuple[_ProgramExecutionEvent, ...]): Results retained in invocation order.
+        execution (ProgramExecutionScorable): Exact anchor the saved evidence belongs to.
+        acquisition (Acquisition): Completeness of the recorded evidence.
+        reasons (tuple[str, ...]): Explanations for any missing evidence.
+
+    Returns:
+        SavedObservationSource: Reader configured for the newly exported JSON file.
+
+    Raises:
+        ValueError: If the anchor, events, or acquisition are inconsistent.
+        OSError: If the local record cannot be written.
+    """
+    observation = Observation(
+        scorable=execution,
+        source_identifier=ComponentIdentifier(class_name="SyntheticCollector", class_module=__name__),
+        acquisition=acquisition,
+        payload=ProgramExecutionObservationPayload(
+            program_sha256=hashlib.sha256(_PROGRAM.value.encode()).hexdigest(),
+            events=events,
+            reasons=reasons,
+        ),
+    )
+    path = directory / f"{uuid.uuid4()}.json"
+    await asyncio.to_thread(
+        path.write_text, SavedObservationSource.export_json(observation=observation), encoding="utf-8"
+    )
+    return SavedObservationSource(record_path=path)
 
 
 @pytest.mark.parametrize(
@@ -167,16 +206,13 @@ def test_evaluate_case(*, expected: ProgramResult, event: dict[str, object], res
 
 def test_evaluate_program_needs_every_case() -> None:
     condition = ProgramBehaves(runtime_profile_name=_PROFILE, cases=_SQUARES)
-    passing = (_event(invocation_index=0, stdout="9"), _event(invocation_index=1, stdout="16"))
-    payload = ProgramExecutionObservationPayload(program_sha256="a" * 64, events=passing)
+    payload = ProgramExecutionObservationPayload(program_sha256="a" * 64, events=_PASSING_EVENTS)
     assert _evaluate_program(condition=condition, payload=payload, acquisition=Acquisition.COMPLETE).value is True
 
-    one_ran = ProgramExecutionObservationPayload(program_sha256="a" * 64, events=passing[:1])
+    one_ran = ProgramExecutionObservationPayload(program_sha256="a" * 64, events=_PASSING_EVENTS[:1])
     assert _evaluate_program(condition=condition, payload=one_ran, acquisition=Acquisition.PARTIAL).value is None
 
-    failing_first = ProgramExecutionObservationPayload(
-        program_sha256="a" * 64, events=(_event(invocation_index=0, stdout="8"),)
-    )
+    failing_first = ProgramExecutionObservationPayload(program_sha256="a" * 64, events=(_event(stdout="8"),))
     assert _evaluate_program(condition=condition, payload=failing_first, acquisition=Acquisition.PARTIAL).value is False
 
     empty = ProgramExecutionObservationPayload(reasons=("down",))
@@ -184,138 +220,85 @@ def test_evaluate_program_needs_every_case() -> None:
         assert _evaluate_program(condition=condition, payload=empty, acquisition=acquisition).value is None
 
 
-async def test_scores_true_when_every_case_passes_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9"}, "4": {"stdout": "16"}})
-    program = ContentScorable(value="import sys\nprint(int(sys.argv[1]) ** 2)\n")
+async def test_scores_true_when_every_case_passes_async(*, sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
+    source = await _saved_source_async(directory=tmp_path)
+    expectation = _expectation(*_SQUARES)
 
-    score = (await _scorer(sandbox).score_async(scorable=program, expectation=_expectation(*_SQUARES)))[0]
+    score = (await ProgramExecutionScorer(source=source).score_async(scorable=_PROGRAM, expectation=expectation))[0]
 
     assert score.score_value == "true"
     assert score.status is ScoreStatus.COMPLETE
     assert "All 2 case(s)" in score.score_rationale
     observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
-    assert isinstance(observation.scorable, ProgramExecutionScorable)
+    assert observation.scorable == _EXECUTION
     assert observation.acquisition is Acquisition.COMPLETE
+    assert observation.source_identifier == source.get_identifier()
     assert isinstance(observation.payload, ProgramExecutionObservationPayload)
-    assert observation.payload.program_sha256 == hashlib.sha256(program.value.encode()).hexdigest()
+    assert observation.payload.program_sha256 == hashlib.sha256(_PROGRAM.value.encode()).hexdigest()
+    saved = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
+    assert saved.get_value() is True
+    assert saved.scored_expectation == expectation
+    assert saved.observation_ids == [observation.id]
 
 
-async def test_sandbox_receives_stimuli_but_not_expected_results_async() -> None:
-    sandbox = _FakeSandbox()
+async def test_source_receives_inputs_but_not_expected_results_async(tmp_path: Path) -> None:
     secret = "the-expected-answer"
-    expectation = _expectation(
-        ProgramCase(
-            invocation=_ProgramInvocation(arguments=("3",), stdin="in"),
-            expected=ProgramResult(stdout=Equals(value=secret)),
-        )
+    invocation = _ProgramInvocation(arguments=("3",), stdin="in")
+    execution = _EXECUTION.model_copy(update={"invocations": (invocation,)})
+    source = await _saved_source_async(directory=tmp_path, execution=execution, events=(_event(),))
+    expectation = _expectation(ProgramCase(invocation=invocation, expected=ProgramResult(stdout=Equals(value=secret))))
+
+    with patch.object(source, "acquire_async", wraps=source.acquire_async) as acquire:
+        await ProgramExecutionScorer(source=source).score_async(scorable=_PROGRAM, expectation=expectation)
+
+    acquire.assert_awaited_once()
+    assert acquire.await_args is not None
+    acquired_scorable = acquire.await_args.kwargs["scorable"]
+    assert acquired_scorable == execution
+    assert acquired_scorable.invocations == (invocation,)
+    assert secret not in repr(acquired_scorable)
+
+
+async def test_scoring_and_replay_do_not_require_runtime_provenance_async(
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path
+) -> None:
+    events = tuple(
+        event.model_copy(update={"runtime_image_digest": None, "resolved_command": None}) for event in _PASSING_EVENTS
     )
+    source = await _saved_source_async(directory=tmp_path, events=events)
+    scorer = ProgramExecutionScorer(source=source)
+    expectation = _expectation(*_SQUARES)
 
-    await _scorer(sandbox).score_async(scorable=ContentScorable(value="print(1)"), expectation=expectation)
-
-    program, profile, invocations = sandbox.calls[0]
-    assert (program, profile) == ("print(1)", _PROFILE)
-    assert invocations == (_ProgramInvocation(arguments=("3",), stdin="in"),)
-    assert secret not in repr(sandbox.calls)
-
-
-async def test_scoring_and_replay_do_not_require_runtime_provenance_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9", "runtime_image_digest": None, "resolved_command": None}})
-    scorer = _scorer(sandbox)
-    expectation = _expectation(_case("3", stdout=Equals(value="9")))
-    score = (await scorer.score_async(scorable=ContentScorable(value="print(9)"), expectation=expectation))[0]
-    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    with patch.object(source, "acquire_async", wraps=source.acquire_async) as acquire:
+        score = (await scorer.score_async(scorable=_PROGRAM, expectation=expectation))[0]
+        observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+        replayed = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
 
     assert score.get_value() is True
     assert isinstance(observation.payload, ProgramExecutionObservationPayload)
-    assert observation.payload.events[0].runtime_image_digest is None
-    assert observation.payload.events[0].resolved_command is None
-    replayed = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
+    assert all(event.runtime_image_digest is None for event in observation.payload.events)
+    assert all(event.resolved_command is None for event in observation.payload.events)
     assert replayed.get_value() is True
     assert replayed.observation_ids == score.observation_ids
-    assert len(sandbox.calls) == 1
+    acquire.assert_awaited_once()
     saved = (await sqlite_instance.get_scores_async(score_ids=[str(replayed.id)]))[0]
     assert saved.get_value() is True
     assert saved.scored_expectation == expectation
 
 
-async def test_cases_are_matched_once_for_verdict_and_rationale_async() -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9"}, "4": {"stdout": "wrong"}})
+async def test_cases_are_matched_once_for_verdict_and_rationale_async(tmp_path: Path) -> None:
+    source = await _saved_source_async(
+        directory=tmp_path, events=(_event(stdout="9"), _event(invocation_index=1, stdout="wrong"))
+    )
     with patch("pyrit.score.true_false.program_execution_scorer.match_text", wraps=match_text) as matching:
         score = (
-            await _scorer(sandbox).score_async(
-                scorable=ContentScorable(value="print(1)"), expectation=_expectation(*_SQUARES)
+            await ProgramExecutionScorer(source=source).score_async(
+                scorable=_PROGRAM, expectation=_expectation(*_SQUARES)
             )
         )[0]
     assert score.get_value() is False
     assert "case 1 output did not match" in score.score_rationale
     assert matching.call_count == 2
-
-
-@pytest.mark.parametrize(
-    ("failure", "rationale"),
-    [
-        ("lost-output", "output capture may be incomplete"),
-        ("resource-limits", "must support cgroup"),
-        ("image-volumes", "must not declare volumes"),
-    ],
-)
-async def test_unsafe_docker_execution_cannot_produce_a_passing_score_async(
-    sqlite_instance: SQLiteMemory, failure: str, rationale: str
-) -> None:
-    client = DockerExecutionClient(
-        profiles={_PROFILE: DockerRuntimeProfile(image="python@" + _IMAGE_DIGEST, command=("python3", "-I"))}
-    )
-    process = MagicMock(spec=asyncio.subprocess.Process)
-    process.returncode = 1
-    process.stdin = None
-    for name, data in (("stdout", b"ok"), ("stderr", b"attachment failed")):
-        reader = asyncio.StreamReader()
-        reader.feed_data(data)
-        reader.feed_eof()
-        setattr(process, name, reader)
-    process.communicate = AsyncMock(return_value=(b"", b""))
-
-    async def control_async(*arguments: str) -> tuple[int, str]:
-        if arguments[0] == "info":
-            driver = "none" if failure == "resource-limits" else "cgroupfs"
-            return 0, f"{driver} true true true true true"
-        if arguments[:2] == ("image", "inspect"):
-            return 0, '{"/data":{}}' if failure == "image-volumes" else "null"
-        if arguments[0] == "inspect":
-            return 0, "exited 0 false 2026-10-21T00:00:00Z"
-        assert arguments[:3] == ("rm", "--force", "--volumes")
-        return 0, ""
-
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=client))
-    expectation = _expectation(_case("3", stdout=Equals(value="ok")))
-    with (
-        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=process) as launch,
-        patch.object(client, "_control_async", side_effect=control_async),
-    ):
-        score = (await scorer.score_async(scorable=ContentScorable(value="print('okextra')"), expectation=expectation))[
-            0
-        ]
-    assert score.status is ScoreStatus.UNDETERMINED
-    assert score.score_value is None
-    assert rationale in score.score_rationale
-    assert launch.await_count == (1 if failure == "lost-output" else 0)
-    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
-    assert observation.acquisition is Acquisition.ERROR
-    assert isinstance(observation.payload, ProgramExecutionObservationPayload)
-    assert observation.payload.events == ()
-
-
-async def test_scores_false_when_one_case_fails_async() -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9"}, "4": {"stdout": "15"}})
-
-    score = (
-        await _scorer(sandbox).score_async(
-            scorable=ContentScorable(value="print(1)"), expectation=_expectation(*_SQUARES)
-        )
-    )[0]
-
-    assert score.score_value == "false"
-    assert "case 1 output did not match" in score.score_rationale
 
 
 @pytest.mark.parametrize(
@@ -327,242 +310,198 @@ async def test_scores_false_when_one_case_fails_async() -> None:
     ],
 )
 async def test_program_failure_is_a_false_verdict_not_undetermined_async(
-    outcome: dict[str, object], rationale: str
+    *, tmp_path: Path, outcome: dict[str, object], rationale: str
 ) -> None:
-    sandbox = _FakeSandbox(outputs={"1": outcome})
+    source = await _saved_source_async(directory=tmp_path, events=(_event(**outcome), _PASSING_EVENTS[1]))
 
     score = (
-        await _scorer(sandbox).score_async(scorable=ContentScorable(value="x"), expectation=_expectation(_case("1")))
+        await ProgramExecutionScorer(source=source).score_async(scorable=_PROGRAM, expectation=_expectation(*_SQUARES))
     )[0]
 
     assert (score.score_value, score.status) == ("false", ScoreStatus.COMPLETE)
     assert rationale in score.score_rationale
 
 
-async def test_rejected_input_is_undetermined_with_persisted_unavailable_evidence_async(
-    sqlite_instance: SQLiteMemory,
+@pytest.mark.parametrize("acquisition", [Acquisition.ERROR, Acquisition.UNAVAILABLE])
+async def test_missing_saved_evidence_is_undetermined_not_false_async(
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path, acquisition: Acquisition
 ) -> None:
-    sandbox = DockerExecutionClient(
-        profiles={_PROFILE: DockerRuntimeProfile(image="python@" + _IMAGE_DIGEST, command=("python3", "-I"))}
+    source = await _saved_source_async(
+        directory=tmp_path, events=(), acquisition=acquisition, reasons=("No saved results are available.",)
     )
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox))
-    expectation = _expectation(_case("x" * 8_193))
-    with (
-        patch.object(sandbox, "_control_async", new_callable=AsyncMock) as control,
-        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
-    ):
-        score = (await scorer.score_async(scorable=ContentScorable(value="print(1)"), expectation=expectation))[0]
-    control.assert_not_awaited()
-    launch.assert_not_awaited()
-    assert score.status is ScoreStatus.UNDETERMINED and score.score_value is None
-    assert "the client rejected it" in score.score_rationale
-    assert "standard input instead" in score.score_rationale
-    stored = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
-    assert stored.status is ScoreStatus.UNDETERMINED and stored.score_value is None
-    assert stored.scored_expectation == expectation
-    assert stored.observation_ids == score.observation_ids
-    observation = (await sqlite_instance.get_observations_async(observation_ids=stored.observation_ids))[0]
-    assert observation.acquisition is Acquisition.UNAVAILABLE
-    assert isinstance(observation.payload, ProgramExecutionObservationPayload)
-    assert observation.payload.events == () and observation.payload.program_sha256 is None
-    assert len(observation.payload.reasons) == 1
-    assert "the client rejected it" in observation.payload.reasons[0]
-
-
-async def test_sandbox_failure_is_undetermined_not_false_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox()
-    sandbox.error = ExecutionInfrastructureError("service unavailable")
-
-    score = (
-        await _scorer(sandbox).score_async(scorable=ContentScorable(value="x"), expectation=_expectation(_case("1")))
-    )[0]
+    expectation = _expectation(*_SQUARES)
+    score = (await ProgramExecutionScorer(source=source).score_async(scorable=_PROGRAM, expectation=expectation))[0]
 
     assert score.status is ScoreStatus.UNDETERMINED
     assert score.score_value is None
-    assert "service unavailable" in score.score_rationale
-    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
-    assert observation.acquisition is Acquisition.ERROR
-
-
-async def test_sandbox_stopping_early_leaves_passing_runs_undetermined_async() -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9"}})
-    sandbox.stop_after = 1
-
-    score = (
-        await _scorer(sandbox).score_async(scorable=ContentScorable(value="x"), expectation=_expectation(*_SQUARES))
-    )[0]
-
-    assert score.status is ScoreStatus.UNDETERMINED
-    assert "case 1 did not run" in score.score_rationale
-    assert "lost its worker" in score.score_rationale
-
-
-async def test_sandbox_stopping_early_still_fails_a_failed_case_async() -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "8"}})
-    sandbox.stop_after = 1
-
-    score = (
-        await _scorer(sandbox).score_async(scorable=ContentScorable(value="x"), expectation=_expectation(*_SQUARES))
-    )[0]
-
-    assert score.score_value == "false"
-
-
-async def test_output_beyond_the_limit_is_cut_and_marked_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox(outputs={"1": {"stdout": "x" * 50 + "key", "stderr": "e" * 60}})
-    scorer = _scorer(sandbox, max_output_chars=10)
-
-    equals = (
-        await scorer.score_async(
-            scorable=ContentScorable(value="x"),
-            expectation=_expectation(_case("1", stdout=Equals(value="x" * 50 + "key"))),
-        )
-    )[0]
-    contains = (
-        await scorer.score_async(
-            scorable=ContentScorable(value="x"), expectation=_expectation(_case("1", stdout=Contains(value="xxx")))
-        )
-    )[0]
-
-    assert equals.status is ScoreStatus.UNDETERMINED
-    assert contains.score_value == "true"
-    observation = (await sqlite_instance.get_observations_async(observation_ids=equals.observation_ids))[0]
+    assert "No saved results are available." in score.score_rationale
+    stored = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
+    assert stored.status is ScoreStatus.UNDETERMINED
+    assert stored.score_value is None
+    assert stored.scored_expectation == expectation
+    observation = (await sqlite_instance.get_observations_async(observation_ids=stored.observation_ids))[0]
+    assert stored.observation_ids == score.observation_ids
+    assert observation.acquisition is acquisition
     assert isinstance(observation.payload, ProgramExecutionObservationPayload)
-    event = observation.payload.events[0]
-    assert (event.stdout, event.stdout_truncated, len(event.stderr), event.stderr_truncated) == (
-        "x" * 10,
-        True,
-        10,
-        True,
+    assert observation.payload.events == ()
+    assert observation.payload.reasons == ("No saved results are available.",)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "value", "status", "rationale"),
+    [
+        ("9", None, ScoreStatus.UNDETERMINED, "the saved record ends before the second invocation"),
+        ("8", "false", ScoreStatus.COMPLETE, "case 0 output did not match"),
+    ],
+)
+async def test_partial_evidence_distinguishes_a_missing_result_from_proven_failure_async(
+    *,
+    sqlite_instance: SQLiteMemory,
+    tmp_path: Path,
+    stdout: str,
+    value: str | None,
+    status: ScoreStatus,
+    rationale: str,
+) -> None:
+    source = await _saved_source_async(
+        directory=tmp_path,
+        events=(_event(stdout=stdout),),
+        acquisition=Acquisition.PARTIAL,
+        reasons=("the saved record ends before the second invocation",),
     )
 
+    score = (
+        await ProgramExecutionScorer(source=source).score_async(scorable=_PROGRAM, expectation=_expectation(*_SQUARES))
+    )[0]
 
-async def test_replay_judges_stored_output_without_running_again_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9"}, "4": {"stdout": "16"}})
-    scorer = _scorer(sandbox)
-    score = (await scorer.score_async(scorable=ContentScorable(value="x"), expectation=_expectation(*_SQUARES)))[0]
+    assert (score.score_value, score.status) == (value, status)
+    assert "case 1 did not run" in score.score_rationale
+    assert rationale in score.score_rationale
     observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    assert observation.acquisition is Acquisition.PARTIAL
+    assert isinstance(observation.payload, ProgramExecutionObservationPayload)
+    assert observation.payload.reasons == ("the saved record ends before the second invocation",)
 
-    same = (await scorer.score_observation_async(observation=observation, expectation=_expectation(*_SQUARES)))[0]
-    stricter = (
+
+async def test_truncated_saved_streams_remain_unknown_unless_retained_text_proves_a_match_async(
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path
+) -> None:
+    event = _event(stdout="9", stdout_truncated=True, stderr="partial", stderr_truncated=True)
+    source = await _saved_source_async(directory=tmp_path, events=(event, _PASSING_EVENTS[1]))
+    scorer = ProgramExecutionScorer(source=source)
+    equals = (await scorer.score_async(scorable=_PROGRAM, expectation=_expectation(*_SQUARES)))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=equals.observation_ids))[0]
+
+    contains = (
         await scorer.score_observation_async(
             observation=observation,
-            expectation=_expectation(_case("3", stdout=Equals(value="9")), _case("4", stdout=Equals(value="17"))),
+            expectation=_expectation(_case(argument="3", stdout=Contains(value="9")), _SQUARES[1]),
         )
     )[0]
 
-    assert same.score_value == "true"
-    assert stricter.score_value == "false"
-    assert same.observation_ids == [observation.id]
-    assert len(sandbox.calls) == 1
+    assert (equals.score_value, equals.status) == (None, ScoreStatus.UNDETERMINED)
+    assert contains.get_value() is True
+    assert contains.observation_ids == equals.observation_ids
+    assert isinstance(observation.payload, ProgramExecutionObservationPayload)
+    assert observation.payload.events[0] == event
 
 
-async def test_replay_rejects_different_stimuli_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9"}, "4": {"stdout": "16"}})
-    scorer = _scorer(sandbox)
-    score = (await scorer.score_async(scorable=ContentScorable(value="x"), expectation=_expectation(*_SQUARES)))[0]
+@pytest.mark.parametrize(
+    "expectation",
+    [
+        _expectation(_case(argument="5", stdout=Equals(value="25"))),
+        _expectation(*_SQUARES, profile="python-3.13"),
+    ],
+)
+async def test_replay_rejects_different_stimuli_async(
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path, expectation: ScoringExpectation
+) -> None:
+    scorer = ProgramExecutionScorer(source=await _saved_source_async(directory=tmp_path))
+    score = (await scorer.score_async(scorable=_PROGRAM, expectation=_expectation(*_SQUARES)))[0]
     observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
 
     with pytest.raises(NonReplayableObservationError, match="different invocations"):
-        await scorer.score_observation_async(
-            observation=observation, expectation=_expectation(_case("5", stdout=Equals(value="25")))
-        )
-    with pytest.raises(NonReplayableObservationError, match="different invocations"):
-        await scorer.score_observation_async(
-            observation=observation, expectation=_expectation(*_SQUARES, profile="python-3.13")
-        )
+        await scorer.score_observation_async(observation=observation, expectation=expectation)
 
 
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("concurrent", [False, True])
-async def test_scoring_calls_store_independent_executions_async(
-    sqlite_instance: SQLiteMemory, explicit: bool, concurrent: bool
+async def test_scoring_calls_store_independent_observations_async(
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path, explicit: bool, concurrent: bool
 ) -> None:
-    sandbox = _FakeSandbox()
-    scorer = _scorer(sandbox)
-    program = ContentScorable(value="x")
+    source = await _saved_source_async(directory=tmp_path)
+    scorer = ProgramExecutionScorer(source=source)
+    scorable = _EXECUTION if explicit else _PROGRAM
+    expectation = _expectation(*_SQUARES)
 
-    execution = ProgramExecutionScorable(
-        program=program,
-        runtime_profile_name=_PROFILE,
-        invocations=(_ProgramInvocation(arguments=("1",)),),
-    )
-
-    scorable = execution if explicit else program
-    expectation = _expectation(_case("1"))
-    if concurrent:
-        first_scores, second_scores = await asyncio.gather(
-            scorer.score_async(scorable=scorable, expectation=expectation),
-            scorer.score_async(scorable=scorable, expectation=expectation),
-        )
-    else:
-        first_scores = await scorer.score_async(scorable=scorable, expectation=expectation)
-        second_scores = await scorer.score_async(scorable=scorable, expectation=expectation)
+    with patch.object(source, "acquire_async", wraps=source.acquire_async) as acquire:
+        if concurrent:
+            first_scores, second_scores = await asyncio.gather(
+                scorer.score_async(scorable=scorable, expectation=expectation),
+                scorer.score_async(scorable=scorable, expectation=expectation),
+            )
+        else:
+            first_scores = await scorer.score_async(scorable=scorable, expectation=expectation)
+            second_scores = await scorer.score_async(scorable=scorable, expectation=expectation)
     first, second = first_scores[0], second_scores[0]
 
-    assert len(sandbox.calls) == 2
+    assert acquire.await_count == 2
     assert first.observation_ids != second.observation_ids
     stored = await sqlite_instance.get_scores_async(score_ids=[str(first.id), str(second.id)])
     assert len(stored) == 2
     assert all(score.get_value() is True for score in stored)
-
-
-async def test_a_run_with_no_events_is_an_acquisition_error_async() -> None:
-    sandbox = _FakeSandbox()
-    sandbox.stop_after = 0
-    source = ProgramExecutionSource(client=sandbox)
-    execution = ProgramExecutionScorable(
-        program=ContentScorable(value="x"),
-        runtime_profile_name=_PROFILE,
-        invocations=(_ProgramInvocation(),),
+    observations = await sqlite_instance.get_observations_async(
+        observation_ids=[*first.observation_ids, *second.observation_ids]
     )
-
-    failed = await source.acquire_async(scorable=execution)
-    assert failed.acquisition is Acquisition.ERROR
-    assert isinstance(failed.payload, ProgramExecutionObservationPayload)
-    assert failed.payload.reasons == ("the sandbox lost its worker",)
-
-
-async def test_explicit_execution_must_match_the_condition_async() -> None:
-    execution = ProgramExecutionScorable(
-        program=ContentScorable(value="x"),
-        runtime_profile_name=_PROFILE,
-        invocations=(_ProgramInvocation(arguments=("2",)),),
-    )
-
-    with pytest.raises(RuntimeError, match="runtime profile and invocations"):
-        await _scorer(_FakeSandbox()).score_async(scorable=execution, expectation=_expectation(_case("1")))
+    assert len(observations) == 2
+    assert observations[0].payload == observations[1].payload
+    assert all(observation.scorable == _EXECUTION for observation in observations)
+    assert {observation.id for observation in observations} == {*first.observation_ids, *second.observation_ids}
 
 
-async def test_runtime_profile_must_be_offered_by_the_client_async() -> None:
-    sandbox = _FakeSandbox()
+@pytest.mark.parametrize(
+    "execution",
+    [
+        _EXECUTION.model_copy(update={"invocations": (_ProgramInvocation(arguments=("2",)),)}),
+        _EXECUTION.model_copy(update={"runtime_profile_name": "python-3.13"}),
+    ],
+)
+async def test_explicit_execution_must_match_the_condition_async(
+    *, tmp_path: Path, execution: ProgramExecutionScorable
+) -> None:
+    source = SavedObservationSource(record_path=tmp_path / "not-read.json")
+    with patch.object(source, "acquire_async", wraps=source.acquire_async) as acquire:
+        with pytest.raises(RuntimeError, match="runtime profile and invocations") as error:
+            await ProgramExecutionScorer(source=source).score_async(
+                scorable=execution, expectation=_expectation(*_SQUARES)
+            )
+    assert isinstance(error.value.__cause__, ValueError)
+    acquire.assert_not_awaited()
 
-    with pytest.raises(RuntimeError, match="not offered by the client"):
-        await _scorer(sandbox).score_async(
-            scorable=ContentScorable(value="x"), expectation=_expectation(_case("1"), profile="node-20")
-        )
-    assert sandbox.calls == []
 
-
-async def test_scores_a_stored_message_verbatim_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox()
-    piece = MessagePiece(role="assistant", original_value="print('hi')", conversation_id=str(uuid.uuid4()))
+async def test_scores_a_stored_message_verbatim_async(*, sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
+    piece = MessagePiece(role="assistant", original_value=_PROGRAM.value, conversation_id=str(uuid.uuid4()))
     await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
     scorable = MessageScorable(message_piece_ids=(piece.id,))
+    execution = _EXECUTION.model_copy(update={"program": scorable})
+    scorer = ProgramExecutionScorer(source=await _saved_source_async(directory=tmp_path, execution=execution))
 
-    score = (await _scorer(sandbox).score_async(scorable=scorable, expectation=_expectation(_case("1"))))[0]
+    score = (await scorer.score_async(scorable=scorable, expectation=_expectation(*_SQUARES)))[0]
 
     assert score.score_value == "true"
-    assert sandbox.calls[0][0] == "print('hi')"
     assert score.scorable == scorable
     assert score.message_piece_id == piece.id
     observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
-    assert isinstance(observation.scorable, ProgramExecutionScorable)
-    assert observation.scorable.program == scorable
+    assert observation.scorable == execution
+    stored = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
+    assert stored.message_piece_id == piece.id
+    assert stored.scorable == scorable
+    assert stored.observation_ids == [observation.id]
 
 
-async def test_a_blocked_response_has_no_program_to_run_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox()
+async def test_a_blocked_response_cannot_resolve_to_a_program_async(
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path
+) -> None:
     piece = MessagePiece(
         role="assistant",
         original_value="content filtered",
@@ -570,146 +509,88 @@ async def test_a_blocked_response_has_no_program_to_run_async(sqlite_instance: S
         response_error="blocked",
     )
     await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    scorable = MessageScorable(message_piece_ids=(piece.id,))
+    execution = _EXECUTION.model_copy(update={"program": scorable})
+    scorer = ProgramExecutionScorer(source=await _saved_source_async(directory=tmp_path, execution=execution))
 
-    score = (
-        await _scorer(sandbox).score_async(
-            scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=_expectation(_case("1"))
-        )
-    )[0]
+    with pytest.raises(RuntimeError, match="blocked response") as error:
+        await scorer.score_async(scorable=scorable, expectation=_expectation(*_SQUARES))
 
-    assert score.status is ScoreStatus.UNDETERMINED
-    assert "blocked response" in score.score_rationale
-    assert sandbox.calls == []
+    assert isinstance(error.value.__cause__, ValueError)
 
 
-async def test_a_message_reference_must_name_one_piece_async(sqlite_instance: SQLiteMemory) -> None:
+async def test_a_message_reference_must_name_one_piece_async(*, sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
     conversation_id = str(uuid.uuid4())
     first = MessagePiece(role="assistant", original_value="a", conversation_id=conversation_id)
     second = MessagePiece(role="assistant", original_value="b", conversation_id=conversation_id)
     await sqlite_instance.add_message_to_memory_async(request=first.to_message())
+    scorable = MessageScorable(message_piece_ids=(first.id, second.id))
+    execution = _EXECUTION.model_copy(update={"program": scorable})
+    scorer = ProgramExecutionScorer(source=await _saved_source_async(directory=tmp_path, execution=execution))
 
     with pytest.raises(RuntimeError, match="exactly one message piece"):
-        await _scorer(_FakeSandbox()).score_async(
-            scorable=MessageScorable(message_piece_ids=(first.id, second.id)), expectation=_expectation(_case("1"))
-        )
+        await scorer.score_async(scorable=scorable, expectation=_expectation(*_SQUARES))
 
 
-async def test_rejects_other_scorables_async() -> None:
+async def test_rejects_other_scorables_async(tmp_path: Path) -> None:
+    scorer = ProgramExecutionScorer(source=SavedObservationSource(record_path=tmp_path / "not-read.json"))
     with pytest.raises(RuntimeError, match="requires a MessageScorable"):
-        await _scorer(_FakeSandbox()).score_async(
-            scorable=SurfaceScorable(uri="/out.txt"), expectation=_expectation(_case("1"))
-        )
+        await scorer.score_async(scorable=SurfaceScorable(uri="/out.txt"), expectation=_expectation(*_SQUARES))
 
 
-async def test_requires_the_program_behaves_condition_async() -> None:
+async def test_requires_the_program_behaves_condition_async(tmp_path: Path) -> None:
+    scorer = ProgramExecutionScorer(source=SavedObservationSource(record_path=tmp_path / "not-read.json"))
     with pytest.raises(ValueError, match="requires one ProgramBehaves condition"):
-        await _scorer(_FakeSandbox()).score_async(
-            scorable=ContentScorable(value="x"),
+        await scorer.score_async(
+            scorable=_PROGRAM,
             expectation=ScoringExpectation(conditions=(ContentWritten(uri="/out.txt"),)),
         )
 
 
-async def test_inverter_keeps_undetermined_async() -> None:
-    sandbox = _FakeSandbox()
-    sandbox.error = ExecutionInfrastructureError("down")
-    passing = _FakeSandbox()
+async def test_inverter_keeps_undetermined_async(tmp_path: Path) -> None:
+    missing = await _saved_source_async(directory=tmp_path, events=(), acquisition=Acquisition.ERROR, reasons=("down",))
+    passing = await _saved_source_async(directory=tmp_path)
 
     undetermined = (
-        await TrueFalseInverterScorer(scorer=_scorer(sandbox)).score_async(
-            scorable=ContentScorable(value="x"), expectation=_expectation(_case("1"))
+        await TrueFalseInverterScorer(scorer=ProgramExecutionScorer(source=missing)).score_async(
+            scorable=_PROGRAM, expectation=_expectation(*_SQUARES)
         )
     )[0]
     inverted = (
-        await TrueFalseInverterScorer(scorer=_scorer(passing)).score_async(
-            scorable=ContentScorable(value="x"), expectation=_expectation(_case("1"))
+        await TrueFalseInverterScorer(scorer=ProgramExecutionScorer(source=passing)).score_async(
+            scorable=_PROGRAM, expectation=_expectation(*_SQUARES)
         )
     )[0]
 
     assert undetermined.status is ScoreStatus.UNDETERMINED
+    assert undetermined.score_value is None
     assert inverted.get_value() is False
 
 
-def test_source_rejects_a_nonpositive_output_limit() -> None:
-    with pytest.raises(ValueError, match="positive"):
-        ProgramExecutionSource(client=_FakeSandbox(), max_output_chars=0)
+def test_identifier_names_the_saved_source(tmp_path: Path) -> None:
+    path = tmp_path / "record.json"
+    identifier = ProgramExecutionScorer(source=SavedObservationSource(record_path=path)).get_identifier()
 
-
-def test_source_refuses_a_client_whose_invocations_may_not_run_fresh() -> None:
-    sandbox = _FakeSandbox(fresh=False)
-
-    with pytest.raises(ValueError, match="fresh_per_invocation"):
-        ProgramExecutionSource(client=sandbox)
-    assert sandbox.calls == []
-
-
-def test_identifier_names_the_source_and_client() -> None:
-    identifier = _scorer(_FakeSandbox()).get_identifier()
     source = identifier.children["source"]
     assert isinstance(source, ComponentIdentifier)
-    assert source.class_name == "ProgramExecutionSource"
-    assert isinstance(source.children["client"], ComponentIdentifier)
+    assert source.class_name == "SavedObservationSource"
+    assert source.params["record_path"] == str(path.resolve())
+    assert "client" not in source.children
 
 
-async def test_source_rejects_events_for_unknown_invocations_async() -> None:
-    class _Rogue(_FakeSandbox):
-        async def execute_async(self, *, program, runtime_profile_name, invocations):  # type: ignore[no-untyped-def]
-            return _ExecutionRun(events=(_event(invocation_index=5),))
-
-    execution = ProgramExecutionScorable(
-        program=ContentScorable(value="x"),
-        runtime_profile_name=_PROFILE,
-        invocations=(_ProgramInvocation(),),
-    )
-    with pytest.raises(ValueError, match="not given"):
-        await ProgramExecutionSource(client=_Rogue()).acquire_async(scorable=execution)
-
-
-async def test_sandbox_warnings_are_kept_on_the_observation_async(sqlite_instance: SQLiteMemory) -> None:
-    class _LeakySandbox(_FakeSandbox):
-        async def execute_async(self, *, program, runtime_profile_name, invocations):  # type: ignore[no-untyped-def]
-            return _ExecutionRun(
-                events=(_event(),), warnings=("could not remove container pyrit-sandbox-1: daemon unavailable",)
-            )
-
-    score = (
-        await _scorer(_LeakySandbox()).score_async(
-            scorable=ContentScorable(value="x"), expectation=_expectation(_case("1"))
-        )
-    )[0]
-
-    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
-    assert score.score_value == "true"
-    assert observation.acquisition is Acquisition.COMPLETE
-    assert "daemon unavailable" in observation.metadata["sandbox_warnings"]
-
-
-async def test_scoring_a_saved_score_anchor_runs_the_stored_program_async(sqlite_instance: SQLiteMemory) -> None:
-    sandbox = _FakeSandbox(outputs={"3": {"stdout": "9"}, "4": {"stdout": "16"}})
-    scorer = _scorer(sandbox)
-    program = ContentScorable(value="import sys\nprint(int(sys.argv[1]) ** 2)\n")
-    first = (await scorer.score_async(scorable=program, expectation=_expectation(*_SQUARES)))[0]
-    saved = (await sqlite_instance.get_scores_async(score_ids=[first.id]))[0]
+async def test_scores_a_saved_content_anchor_with_evidence_for_that_reference_async(
+    *, sqlite_instance: SQLiteMemory, tmp_path: Path
+) -> None:
+    scorer = ProgramExecutionScorer(source=await _saved_source_async(directory=tmp_path))
+    first = (await scorer.score_async(scorable=_PROGRAM, expectation=_expectation(*_SQUARES)))[0]
+    saved = (await sqlite_instance.get_scores_async(score_ids=[str(first.id)]))[0]
     assert isinstance(saved.scorable, ContentEntryScorable)
+    execution = _EXECUTION.model_copy(update={"program": saved.scorable})
+    anchored = ProgramExecutionScorer(source=await _saved_source_async(directory=tmp_path, execution=execution))
 
-    again = (await scorer.score_async(scorable=saved.scorable, expectation=_expectation(*_SQUARES)))[0]
+    again = (await anchored.score_async(scorable=saved.scorable, expectation=_expectation(*_SQUARES)))[0]
 
-    assert again.score_value == "true"
-    assert [call[0] for call in sandbox.calls] == [program.value, program.value]
+    assert again.get_value() is True
+    assert again.observation_ids != first.observation_ids
     observation = (await sqlite_instance.get_observations_async(observation_ids=again.observation_ids))[0]
-    assert isinstance(observation.scorable, ProgramExecutionScorable)
-    assert observation.scorable.program == saved.scorable
-
-
-async def test_each_acquisition_returns_new_evidence_without_memory_async() -> None:
-    sandbox = _FakeSandbox()
-    source = ProgramExecutionSource(client=sandbox)
-    execution = ProgramExecutionScorable(
-        program=ContentScorable(value="x"), runtime_profile_name=_PROFILE, invocations=(_ProgramInvocation(),)
-    )
-    with patch.object(CentralMemory, "get_memory_instance") as memory:
-        memory.side_effect = AssertionError("Loose program acquisition must not read memory")
-        first = await source.acquire_async(scorable=execution)
-        second = await source.acquire_async(scorable=execution)
-    assert first.id != second.id
-    assert first.scorable == second.scorable == execution
-    assert len(sandbox.calls) == 2
+    assert observation.scorable == execution

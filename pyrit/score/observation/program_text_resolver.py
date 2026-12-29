@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Resolve the same program text for execution and saved evidence verification."""
+"""Resolve recorded program text for saved evidence verification."""
 
 from __future__ import annotations
 
