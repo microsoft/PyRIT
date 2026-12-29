@@ -17,7 +17,7 @@ from unittest.mock import patch
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -1080,6 +1080,21 @@ _PRE_V1_CONVERTER = {"__type__": "ROT13Converter", "__module__": "pyrit.prompt_c
 _NOT_A_LIST = json.dumps(_stored(_BASE64))
 
 
+def _insert_piece(
+    connection: Connection, *, piece_id: str, conversation_id: str, inline: str | None, pyrit_version: str | None
+) -> None:
+    connection.execute(
+        text(
+            'INSERT INTO "PromptMemoryEntries" (id, role, conversation_id, sequence, timestamp, prompt_metadata, '
+            "converter_identifiers, original_value_data_type, original_value, converted_value_data_type, "
+            "converted_value, original_prompt_id, pyrit_version) "
+            "VALUES (:id, 'user', :conversation_id, 0, '2026-12-01', '{}', :inline, 'text', 'hello', 'text', "
+            "'hello', :id, :pyrit_version)"
+        ),
+        {"id": piece_id, "conversation_id": conversation_id, "inline": inline, "pyrit_version": pyrit_version},
+    )
+
+
 def _seed_pieces(connection: Connection) -> dict[str, str]:
     """Seed pieces linked in order, linked out of order by the v1.0 backfill, never linked, and unreadable."""
     connection.execute(
@@ -1110,20 +1125,12 @@ def _seed_pieces(connection: Connection) -> dict[str, str]:
     # Fixed ids order the pieces, so the migration reads them in this order.
     piece_ids = {name: str(uuid.UUID(int=position)) for position, name in enumerate(rows, start=1)}
     for name, (inline, link_hashes, pyrit_version) in rows.items():
-        connection.execute(
-            text(
-                'INSERT INTO "PromptMemoryEntries" (id, role, conversation_id, sequence, timestamp, prompt_metadata, '
-                "converter_identifiers, original_value_data_type, original_value, converted_value_data_type, "
-                "converted_value, original_prompt_id, pyrit_version) "
-                "VALUES (:id, 'user', :conversation_id, 0, '2026-12-01', '{}', :inline, 'text', 'hello', 'text', "
-                "'hello', :id, :pyrit_version)"
-            ),
-            {
-                "id": piece_ids[name],
-                "conversation_id": f"conversation-{name}",
-                "inline": inline,
-                "pyrit_version": pyrit_version,
-            },
+        _insert_piece(
+            connection,
+            piece_id=piece_ids[name],
+            conversation_id=f"conversation-{name}",
+            inline=inline,
+            pyrit_version=pyrit_version,
         )
         for position, link_hash in enumerate(link_hashes):
             connection.execute(
@@ -2025,3 +2032,48 @@ async def test_upgraded_identifier_listings_skip_the_rows_kept_for_legacy_values
     assert legacy_hashes
     assert [identifier.hash for identifier in listed] == sorted(identifier_hashes)
     assert legacy_lookup == []
+
+
+def _round_trips_to_upgrade(*, copies: int) -> int:
+    """
+    Count the round trips the upgrade makes for ``copies`` rows of each value many rows share.
+
+    Each statement is a round trip, and so is each parameter set of an executemany, which pyodbc sends one at a time.
+    """
+    with _sqlite_database("inline-identifier-round-trips.db") as (engine, _):
+        with engine.begin() as connection:
+            for copy in range(copies):
+                _insert_score(connection, inline=json.dumps(_PRE_V1_SCORER))
+                _insert_score(
+                    connection, inline=json.dumps(_UNLINKED_SCORER.with_eval_hash(_CURRENT_EVAL_HASH).model_dump())
+                )
+                # The backfilled conversation records its writer's version only in its inline target.
+                conversations = {"pre-v1": json.dumps(_PRE_V1_TARGET), "backfilled": _CHAT_TARGET.model_dump_json()}
+                for name, inline in conversations.items():
+                    connection.execute(
+                        text('INSERT INTO "Conversations" (conversation_id, target_identifier) VALUES (:id, :inline)'),
+                        {"id": f"conversation-{name}-{copy}", "inline": inline},
+                    )
+                _insert_piece(
+                    connection,
+                    piece_id=str(uuid.uuid4()),
+                    conversation_id=f"conversation-piece-{copy}",
+                    inline=json.dumps([_PRE_V1_CONVERTER]),
+                    pyrit_version="1.0.0",
+                )
+        round_trips = 0
+
+        def count(conn, cursor, statement, parameters, context, executemany) -> None:
+            nonlocal round_trips
+            round_trips += len(parameters) if executemany else 1
+
+        event.listen(engine, "before_cursor_execute", count)
+        with engine.begin() as connection:
+            command.upgrade(_config(connection), _REVISION)
+        return round_trips
+
+
+def test_upgrade_round_trips_do_not_grow_with_the_rows_that_share_a_value():
+    # Large databases repeat a few legacy identifiers and stamps across tens of thousands of rows, where one round
+    # trip per row outlasted a deployment's migration timeout.
+    assert _round_trips_to_upgrade(copies=10) == _round_trips_to_upgrade(copies=2)
