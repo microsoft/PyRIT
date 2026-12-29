@@ -2357,8 +2357,9 @@ class ScenarioRunService:
                 error = error_ars[0].error_message
                 error_type = error_ars[0].error_type
 
-        # Fallback: in-memory error for in-flight tasks where DB hasn't been updated yet
-        if not error:
+        # Fallback: in-memory error for in-flight tasks where DB hasn't been updated yet. A run that completed has none,
+        # even if loading its result failed afterwards.
+        if not error and status != ScenarioRunState.COMPLETED:
             error = active_error
 
         terminal = status in (

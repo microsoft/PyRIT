@@ -367,7 +367,6 @@ class TestScenarioPartialAttackCompletion:
         assert observed_states == [
             ScenarioRunState.IN_PROGRESS,
             ScenarioRunState.IN_PROGRESS,
-            ScenarioRunState.FAILED,
         ]
         atomic_attack.run_async.assert_not_called()
 
@@ -1224,7 +1223,6 @@ class TestScenarioPartialAttackCompletion:
         assert len({result.attack_result_id for result in stored_results}) == 5
         assert [call.kwargs["scenario_run_state"] for call in update_state.call_args_list] == [
             ScenarioRunState.IN_PROGRESS,
-            ScenarioRunState.FAILED,
             ScenarioRunState.IN_PROGRESS,
             ScenarioRunState.COMPLETED,
         ]

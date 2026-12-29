@@ -2941,6 +2941,18 @@ class TestScenarioRunServiceStartRun:
 class TestScenarioRunServiceGetRun:
     "Tests for ScenarioRunService.get_run_async."
 
+    async def test_a_completed_run_has_no_error_when_loading_its_result_failed(self, mock_memory: MagicMock) -> None:
+        stored = make_scenario_result(attack_results={}, scenario_run_state=ScenarioRunState.COMPLETED)
+        run_id = str(stored.id)
+        service = ScenarioRunService()
+        service._active_tasks[run_id] = _svc_mod._ActiveTask(scenario_result_id=run_id, error="the load failed")
+        mock_memory.get_scenario_results_async.return_value = [stored]
+
+        fetched = await service.get_run_async(scenario_result_id=run_id)
+
+        assert fetched is not None
+        assert (fetched.status, fetched.error) == (ScenarioRunState.COMPLETED, None)
+
     async def test_get_run_keeps_live_snapshot_across_storage_await(self, mock_memory: MagicMock) -> None:
         db_result = make_scenario_result(attack_results={}, scenario_run_state=ScenarioRunState.IN_PROGRESS)
         run_id = str(db_result.id)

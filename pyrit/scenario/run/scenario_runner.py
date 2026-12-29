@@ -544,26 +544,31 @@ class ScenarioRunner:
 
     # ----- Saved state -----
 
-    async def _set_state_async(self, state: ScenarioRunState, **details: Any) -> None:
+    async def _set_state_async(self, state: ScenarioRunState) -> None:
         await self._memory.update_scenario_run_state_async(
-            scenario_result_id=str(self.scenario_result_id), scenario_run_state=state, **details
+            scenario_result_id=str(self.scenario_result_id), scenario_run_state=state
+        )
+
+    async def _set_stopped_async(self, state: ScenarioRunState, *, error_message: str, error_type: str) -> None:
+        # An error or a cancel can come just after the run was saved as completed. It stays completed then.
+        await self._memory.try_update_scenario_run_state_async(
+            scenario_result_id=str(self.scenario_result_id),
+            expected_states=set(ScenarioRunState) - {ScenarioRunState.COMPLETED},
+            scenario_run_state=state,
+            error_message=error_message,
+            error_type=error_type,
         )
 
     async def _mark_failed_async(self, error: Exception) -> None:
         message = summarize_exception(error)
         if error.__cause__ is not None:
             message = f"{message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
-        await self._set_state_async(ScenarioRunState.FAILED, error_message=message, error_type=type(error).__name__)
+        await self._set_stopped_async(ScenarioRunState.FAILED, error_message=message, error_type=type(error).__name__)
 
     async def _mark_cancelled_async(self) -> None:
         try:
-            # The cancel can come just after the run was saved as completed.
-            await self._memory.try_update_scenario_run_state_async(
-                scenario_result_id=str(self.scenario_result_id),
-                expected_states=set(ScenarioRunState) - {ScenarioRunState.COMPLETED},
-                scenario_run_state=ScenarioRunState.CANCELLED,
-                error_message="Scenario run was cancelled",
-                error_type="CancelledError",
+            await self._set_stopped_async(
+                ScenarioRunState.CANCELLED, error_message="Scenario run was cancelled", error_type="CancelledError"
             )
         except Exception:
             logger.exception(f"Failed to persist cancellation state for scenario '{self.scenario.name}'")

@@ -430,7 +430,6 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
     assert observed_states == [
         ScenarioRunState.IN_PROGRESS,
         ScenarioRunState.IN_PROGRESS,
-        ScenarioRunState.FAILED,
         ScenarioRunState.IN_PROGRESS,
         ScenarioRunState.COMPLETED,
     ]

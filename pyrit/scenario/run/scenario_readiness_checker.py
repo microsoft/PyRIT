@@ -211,7 +211,7 @@ class ScenarioReadinessChecker:
                 reason=str(error),
                 remediation=(
                     "Select an objective scorer, or register a default one."
-                    if self._takes_objective_scorer
+                    if self._takes_objective_scorer or not isinstance(error, TargetRoleConfigurationError)
                     else "Select a scoring target, or register an 'objective_scorer_chat' target."
                 ),
             )

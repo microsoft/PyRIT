@@ -3261,14 +3261,14 @@ class TestScenarioParallelExecution:
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
-        update_async = sqlite_instance.update_scenario_run_state_async
+        update_async = sqlite_instance.try_update_scenario_run_state_async
 
         async def cancel_the_failure(*, scenario_run_state, **kwargs):
             if scenario_run_state == ScenarioRunState.FAILED:
                 raise asyncio.CancelledError
             return await update_async(scenario_run_state=scenario_run_state, **kwargs)
 
-        with patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=cancel_the_failure):
+        with patch.object(sqlite_instance, "try_update_scenario_run_state_async", side_effect=cancel_the_failure):
             with pytest.raises(asyncio.CancelledError):
                 await runner.run_async()
 
@@ -3279,6 +3279,7 @@ class TestScenarioParallelExecution:
         ("interrupted", "error"),
         [
             ("save", asyncio.CancelledError()),
+            ("save", RuntimeError("the connection dropped")),
             ("load", asyncio.CancelledError()),
             ("load", RuntimeError("the database is gone")),
         ],
@@ -3289,7 +3290,9 @@ class TestScenarioParallelExecution:
         attacks, results = _make_mock_atomic_attacks(count=1)
         attacks[0].run_async = create_mock_run_async([results[0]], atomic_attack=attacks[0])
         scenario = ConcreteScenario(name="Interrupted Completion", atomic_attacks_to_return=attacks)
-        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_retries": int(interrupted == "load")}
+        )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
         update_async = sqlite_instance.update_scenario_run_state_async
