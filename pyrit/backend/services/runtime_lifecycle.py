@@ -36,10 +36,7 @@ from pyrit.registry import InitializerRegistry, ScenarioPresetRegistry, Scenario
 from pyrit.registry.instance_registry import registration_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.setup import ConfigurationLoader
-from pyrit.setup.background_initializers import (
-    cancel_background_initializers_async,
-    hold_background_initializers,
-)
+from pyrit.setup.background_initializers import hold_background_initializers
 from pyrit.setup.environment_loading import resolve_environment_async
 from pyrit.setup.initialization import validate_reinitialization_memory
 
@@ -308,7 +305,6 @@ class RuntimeLifecycle:
                 mutated = True
                 # The restore report describes the runtime being replaced.
                 self.restore_failures, self.restore_ignored = [], []
-                await cancel_background_initializers_async()
                 await close_services_async()
                 with hold_background_initializers() as start_background:
                     with registration_origin(RegistryEntryOrigin.CONFIGURATION):
@@ -418,7 +414,6 @@ class RuntimeLifecycle:
         results = await asyncio.gather(*pending, return_exceptions=True)
         errors = [result for result in results if isinstance(result, BaseException)]
         self.state = "stopping"
-        await cancel_background_initializers_async()
         try:
             suite_execution_service = peek_scenario_suite_execution_service()
             if suite_execution_service:

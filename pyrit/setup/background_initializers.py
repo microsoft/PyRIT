@@ -10,13 +10,19 @@ from contextvars import ContextVar
 from functools import partial
 
 from pyrit.common.azure_storage import redact_urls
-from pyrit.common.background_jobs import BackgroundJobs
+from pyrit.setup.background_jobs import BackgroundJobs, JobEnding, JobResult
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
 
+
+def _create_jobs() -> BackgroundJobs[PyRITInitializer, None]:
+    return BackgroundJobs(name="Background initializers")
+
+
+# Keyed by instance, so the same initializer can be configured twice, for example to load two sets of datasets.
+_jobs = _create_jobs()
 _held: ContextVar[list[PyRITInitializer] | None] = ContextVar("held_background_initializers", default=None)
-_jobs = BackgroundJobs()
 
 
 @contextmanager
@@ -39,7 +45,7 @@ def hold_background_initializers() -> Generator[Callable[[], None], None, None]:
 
 def start_background_initializers(initializers: Sequence[PyRITInitializer]) -> None:
     """
-    Start each initializer in its own task and return, or hold them for ``hold_background_initializers``.
+    Start each initializer and return, or hold them for ``hold_background_initializers``.
 
     Args:
         initializers (Sequence[PyRITInitializer]): The validated initializers to run.
@@ -51,24 +57,32 @@ def start_background_initializers(initializers: Sequence[PyRITInitializer]) -> N
     _start(initializers)
 
 
-async def cancel_background_initializers_async() -> None:
+async def stop_background_initializers_async() -> None:
     """Stop the background initializers that are still running, and wait until they have stopped."""
-    await _jobs.stop_async()
+    global _jobs
+    jobs, _jobs = _jobs, _create_jobs()
+    await jobs.shutdown_async()
 
 
 def _start(initializers: Sequence[PyRITInitializer]) -> None:
     for initializer in initializers:
         name = type(initializer).__name__
         logger.info(f"Executing initializer in the background: {name}")
-        _jobs.start(name=f"background initializer {name}", run=partial(_run_async, initializer))
+        with _jobs.reserve(initializer):
+            _jobs.start(
+                key=initializer,
+                job=None,
+                run=initializer.initialize_async,
+                finish=partial(_log_ending_async, name=name),
+            )
 
 
-async def _run_async(initializer: PyRITInitializer) -> None:
-    """Run one initializer, logging an error that stops it, since setup has already returned."""
-    name = type(initializer).__name__
-    try:
-        await initializer.initialize_async()
-    except Exception as error:
-        logger.error(f"Background initializer {name} failed: {type(error).__name__}: {redact_urls(str(error))}")
-    else:
+async def _log_ending_async(result: JobResult[None], *, name: str) -> None:
+    """Log how an initializer ended, since setup has already returned."""
+    if result.ending is JobEnding.COMPLETED:
         logger.info(f"Background initializer {name} finished")
+    elif result.error is not None:
+        reason = f"{type(result.error).__name__}: {redact_urls(str(result.error))}"
+        logger.error(f"Background initializer {name} failed: {reason}")
+    else:
+        logger.info(f"Background initializer {name} was stopped before it finished; it runs again at the next start")

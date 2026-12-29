@@ -8,10 +8,9 @@ import logging
 from collections.abc import AsyncIterator
 
 import pytest
-from unit.async_utils import settle_tasks_async
 
 from pyrit.setup import IN_MEMORY, ConfigurationLoader, background_initializers, initialize_pyrit_async
-from pyrit.setup.background_initializers import cancel_background_initializers_async, hold_background_initializers
+from pyrit.setup.background_initializers import hold_background_initializers, stop_background_initializers_async
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 
@@ -46,7 +45,7 @@ class _FailInBackground(PyRITInitializer):
 @pytest.fixture(autouse=True)
 async def no_leftover_tasks(patch_central_database: None) -> AsyncIterator[None]:
     yield
-    await cancel_background_initializers_async()
+    await stop_background_initializers_async()
 
 
 async def _initialize_async(*initializers: PyRITInitializer) -> None:
@@ -54,7 +53,9 @@ async def _initialize_async(*initializers: PyRITInitializer) -> None:
 
 
 async def _finish_async() -> None:
-    await settle_tasks_async(*background_initializers._jobs._tasks)
+    jobs = background_initializers._jobs
+    for key in jobs.active_keys():
+        await jobs.wait_async(key)
 
 
 async def test_setup_starts_background_initializers_last_and_does_not_wait_async() -> None:
@@ -112,15 +113,15 @@ async def test_held_initializers_run_only_when_started_async(starts: bool) -> No
     assert ran == (["held"] if starts else [])
 
 
-async def test_initializing_again_stops_what_still_runs_async() -> None:
+async def test_initializing_again_stops_what_still_runs_async(caplog: pytest.LogCaptureFixture) -> None:
     ran: list[str] = []
+    caplog.set_level(logging.INFO, logger=background_initializers.__name__)
     await _initialize_async(_RecordInBackground(ran=ran, name="first", gate=asyncio.Event()))
-    (first,) = background_initializers._jobs._tasks
 
     await _initialize_async(_RecordInBackground(ran=ran, name="second"))
     await _finish_async()
 
-    assert first.cancelled()
+    assert "Background initializer _RecordInBackground was stopped before it finished" in caplog.text
     assert ran == ["second"]
 
 

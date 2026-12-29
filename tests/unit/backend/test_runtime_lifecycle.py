@@ -32,6 +32,7 @@ from pyrit.backend.services.prompt_generation_service import PromptGenerationSer
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 from pyrit.backend.services.scenario_run_service import _PreparedRun
 from pyrit.backend.services.scorer_service import get_scorer_service
+from pyrit.backend.services.service_lifecycle import close_services_async
 from pyrit.backend.services.technique_service import get_technique_service
 from pyrit.converter import Base64Converter
 from pyrit.executor.attack import PromptSendingAttack
@@ -63,6 +64,7 @@ from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.score import SubStringScorer
 from pyrit.setup import ConfigurationLoader, background_initializers
 from pyrit.setup.initialization import reset_setup_registries
+from pyrit.setup.pyrit_initializer import PyRITInitializer
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     settle_tasks_async,
@@ -1153,6 +1155,32 @@ async def test_startup_restores_an_entry_that_uses_a_startup_target_async(
     assert converter._converter_target is startup_chat
 
 
+async def _finish_background_initializers_async() -> None:
+    jobs = background_initializers._jobs
+    for key in jobs.active_keys():
+        await jobs.wait_async(key)
+
+
+async def test_closing_services_stops_background_initializers_async() -> None:
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    class SlowInitializer(PyRITInitializer):
+        async def initialize_async(self) -> None:
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+    background_initializers.start_background_initializers([SlowInitializer()])
+    await started.wait()
+
+    await close_services_async()
+
+    assert stopped.is_set()
+    assert not background_initializers._jobs.has_active_work()
+
+
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("restores", [True, False])
 async def test_startup_detects_capabilities_only_after_saved_targets_are_restored_async(
@@ -1189,7 +1217,7 @@ async def test_startup_detects_capabilities_only_after_saved_targets_are_restore
             runtime, recipes=recipes, initialize=initialize_async, server_credentials=credentials
         )
         assert runtime.state == ("ready" if restores else "failed"), runtime.message
-        await settle_tasks_async(*background_initializers._jobs._tasks)
+        await _finish_background_initializers_async()
 
     checked = [call.kwargs["target"] for call in discover.await_args_list]
     assert checked == ([targets.instances.get("saved_chat"), startup_chat] if restores else [])
@@ -1214,7 +1242,7 @@ async def test_apply_detects_the_new_registrys_targets_async(
     with patch("pyrit.prompt_target.discover_target_capabilities_async", discover):
         await apply_async(runtime)
         assert (runtime.state, runtime.outcome) == ("ready", "success")
-        await settle_tasks_async(*background_initializers._jobs._tasks)
+        await _finish_background_initializers_async()
 
     assert [call.kwargs["target"] for call in discover.await_args_list] == [startup_chat]
 
