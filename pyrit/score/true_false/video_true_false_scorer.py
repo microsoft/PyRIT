@@ -2,6 +2,9 @@
 # Licensed under the MIT license.
 
 
+import copy
+from typing import Self
+
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, ScoringExpectation
 from pyrit.score.scorer import Scorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
@@ -107,6 +110,38 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
         """Return the frame scorer and the optional audio scorer."""
         image_scorer = self._video_helper.image_scorer
         return (image_scorer, self.audio_scorer) if self.audio_scorer is not None else (image_scorer,)
+
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
+        """
+        Apply the blocked-response policy to this wrapper, the frame scorer, and the optional audio scorer.
+
+        Args:
+            raise_if_scorer_blocks (bool): The policy to apply to LLM-backed leaves.
+
+        Returns:
+            Self: ``self`` when unchanged, otherwise a shallow copy wrapping the updated scorers.
+        """
+        scoped_image = self._video_helper.image_scorer.with_scorer_block_policy(
+            raise_if_scorer_blocks=raise_if_scorer_blocks
+        )
+        scoped_audio = (
+            self.audio_scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
+            if self.audio_scorer is not None
+            else None
+        )
+        if (
+            self.raise_if_scorer_blocks == raise_if_scorer_blocks
+            and scoped_image is self._video_helper.image_scorer
+            and scoped_audio is self.audio_scorer
+        ):
+            return self
+        scoped = copy.copy(self)
+        scoped.raise_if_scorer_blocks = raise_if_scorer_blocks
+        scoped_helper = copy.copy(self._video_helper)
+        scoped_helper.image_scorer = scoped_image
+        scoped._video_helper = scoped_helper
+        scoped.audio_scorer = scoped_audio
+        return scoped
 
     def _get_child_expectations(
         self, *, expectation: ScoringExpectation | None

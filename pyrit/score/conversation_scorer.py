@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import copy
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from pyrit.exceptions import ScorerLLMResponseBlockedException
 from pyrit.models import (
@@ -642,6 +643,25 @@ def create_conversation_scorer(
                 Scorer: The scorer used for conversation-level evaluation.
             """
             return self._wrapped_scorer
+
+        def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
+            """
+            Apply the blocked-response policy to this wrapper and the wrapped scorer.
+
+            Args:
+                raise_if_scorer_blocks (bool): The policy to apply to LLM-backed leaves.
+
+            Returns:
+                Self: ``self`` when neither this wrapper nor the wrapped scorer changed,
+                otherwise a shallow copy wrapping the updated scorer.
+            """
+            scoped_inner = self._wrapped_scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
+            if self.raise_if_scorer_blocks == raise_if_scorer_blocks and scoped_inner is self._wrapped_scorer:
+                return self
+            scoped = copy.copy(self)
+            scoped.raise_if_scorer_blocks = raise_if_scorer_blocks
+            scoped._wrapped_scorer = scoped_inner
+            return scoped
 
         def _build_identifier(self) -> ComponentIdentifier:
             """
