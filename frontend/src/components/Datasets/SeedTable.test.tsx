@@ -25,6 +25,7 @@ function summary(overrides: Partial<SeedGroupSummary> & Pick<SeedGroupSummary, '
     attached_prompts: 0,
     harm_categories: ['hate'],
     has_unlabeled_harm: false,
+    fingerprint: 'f'.repeat(64),
     ...overrides,
   }
 }

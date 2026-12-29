@@ -161,6 +161,7 @@ interface ChatInputAreaProps {
   onClearConversion: () => void
   onClearAllConversions?: () => void
   onConvertedValueChange: (value: string) => void
+  hasUnappliedPipeline?: boolean
   converterOutputDataTypes?: string[]
   mediaConversions?: Array<Pick<PieceConversion, 'pieceId' | 'convertedValue' | 'convertedDataType'>>
   onClearMediaConversion: (pieceId: string) => void
@@ -182,7 +183,7 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
   onBrowseSeedPrompts,
   onToggleConverterPanel, isConverterPanelOpen, onInputChange, onAttachmentsChange,
   convertedValue, onClearConversion, onClearAllConversions, onConvertedValueChange,
-  converterOutputDataTypes = [], mediaConversions = [], onClearMediaConversion, convertedFileChip,
+  hasUnappliedPipeline = false, converterOutputDataTypes = [], mediaConversions = [], onClearMediaConversion, convertedFileChip,
   onClearConvertedFileChip, showSystemPrompt = false, supportsSystemPrompt = false, systemPrompt = '', onSystemPromptChange,
   repeatDisabledReason, undoLastSend, generationDraft = {}, onGenerationDraftChange,
   initialText = '', initialAttachments = [], initialTextMetadata,
@@ -287,6 +288,7 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
     ...(!hasContent ? ['Enter a prompt or attach a file.'] : []),
   ]
   const canSend = sendBlockedReasons.length === 0
+  const convertsOnSend = effectiveSendOptions.count > 1 && effectiveSendOptions.requestConverterMode === 'per_branch'
   const sendTooltip = canSend ? 'Send message' : `Send message: ${sendBlockedReasons.join(' ')}`
   const handleSend = async (): Promise<void> => {
     if (!canSend) return
@@ -358,6 +360,13 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
                   </MessageBarActions>
                 </MessageBar>
               ))}
+              {canSend && hasUnappliedPipeline && !convertsOnSend && (
+                <div className={styles.unsupportedWarning} role="status">
+                  <WarningRegular fontSize={14} /><Caption1>
+                    Some content will be sent without conversion. Select Convert to apply the pipeline.
+                  </Caption1>
+                </div>
+              )}
               {hasUnsupportedModalities && <div className={styles.unsupportedWarning} data-testid="unsupported-modality-warning">
                 <WarningRegular fontSize={14} /><Caption1>
                   {unsupportedModalityReasons.join(' ')}

@@ -1,4 +1,4 @@
-import type { RegisteredScenario, TargetInstance } from '@/types'
+import type { RegisteredScenario, RunScenarioRequest, SeedGroupSelectionEntry, TargetInstance } from '@/types'
 
 import {
   initialScenarioLaunchForm,
@@ -20,7 +20,9 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     adversarialTargetName: '',
     selectedTechniques: ['a'],
     baselineChecked: false,
-    datasetEdits: {},
+    seedGroupTab: 'random',
+    seedGroupEdits: {},
+    exactSeedGroups: [],
     datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
@@ -160,6 +162,48 @@ describe('scenario launch form', () => {
     const next = reduce(state({ selectedTechniques: ['a', 'removed'] }), [{ type: 'keepAvailableTechniques' }])
 
     expect(next.selectedTechniques).toEqual(['a'])
+  })
+
+  describe('a saved run with exact seed groups', () => {
+    const selection: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'ds', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
+      { objective: 'Typed objective' },
+    ]
+    const initialForm = (run: Partial<RunScenarioRequest>, datasetNames?: string[]): ScenarioLaunchFormState =>
+      initialScenarioLaunchForm({
+        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        targets: [],
+        defaultObjectiveTarget: null,
+        adversarialTargets: [],
+        defaultAdversarialTarget: null,
+        defaultTechniques: ['a'],
+        dynamicParameters: [],
+        initialConversationId: '',
+        initialRun: { scenario_name: 'scenario', seed_groups: selection, ...run },
+        ...(datasetNames ? { datasetNames } : {}),
+      })
+
+    it('opens on their tab, and each tab keeps its choices while the other is open', () => {
+      const initial = initialForm({})
+
+      expect(initial.seedGroupTab).toBe('exact')
+      expect(initial.exactSeedGroups.map(({ entry }) => entry)).toEqual(selection)
+      const next = reduce(initial, [
+        { type: 'setSeedGroupTab', tab: 'random' },
+        { type: 'setSeedGroupEdits', edits: { max_seed_groups: 3 } },
+        { type: 'setSeedGroupTab', tab: 'exact' },
+        { type: 'changeExactSeedGroups', change: (seedGroups) => seedGroups.slice(1) },
+      ])
+      expect(next.exactSeedGroups).toEqual(initial.exactSeedGroups.slice(1))
+      expect(next.seedGroupEdits).toEqual({ max_seed_groups: 3 })
+    })
+
+    it('opens on the datasets a link names', () => {
+      const initial = initialForm({}, ['linked'])
+
+      expect(initial.seedGroupTab).toBe('random')
+      expect(initial.seedGroupEdits).toEqual({ dataset_names: ['linked'] })
+    })
   })
 
   it('clears a saved conversation together with its converter switch', () => {

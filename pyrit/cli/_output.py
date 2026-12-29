@@ -13,7 +13,6 @@ import is deferred to each function so importing this module stays cheap.
 from __future__ import annotations
 
 import sys
-from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -24,6 +23,7 @@ if TYPE_CHECKING:
         ScenarioRequirementsSummary,
         ScenarioResult,
         ScenarioRunListItem,
+        TargetHealth,
     )
     from pyrit.models.catalog import (
         RegisteredInitializer,
@@ -168,9 +168,7 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
         if options.allowed_names:
             print(_wrap(text="Options: " + ", ".join(options.allowed_names), indent="      "))
         defaults = sc.dataset_defaults
-        print(f"    Dataset defaults: per-source={defaults.max_per_dataset}, total={defaults.max_total}")
-        for source in defaults.sources:
-            print(f"      {source.name}: limit={source.max_size}")
+        print(f"    Maximum objectives: {defaults.max_seed_groups}")
         requirement_lines = [
             f"{label}: " + "; ".join(entry.description for entry in entries)
             for label, entries in _requirement_roles(requirements=sc.requirements)
@@ -186,9 +184,7 @@ def print_scenario_list(*, items: list[RegisteredScenario]) -> None:
                 if p.required:
                     default_str = " [required]"
                 else:
-                    # An enum default prints as its value, as it does once the catalog is serialized.
-                    default = p.default.value if isinstance(p.default, Enum) else p.default
-                    default_str = f" [default: {default!r}]" if default is not None else ""
+                    default_str = f" [default: {p.default!r}]" if p.default is not None else ""
                 type_str = f" ({p.type_name})" if p.type_name else ""
                 choices_str = f" [choices: {', '.join(p.choices)}]" if p.choices else ""
                 print(f"      - {p.name}{type_str}{default_str}{choices_str}: {p.description}")
@@ -273,7 +269,7 @@ def print_target_list(*, items: list[TargetInstance]) -> None:
         if tgt.allow_credential_updates:
             print("    Credential updates: allowed")
         if tgt.health is not None:
-            print(f"    Health: {tgt.health.status.value}. {tgt.health.reason}")
+            print(f"    Health: {_describe_health(health=tgt.health)}")
             if _credentials_rejected(target=tgt):
                 print(f"    {_rejected_credentials_hint(target=tgt)}")
     print("\n" + "=" * 80)
@@ -291,9 +287,24 @@ def print_target_health(*, target: TargetInstance) -> None:
     if target.health is None:
         print(f"Target '{name}' has no health check result.")
         return
-    print(f"Target '{name}' is {target.health.status.value}. {target.health.reason}")
+    print(f"Target '{name}' is {_describe_health(health=target.health)}")
     if _credentials_rejected(target=target):
         print(_rejected_credentials_hint(target=target))
+
+
+def _describe_health(*, health: TargetHealth) -> str:
+    """
+    Describe a target's health with when it was checked, in local time, since an old result can be shown.
+
+    Args:
+        health: The target's health.
+
+    Returns:
+        str: The status, when it was checked, and the reason, such as
+            ``unhealthy (checked 2026-12-18 09:00). The provider rejected the target's credentials: ...``.
+    """
+    checked_at = health.observed_at.astimezone().strftime("%Y-%m-%d %H:%M")
+    return f"{health.status.value} (checked {checked_at}). {health.reason}"
 
 
 def _credentials_rejected(*, target: TargetInstance) -> bool:
@@ -444,6 +455,23 @@ def print_scenario_retry_warnings(*, run: ScenarioRunSummary, seen_attack_ids: s
             )
 
 
+def print_seed_group_draw_once(*, run: ScenarioRunSummary, shown: bool) -> bool:
+    """
+    Print what the run's draw kept and skipped, once the server has drawn.
+
+    Args:
+        run: ``ScenarioRunSummary`` from ``GET /api/scenarios/runs/{id}``.
+        shown: Whether an earlier poll printed it.
+
+    Returns:
+        bool: Whether it's printed by now.
+    """
+    if shown or run.seed_group_draw is None:
+        return shown
+    print(f"\n{run.seed_group_draw.text}")
+    return True
+
+
 def print_scenario_run_progress(*, run: ScenarioRunSummary) -> None:
     """
     Print a single-line progress update (overwrites the current line).
@@ -525,6 +553,7 @@ async def print_scenario_result_async(
     result: ScenarioResult,
     format: OutputFormat = "pretty",  # noqa: A002
     sink: Sink | None = None,
+    show_seed_group_draw: bool = True,
 ) -> None:
     """
     Print the scenario overview — the CLI's entry to the framework ``output_scenario_async`` helper.
@@ -533,9 +562,16 @@ async def print_scenario_result_async(
         result: Deserialized ``ScenarioResult`` from the REST API.
         format: Output format — "pretty" or "json". Defaults to "pretty".
         sink: Output sink. Defaults to None (the helper's default destination).
+        show_seed_group_draw: Whether pretty output starts with what the draw kept and skipped. A command that already
+            printed it while polling passes False.
     """
+    from pyrit.models import SEED_GROUP_DRAW_METADATA_KEY, SeedGroupDrawReport
     from pyrit.output import output_scenario_async
 
+    if show_seed_group_draw and format == "pretty":
+        report = result.metadata.get(SEED_GROUP_DRAW_METADATA_KEY)
+        if report is not None:
+            print(f"\n{SeedGroupDrawReport.model_validate(report).text}")
     await output_scenario_async(result, format=format, sink=sink)
 
 
