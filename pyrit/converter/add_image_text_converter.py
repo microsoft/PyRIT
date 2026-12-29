@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 from PIL.ImageFont import FreeTypeFont
 
-from pyrit.common import get_mime_type
+from pyrit.common import get_file_extension, get_mime_type
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -218,7 +218,7 @@ class AddImageTextConverter(_BaseImageTextConverter):
             category="prompt-memory-entries",
             value=self._img_to_add,
             data_type="image_path",
-            extension="jpg" if image_type in ("jpg", "jpeg") else image_type,
+            extension=(get_file_extension(mime_type) or image_type).removeprefix("."),
         )
         # Rendering text and encoding the updated image with Pillow is CPU-bound, so keep it off the event loop.
         image_str = await asyncio.to_thread(self._render_and_encode, text=prompt, image_format=image_type)

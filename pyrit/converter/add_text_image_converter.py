@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 from PIL.ImageFont import FreeTypeFont
 
-from pyrit.common import get_mime_type
+from pyrit.common import get_file_extension, get_mime_type
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -156,7 +156,7 @@ class AddTextImageConverter(_BaseImageTextConverter):
             category="prompt-memory-entries",
             value=prompt,
             data_type="image_path",
-            extension="jpg" if image_type in ("jpg", "jpeg") else image_type,
+            extension=(get_file_extension(mime_type) or image_type).removeprefix("."),
         )
 
         original_img_bytes = await img_serializer.read_data_async()
