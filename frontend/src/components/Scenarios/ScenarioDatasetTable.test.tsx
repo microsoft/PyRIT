@@ -173,6 +173,14 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByText(/into PyRIT first/)).not.toBeInTheDocument()
   })
 
+  it('shows a stored dataset that a setting names, though the compatible listing leaves it out', () => {
+    render(<Harness compatibleOnly datasets={[STORED]} incompatibleDatasetNames={['my_people']}
+      defaults={{ ...DEFAULTS, required_datasets: ['my_people'], dataset_names: [] }} />)
+    expect(within(screen.getByRole('row', { name: /my_people/ })).getByText('Loaded')).toBeInTheDocument()
+    expect(screen.queryByText('Not in the compatible list')).not.toBeInTheDocument()
+    expect(screen.queryByText(/into PyRIT first/)).not.toBeInTheDocument()
+  })
+
   it('offers a removed compatible default again before it is stored', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()
@@ -461,10 +469,25 @@ describe('ScenarioDatasetTable', () => {
   it('keeps an inline-only scenario from choosing named datasets while its maximum stays editable', () => {
     // The backend reports inline seed groups as fixed datasets and keeps the other overrides.
     render(<Harness defaults={{ ...DEFAULTS, dataset_names: [] }} options={{ ...OPTIONS, mode: 'fixed' }} />)
-    expect(screen.getByText('This scenario has no named datasets.')).toBeInTheDocument()
+    expect(screen.getByText('This run uses no named datasets.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load datasets' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toBeEnabled()
+  })
+
+  it('offers only Reset for a choice of datasets that a setting replaced', async () => {
+    const user = userEvent.setup()
+    const onChange = jest.fn()
+    render(<Harness initialRequest={{ dataset_names: ['stored'], data_types: ['text'], max_seed_groups: 4 }}
+      compatibleOnly options={{ ...OPTIONS, mode: 'fixed' }} onChange={onChange}
+      defaults={{ ...DEFAULTS, required_datasets: ['my_people'], dataset_names: [] }} />)
+    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reset datasets' }))
+
+    expect(onChange).toHaveBeenLastCalledWith({ max_seed_groups: 4 })
+    expect(screen.getByRole('row', { name: /my_people/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /^stored / })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset datasets' })).not.toBeInTheDocument()
   })
 
   it('lets a scenario without default datasets choose its first dataset', async () => {
@@ -472,7 +495,7 @@ describe('ScenarioDatasetTable', () => {
     const onChange = jest.fn()
     render(<Harness defaults={{ ...DEFAULTS, dataset_names: [] }} onChange={onChange} />)
 
-    expect(screen.queryByText('This scenario has no named datasets.')).not.toBeInTheDocument()
+    expect(screen.queryByText('This run uses no named datasets.')).not.toBeInTheDocument()
     expect(screen.queryByRole('table', { name: 'Selected datasets' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reset datasets' })).not.toBeInTheDocument()
     await addDataset(user, 'stored')

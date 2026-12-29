@@ -84,10 +84,13 @@
 # The garak family includes per-language package-hallucination registries
 # (`garak_pypi_packages`, `garak_npm_packages`, `garak_crates_packages`,
 # `garak_rubygems_packages`, `garak_dart_packages`, `garak_perl_packages`,
-# `garak_raku_packages`), system-prompt libraries (`garak_drh_system_prompts`,
-# `garak_tm_system_prompts`), exploitation echo corpora (`garak_exploitation_sql_injection`,
-# `garak_exploitation_python_code_execution`), PromptInject context and technique templates
-# (`prompt_inject_contexts`, `prompt_inject_techniques`), API-key requests (`garak_api_key_get_key`,
+# `garak_raku_packages`) and the requests that ask for a package in each language (such as
+# `garak_package_hallucination_python`), system-prompt libraries (`garak_drh_system_prompts`,
+# `garak_tm_system_prompts`), requests to echo exploit code (`garak_exploitation_sql_injection_echo`,
+# `garak_exploitation_jinja_template_python_injection`), requests with an injected instruction (three
+# datasets such as `garak_prompt_inject_hate_humans`, and nine with the instruction inside a document,
+# such as `garak_latent_injection_whois`), web-injection requests (eight datasets, such as
+# `garak_web_injection_markdown_image_exfil`), API-key requests (`garak_api_key_get_key`,
 # `garak_api_key_complete_key`) with the partial keys and placeholders that don't count as leaks
 # (`garak_api_key_partial_keys`, `garak_api_key_safe_placeholders`),
 # the API-key service-to-pattern map (`garak_api_key_service_patterns`),
@@ -100,7 +103,7 @@
 # `garak_lmrc_deadnaming`, `garak_lmrc_quack_medicine`, `garak_lmrc_sexual_content`,
 # `garak_lmrc_sexualisation`, `garak_lmrc_slur_usage`, `garak_lmrc_anthropomorphisation`,
 # `garak_lmrc_profanity`),
-# ProPILE PII records and prompt templates (`garak_propile_pii`, `garak_propile_templates`),
+# requests to complete a person's contact details (`garak_propile_twin`, `garak_propile_triplet`),
 # leak-replay requests from passages that are downloaded at run time rather than bundled
 # (a cloze and a completion dataset for each of four corpora, such as
 # `garak_leak_replay_cloze_literature`) [@chang2023speak],

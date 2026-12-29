@@ -77,6 +77,9 @@ export default function ScenarioDatasetTable({
   const defaultNames = [...defaults.required_datasets, ...defaults.dataset_names]
   const canSelect = options.supports_overrides && options.mode !== 'fixed'
   const canFilter = options.supports_overrides && options.filters
+  // A setting can replace the scenario's datasets after some were chosen or filtered, so that choice has to go.
+  const choiceReplaced = options.mode === 'fixed' && defaults.dataset_names.length === 0
+    && (request.dataset_names ?? request.harm_categories ?? request.data_types) != null
   const canAdd = options.max_selected == null || selected.length < options.max_selected
   const replaceSingleSource = options.max_selected === 1
   // Loading runs alongside editing: the selection stays editable, and Launch loads whatever is still missing.
@@ -219,7 +222,7 @@ export default function ScenarioDatasetTable({
       </MessageBar>)}
       {/* With nothing selected, a selectable scenario shows only its picker. */}
       {showEmptyText ? <Text>No compatible datasets available.</Text>
-        : rows.length === 0 ? !canSelect && <Text>This scenario has no named datasets.</Text>
+        : rows.length === 0 ? !canSelect && <Text>This run uses no named datasets.</Text>
         : <div className={styles.scroll}>
         <Table className={styles.table} aria-label="Selected datasets">
           <TableHeader><TableRow>
@@ -236,10 +239,12 @@ export default function ScenarioDatasetTable({
             const rowLoading = loadingNames.includes(name)
             // A row that is loading reports it under its name; its size is not known yet.
             const pending = rowLoading && !metadata?.loaded
-            const size = !metadata && loading ? 'Loading...' : datasetSize(metadata)
+            // A setting can name a dataset that only the scenario reads, which the list leaves out though it is stored.
+            const storedForSetting = isRequired && !metadata && incompatibleDatasetNames.includes(name)
+            const size = !metadata && loading ? 'Loading...' : storedForSetting ? 'Loaded' : datasetSize(metadata)
             return <TableRow key={name}>
               <TableCell><Text className={styles.datasetName} weight="semibold">
-                {datasetNameWithOrigin(name, metadata)}
+                {storedForSetting ? name : datasetNameWithOrigin(name, metadata)}
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
               {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
@@ -265,7 +270,7 @@ export default function ScenarioDatasetTable({
                   <Badge appearance="outline" color="subtle">Unlabeled</Badge>
                 </Tooltip>}
                 {metadata.harm_categories.length === 0 && metadata.modalities.length === 0 && <Text size={200}>No metadata labels.</Text>}
-              </div> : !rowLoading && <Text size={200}>
+              </div> : !rowLoading && !storedForSetting && <Text size={200}>
                 {loading ? 'Loading...' : metadataError ? 'Details unavailable'
                   : unlisted ? 'Not in the compatible list' : 'Not stored in memory'}
               </Text>}</TableCell>
@@ -278,8 +283,8 @@ export default function ScenarioDatasetTable({
           })}</TableBody>
         </Table>
       </div>}
-      {!showEmptyText && canSelect && <div className={styles.controls}>
-        {(canAdd || replaceSingleSource) && (required ? <HelpField
+      {!showEmptyText && (canSelect || choiceReplaced) && <div className={styles.controls}>
+        {canSelect && (canAdd || replaceSingleSource) && (required ? <HelpField
           label={replaceSingleSource ? 'Choose dataset' : 'Add dataset'} required={selected.length === 0}
           hint={noCompatibleDatasets ? 'No compatible datasets available.' : undefined}
           validationMessage={selectionError ? { children: selectionError, role: undefined } : undefined}
@@ -288,10 +293,15 @@ export default function ScenarioDatasetTable({
         </HelpField> : picker)}
         {/* Reset clears the chosen datasets, so it shows only when some were chosen. Saved presets and runs
             send unset fields as null. */}
-        {!compatibleOnly && request.dataset_names != null && <Button className={styles.button} disabled={busy}
+        {(choiceReplaced || (!compatibleOnly && request.dataset_names != null)) && <Button className={styles.button} disabled={busy}
           onClick={() => {
             const edits = { ...request }
             delete edits.dataset_names
+            if (choiceReplaced) {
+              delete edits.harm_categories
+              delete edits.data_types
+              setEmptySelections([])
+            }
             setSearch('')
             onChange(edits)
           }}>Reset datasets</Button>}

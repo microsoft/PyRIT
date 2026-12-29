@@ -446,8 +446,8 @@ class ScenarioConfigurationResolver:
             scenario_class: The scenario that runs them.
             seed_groups: The request's query or list.
             memory: Memory to read. Defaults to the central memory instance.
-            scenario_result_id: The run to resume. Its stored seed groups replace a list, so an edited or
-                deleted row doesn't stop it, and the run is configured with what it sends.
+            scenario_result_id: The run to resume or rerun. Its planned seed groups replace a list, so an
+                edited or deleted row doesn't stop it, and the run is configured with what it sends.
             inspect_only: Build simulated conversations from stored inspection data, so no
                 prompt template is loaded. Estimates and readiness set it.
 

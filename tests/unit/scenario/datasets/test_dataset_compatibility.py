@@ -70,7 +70,7 @@ class _DeliveryMetadata(BaseModel):
 
 @pytest.fixture(autouse=True)
 def dataset_techniques(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    # ASSERT Policy doesn't take a list yet; these tests use it to cover what every scenario does with one.
+    # ASSERT Policy doesn't take a list; these tests use it to cover what every scenario does with one.
     monkeypatch.setattr(AssertPolicy, "EXACT_SELECTION_UNSUPPORTED_REASON", None)
     AttackTechniqueRegistry.reset_registry_singleton()
     _build_assert_policy_technique.cache_clear()
@@ -244,8 +244,8 @@ async def test_skip_policy_failure_names_the_target_requirement_async() -> None:
     ]
     # Readiness marks the passed group, and fails as launch does because no selected technique can run it.
     readiness = await scenario.readiness_checker.check_async()
-    [issue] = [issue for issue in readiness.seed_group_issues if issue.technique == "assert_package"]
-    assert (issue.index, issue.outcome) == (0, SeedGroupOutcome.SKIPPED)
+    [issue] = [issue for issue in readiness.seed_group_issues if issue.technique is None]
+    assert (issue.index, issue.outcome) == (0, SeedGroupOutcome.REJECTED)
     assert "'assert_package' is incompatible with the objective target" in issue.reason
     expected = (
         r"can't use 1 of its seed groups.*No selected technique can use it\..*"
@@ -269,12 +269,9 @@ async def test_imported_groups_and_disjoint_techniques_are_assessed_independentl
 @pytest.mark.parametrize("baseline", [False, True])
 async def test_zero_usable_selected_techniques_is_not_rescued_by_baseline_async(baseline: bool) -> None:
     scenario = _scenario(seed_groups=_groups()[1:], techniques=("objective_only",), baseline=baseline)
-    # Readiness lists each skipped group, and says why the technique skipped them, as launch does.
+    # Readiness rejects each group nothing can run, and says why, as launch does.
     readiness = await scenario.readiness_checker.check_async()
-    assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [
-        (0, "objective_only"),
-        (1, "objective_only"),
-    ]
+    assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(0, None), (1, None)]
     expected = "can't use 2 of its seed groups.*No selected technique can use it"
     assert re.search(expected, _verdict(readiness))
     with pytest.raises(ValueError, match=expected):
@@ -305,13 +302,14 @@ async def test_a_list_with_a_seed_group_nothing_can_use_is_refused_async() -> No
 @pytest.mark.parametrize("policy", ["skip", "raise"])
 async def test_each_selected_technique_follows_skip_or_raise_async(policy: str) -> None:
     scenario = _scenario(seed_groups=_groups(), policy=policy)
-    # Readiness lists the same skipped groups under either policy, and only RAISE fails it.
+    # Readiness marks the same groups under either policy, and only RAISE fails it and rejects their rows.
     readiness = await scenario.readiness_checker.check_async()
-    skipped = {(issue.technique, issue.index) for issue in readiness.seed_group_issues}
-    assert {("user_prompt", 0), ("objective_only", 1), ("objective_only", 2)} <= skipped
+    marks = {(issue.technique, issue.index) for issue in readiness.seed_group_issues}
     if policy == "skip":
+        assert {("user_prompt", 0), ("objective_only", 1), ("objective_only", 2)} <= marks
         assert readiness.issues == []
         return
+    assert {(None, 0), (None, 1), (None, 2)} <= marks
     assert "policy is 'raise'" in _verdict(readiness)
     with pytest.raises(ValueError, match="policy is 'raise'") as error:
         await _prepare_async(scenario)
@@ -526,7 +524,8 @@ async def test_baseline_only_run_without_usable_inputs_says_so_async() -> None:
     # A scenario whose technique class resolves no techniques runs only its baseline.
     with patch.object(scenario.technique_class, "resolve", return_value=[]):
         readiness = await scenario.readiness_checker.check_async()
-        assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(0, "baseline")]
+        # The baseline's reason is the row's, so the row is rejected and the baseline isn't marked again.
+        assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(0, None)]
         assert re.search(expected, _verdict(readiness))
         with pytest.raises(ValueError, match=expected):
             await _prepare_async(scenario)
@@ -597,6 +596,7 @@ async def _list_profiled_async(requirements: SeedGroupRequirements, profile: See
     memory.get_seed_dataset_group_profiles_async = AsyncMock(return_value=[profile])
     datasets = ScenarioDatasets(
         settings=ScenarioSettings(),
+        required_datasets=[],
         defaults=ScenarioDatasetSettings(),
         options=ScenarioDatasetOptions(),
         requirements=requirements,

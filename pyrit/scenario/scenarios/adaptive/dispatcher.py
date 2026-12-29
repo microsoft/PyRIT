@@ -36,6 +36,7 @@ from pyrit.executor.attack import (
     SequentialChildAttack,
 )
 from pyrit.models import AtomicAttackEvaluationIdentifier, AtomicAttackIdentifier, AttackResult
+from pyrit.scenario.attack_techniques.atomic_attack import resolve_simulated_conversation_chat
 from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -330,10 +331,13 @@ class AdaptiveTechniqueDispatcher:
             raise ValueError(f"Adaptive selection must contain between 1 and {self._max_attempts} technique hashes.")
         unavailable = set(chosen_hashes) - set(bound)
         if unavailable:
-            raise ValueError(
+            message = (
                 f"Selected adaptive techniques are unavailable or incompatible with seed group "
                 f"'{seed_group.logical_id}': {sorted(unavailable)}."
             )
+            if selected_technique_eval_hashes is not None:
+                message += " Drop scenario_result_id to start a new run."
+            raise ValueError(message)
 
         child_attacks: list[SequentialChildAttack] = []
         self._selected_technique_eval_hashes = chosen_hashes
@@ -370,7 +374,9 @@ class AdaptiveTechniqueDispatcher:
                 SequentialChildAttack(
                     strategy=bundle.attack,
                     seed_group=prepared.seed_group,
-                    adversarial_chat=bundle.adversarial_chat,
+                    adversarial_chat=resolve_simulated_conversation_chat(
+                        bundle.adversarial_chat, seed_groups=[prepared.seed_group]
+                    ),
                     memory_labels={ADAPTIVE_ATTEMPT_LABEL: str(attempt_idx + 1)},
                     atomic_attack_identifier=identifier,
                     result_metadata=metadata,

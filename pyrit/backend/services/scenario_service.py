@@ -373,8 +373,12 @@ class ScenarioService:
                     loaded_dataset_names={item.name for item in named if item.loaded},
                 )
             )
+        items = [item for item in named if item.name in compatible]
         return CompatibleDatasetListResponse(
-            items=[item for item in named if item.name in compatible],
+            items=items,
+            searchable_dataset_names=scenario.datasets.list_searchable(
+                seed_types_by_dataset={item.name: item.seed_types for item in items}
+            ),
             incompatible_dataset_names=[item.name for item in named if item.loaded and item.name not in compatible],
         )
 
@@ -386,14 +390,11 @@ class ScenarioService:
 
         The scenario is built once with the request's scan settings and resolves them before any row is
         read, so settings that don't resolve fail the search. Whether the settings can run, such as a
-        missing required technique, is readiness's answer. By default the search reads the loaded datasets
-        the scenario draws from under those settings; requested ``dataset_names`` may name any loaded named
-        dataset instead. The response names the
-        datasets in catalog order. The page is the dataset service's seed-group listing, and its rows are
-        built into seed groups from the members the page read, so the search reads them once. The
-        scenario's readiness checks those seed groups, so each row is marked with the issues an exact list of
-        the page's rows reports. A row that can't form one seed group is marked ``rejected``. Rows with issues
-        stay listed, so ``total`` and paging stay exact.
+        missing required technique, is readiness's answer. The page is the dataset service's seed-group
+        listing, and its rows are built into seed groups from the members the page read, so the search reads
+        them once. The scenario's readiness checks those seed groups, so each row is marked with the issues an
+        exact list of the page's rows reports. A row that can't form one seed group is marked ``rejected``.
+        Rows with issues stay listed, so ``total`` and paging stay exact.
 
         Returns:
             ScenarioSeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
@@ -401,8 +402,7 @@ class ScenarioService:
         Raises:
             SeedGroupSelectionError: ``unsupported`` if the scenario doesn't run exact seed-group lists.
             MemoryDataException: If a row's stored seeds are damaged.
-            ValueError: If the scan settings don't resolve, a requested dataset isn't loaded, the search would
-                read more datasets than one read covers, or the cursor is invalid.
+            ValueError: If the scan settings don't resolve, a dataset isn't loaded, or the cursor is invalid.
         """
         try:
             scenario_class = self._registry.get_class(scenario_name)
@@ -415,9 +415,9 @@ class ScenarioService:
             if (reason := scenario.get_exact_selection_unsupported_reason()) is not None:
                 raise SeedGroupSelectionError(code="unsupported", detail=reason)
             readiness_checker = scenario.readiness_checker
-            dataset_names = await self._get_search_datasets_async(scenario=scenario, requested=request.dataset_names)
+            await self._require_loaded_async(request.dataset_names)
             page, members = await get_dataset_service().list_seed_groups_async(
-                dataset_names=dataset_names,
+                dataset_names=request.dataset_names,
                 limit=request.limit,
                 cursor=request.cursor,
                 search=request.search,
@@ -430,7 +430,6 @@ class ScenarioService:
             items=page.items,
             pagination=page.pagination,
             total=page.total,
-            dataset_names=dataset_names,
             seed_group_issues=issues,
         )
 
@@ -475,26 +474,17 @@ class ScenarioService:
         return sorted(issues, key=lambda issue: issue.index)
 
     @staticmethod
-    async def _get_search_datasets_async(*, scenario: Scenario, requested: Sequence[str] | None) -> list[str]:
+    async def _require_loaded_async(dataset_names: Sequence[str]) -> None:
         """
-        Find the loaded datasets a search reads: the scenario's default scope, or the requested ones.
-
-        Requested names replace the default scope and may name any loaded named dataset: an exact list
-        takes rows from any of them, and the rows the scenario can't run are marked.
-
-        Returns:
-            list[str]: The datasets' names, in catalog order.
+        Refuse to search a dataset that isn't loaded, rather than find nothing in it.
 
         Raises:
-            ValueError: If a requested name isn't a loaded named dataset.
+            ValueError: If a name isn't a loaded named dataset.
         """
         loaded = await get_dataset_service().list_loaded_dataset_names_async()
-        if requested is None:
-            return scenario.datasets.list_searchable(loaded_dataset_names=loaded)
-        unloaded = [name for name in requested if name not in loaded]
+        unloaded = [name for name in dataset_names if name not in loaded]
         if unloaded:
             raise ValueError(f"These datasets aren't loaded: {', '.join(unloaded)}.")
-        return [name for name in loaded if name in requested]
 
     @contextlib.asynccontextmanager
     async def _configured_scenario_async(

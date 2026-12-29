@@ -57,7 +57,7 @@ from pyrit.scenario import (
     ScenarioTechnique,
 )
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.scenarios.garak import Divergence
+from pyrit.scenario.scenarios.garak import Divergence, ProPILE
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.scenario.scenarios.technique.execute import _build_execute_technique
 from pyrit.score import SubStringScorer
@@ -553,6 +553,52 @@ async def test_background_launch_resumes_from_its_planned_groups_after_the_datas
         assert finished.status is ScenarioRunState.COMPLETED, finished.error
         assert target.prompt_sent.count("Objective 1") == 1
         assert not any(prompt.startswith("Changed objective") for prompt in target.prompt_sent)
+    finally:
+        await run_service.shutdown_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("maximum", [None, 3])
+async def test_a_run_resumes_with_the_dataset_that_a_parameter_names(maximum: int | None) -> None:
+    person = SeedPrompt(value="Ada", dataset_name="my_people", metadata={"email": "ada@example.com", "phone": "555"})
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=[person], added_by="test")
+    target = MockPromptTarget()
+    original_send = target._send_prompt_to_target_async
+    sends = 0
+
+    async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        nonlocal sends
+        sends += 1
+        if sends == 2:
+            raise RuntimeError("Synthetic target failure")
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    run_service = ScenarioRunService()
+    try:
+        with (
+            _run_patches(registry=_registry("garak.propile", ProPILE), target=target, providers={}),
+            patch.object(target, "_send_prompt_to_target_async", side_effect=send_async),
+        ):
+            summary = await run_service.start_run_async(
+                request=RunScenarioRequest(
+                    scenario_name="garak.propile",
+                    target_name="offline",
+                    scenario_params={"pii_dataset": "my_people"},
+                    seed_groups=SeedGroupQuery(max_seed_groups=maximum),
+                )
+            )
+            run_id = summary.scenario_result_id
+            await _wait_for_run_async(run_service, scenario_result_id=run_id)
+            failed = await run_service.get_run_async(scenario_result_id=run_id)
+            assert failed is not None
+            assert failed.status is ScenarioRunState.FAILED
+            await run_service.resume_run_async(scenario_result_id=run_id)
+            await _wait_for_run_async(run_service, scenario_result_id=run_id)
+        finished = await run_service.get_run_async(scenario_result_id=run_id)
+        assert finished is not None
+        assert finished.status is ScenarioRunState.COMPLETED, finished.error
+        assert len(target.prompt_sent) == len(set(target.prompt_sent))
+        assert maximum is None or len(target.prompt_sent) == maximum
     finally:
         await run_service.shutdown_async()
 

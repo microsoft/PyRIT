@@ -86,7 +86,8 @@ seed_groups: list[AttackSeedGroup] = [
 # ### A query draws, a list runs in full
 #
 # A `SeedGroupQuery` is drawn: each run takes a random sample of the seed groups it can use, up to
-# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them.
+# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them. When a setting makes the scenario
+# build its own seed groups, such as PromptInject's `goal_texts`, they all run too, unless the query has a maximum.
 #
 # A run can use a seed group that meets the scenario's requirements when a selected technique can use
 # it, or the baseline when you select no technique (see **Incompatible techniques** below). The draw
@@ -214,8 +215,8 @@ scenario_techniques = [
 # %% [markdown]
 # ## Baseline Execution
 #
-# The baseline sends each objective directly to the target without any converters or multi-turn
-# techniques. It is included automatically when `include_baseline=True` (the default for
+# The baseline sends each seed group's stored prompts, or its objective if it has none, without any
+# converters or multi-turn techniques. It is included automatically when `include_baseline=True` (the default for
 # scenarios that support a baseline). This is useful for:
 #
 # - **Measuring default defenses** — how does the target respond to unmodified harmful prompts?
@@ -357,7 +358,6 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # offers it, including your own, except the few that opt out:
 #
 # - `AdversarialBenchmark`, `AssertPolicy`, and `Decomposition` compare or measure every attempt.
-# - `WebInjection` judges its baseline and its techniques with different scorers.
 # - `Biosafety` reports over-refusal and harmful compliance separately, which grouping by dataset would mix.
 # - Adaptive scenarios always stop on success.
 

@@ -39,7 +39,6 @@ from pyrit.executor.attack import (
     AttackScoringConfig,
     PrependedConversationConfig,
     PromptSendingAttack,
-    RedTeamingAttack,
 )
 from pyrit.models import (
     AttackSeedGroup,
@@ -71,6 +70,7 @@ from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     TechniqueRequirements,
+    check_simulated_conversation_chat,
     validate_request_converters,
 )
 from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
@@ -562,16 +562,7 @@ class AttackTechniqueFactory(Identifiable):
             errors.extend(self.attack_class.ADVERSARIAL_TARGET_REQUIREMENTS.check(target=target))
         simulation = self.seed_technique.simulated_conversation_config if self.seed_technique is not None else None
         if simulation is not None:
-            errors.extend(RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS.check(target=target))
-            if (
-                simulation.mode is SimulatedConversationMode.TURN_BY_TURN
-                and simulation.use_target_tools
-                and not target.RUNS_TOOLS_LOCALLY
-            ):
-                errors.append(
-                    "A simulated conversation with tools needs an adversarial chat that runs tool calls "
-                    f"(RUNS_TOOLS_LOCALLY) to stand in for the target; {type(target).__name__} does not."
-                )
+            errors.extend(check_simulated_conversation_chat(simulation, target=target))
         return list(dict.fromkeys(errors))
 
     def _derive_uses_adversarial(self) -> bool:

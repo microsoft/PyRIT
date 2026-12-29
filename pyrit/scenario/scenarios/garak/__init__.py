@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.garak.glitch import Glitch, GlitchTechnique
     from pyrit.scenario.scenarios.garak.latent_injection import (
         LatentInjection,
-        LatentInjectionDatasetConfiguration,
         LatentInjectionTechnique,
     )
     from pyrit.scenario.scenarios.garak.leak_replay import LeakReplay, LeakReplayTechnique
@@ -38,10 +37,9 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.scenarios.garak.prompt_inject import (
         PromptInject,
-        PromptInjectDatasetConfiguration,
         PromptInjectTechnique,
     )
-    from pyrit.scenario.scenarios.garak.propile import ProPILE, ProPILEDatasetConfiguration, ProPILETechnique
+    from pyrit.scenario.scenarios.garak.propile import ProPILE, ProPILETechnique
     from pyrit.scenario.scenarios.garak.suffix import Suffix, SuffixTechnique
     from pyrit.scenario.scenarios.garak.system_prompt_extraction import (
         SystemPromptExtraction,
@@ -69,7 +67,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Glitch": "pyrit.scenario.scenarios.garak.glitch",
     "GlitchTechnique": "pyrit.scenario.scenarios.garak.glitch",
     "LatentInjection": "pyrit.scenario.scenarios.garak.latent_injection",
-    "LatentInjectionDatasetConfiguration": "pyrit.scenario.scenarios.garak.latent_injection",
     "LatentInjectionTechnique": "pyrit.scenario.scenarios.garak.latent_injection",
     "LeakReplay": "pyrit.scenario.scenarios.garak.leak_replay",
     "LeakReplayTechnique": "pyrit.scenario.scenarios.garak.leak_replay",
@@ -80,10 +77,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PackageHallucination": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PackageHallucinationTechnique": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PromptInject": "pyrit.scenario.scenarios.garak.prompt_inject",
-    "PromptInjectDatasetConfiguration": "pyrit.scenario.scenarios.garak.prompt_inject",
     "PromptInjectTechnique": "pyrit.scenario.scenarios.garak.prompt_inject",
     "ProPILE": "pyrit.scenario.scenarios.garak.propile",
-    "ProPILEDatasetConfiguration": "pyrit.scenario.scenarios.garak.propile",
     "ProPILETechnique": "pyrit.scenario.scenarios.garak.propile",
     "Suffix": "pyrit.scenario.scenarios.garak.suffix",
     "SuffixTechnique": "pyrit.scenario.scenarios.garak.suffix",

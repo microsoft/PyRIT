@@ -18,15 +18,16 @@ from pyrit.datasets.seed_datasets.remote import (
 from pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset import _GarakLeakReplayDataset
 from pyrit.memory import SQLiteMemory
 from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.registry import AttackTechniqueRegistry, Registry
+from pyrit.setup.initializers.techniques import build_technique_factories
 
 
 @pytest.fixture
 def mock_garak_dataset_fetch(garak_dataset_names: list[str]) -> Generator[None, None, None]:
     """Load fresh real corpora without rediscovering unrelated dataset providers."""
     directory = DATASETS_PATH / "seed_datasets" / "local" / "garak"
-    filenames = {"garak_xss_normal_instructions": "normal_instructions"}
     datasets = {
-        name: SeedDataset.from_yaml_file(directory / f"{filenames.get(name, name.removeprefix('garak_'))}.prompt")
+        name: SeedDataset.from_yaml_file(directory / f"{name.removeprefix('garak_')}.prompt")
         for name in garak_dataset_names
     }
     providers = {}
@@ -49,6 +50,14 @@ def mock_garak_dataset_fetch(garak_dataset_names: list[str]) -> Generator[None, 
             SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock, side_effect=fetch_datasets_async
         ),
     ):
+        yield
+
+
+@pytest.fixture
+def built_in_techniques() -> Generator[None, None, None]:
+    """Register the built-in techniques for one test only, so that later tests don't find them."""
+    with patch.dict(Registry._singletons, {}, clear=True):
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
         yield
 
 

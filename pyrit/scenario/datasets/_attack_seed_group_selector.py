@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from typing import TYPE_CHECKING, Protocol
 
 from pyrit.models import SeedGroupQuery
@@ -19,7 +20,7 @@ from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME, D
 from pyrit.score import NoCompatibleScorerError
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from pyrit.memory import MemoryInterface
     from pyrit.models import AttackSeedGroup, SeedGroupDrawReport
@@ -108,8 +109,16 @@ class _AttackSeedGroupSelector:
             chosen = _group_by_dataset(seed_groups)
         prepared = await self._prepare_seed_groups_async(chosen, for_launch=for_launch)
         if not prepared or not any(prepared.values()):
+            if not chosen:
+                raise DatasetConstraintError("seed_groups needs at least one seed group.")
             raise DatasetConstraintError("The scenario's _prepare_seed_groups_async returned no seed groups to attack.")
         if not isinstance(seed_groups, SeedGroupQuery):
+            if self._settings.max_built_seed_groups:
+                prepared = _draw_from_built(
+                    prepared,
+                    maximum=self._settings.max_built_seed_groups,
+                    from_every_dataset=self._requirements.draw_from_every_dataset,
+                )
             await asyncio.to_thread(self._require_usable, prepared)
         await asyncio.to_thread(self._require_scorers, prepared)
         return prepared
@@ -196,6 +205,25 @@ class _AttackSeedGroupSelector:
             # Without every technique's factory, nobody can say which seed groups they can use.
             return []
         return [technique.name for technique in self._technique_checker.runnable]
+
+
+def _draw_from_built(
+    seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]], *, maximum: int, from_every_dataset: bool
+) -> dict[str, list[AttackSeedGroup]]:
+    built = [(name, seed_group) for name, seed_groups in seed_groups_by_dataset.items() for seed_group in seed_groups]
+    random.shuffle(built)
+    if from_every_dataset:
+        if maximum < len(seed_groups_by_dataset):
+            raise DatasetConstraintError(
+                f"The maximum must be at least {len(seed_groups_by_dataset)}: this run needs one seed group from each "
+                f"of {', '.join(seed_groups_by_dataset)}."
+            )
+        one_of_each = dict(built)
+        built = [*one_of_each.items(), *(row for row in built if row[1] is not one_of_each[row[0]])]
+    drawn: dict[str, list[AttackSeedGroup]] = {}
+    for name, seed_group in built[:maximum]:
+        drawn.setdefault(name, []).append(seed_group)
+    return drawn
 
 
 def _group_by_dataset(seed_groups: Sequence[AttackSeedGroup]) -> dict[str, list[AttackSeedGroup]]:
