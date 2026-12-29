@@ -52,6 +52,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
+from pyrit.scenario.attack_techniques.atomic_attack import compute_atomic_group_id
 from pyrit.scenario.run._scenario_run_progress import _read_progress_async, drop_finished_objectives_async
 from pyrit.score import TrueFalseScorer
 
@@ -191,7 +192,9 @@ def create_mock_atomic_attack(name: str, objectives: list[str], run_async_mock: 
     attack.atomic_attack_name = name
     attack.display_group = name
     attack.technique_eval_hash = config_hash({"name": name, "objectives": objectives})
-    attack.logical_group_id = f"{name}-{attack.technique_eval_hash}"
+    attack.logical_group_id = compute_atomic_group_id(
+        atomic_attack_name=name, technique_eval_hash=attack.technique_eval_hash, objective_scorer_binding=None
+    )
     attack._attack = mock_attack_strategy
     attack._scenario_result_id = None
 

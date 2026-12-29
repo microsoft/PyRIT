@@ -1816,6 +1816,12 @@ export interface DatasetListResponse {
   items: DatasetInfo[]
 }
 
+/** Wire shape of `DatasetsDifferingFromPackagedResponse` from `GET /api/datasets/differing-from-packaged`. */
+export interface DatasetsDifferingFromPackagedResponse {
+  /** The checked stored datasets whose stored copy differs from the version this PyRIT build installs. */
+  names: string[]
+}
+
 /** Stored seed kinds accepted by the dataset seed browser. */
 export type SeedType = 'prompt' | 'objective' | 'simulated_conversation'
 
@@ -2021,6 +2027,13 @@ export type SeedGroupSelectionEntry =
 
 /** A query that seed groups are drawn from, or a list of seed groups that all run. */
 export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
+
+/** One entry of an exact selection that the server can't use as given. */
+export interface SeedGroupSelectionProblem {
+  /** Position of the entry in `seed_groups`. */
+  index: number
+  detail: string
+}
 
 export interface SeedGroupDrawDatasetReport {
   name: string

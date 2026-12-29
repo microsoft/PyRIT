@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { apiErrorMessage, toApiError } from '@/services/errors'
-import type { ScenarioReadiness } from '@/types'
+import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
+import type { ScenarioReadiness, SeedGroupSelectionProblem } from '@/types'
 
 /** The library's answer to whether a launch request can launch, without launching it. */
 export type Readiness =
   | { state: 'idle' }
   | { state: 'loading' }
-  | { state: 'error', detail: string, status: number | null }
+  | {
+    state: 'error'
+    detail: string
+    status: number | null
+    /** Set only when the server refused the request's exact seed-group selection; names the entries at fault. */
+    selectionProblems?: SeedGroupSelectionProblem[]
+  }
   | { state: 'ready', readiness: ScenarioReadiness }
 
 export interface ReadinessCheck {
@@ -54,7 +60,10 @@ export function readinessRetryable(readiness: Readiness): boolean {
 /** A readiness request that failed, as the check's answer. */
 export function readinessFailure(err: unknown): ReadinessFailure {
   const error = toApiError(err)
-  return { state: 'error', detail: apiErrorMessage(error), status: error.status }
+  const selectionProblems = seedGroupSelectionProblems(error)
+  return {
+    state: 'error', detail: apiErrorMessage(error), status: error.status, ...(selectionProblems ? { selectionProblems } : {}),
+  }
 }
 
 /**

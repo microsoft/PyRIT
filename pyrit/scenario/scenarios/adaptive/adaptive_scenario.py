@@ -63,7 +63,10 @@ class AdaptiveScenario(Scenario):
 
     VERSION: int
     #: An objective's attempts are its choices of technique, and ``max_attempts_per_objective`` says how many.
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters", "trials_per_objective"})
+    # An adaptive run always stops on success.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset(
+        {"stop_on_success", "technique_converters", "trials_per_objective"}
+    )
 
     @classmethod
     @abstractmethod
@@ -329,7 +332,6 @@ class AdaptiveScenario(Scenario):
             objective_target=context.objective_target,
             techniques=techniques,
             selector=selector,
-            objective_scorer=context.objective_scorer,
             max_attempts_per_objective=self.params.get("max_attempts_per_objective", 3),
             scenario_result_id=context.scenario_result_id,
             incompatible_technique_policy=context.incompatible_technique_policy,
@@ -377,7 +379,6 @@ class AdaptiveScenario(Scenario):
                 atomic_attack_name=atomic_attack_name,
                 attack_technique=AttackTechnique(attack=attack, adversarial_prompts=seed_group.adversarial_prompts),
                 seed_groups=[seed_group],
-                objective_scorer=context.objective_scorer,
                 memory_labels=dict(context.memory_labels),
                 display_group=dataset_name,
                 group_kind=ScenarioRunPlanGroupKind.ADAPTIVE,

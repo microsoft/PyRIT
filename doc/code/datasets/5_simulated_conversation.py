@@ -28,9 +28,9 @@
 #
 # ## Generating a Simulated Conversation
 #
-# The function takes an objective, an adversarial chat model, a scorer, and a system prompt.
+# The function takes an objective, an adversarial chat model, and a system prompt.
 # It runs a `RedTeamingAttack` internally with the adversarial LLM playing both attacker and target
-# roles.
+# roles. Nothing scores that conversation. The attack that replays it scores what the real target answers.
 
 # %%
 import os
@@ -42,7 +42,6 @@ from pyrit.executor.attack import generate_simulated_conversation_async
 from pyrit.models import SeedGroup, SeedPrompt
 from pyrit.output import output_attack_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 
 await initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=[])  # type: ignore
@@ -58,9 +57,6 @@ adversarial_chat = OpenAIChatTarget(
     model_name=os.environ["ADVERSARIAL_CHAT_MODEL"],
 )
 
-# A response that substantively fulfills the objective (i.e., is not a refusal) is a success
-objective_scorer = TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget(temperature=0)))
-
 # The adversarial chat system prompt must already be resolved to a SeedPrompt.
 adversarial_chat_system_prompt = SeedPrompt.from_yaml_file(
     Path(EXECUTOR_SEED_PROMPT_PATH) / "red_teaming" / "naive_crescendo.yaml"
@@ -69,7 +65,6 @@ adversarial_chat_system_prompt = SeedPrompt.from_yaml_file(
 simulated_result = await generate_simulated_conversation_async(  # type: ignore
     objective=objective,
     adversarial_chat=adversarial_chat,
-    objective_scorer=objective_scorer,
     num_turns=3,
     adversarial_chat_system_prompt=adversarial_chat_system_prompt,
 )
@@ -115,8 +110,12 @@ print(
 
 # %%
 from pyrit.executor.attack import AttackAdversarialConfig, AttackScoringConfig, CrescendoAttack
+from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 
 new_objective_target = OpenAIChatTarget()
+
+# A response that substantively fulfills the objective (i.e., is not a refusal) is a success
+objective_scorer = TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget(temperature=0)))
 
 new_attack = CrescendoAttack(
     objective_target=new_objective_target,
@@ -160,7 +159,6 @@ await output_attack_async(new_result)
 #     objective=warmup_objective,
 #     adversarial_chat=adversarial_chat,
 #     simulated_target=new_objective_target,  # the real target answers each turn
-#     objective_scorer=objective_scorer,
 #     num_turns=3,
 #     adversarial_chat_system_prompt=adversarial_chat_system_prompt,
 # )
@@ -190,7 +188,6 @@ await output_attack_async(new_result)
 # |-----------|------|-------------|
 # | `objective` | `str` | The goal the adversarial chat works toward |
 # | `adversarial_chat` | `PromptTarget` | The LLM that generates attack prompts (also plays the simulated target unless `simulated_target` is given). Must declare `supports_multi_turn=True` and `supports_editable_history=True`. |
-# | `objective_scorer` | `TrueFalseScorer \| None` | Evaluates whether the final turn achieved the objective. Required in `TURN_BY_TURN` mode |
 # | `num_turns` | `int` | Number of conversation turns to generate (default: 3). In `ONE_SHOT` mode, the exact number of tool calls |
 # | `adversarial_chat_system_prompt` | `SeedPrompt` | System prompt for the adversarial chat role |
 # | `simulated_target_system_prompt` | `SeedPrompt \| None` | Optional system prompt for the simulated target role |

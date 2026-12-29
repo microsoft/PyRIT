@@ -1267,7 +1267,8 @@ class AttackTechniqueFactory(Identifiable):
         if reason is not None:
             errors.append(reason)
         if scorer is not None:
-            errors.extend(self._requirements.objective_scorer_for(attack_class=self._attack_class).check(scorer=scorer))
+            needs = self._requirements.objective_scorer_for(attack_class=self._attack_class)
+            errors.extend(needs.check(scorer=scorer, scorable_type=self._attack_class.OBJECTIVE_SCORABLE_TYPE))
         return errors
 
     @_capture_creation
@@ -1358,8 +1359,8 @@ class AttackTechniqueFactory(Identifiable):
         """
         Check that this technique can send a group prepared for it, without constructing an attack.
 
-        The group's adversarial prompts must suit the technique, and its request converters must accept
-        the data type of every prompt they convert.
+        The attack must be able to use the group, its adversarial prompts must suit the technique, and the
+        technique's request converters must accept the data type of every prompt they convert.
 
         Args:
             seed_group (AttackSeedGroup): The group prepared for this technique, with its own seeds merged in.
@@ -1389,6 +1390,10 @@ class AttackTechniqueFactory(Identifiable):
         history_roles = (config or PrependedConversationConfig()).apply_converters_to_roles
 
         def validate(seed_group: AttackSeedGroup) -> None:
+            try:
+                self._attack_class.validate_seed_group(seed_group)
+            except ValueError as exc:
+                raise IncompatibleTechniqueError(str(exc)) from exc
             self._validate_group_adversarial_prompts(seed_group)
             validate_request_converters(
                 configurations=configurations, seed_group=seed_group, history_roles=history_roles

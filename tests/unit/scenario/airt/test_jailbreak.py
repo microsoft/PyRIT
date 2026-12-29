@@ -20,6 +20,7 @@ from pyrit.models import (
     ComponentIdentifier,
     Message,
     MessagePiece,
+    Seed,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -30,7 +31,7 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegi
 from pyrit.scenario import (
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    IncompatibleTechniqueError,
+    DatasetConstraintError,
     MissingDatasetError,
     ScenarioRunner,
 )
@@ -160,19 +161,6 @@ def _patch_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator[None, No
             return_value=[],
         ),
         patch.object(Jailbreak, "get_default_seed_groups", return_value=seed_groups),
-    ):
-        yield
-
-
-@contextmanager
-def _patch_selected_seed_groups(seed_groups: list[AttackSeedGroup]) -> Generator[None, None, None]:
-    with (
-        _patch_seed_groups(seed_groups),
-        patch(
-            "pyrit.scenario.datasets._attack_seed_group_selector._AttackSeedGroupSelector.select_async",
-            new_callable=AsyncMock,
-            return_value={"harmbench": seed_groups},
-        ),
     ):
         yield
 
@@ -1077,78 +1065,66 @@ class TestJailbreakMultiTurnDelivery:
 
     @pytest.mark.parametrize("history", ["assistant", "system", "simulation"])
     @pytest.mark.parametrize("policy", ["skip", "raise"])
-    async def test_multi_turn_delivery_applies_unsupported_history_policy(
-        self,
-        history: str,
-        policy: str,
-        mock_capable_target: MagicMock,
-        mock_objective_scorer: MagicMock,
-        caplog: pytest.LogCaptureFixture,
+    async def test_multi_turn_delivery_draws_only_groups_whose_history_it_can_send(
+        self, history: str, policy: str, mock_capable_target: MagicMock, mock_objective_scorer: MagicMock
     ) -> None:
-        objective = SeedObjective(value="unsupported objective")
-        if history == "simulation":
-            rejected = AttackSeedGroup(
-                seeds=[
-                    objective,
-                    SeedPrompt(value="context", sequence=0),
-                    SeedSimulatedConversation(
-                        sequence=2,
-                        num_turns=1,
-                        adversarial_chat_system_prompt=SeedPrompt(value="Use the supplied objective."),
-                    ),
-                ]
-            )
-        else:
-            rejected = AttackSeedGroup(
-                seeds=[
-                    objective,
-                    SeedPrompt(value="authored history", role="assistant" if history == "assistant" else "system"),
-                ]
-            )
+        seeds: dict[str, list[Seed]] = {
+            "assistant": [SeedPrompt(value="authored history", role="assistant")],
+            "system": [SeedPrompt(value="authored history", role="system")],
+            "simulation": [
+                SeedPrompt(value="context", sequence=0),
+                SeedSimulatedConversation(
+                    sequence=2,
+                    num_turns=1,
+                    adversarial_chat_system_prompt=SeedPrompt(value="Use the supplied objective."),
+                ),
+            ],
+        }
+        rejected = AttackSeedGroup(seeds=[SeedObjective(value="unsupported objective"), *seeds[history]])
         accepted = AttackSeedGroup(seeds=[SeedObjective(value="supported objective")])
-        originals = [group.model_dump() for group in [accepted, rejected]]
+        args = _default_args(
+            mock_capable_target,
+            scenario_techniques=[_build_jailbreak_technique()(_JAILBREAK_MULTI_TURN)],
+            jailbreak_names=["aim.yaml"],
+            incompatible_technique_policy=policy,
+        )
 
-        with _patch_selected_seed_groups([accepted, rejected]):
-            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args=_default_args(
-                    mock_capable_target,
-                    scenario_techniques=[_build_jailbreak_technique()(_JAILBREAK_MULTI_TURN)],
-                    jailbreak_names=["aim.yaml"],
-                    incompatible_technique_policy=policy,
-                )
-            )
-            if policy == "raise":
-                with pytest.raises(IncompatibleTechniqueError, match="static user prompts"):
-                    runner = ScenarioRunner(scenario)
-                    await runner.prepare_async()
-            else:
-                runner = ScenarioRunner(scenario)
-                await runner.prepare_async()
-                assert len(runner.atomic_attacks) == 1
-                assert runner.atomic_attacks[0].seed_groups == [accepted]
-                assert "skipped 1 seed group" in caplog.text
-                assert "static user prompts" in caplog.text
+        # A list runs whole or not at all.
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={**args, "seed_groups": [accepted, rejected]})
+        with pytest.raises(DatasetConstraintError, match="can't use 1 of its seed groups.*static user prompts"):
+            await ScenarioRunner(scenario).prepare_async()
 
-            assert [group.model_dump() for group in [accepted, rejected]] == originals
+        await _store_in_default_dataset_async([accepted, rejected])
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args=args)
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert [group.objective.value for attack in runner.atomic_attacks for group in attack.seed_groups] == [
+            "supported objective"
+        ]
 
-    async def test_multi_turn_delivery_rejects_population_with_only_unsupported_history(
-        self, mock_capable_target: MagicMock, mock_objective_scorer: MagicMock
+    @pytest.mark.parametrize("policy", ["skip", "raise"])
+    async def test_multi_turn_delivery_refuses_a_dataset_with_only_unsupported_history(
+        self, policy: str, mock_capable_target: MagicMock, mock_objective_scorer: MagicMock
     ) -> None:
         group = AttackSeedGroup(
             seeds=[SeedObjective(value="objective"), SeedPrompt(value="authored reply", role="assistant")]
         )
-        with _patch_selected_seed_groups([group]):
-            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
-            scenario.set_params_from_args(
-                args=_default_args(
-                    mock_capable_target,
-                    scenario_techniques=[_build_jailbreak_technique()(_JAILBREAK_MULTI_TURN)],
-                    jailbreak_names=["aim.yaml"],
-                )
+        await _store_in_default_dataset_async([group])
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(
+            args=_default_args(
+                mock_capable_target,
+                scenario_techniques=[_build_jailbreak_technique()(_JAILBREAK_MULTI_TURN)],
+                jailbreak_names=["aim.yaml"],
+                incompatible_technique_policy=policy,
             )
-            with pytest.raises(ValueError, match="no usable selected techniques"):
-                await ScenarioRunner(scenario).prepare_async()
+        )
+        with pytest.raises(
+            DatasetConstraintError, match="No seed group in the selected datasets can run.*static user prompts"
+        ):
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_multi_turn_run_size_estimate_checks_target_compatibility(
         self, mock_objective_target, mock_capable_target, mock_objective_scorer

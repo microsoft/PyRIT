@@ -2,7 +2,7 @@ import { type SubmitEvent, type RefObject, useRef, useState } from 'react'
 
 import type { BuildRunRequestResult, LaunchProblem } from '@/components/Scenarios/scenarioLaunchRequest'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, toApiError } from '@/services/errors'
+import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
 import type { ScenarioRunSummary } from '@/types'
 
 interface UseScenarioLaunchInput {
@@ -148,7 +148,10 @@ export function useScenarioLaunch({
       setPreviewOpen(false)
       onLaunched(summary)
     } catch (err) {
-      setApiError(apiErrorMessage(toApiError(err)))
+      const error = toApiError(err)
+      setApiError(apiErrorMessage(error))
+      // A seed group can change after readiness passed; checking again marks it in the form's list.
+      if (seedGroupSelectionProblems(error)) recheckReadiness?.()
       setPreviewOpen(false)
       focusSoon(apiErrorRef)
     } finally {

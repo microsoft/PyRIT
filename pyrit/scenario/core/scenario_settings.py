@@ -41,6 +41,7 @@ class ScenarioSettings:
         seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): The query to draw seed groups with, or a list
             that all runs.
         include_baseline (bool): Whether the run also sends each seed group without a technique.
+        stop_on_success (bool): Whether each objective stops at the first technique that succeeds.
         incompatible_technique_policy (IncompatibleTechniquePolicy): Whether a technique that can't run is skipped.
         trials_per_objective (int): How many times each technique sends each objective.
         max_concurrency (int): The most objectives to run at once.
@@ -52,6 +53,7 @@ class ScenarioSettings:
     technique_converters: Mapping[str, Sequence[Converter]] = field(default_factory=dict)
     seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup] = field(default_factory=SeedGroupQuery)
     include_baseline: bool = False
+    stop_on_success: bool = False
     incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
     trials_per_objective: int = 1
     max_concurrency: int = 4

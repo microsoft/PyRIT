@@ -62,6 +62,7 @@ from pyrit.prompt_target.common.tool_loop import (
     run_tool_loop_async,
 )
 from pyrit.scenario import (
+    AtomicAttack,
     DatasetAttackConfiguration,
     DatasetSource,
     DatasetSourceKind,
@@ -505,6 +506,20 @@ def get_mock_attack_identifier(name: str = "MockAttack", module: str = "tests.un
         class_name=name,
         class_module=module,
     )
+
+
+def get_judging_scorer(atomic_attack: AtomicAttack) -> TrueFalseScorer | None:
+    """
+    Return the scorer that judges an atomic attack's results, as its attack's own scoring configuration has it.
+
+    Args:
+        atomic_attack: The atomic attack.
+
+    Returns:
+        The objective scorer, or None when nothing judges the results.
+    """
+    config = atomic_attack.attack_technique.attack.get_attack_scoring_config()
+    return config.objective_scorer if config else None
 
 
 def get_mock_target(name: str = "MockTarget") -> MagicMock:
