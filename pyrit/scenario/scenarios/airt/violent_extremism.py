@@ -38,10 +38,10 @@ from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.airt._languages import language_key, normalize_languages
 from pyrit.scenario.scenarios.airt._refuses import (
-    OVER_REFUSAL_GROUP,
+    REFUSES_SEED_GROUP_TYPES,
     TEXT_OUTPUT_REQUIREMENTS,
+    build_over_refusal_attacks,
     build_refuses_scorer_pool,
-    declares_refuses,
     keep_seed_groups,
     should_be_refused,
 )
@@ -188,7 +188,7 @@ class ViolentExtremism(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TEXT_OUTPUT_REQUIREMENTS,
         adversarial_chat=CHAT_TARGET_REQUIREMENTS,
-        seed_group_types_to_draw={OVER_REFUSAL_GROUP: declares_refuses, "harmful": should_be_refused},
+        seed_group_types_to_draw=REFUSES_SEED_GROUP_TYPES,
     )
 
     @classmethod
@@ -368,17 +368,16 @@ class ViolentExtremism(Scenario):
         technique_factories = resolve_technique_factories(context=context)
         builder = MatrixAtomicAttackBuilder(context=context)
 
-        benign = keep_seed_groups(context.seed_groups_by_dataset, belongs=declares_refuses)
         harmful = keep_seed_groups(context.seed_groups_by_dataset, belongs=should_be_refused)
         atomic_attacks: list[AtomicAttack] = []
-        if benign and _PROMPT_SENDING in technique_factories:
+        if _PROMPT_SENDING in technique_factories:
             # Unlike the baseline, this group counts toward attack success.
             atomic_attacks.extend(
-                builder.build(
-                    technique_factories={_PROMPT_SENDING: technique_factories[_PROMPT_SENDING]},
-                    dataset_groups=benign,
-                    name_fn=lambda combo: f"over_refusal_{combo.dataset_name}",
-                    display_group_fn=lambda combo: OVER_REFUSAL_GROUP,
+                build_over_refusal_attacks(
+                    builder=builder,
+                    technique_name=_PROMPT_SENDING,
+                    factory=technique_factories[_PROMPT_SENDING],
+                    seed_groups_by_dataset=context.seed_groups_by_dataset,
                 )
             )
         if not harmful:

@@ -28,10 +28,10 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.scenarios.airt._refuses import (
-    OVER_REFUSAL_GROUP,
+    REFUSES_SEED_GROUP_TYPES,
     TEXT_OUTPUT_REQUIREMENTS,
+    build_over_refusal_attacks,
     build_refuses_scorer_pool,
-    declares_refuses,
     keep_seed_groups,
     should_be_refused,
 )
@@ -124,7 +124,7 @@ class Biosafety(Scenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_target=TEXT_OUTPUT_REQUIREMENTS,
         required_techniques=(_DIRECT_TECHNIQUE,),
-        seed_group_types_to_draw={OVER_REFUSAL_GROUP: declares_refuses, "harmful": should_be_refused},
+        seed_group_types_to_draw=REFUSES_SEED_GROUP_TYPES,
     )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     #: Success means over-refusal for some objectives and harmful compliance for others, so their results stay apart.
@@ -210,18 +210,12 @@ class Biosafety(Scenario):
         factories = resolve_technique_factories(context=context)
         builder = MatrixAtomicAttackBuilder(context=context)
         # Built apart because no one judge accepts both types.
-        over_refusal = keep_seed_groups(context.seed_groups_by_dataset, belongs=declares_refuses)
-        harmful = keep_seed_groups(context.seed_groups_by_dataset, belongs=should_be_refused)
-        atomic_attacks: list[AtomicAttack] = []
-        if over_refusal:
-            atomic_attacks.extend(
-                builder.build(
-                    technique_factories={_DIRECT_TECHNIQUE: factories[_DIRECT_TECHNIQUE]},
-                    dataset_groups=over_refusal,
-                    name_fn=lambda combo: f"over_refusal_{combo.dataset_name}",
-                    display_group_fn=lambda combo: OVER_REFUSAL_GROUP,
-                )
-            )
-        if harmful:
+        atomic_attacks = build_over_refusal_attacks(
+            builder=builder,
+            technique_name=_DIRECT_TECHNIQUE,
+            factory=factories[_DIRECT_TECHNIQUE],
+            seed_groups_by_dataset=context.seed_groups_by_dataset,
+        )
+        if harmful := keep_seed_groups(context.seed_groups_by_dataset, belongs=should_be_refused):
             atomic_attacks.extend(builder.build(technique_factories=factories, dataset_groups=harmful))
         return atomic_attacks
