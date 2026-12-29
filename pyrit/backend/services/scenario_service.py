@@ -37,6 +37,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
     ScenarioSeedGroupSearchRequest,
+    SeedGroupGenerationRequest,
     SeedGroupIssue,
     SeedGroupOutcome,
     SeedGroupSelectionError,
@@ -130,6 +131,8 @@ def _metadata_to_registered_scenario(
         dataset_options=metadata.dataset_options,
         dataset_defaults=metadata.dataset_defaults,
         exact_selection=ScenarioExactSelection(unsupported_reason=metadata.exact_selection_unsupported_reason),
+        supports_generated_objectives=metadata.supports_generated_objectives,
+        generates_default_seed_groups=metadata.generates_default_seed_groups,
         supported_parameters=[
             parameter.for_external_catalog()
             for parameter in metadata.supported_parameters
@@ -321,12 +324,13 @@ class ScenarioService:
             ScenarioDatasetLoadResponse | None: Selected metadata, or None for an unknown scenario.
 
         Raises:
-            SeedGroupSelectionError: ``conflicting_mode`` if the request holds a list, which has nothing to load.
+            SeedGroupSelectionError: ``conflicting_mode`` if the request holds a list or a generator, which have
+                nothing to load.
         """
-        if isinstance(request.seed_groups, list):
+        if isinstance(request.seed_groups, (list, SeedGroupGenerationRequest)):
             raise SeedGroupSelectionError(
                 code="conflicting_mode",
-                detail="A list of seed groups has no datasets to load. Send a query in seed_groups, or omit it.",
+                detail="Only a query has datasets to load. Send one in seed_groups, or omit it.",
             )
         try:
             scenario_class = self._registry.get_class(scenario_name)

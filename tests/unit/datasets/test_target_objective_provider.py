@@ -188,18 +188,17 @@ async def test_fetch_dataset_async_packages_the_generated_result_async() -> None
         dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=1, harm_categories=["test"]
     )
     result = TargetObjectiveGeneratorResult(objectives=["A goal"], conversation_id=str(uuid4()))
-    with (
-        patch.object(provider._generator, "execute_async", new_callable=AsyncMock, return_value=result),
-        patch.object(
-            TargetObjectiveProvider, "package_result", wraps=TargetObjectiveProvider.package_result
-        ) as package,
-    ):
+    with patch.object(provider._generator, "execute_async", new_callable=AsyncMock, return_value=result):
         dataset = await provider.fetch_dataset_async()
-    package.assert_called_once_with(
+    packaged = TargetObjectiveProvider.package_result(
         dataset_name="generated",
         result=result,
         request=TargetObjectiveGenerationRequest(instructions="Test", count=1, harm_categories=["test"]),
     )
+    ids = {"id", "prompt_group_id", "date_added"}
+    assert [seed.model_dump(exclude=ids) for seed in dataset.seeds] == [
+        seed.model_dump(exclude=ids) for seed in packaged.seeds
+    ]
     assert dataset.seeds[0].value == "A goal"
 
 

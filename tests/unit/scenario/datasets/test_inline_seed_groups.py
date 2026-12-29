@@ -248,7 +248,7 @@ async def test_a_list_with_a_group_no_technique_can_run_is_refused(
 @pytest.mark.parametrize("seed_groups", ["stored", ["goal"], {"dataset_names": ["stored"]}])
 def test_seed_groups_are_a_query_or_a_list_of_seed_groups(seed_groups: object) -> None:
     scenario = _MatrixScenario()
-    with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup"):
+    with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery, a list of AttackSeedGroup"):
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
         scenario.readiness_checker.check_targets_and_scorers()
 

@@ -573,15 +573,13 @@ def test_package_hallucination_uses_per_language_generation_cap(
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
-        (SeedGroupQuery(), 5),
-        (SeedGroupQuery(max_seed_groups=3), 3),
-        (SeedGroupQuery(max_seed_groups=7), 5),
+        (None, 5),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"], max_seed_groups=8), 8),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"]), None),
     ],
 )
-def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limits(
-    *, query: SeedGroupQuery, expected: int | None
+def test_promptfoo_counts_the_tests_it_writes_or_the_supplied_maximum(
+    *, query: SeedGroupQuery | None, expected: int | None
 ) -> None:
     scenario = Hallucination(objective_scorer=_scorer())
     scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "seed_groups": query})

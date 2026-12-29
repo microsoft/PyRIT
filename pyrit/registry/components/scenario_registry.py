@@ -20,7 +20,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.datasets import SeedGroupGenerator
 from pyrit.models import (
+    AttackSeedGroup,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
     ScenarioIdentifier,
@@ -28,6 +30,7 @@ from pyrit.models import (
     ScenarioRequirementsSummary,
     ScenarioRunSizeEstimate,
     ScenarioTechniqueSummary,
+    SeedObjective,
     class_name_to_snake_case,
 )
 from pyrit.registry.components.attack_technique_registry import AttackTechniqueRegistry
@@ -102,6 +105,13 @@ class ScenarioMetadata(RegistryMetadata):
 
     # Why the scenario can't run an exact list of seed groups, or None when it can.
     exact_selection_unsupported_reason: str | None = field(kw_only=True, default=None)
+
+    # Whether the scenario can run seed groups that are only an objective, like those a generator writes from a
+    # user's instructions.
+    supports_generated_objectives: bool = field(kw_only=True, default=False)
+
+    # Whether a run that doesn't choose any seed groups writes new ones.
+    generates_default_seed_groups: bool = field(kw_only=True, default=False)
 
     # What the scenario requires from each role of a run, read from an unconfigured instance.
     requirements: ScenarioRequirementsSummary = field(kw_only=True, default_factory=ScenarioRequirementsSummary)
@@ -304,6 +314,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             for aggregate in technique_class.get_aggregate_techniques()
         )
         dataset_defaults = instance.get_default_dataset_settings()
+        requirements = instance.get_requirements()
+        exact_selection_unsupported_reason = cls.get_exact_selection_unsupported_reason()
         # Imported here to avoid a cycle at package import.
         from pyrit.score import Scorer
 
@@ -334,8 +346,11 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             include_baseline_by_default=instance.BASELINE_ATTACK_POLICY.value == "enabled",
             uses_default_adversarial_target=instance.uses_default_adversarial_target,
             max_concrete_techniques=instance.MAX_CONCRETE_TECHNIQUES,
-            exact_selection_unsupported_reason=cls.get_exact_selection_unsupported_reason(),
-            requirements=instance.get_requirements().describe(),
+            exact_selection_unsupported_reason=exact_selection_unsupported_reason,
+            supports_generated_objectives=exact_selection_unsupported_reason is None
+            and not requirements.seed_group.check(seed_group=AttackSeedGroup(seeds=[SeedObjective(value="objective")])),
+            generates_default_seed_groups=isinstance(instance.get_default_seed_groups(), SeedGroupGenerator),
+            requirements=requirements.describe(),
         )
 
     async def create_and_estimate_async(

@@ -53,7 +53,8 @@ def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
         Parameter(
             name="seed_groups",
             description=(
-                "A SeedGroupQuery to draw seed groups from, or a list of AttackSeedGroup that all run. "
+                "A SeedGroupQuery to draw seed groups from, a list of AttackSeedGroup that all run, or a "
+                "SeedGroupGenerator that writes new ones when the run starts. "
                 "Defaults to the scenario's get_default_seed_groups()."
             ),
             opaque=True,

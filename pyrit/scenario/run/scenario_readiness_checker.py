@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Protocol
 
+from pyrit.datasets import SeedGroupGenerator
 from pyrit.models import SeedGroupQuery
 from pyrit.models.scenario_readiness import ScenarioConfigurationError, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.scenario.attack_techniques.technique_requirements import (
@@ -97,7 +98,8 @@ class ScenarioReadinessChecker:
         Check the run in the order launch does, and stop where nothing more can be known.
 
         First the targets, scorers and techniques, then whether the datasets are stored, then the seed groups. A
-        query is drawn to check it. The seed groups are discarded, and launch draws again.
+        query is drawn to check it. The seed groups are discarded, and launch draws again. A generator isn't run: one
+        seed group like those it writes is checked instead.
 
         Returns:
             ScenarioReadiness: What the run uses, and every problem that keeps the run from starting.
@@ -109,7 +111,7 @@ class ScenarioReadinessChecker:
             readiness.missing_datasets = await self._datasets.find_missing_async()
             if readiness.missing_datasets:
                 return readiness
-            if not isinstance(self._settings.seed_groups, SeedGroupQuery):
+            if not isinstance(self._settings.seed_groups, (SeedGroupQuery, SeedGroupGenerator)):
                 readiness.seed_group_issues = await self.check_seed_groups_async(self._settings.seed_groups)
             await self._seed_group_selector.select_async(for_launch=False)
         except ValueError as error:

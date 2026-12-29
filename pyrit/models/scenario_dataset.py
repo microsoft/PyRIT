@@ -22,7 +22,14 @@ from pydantic import (
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
 from pyrit.models.literals import PromptDataType
-from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH, MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
+from pyrit.models.prompt_generation import TargetNameStr, TargetObjectiveCreateRequest
+from pyrit.models.request_limits import (
+    MAX_DATASET_NAME_LENGTH,
+    MAX_IDENTIFIER_LENGTH,
+    MAX_ITEMS,
+    MAX_SEED_GROUPS,
+    MAX_TEXT_LENGTH,
+)
 from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
 from pyrit.models.seeds.seed_objective import SeedObjective
 from pyrit.models.seeds.seed_origin import SeedOrigin
@@ -329,11 +336,30 @@ SeedGroupSelectionEntry = Annotated[
 """One entry of an exact selection: a stored seed group or a typed seed group."""
 
 
+class SeedGroupGenerationRequest(BaseModel):
+    """
+    New seed groups to write when a run starts: a dataset generation request without the dataset.
+
+    They are saved with the run, and never as a dataset.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    generator: Literal["target_objective"]
+    request: TargetObjectiveCreateRequest
+    targets: dict[Literal["generation"], TargetNameStr] = Field(
+        default_factory=dict,
+        description="Registered name of the target that writes them. Omit for the run's adversarial target.",
+    )
+
+
 ScenarioSeedGroupsInput = (
-    SeedGroupQuery | Annotated[list[SeedGroupSelectionEntry], Field(min_length=1, max_length=MAX_ITEMS)]
+    SeedGroupQuery
+    | SeedGroupGenerationRequest
+    | Annotated[list[SeedGroupSelectionEntry], Field(min_length=1, max_length=MAX_SEED_GROUPS)]
 )
 """
-What a request runs: a query, or a list of exact seed groups.
+What a request runs: a query, a generator, or a list of exact seed groups.
 
 All of a list runs, in request order within each dataset it was selected from; typed seed groups run under inline.
 """
@@ -356,7 +382,7 @@ class SeedGroupDrawSkipReason(BaseModel):
 
 
 class SeedGroupDrawReport(BaseModel):
-    """How many seed groups a draw checked, kept, and skipped, and why."""
+    """How many seed groups a draw, or a run that generates them, checked, kept, and skipped, and why."""
 
     checked_count: int = Field(ge=0)
     kept_count: int = Field(ge=0)
@@ -365,7 +391,7 @@ class SeedGroupDrawReport(BaseModel):
         False, description="Whether the draw stopped at its limit on checks before it had kept its maximum"
     )
     datasets: list[SeedGroupDrawDatasetReport] = Field(
-        default_factory=list, description="Every chosen dataset, in order"
+        default_factory=list, description="Every chosen dataset, in order. Empty for generated seed groups"
     )
     skip_reasons: list[SeedGroupDrawSkipReason] = Field(default_factory=list, description="Most common reason first")
     techniques_without_compatible_seed_groups: list[str] = Field(
@@ -408,7 +434,11 @@ class SeedGroupDrawReport(BaseModel):
         for dataset in self.datasets:
             if dataset.nothing_checked_reason:
                 names_by_reason.setdefault(dataset.nothing_checked_reason, []).append(dataset.name)
-        sentences = ["No seed group in the selected datasets can run."]
+        sentences = [
+            "No seed group in the selected datasets can run."
+            if self.datasets
+            else "None of the generated seed groups can run."
+        ]
         for reason, names in names_by_reason.items():
             if len(names) > 1:
                 sentences.append(f"{', '.join(names[:-1])} and {names[-1]} {reason.replace('has', 'have', 1)}.")

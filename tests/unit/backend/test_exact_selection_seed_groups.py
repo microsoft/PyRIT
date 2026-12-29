@@ -43,7 +43,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.models.catalog import RunScenarioRequest
-from pyrit.models.request_limits import MAX_ITEMS
+from pyrit.models.request_limits import MAX_SEED_GROUPS
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
@@ -249,13 +249,13 @@ async def test_catalog_says_whether_each_scenario_runs_an_exact_list(client: Asy
     assert supported.status_code == 200
     assert supported.json()["exact_selection"] == {
         "unsupported_reason": None,
-        "max_seed_groups": MAX_ITEMS,
+        "max_seed_groups": MAX_SEED_GROUPS,
         "supported": True,
     }
     assert unsupported.status_code == 200
     assert unsupported.json()["exact_selection"] == {
         "unsupported_reason": OWN_DATA_REASON,
-        "max_seed_groups": MAX_ITEMS,
+        "max_seed_groups": MAX_SEED_GROUPS,
         "supported": False,
     }
 

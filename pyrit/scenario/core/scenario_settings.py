@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 
+from pyrit.datasets import SeedGroupGenerator
 from pyrit.models import (
     AttackSeedGroup,
     DatasetSelectionMode,
@@ -20,6 +21,9 @@ from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME, D
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    #: What a run attacks: a query to draw with, a generator that writes when the run starts, or a list that all runs.
+    ScenarioSeedGroups: TypeAlias = SeedGroupQuery | SeedGroupGenerator | Sequence[AttackSeedGroup]
 
     from pyrit.converter import Converter
     from pyrit.prompt_target import PromptTarget
@@ -38,8 +42,8 @@ class ScenarioSettings:
         objective_target (PromptTarget | None): The target the run attacks. None until one is chosen.
         techniques (Sequence[ScenarioTechnique]): The selected techniques, with groups such as ``default`` expanded.
         technique_converters (Mapping[str, Sequence[Converter]]): The converters the user added to each technique.
-        seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): The query to draw seed groups with, or a list
-            that all runs.
+        seed_groups (ScenarioSeedGroups): The query to draw seed groups with, the generator that writes them when the
+            run starts, or a list that all runs.
         include_baseline (bool): Whether the run also sends each seed group without a technique.
         stop_on_success (bool): Whether each objective stops at the first technique that succeeds.
         incompatible_technique_policy (IncompatibleTechniquePolicy): Whether a technique that can't run is skipped.
@@ -51,7 +55,7 @@ class ScenarioSettings:
     objective_target: PromptTarget | None = None
     techniques: Sequence[ScenarioTechnique] = ()
     technique_converters: Mapping[str, Sequence[Converter]] = field(default_factory=dict)
-    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup] = field(default_factory=SeedGroupQuery)
+    seed_groups: ScenarioSeedGroups = field(default_factory=SeedGroupQuery)
     include_baseline: bool = False
     stop_on_success: bool = False
     incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
@@ -77,7 +81,7 @@ class ScenarioSettings:
 
     @property
     def dataset_names(self) -> list[str]:
-        """The datasets the run draws from. Empty for a list of seed groups."""
+        """The datasets the run draws from. Empty for a list of seed groups and for a generator."""
         return list(self.seed_groups.dataset_names or []) if isinstance(self.seed_groups, SeedGroupQuery) else []
 
     @property
@@ -86,9 +90,9 @@ class ScenarioSettings:
         The datasets to check scorers for.
 
         A query's are ``dataset_names``, and a list's are the datasets its seed groups come from. A seed group
-        without one, and a run without any dataset, count as ``INLINE_DATASET_NAME``.
+        without one, such as a generated one, and a run without any dataset, count as ``INLINE_DATASET_NAME``.
         """
-        if isinstance(self.seed_groups, SeedGroupQuery):
+        if isinstance(self.seed_groups, (SeedGroupQuery, SeedGroupGenerator)):
             names = self.dataset_names
         else:
             names = [seed_group.objective.dataset_name or INLINE_DATASET_NAME for seed_group in self.seed_groups]
@@ -98,21 +102,21 @@ class ScenarioSettings:
 def _resolve_seed_groups(
     requested: Any,
     *,
-    default: SeedGroupQuery | Sequence[AttackSeedGroup],
+    default: ScenarioSeedGroups,
     options: ScenarioDatasetOptions,
     required_datasets: Sequence[str] = (),
-) -> SeedGroupQuery | Sequence[AttackSeedGroup]:
+) -> ScenarioSeedGroups:
     """
     Fill in what a run's ``seed_groups`` parameter leaves out, and check what it asks for.
 
     Args:
-        requested (Any): The parameter: a query, a list of seed groups, or None for the default.
-        default (SeedGroupQuery | Sequence[AttackSeedGroup]): The scenario's default.
+        requested (Any): The parameter: a query, a generator, a list of seed groups, or None for the default.
+        default (ScenarioSeedGroups): The scenario's default.
         options (ScenarioDatasetOptions): What the scenario lets a run choose.
         required_datasets (Sequence[str]): Datasets the scenario always reads, which a query may name too.
 
     Returns:
-        SeedGroupQuery | Sequence[AttackSeedGroup]: What the run uses.
+        ScenarioSeedGroups: What the run uses.
 
     Raises:
         DatasetConstraintError: If the scenario doesn't let a run choose what the query asks for.
@@ -120,9 +124,14 @@ def _resolve_seed_groups(
     """
     if requested is None:
         return default
+    if isinstance(requested, SeedGroupGenerator):
+        return requested
     if not isinstance(requested, SeedGroupQuery):
         if not isinstance(requested, (list, tuple)) or not all(isinstance(item, AttackSeedGroup) for item in requested):
-            raise ValueError("seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup.")
+            raise ValueError(
+                "seed_groups must be a SeedGroupQuery, a list of AttackSeedGroup, or one SeedGroupGenerator, such as a "
+                "TargetObjectiveProvider."
+            )
         return list(requested)
     default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
     query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
@@ -134,19 +143,19 @@ def _resolve_seed_groups(
     return query
 
 
-def _get_selection_problem(
-    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, options: ScenarioDatasetOptions
-) -> str | None:
+def _get_selection_problem(seed_groups: ScenarioSeedGroups, *, options: ScenarioDatasetOptions) -> str | None:
     """
     Say what the user still has to choose before a new run has anything to attack.
 
     Args:
-        seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): What the run uses.
+        seed_groups (ScenarioSeedGroups): What the run uses.
         options (ScenarioDatasetOptions): What the scenario lets a run choose.
 
     Returns:
         str | None: What is missing, or None.
     """
+    if isinstance(seed_groups, SeedGroupGenerator):
+        return None  # Whether it can write is for its own check to say.
     if not isinstance(seed_groups, SeedGroupQuery):
         return None if seed_groups else "seed_groups needs at least one seed group."
     names = seed_groups.dataset_names or []
@@ -160,18 +169,18 @@ def _get_selection_problem(
 
 
 def _describe_seed_groups(
-    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, required_datasets: Sequence[str] = ()
+    seed_groups: ScenarioSeedGroups, *, required_datasets: Sequence[str] = ()
 ) -> ScenarioDatasetSettings:
     """
-    Describe a query or a list for the launch form.
+    Describe what a run attacks for the launch form.
 
     Returns:
-        ScenarioDatasetSettings: The description. A list has no datasets, and its length is its maximum.
+        ScenarioDatasetSettings: The description. A list and a generator have no datasets, and their maximum is how
+            many seed groups they have or write.
     """
     if not isinstance(seed_groups, SeedGroupQuery):
-        return ScenarioDatasetSettings(
-            required_datasets=list(required_datasets), max_seed_groups=len(seed_groups) or "all"
-        )
+        count = seed_groups.count if isinstance(seed_groups, SeedGroupGenerator) else len(seed_groups)
+        return ScenarioDatasetSettings(required_datasets=list(required_datasets), max_seed_groups=count or "all")
     return ScenarioDatasetSettings(
         required_datasets=list(required_datasets),
         dataset_names=seed_groups.dataset_names or [],

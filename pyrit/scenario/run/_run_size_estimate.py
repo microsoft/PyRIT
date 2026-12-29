@@ -22,14 +22,14 @@ from pyrit.models import (
     SeedGroupQuery,
     scenario_dataset_size_from_limit,
 )
-from pyrit.scenario.core.scenario_settings import _get_selection_problem
+from pyrit.scenario.core.scenario_settings import _describe_seed_groups, _get_selection_problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from pyrit.models import AttackSeedGroup, ScenarioDatasetOptions, ScenarioDatasetSizeEstimate
+    from pyrit.models import ScenarioDatasetOptions, ScenarioDatasetSizeEstimate
     from pyrit.models.dataset_limit import ResolvedDatasetLimit
-    from pyrit.scenario.core.scenario_settings import ScenarioSettings
+    from pyrit.scenario.core.scenario_settings import ScenarioSeedGroups, ScenarioSettings
 
 _SOURCE_NOTE = (
     "Approximate count based on configured limits, without reading datasets. "
@@ -64,7 +64,7 @@ def estimate_run_size(
     seed_groups = settings.seed_groups
     if problem := _get_selection_problem(seed_groups, options=options):
         return ScenarioRunSizeEstimate.unavailable(note=problem)
-    maximum = seed_groups.max_seed_groups or "all" if isinstance(seed_groups, SeedGroupQuery) else len(seed_groups)
+    maximum = _describe_seed_groups(seed_groups).max_seed_groups
     return estimate_from_seed_group_count(
         scenario_dataset_size_from_limit(maximum),
         estimate_one_trial=estimate_one_trial,
@@ -136,7 +136,7 @@ def describe_maximum(maximum: ResolvedDatasetLimit, *, options: ScenarioDatasetO
     return DatasetLimitInput() if maximum == "all" else DatasetLimitInput(state=DatasetLimitState.Value, value=maximum)
 
 
-def _describe_datasets(seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup]) -> list[ScenarioDatasetSummary]:
+def _describe_datasets(seed_groups: ScenarioSeedGroups) -> list[ScenarioDatasetSummary]:
     if not isinstance(seed_groups, SeedGroupQuery):
         return []
     maximum = seed_groups.max_seed_groups

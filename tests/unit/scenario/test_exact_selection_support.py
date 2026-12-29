@@ -126,6 +126,24 @@ async def test_scenario_that_runs_exact_lists_accepts_some_typed_seed_group(scen
     assert len(rejected) < len(groups), rejected
 
 
+@pytest.mark.usefixtures("patch_central_database", "technique_catalog")
+@pytest.mark.parametrize("name", _REGISTRY.get_class_names())
+async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(name: str) -> None:
+    scenario_class = _REGISTRY.get_class(name)
+    metadata = _REGISTRY._build_metadata(name, scenario_class)
+    if metadata.exact_selection_unsupported_reason is not None:
+        assert not metadata.supports_generated_objectives
+        return
+    scenario = scenario_class()
+    group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
+    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": [group]})
+
+    issues = await scenario.readiness_checker.check_seed_groups_async([group])
+
+    rejected = any(issue.outcome is SeedGroupOutcome.REJECTED for issue in issues)
+    assert metadata.supports_generated_objectives is not rejected
+
+
 def _varied_groups() -> list[AttackSeedGroup]:
     """Build groups that scenarios and techniques treat differently, the one that declares Refuses first."""
 

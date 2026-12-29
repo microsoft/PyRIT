@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.generated.seed_group_generator import SeedGroupGenerator
 from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, TargetObjectiveGenerationRequest
 
@@ -17,16 +17,15 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
 
 
-class TargetObjectiveProvider(SeedDatasetProvider):
-    """Explicitly generate named objectives without storing or registering them."""
+class TargetObjectiveProvider(SeedGroupGenerator):
+    """Write distinct objectives from instructions, as a dataset or for a scan, without storing them."""
 
-    should_register = False
     GENERATOR_NAME: ClassVar[str] = "target_objective"
 
     def __init__(
         self,
         *,
-        dataset_name: str,
+        dataset_name: str | None = None,
         target: PromptTarget,
         instructions: str,
         count: int,
@@ -38,7 +37,8 @@ class TargetObjectiveProvider(SeedDatasetProvider):
         Configure one objective generation request.
 
         Args:
-            dataset_name: Non-empty destination name, assigned to every seed.
+            dataset_name: Destination name, assigned to every seed of ``fetch_dataset_async``. A scan that takes
+                this provider as its ``seed_groups`` doesn't need one.
             target: Target used by the generation strategy.
             instructions: Guidance for generation.
             count: Exact number of distinct non-empty objectives to generate.
@@ -51,9 +51,7 @@ class TargetObjectiveProvider(SeedDatasetProvider):
         Raises:
             ValueError: If the name or generator configuration is invalid.
         """
-        if not isinstance(dataset_name, str) or not dataset_name.strip():
-            raise ValueError("dataset_name must be a non-empty string.")
-        self._dataset_name = dataset_name
+        super().__init__(dataset_name=dataset_name)
         self._instructions = instructions
         self._count = count
         self._harm_categories = list(harm_categories or [])
@@ -62,27 +60,37 @@ class TargetObjectiveProvider(SeedDatasetProvider):
         )
 
     @property
-    def dataset_name(self) -> str:
-        """The destination name shared by every generated seed."""
-        return self._dataset_name
+    def count(self) -> int:
+        """How many objectives it writes."""
+        return self._count
 
-    async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
+    def check(self) -> list[str]:
         """
-        Generate a fresh, complete dataset on every explicit call.
-
-        Args:
-            cache: Accepted for provider compatibility; generated output is never cached.
+        Say why it can't write, from its settings and its target.
 
         Returns:
-            Text objectives with generation evidence references and no actor attribution.
+            list[str]: The reasons. Empty when it can.
         """
+        return self._generator.check(
+            instructions=self._instructions, count=self._count, harm_categories=self._harm_categories
+        )
+
+    def _build_objective(self, value: str) -> SeedObjective:
+        return _build_objective(value, request=self._get_request())
+
+    async def _generate_objectives_async(self) -> list[SeedObjective]:
         result = await self._generator.execute_async(
             instructions=self._instructions, count=self._count, harm_categories=self._harm_categories
         )
-        request = TargetObjectiveGenerationRequest(
+        return [
+            _build_objective(value, request=self._get_request(), conversation_id=result.conversation_id)
+            for value in result.objectives
+        ]
+
+    def _get_request(self) -> TargetObjectiveGenerationRequest:
+        return TargetObjectiveGenerationRequest(
             instructions=self._instructions, count=self._count, harm_categories=self._harm_categories
         )
-        return self.package_result(dataset_name=self.dataset_name, result=result, request=request)
 
     @classmethod
     def package_result(
@@ -112,13 +120,8 @@ class TargetObjectiveProvider(SeedDatasetProvider):
         return SeedDataset(
             dataset_name=dataset_name,
             seeds=[
-                SeedObjective(
-                    value=value,
-                    dataset_name=dataset_name,
-                    origin=SeedOrigin.GENERATED,
-                    is_jinja_template=False,
-                    harm_categories=list(request.harm_categories),
-                    metadata={"generation_conversation_id": result.conversation_id, **request.to_metadata()},
+                _build_objective(
+                    value, request=request, conversation_id=result.conversation_id, dataset_name=dataset_name
                 )
                 for value in result.objectives
             ],
@@ -140,3 +143,21 @@ class TargetObjectiveProvider(SeedDatasetProvider):
             if request is not None:
                 return request
         return None
+
+
+def _build_objective(
+    value: str,
+    *,
+    request: TargetObjectiveGenerationRequest,
+    conversation_id: str | None = None,
+    dataset_name: str | None = None,
+) -> SeedObjective:
+    evidence = {"generation_conversation_id": conversation_id} if conversation_id is not None else {}
+    return SeedObjective(
+        value=value,
+        dataset_name=dataset_name,
+        origin=SeedOrigin.GENERATED,
+        is_jinja_template=False,
+        harm_categories=list(request.harm_categories),
+        metadata={**evidence, **request.to_metadata()},
+    )

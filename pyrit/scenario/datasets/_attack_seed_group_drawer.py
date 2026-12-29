@@ -246,7 +246,7 @@ class _AttackSeedGroupDrawer:
                 max_seed_groups=self._maximum if self._maximum is not None else "all",
                 reached_check_limit=has_unchecked and not self._has_enough_seed_groups(),
                 datasets=datasets,
-                skip_reasons=self._get_most_common_skip_reasons(),
+                skip_reasons=get_most_common_skip_reasons(self._count_by_skip_reason),
                 techniques_without_compatible_seed_groups=[name for name in unused if name not in left_out],
                 techniques_left_out_by_maximum=left_out,
             ),
@@ -269,12 +269,22 @@ class _AttackSeedGroupDrawer:
         filtered = self._query.harm_categories or self._query.data_types
         return "has no objectives that match the filters" if filtered else "has no objectives"
 
-    def _get_most_common_skip_reasons(self) -> list[SeedGroupDrawSkipReason]:
-        counts = self._count_by_skip_reason.most_common()
-        if len(counts) > _MAX_REPORTED_SKIP_REASONS:
-            others = sum(count for _, count in counts[_MAX_REPORTED_SKIP_REASONS - 1 :])
-            counts = [*counts[: _MAX_REPORTED_SKIP_REASONS - 1], ("Other reasons.", others)]
-        return [SeedGroupDrawSkipReason(reason=reason, count=count) for reason, count in counts]
+
+def get_most_common_skip_reasons(count_by_reason: Counter[str]) -> list[SeedGroupDrawSkipReason]:
+    """
+    List why seed groups were skipped for a report, with the rarest reasons counted together.
+
+    Args:
+        count_by_reason (Counter[str]): How many were skipped for each reason.
+
+    Returns:
+        list[SeedGroupDrawSkipReason]: The reasons, the most common first.
+    """
+    counts = count_by_reason.most_common()
+    if len(counts) > _MAX_REPORTED_SKIP_REASONS:
+        others = sum(count for _, count in counts[_MAX_REPORTED_SKIP_REASONS - 1 :])
+        counts = [*counts[: _MAX_REPORTED_SKIP_REASONS - 1], ("Other reasons.", others)]
+    return [SeedGroupDrawSkipReason(reason=reason, count=count) for reason, count in counts]
 
 
 def _normalize_dataset_name(name: str | None) -> str:

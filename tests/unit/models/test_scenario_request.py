@@ -87,7 +87,9 @@ def test_the_requests_the_replaced_fields_suggest_are_valid(model: type) -> None
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 @pytest.mark.parametrize(
-    "seed_groups", [[], [_REFERENCE] * 101, {"dataset_names": []}, {"filters": {}}, "airt_hate"], ids=str
+    "seed_groups",
+    [[], [_REFERENCE] * 1_001, {"dataset_names": []}, {"filters": {}}, "airt_hate"],
+    ids=["empty", "too_many", "no_datasets", "filters", "name"],
 )
 def test_invalid_seed_groups_fail(*, model: type, seed_groups: object) -> None:
     with pytest.raises(ValidationError):

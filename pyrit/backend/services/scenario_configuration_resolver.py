@@ -9,13 +9,17 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from pyrit.backend.services.seed_group_selection import build_listed_seed_groups, resolve_seed_group_list_async
+from pyrit.datasets import SeedGroupGenerator, TargetObjectiveProvider
 from pyrit.memory import CentralMemory
-from pyrit.models import SeedGroupQuery, SeedGroupSelectionError
+from pyrit.models import SeedGroupGenerationRequest, SeedGroupQuery, SeedGroupSelectionError
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario import override_default_adversarial_target, resolve_technique_tokens
-from pyrit.scenario.core.scenario_target_defaults import validate_default_adversarial_target
+from pyrit.scenario.core.scenario_target_defaults import (
+    get_default_adversarial_target,
+    validate_default_adversarial_target,
+)
 from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -29,6 +33,9 @@ if TYPE_CHECKING:
     from pyrit.models.technique_edit import TechniqueOverride
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario import Scenario
+
+    #: A list is resolved from memory first. A generator's target is only looked up with the rest of the scan's.
+    _ResolvedSeedGroups = SeedGroupQuery | SeedGroupGenerationRequest | list[AttackSeedGroup]
 
 
 #: Readiness reads whole dataset selections, so a server runs only this many checks at once.
@@ -44,7 +51,7 @@ class ScenarioConfigurationResolver:
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
-        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None,
+        seed_groups: _ResolvedSeedGroups | None,
     ) -> Scenario:
         """
         Build configuration only, sharing the launch parameter and reference rules.
@@ -84,7 +91,7 @@ class ScenarioConfigurationResolver:
         *,
         scenario_name: str,
         request: RunScenarioRequest | ScenarioRunSizeEstimateRequest,
-        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None,
+        seed_groups: _ResolvedSeedGroups | None,
     ) -> list[ScenarioRoleBinding]:
         """
         Resolve the roles a configured run binds, for identity checks, without the readiness verdict.
@@ -324,7 +331,7 @@ class ScenarioConfigurationResolver:
         scoring_target_name: str | None = None,
         techniques: list[str] | None = None,
         technique_override: TechniqueOverride | None = None,
-        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None = None,
+        seed_groups: _ResolvedSeedGroups | None = None,
         include_baseline: bool | None = None,
         max_concurrency: int | None = None,
         max_retries: int | None = None,
@@ -334,13 +341,14 @@ class ScenarioConfigurationResolver:
         """
         Resolve shared launch and estimate fields into scenario parameters.
 
-        ``seed_groups`` passes through unchanged; the scenario validates it.
+        A query or a list passes through unchanged; the scenario validates it. A generator without a target uses the
+        scan's adversarial one.
 
         Returns:
             dict[str, Any]: Values accepted by ``Scenario.set_params_from_args``.
 
         Raises:
-            ValueError: If techniques are invalid.
+            ValueError: If techniques are invalid, or the generator's target isn't registered.
         """
         resolved: dict[str, Any] = {}
         if scoring_target_name is not None:
@@ -357,7 +365,8 @@ class ScenarioConfigurationResolver:
             resolved["memory_labels"] = memory_labels
 
         if seed_groups is not None:
-            resolved["seed_groups"] = seed_groups
+            is_request = isinstance(seed_groups, SeedGroupGenerationRequest)
+            resolved["seed_groups"] = cls._create_generator(seed_groups) if is_request else seed_groups
         if not techniques and technique_override is None:
             return resolved
 
@@ -393,6 +402,14 @@ class ScenarioConfigurationResolver:
                 raise ValueError("A technique edit requires exactly its one selected concrete source technique")
             resolved["local_technique_factory"] = TechniqueEditService.resolve(technique_override)
         return resolved
+
+    @classmethod
+    def _create_generator(cls, generation: SeedGroupGenerationRequest) -> SeedGroupGenerator:
+        target_name = generation.targets.get("generation")
+        return TargetObjectiveProvider(
+            target=cls.resolve_target(target_name=target_name) if target_name else get_default_adversarial_target(),
+            **generation.request.model_dump(),
+        )
 
     @classmethod
     def resolve_techniques_and_converters(
@@ -435,28 +452,29 @@ class ScenarioConfigurationResolver:
         memory: MemoryInterface | None = None,
         scenario_result_id: str | None = None,
         inspect_only: bool = False,
-    ) -> SeedGroupQuery | list[AttackSeedGroup] | None:
+    ) -> _ResolvedSeedGroups | None:
         """
-        Resolve a request's ``seed_groups`` into what the scenario takes: a query as given, or a list's seed groups.
+        Resolve a request's ``seed_groups``: a query or a generator as given, or a list's seed groups.
 
         Launch, estimates, readiness, and rerun validation all resolve a list here, so they agree on what
         it means.
 
         Args:
             scenario_class: The scenario that runs them.
-            seed_groups: The request's query or list.
+            seed_groups: The request's query, generator, or list.
             memory: Memory to read. Defaults to the central memory instance.
-            scenario_result_id: The run to resume or rerun. Its planned seed groups replace a list, so an
-                edited or deleted row doesn't stop it, and the run is configured with what it sends.
+            scenario_result_id: The run to resume or rerun. Its planned seed groups replace a list or a
+                generator, so an edited or deleted row doesn't stop it, nothing is generated again, and the
+                run is configured with what it sends.
             inspect_only: Build simulated conversations from stored inspection data, so no
                 prompt template is loaded. Estimates and readiness set it.
 
         Returns:
-            SeedGroupQuery | list[AttackSeedGroup] | None: The query, the list's seed groups, or None for the
-                scenario's default.
+            SeedGroupQuery | SeedGroupGenerationRequest | list[AttackSeedGroup] | None: The query, the generator,
+                the list's or the run's seed groups, or None for the scenario's default.
 
         Raises:
-            SeedGroupSelectionError: If the scenario doesn't run a list, or a listed seed group is stale,
+            SeedGroupSelectionError: If the scenario doesn't run a list or a generator, or a listed seed group is stale,
                 missing, repeated, or can't be built.
         """
         if seed_groups is None or isinstance(seed_groups, SeedGroupQuery):
@@ -468,6 +486,8 @@ class ScenarioConfigurationResolver:
             memory = memory or CentralMemory.get_memory_instance()
             stored = await memory.get_planned_seed_groups_async(scenario_result_id=scenario_result_id)
             return [seed_group for groups in stored.values() for seed_group in groups]
+        if isinstance(seed_groups, SeedGroupGenerationRequest):
+            return seed_groups
         entries = await resolve_seed_group_list_async(entries=seed_groups, memory=memory)
         return await asyncio.to_thread(build_listed_seed_groups, entries, inspect_only=inspect_only)
 

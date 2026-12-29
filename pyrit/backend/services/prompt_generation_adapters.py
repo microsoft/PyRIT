@@ -20,7 +20,6 @@ from pyrit.backend.models.prompt_generations import (
     PromptGeneratorDescriptor,
     PromptGeneratorStage,
     PromptGeneratorTargetRole,
-    TargetObjectiveCreateRequest,
 )
 from pyrit.datasets import AssertProvider, TargetObjectiveProvider
 from pyrit.executor.promptgen import AssertGenerator, TargetObjectiveGenerator, TargetObjectiveGeneratorResult
@@ -32,6 +31,7 @@ from pyrit.models import (
     AssertTaxonomy,
     PromptGenerationEstimate,
     PromptGenerationProgress,
+    TargetObjectiveCreateRequest,
     TargetObjectiveGenerationRequest,
 )
 
