@@ -8,12 +8,21 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets import SeedDatasetProvider, TargetObjectiveProvider
+from pyrit.datasets import SeedDatasetProvider, TargetObjectiveProvider, load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, ScenarioRunState, SeedObjective, SeedOrigin
+from pyrit.models import (
+    SEED_GROUP_DRAW_METADATA_KEY,
+    Message,
+    MessagePiece,
+    ScenarioRunState,
+    SeedGroupDrawReport,
+    SeedGroupQuery,
+    SeedObjective,
+    SeedOrigin,
+)
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.score import SubStringScorer
@@ -55,25 +64,23 @@ async def test_generated_dataset_runs_existing_scenario_async(sqlite_instance: M
     stored = await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name, origin=SeedOrigin.GENERATED)
     assert len(stored) == 10
 
-    config = DatasetAttackConfiguration(
-        sources=[DatasetSource(name=provider.dataset_name)],
-        max_per_dataset="all",
-        max_total="all",
-    )
+    seed_groups = SeedGroupQuery(dataset_names=[provider.dataset_name], max_seed_groups="all")
     target = MockPromptTarget()
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="default"))
     scenario.set_params_from_args(
-        args={"objective_target": target, "dataset_config": config, "include_baseline": False, "max_concurrency": 1}
+        args={"objective_target": target, "seed_groups": seed_groups, "include_baseline": False, "max_concurrency": 1}
     )
     with (
         patch.object(generation_target, "_send_prompt_to_target_async", side_effect=respond_async) as generate,
         patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as fetch,
     ):
-        await scenario.initialize_async()
-        result = await scenario.run_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        result = await runner.run_async()
     generate.assert_not_called()
     fetch.assert_not_called()
-    assert len(await config.get_attack_seed_groups_async()) == 10
+    [header] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
+    assert SeedGroupDrawReport.model_validate(header.metadata[SEED_GROUP_DRAW_METADATA_KEY]).kept_count == 10
     assert result.scenario_run_state is ScenarioRunState.COMPLETED
     assert sum(len(results) for results in result.attack_results.values()) == 10
     assert len(target.prompt_sent) == 10
@@ -85,7 +92,6 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
     provider = TargetObjectiveProvider(
         dataset_name="automatic_workflow", target=generation_target, instructions="First request", count=10
     )
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name=provider.dataset_name, provider=provider)])
 
     async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:
         return [
@@ -98,16 +104,26 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
 
     target = MockPromptTarget()
     scenario = RapidResponse(objective_scorer=SubStringScorer(substring="default"))
-    scenario.set_params_from_args(args={"objective_target": target, "dataset_config": config, "max_concurrency": 1})
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "seed_groups": SeedGroupQuery(dataset_names=[provider.dataset_name], max_seed_groups=5),
+            "max_concurrency": 1,
+        }
+    )
     with (
         patch.object(generation_target, "_send_prompt_to_target_async", side_effect=respond_async) as generate,
         patch.object(SeedDatasetProvider, "get_providers_by_name_async", side_effect=AssertionError("No lookup")),
     ):
-        await scenario.get_run_size_estimate_async(target_is_configured=True)
+        # A preview neither generates nor stores; loading the dataset is its own step.
+        scenario.get_run_size_estimate()
         generate.assert_not_called()
         assert not await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
-        await scenario.initialize_async()
-        result = await scenario.run_async()
+        await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
+        generate.assert_called_once()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        result = await runner.run_async()
     generate.assert_called_once()
     stored = await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
     assert len(stored) == 10
@@ -115,7 +131,7 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
     conversation_ids = {seed.metadata["generation_conversation_id"] for seed in stored}
     assert len(conversation_ids) == 1
     assert await sqlite_instance.get_conversation_messages_async(conversation_id=conversation_ids.pop())
-    baseline, technique = scenario._atomic_attacks
+    baseline, technique = runner.atomic_attacks
     assert baseline.seed_groups == technique.seed_groups
     assert len(technique.seed_groups) == 5
     assert result.scenario_run_state is ScenarioRunState.COMPLETED
@@ -130,14 +146,11 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
     changed_provider = TargetObjectiveProvider(
         dataset_name=provider.dataset_name, target=generation_target, instructions="Different request", count=10
     )
-    changed_config = config.with_overrides(
-        sources=[DatasetSource(name=provider.dataset_name, max_size=10, provider=changed_provider)]
-    )
     reused = RapidResponse(objective_scorer=SubStringScorer(substring="default"))
     reused.set_params_from_args(
         args={
             "objective_target": target,
-            "dataset_config": changed_config,
+            "seed_groups": SeedGroupQuery(dataset_names=[provider.dataset_name], max_seed_groups="all"),
             "include_baseline": False,
             "max_concurrency": 1,
         }
@@ -148,8 +161,11 @@ async def test_configured_generation_runs_then_reuses_manual_edits_async(sqlite_
         ) as generate,
         patch.object(SeedDatasetProvider, "get_providers_by_name_async", side_effect=AssertionError("No lookup")),
     ):
-        await reused.initialize_async()
-        reused_result = await reused.run_async()
+        # The dataset is stored, so loading it again keeps the stored seeds and never generates.
+        await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: changed_provider})
+        reused_runner = ScenarioRunner(reused)
+        await reused_runner.prepare_async()
+        reused_result = await reused_runner.run_async()
     generate.assert_not_called()
     assert reused_result.scenario_run_state is ScenarioRunState.COMPLETED
     assert sum(len(results) for results in reused_result.attack_results.values()) == 10

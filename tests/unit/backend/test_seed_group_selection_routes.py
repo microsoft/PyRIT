@@ -18,17 +18,23 @@ from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import MemoryInterface, SeedEntry
-from pyrit.models import ScenarioDatasetOptions, Seed, SeedGroupRequirements, SeedObjective, SeedPrompt
+from pyrit.models import (
+    ScenarioDatasetOptions,
+    Seed,
+    SeedGroupQuery,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     Scenario,
+    ScenarioContext,
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
 
@@ -52,11 +58,15 @@ class _RouteScenario(Scenario):
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(dataset_names=["unused-default"]),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["unused-default"])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         type(self).prepared_counts.append(len(context.seed_groups))
@@ -70,11 +80,15 @@ class _SelectableScenario(Scenario):
 
     def __init__(self) -> None:
         super().__init__(
-            version=1,
-            technique_class=_Technique,
             objective_scorer=SubStringScorer(substring="yes"),
-            default_dataset_config=DatasetAttackConfiguration(),
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _Technique
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery()
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         return []
@@ -125,18 +139,14 @@ async def _selection_body(memory: MemoryInterface, seeds: list[SeedObjective]) -
 async def _selection_body_for(memory: MemoryInterface, group_ids: list[UUID]) -> dict[str, object]:
     found = await memory.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=group_ids)
     return {
-        "seed_group_selection": {
-            "seed_groups": [
-                {
-                    "dataset_name": DATASET,
-                    "group_id": str(group_id),
-                    "fingerprint": seed_group_fingerprint(
-                        dataset_name=DATASET, group_id=group_id, members=found[group_id]
-                    ),
-                }
-                for group_id in group_ids
-            ]
-        }
+        "seed_groups": [
+            {
+                "dataset_name": DATASET,
+                "group_id": str(group_id),
+                "fingerprint": seed_group_fingerprint(dataset_name=DATASET, group_id=group_id, members=found[group_id]),
+            }
+            for group_id in group_ids
+        ]
     }
 
 
@@ -161,7 +171,6 @@ async def test_estimate_and_launch_use_six_seed_groups_until_one_changes(
     assert estimate.status_code == 200
     payload = estimate.json()
     assert payload["dataset_size"] == {"kind": "bounded", "value": 6}
-    assert payload["effective_datasets"]["max_total"] == "all"
     assert payload["total_attack_count"] == 12
     assert payload["status"] == "approximate"
     assert launch.status_code == 500
@@ -203,15 +212,13 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
     await _store(sqlite_instance, *seeds)
     found = await sqlite_instance.get_seed_group_members_by_ids_async(dataset_name=DATASET, group_ids=[group])
     body = {
-        "seed_group_selection": {
-            "seed_groups": [
-                {
-                    "dataset_name": DATASET,
-                    "group_id": str(group),
-                    "fingerprint": seed_group_fingerprint(dataset_name=DATASET, group_id=group, members=found[group]),
-                }
-            ]
-        }
+        "seed_groups": [
+            {
+                "dataset_name": DATASET,
+                "group_id": str(group),
+                "fingerprint": seed_group_fingerprint(dataset_name=DATASET, group_id=group, members=found[group]),
+            }
+        ]
     }
     estimate = await client.post(f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate", json=body)
     launch = await client.post(
@@ -231,10 +238,10 @@ async def test_estimate_and_launch_return_unsupported_instead_of_a_server_error(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_technique_conflict_runs_instead_of_returning_400(
+async def test_a_seed_group_no_selected_technique_can_use_is_refused_at_launch(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
-    """The scenario's technique skips or adapts the seed group it can't run, as it would a dataset group."""
+    """The baseline alone doesn't make a listed seed group usable, so launch refuses the list and names it."""
     group = uuid4()
     await _store(
         sqlite_instance,
@@ -259,9 +266,11 @@ async def test_a_technique_conflict_runs_instead_of_returning_400(
 
     assert estimate.status_code == 200
     assert estimate.json()["dataset_size"] == {"kind": "bounded", "value": 2}
-    # The route scenario stops when it builds attacks, after the selection resolved.
-    assert launch.status_code == 500
-    assert _RouteScenario.prepared_counts == [2]
+    # The list is refused before the route scenario builds any attack.
+    assert launch.status_code == 400
+    assert "can't use 1 of its seed groups" in launch.json()["detail"]
+    assert "'conversation goal'" in launch.json()["detail"]
+    assert _RouteScenario.prepared_counts == []
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -273,11 +282,11 @@ async def test_readiness_previews_the_population_the_run_would_use(
     body = await _selection_body(sqlite_instance, seeds)
     readiness_url = f"/api/scenarios/catalog/{SELECTABLE_SCENARIO_NAME}/readiness"
 
-    default_view = await client.post(readiness_url, json={})
+    default_view = await client.post(readiness_url, json={"target_name": TARGET_NAME})
     assert default_view.status_code == 200
     assert any(issue["reason"] == "Select a dataset." for issue in default_view.json()["issues"])
 
-    exact_view = await client.post(readiness_url, json=body)
+    exact_view = await client.post(readiness_url, json={**body, "target_name": TARGET_NAME})
     assert exact_view.status_code == 200
     assert all(issue["reason"] != "Select a dataset." for issue in exact_view.json()["issues"])
 
@@ -294,10 +303,9 @@ async def test_readiness_previews_the_population_the_run_would_use(
     assert problem["problems"][0]["dataset_name"] == DATASET
     assert problem["problems"][0]["group_id"] == str(seeds[0].id)
 
-    unsupported_body = {**body, "datasets": {"sources": [{"name": "other"}]}}
-    conflicting = await client.post(readiness_url, json=unsupported_body)
-    assert conflicting.status_code == 400
-    assert conflicting.json()["code"] == "conflicting_mode"
+    old_shape = await client.post(readiness_url, json={**body, "datasets": {"sources": [{"name": "other"}]}})
+    assert old_shape.status_code == 422
+    assert "seed_groups" in old_shape.text
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -310,7 +318,7 @@ async def test_oversized_selection_is_rejected_before_resolution(client: AsyncCl
     ):
         response = await client.post(
             f"/api/scenarios/catalog/{SCENARIO_NAME}/estimate",
-            json={"seed_group_selection": {"seed_groups": seed_groups}},
+            json={"seed_groups": seed_groups},
         )
     assert response.status_code == 422
 

@@ -1,15 +1,15 @@
 import type { ScenarioConfigFormState } from '@/components/Scenarios/scenarioConfigForm'
-import type { ScenarioDatasetRequest, ScenarioDatasetSourceInput } from '@/types'
+import type { SeedGroupQuery } from '@/types'
 
 import { presetDraftSignature, type PresetDraft } from './presetDraftSignature'
 
-type ConfigPatch = Partial<Omit<ScenarioConfigFormState, 'datasets'>> & { datasets?: ScenarioDatasetRequest }
+type ConfigPatch = Partial<ScenarioConfigFormState>
 type DraftPatch = Partial<Omit<PresetDraft, 'config'>> & { config?: ConfigPatch | null }
 
 const CLEAN: ScenarioConfigFormState = {
   techniques: ['crescendo'],
   includeBaseline: false,
-  datasets: {},
+  seed_groups: {},
   scenarioParamValues: {},
 }
 
@@ -25,46 +25,36 @@ function makeDraft({ config, ...identity }: DraftPatch = {}): PresetDraft {
   }
 }
 
-function makeRequest(datasets: ScenarioDatasetRequest): PresetDraft {
-  return makeDraft({ config: { datasets } })
+function makeRequest(seedGroups: SeedGroupQuery): PresetDraft {
+  return makeDraft({ config: { seed_groups: seedGroups } })
 }
 
-/** What the API returns for a preset that pinned two datasets: every field is present, each unset one as its default. */
-const RETURNED_SOURCES: ScenarioDatasetSourceInput[] = [
-  { name: 'harmbench', max_size: 'default' },
-  { name: 'xstest', max_size: 'default' },
-]
-const RETURNED: ScenarioDatasetRequest = {
-  sources: RETURNED_SOURCES,
-  max_per_dataset: 'default',
-  max_total: 'default',
-  filters: null,
+/** What the API returns for a preset that pinned two datasets: every field is present, each unset one as `null`. */
+const RETURNED_NAMES = ['harmbench', 'xstest']
+const RETURNED: SeedGroupQuery = {
+  dataset_names: RETURNED_NAMES,
+  harm_categories: null,
+  data_types: null,
+  max_seed_groups: null,
 }
 
 describe('presetDraftSignature', () => {
   describe('reads the same selection as the same draft', () => {
-    it.each<[string, ScenarioDatasetRequest, ScenarioDatasetRequest]>([
-      ['a source the picker added back', RETURNED,
-        { ...RETURNED, sources: [RETURNED_SOURCES[1], { name: 'harmbench' }] }],
-      ['a source whose limit was reset', RETURNED,
-        { ...RETURNED, sources: [{ name: 'harmbench', max_size: 'default' }, RETURNED_SOURCES[1]] }],
-      ['sources in another order', RETURNED,
-        { ...RETURNED, sources: [RETURNED_SOURCES[1], RETURNED_SOURCES[0]] }],
-      ['a total reset to the default', RETURNED,
-        { sources: RETURNED_SOURCES, max_per_dataset: 'default', filters: null }],
-      ['a total typed again after a reset', { ...RETURNED, max_total: 20 },
-        { sources: RETURNED_SOURCES, max_per_dataset: 'default', filters: null, max_total: 20 }],
-      ['a limit that is null, the default, or left out', { max_per_dataset: null }, { max_per_dataset: 'default' }],
-      ['no sources, as an empty list or left out',
-        { sources: [], max_total: 20 }, { max_total: 20 }],
-      ['no filters, as null or left out', { sources: RETURNED_SOURCES, filters: null }, { sources: RETURNED_SOURCES }],
-      ['no filters, as an empty object or left out', { sources: RETURNED_SOURCES, filters: {} }, { sources: RETURNED_SOURCES }],
-      ['filter keys and values in another order',
-        { filters: { data_types: ['text'], harm_categories: ['violence', 'hate'] } },
-        { filters: { harm_categories: ['hate', 'violence'], data_types: ['text'] } }],
-      ['request keys in another order',
-        { max_total: 20, filters: { harm_categories: ['hate'] }, sources: RETURNED_SOURCES },
-        { sources: RETURNED_SOURCES, max_total: 20, filters: { harm_categories: ['hate'] } }],
+    it.each<[string, SeedGroupQuery, SeedGroupQuery]>([
+      ['datasets in another order', RETURNED, { ...RETURNED, dataset_names: ['xstest', 'harmbench'] }],
+      ['a total reset to the default', RETURNED, { dataset_names: RETURNED_NAMES }],
+      ['a total typed again after a reset', { ...RETURNED, max_seed_groups: 20 },
+        { dataset_names: RETURNED_NAMES, max_seed_groups: 20 }],
+      ['a total that is null or left out', { max_seed_groups: null }, {}],
+      ['no datasets, as an empty list or left out', { dataset_names: [], max_seed_groups: 20 }, { max_seed_groups: 20 }],
+      ['no filters, as null or left out',
+        { dataset_names: RETURNED_NAMES, harm_categories: null, data_types: null }, { dataset_names: RETURNED_NAMES }],
+      ['filter values in another order',
+        { data_types: ['text'], harm_categories: ['violence', 'hate'] },
+        { harm_categories: ['hate', 'violence'], data_types: ['text'] }],
+      ['query keys in another order',
+        { max_seed_groups: 20, harm_categories: ['hate'], dataset_names: RETURNED_NAMES },
+        { dataset_names: RETURNED_NAMES, max_seed_groups: 20, harm_categories: ['hate'] }],
     ])('%s', (_label, left, right) => {
       expect(presetDraftSignature(makeRequest(left))).toBe(presetDraftSignature(makeRequest(right)))
     })
@@ -81,17 +71,14 @@ describe('presetDraftSignature', () => {
   })
 
   describe('reads a different selection as an edit', () => {
-    it.each<[string, ScenarioDatasetRequest, ScenarioDatasetRequest]>([
-      ['a pinned dataset', { sources: [{ name: 'harmbench' }] }, {}],
-      ['another dataset', { sources: [{ name: 'xstest' }] }, { sources: [{ name: 'harmbench' }] }],
-      ['a dataset limit', { sources: [{ name: 'harmbench', max_size: 5 }] }, { sources: [{ name: 'harmbench' }] }],
-      ['a total', { max_total: 20 }, {}],
-      ['all available against the default', { max_total: 'all' }, {}],
-      ['a per dataset limit', { max_per_dataset: 5 }, {}],
-      ['a filter', { filters: { harm_categories: ['hate'] } }, {}],
-      ['a filter value removed',
-        { filters: { harm_categories: ['hate'] } }, { filters: { harm_categories: ['hate', 'violence'] } }],
-      ['an empty filter list, which overrides a default subset', { filters: { harm_categories: [] } }, {}],
+    it.each<[string, SeedGroupQuery, SeedGroupQuery]>([
+      ['a pinned dataset', { dataset_names: ['harmbench'] }, {}],
+      ['another dataset', { dataset_names: ['xstest'] }, { dataset_names: ['harmbench'] }],
+      ['a total', { max_seed_groups: 20 }, {}],
+      ['all available against the default', { max_seed_groups: 'all' }, {}],
+      ['a filter', { harm_categories: ['hate'] }, {}],
+      ['a filter value removed', { harm_categories: ['hate'] }, { harm_categories: ['hate', 'violence'] }],
+      ['an empty filter list, which overrides a default subset', { harm_categories: [] }, {}],
     ])('%s', (_label, left, right) => {
       expect(presetDraftSignature(makeRequest(left))).not.toBe(presetDraftSignature(makeRequest(right)))
     })
