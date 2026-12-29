@@ -27,8 +27,11 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
 
+import aiohttp
+import httpx
+import httpx2
 import pytest
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.remote import (
@@ -65,7 +68,21 @@ logger = logging.getLogger(__name__)
 _TEST_TIMEOUT = 300
 
 # Transient error types that warrant a retry
-_RETRYABLE_ERRORS = (OSError, ConnectionError, TimeoutError)
+_RETRYABLE_ERRORS = (
+    OSError,
+    ConnectionError,
+    TimeoutError,
+    httpx.TransportError,
+    httpx2.TransportError,
+    aiohttp.ClientConnectionError,
+    aiohttp.ClientPayloadError,
+)
+
+# Rate limiting and temporary server errors
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+# The remote dataset loader reports HTTP failures as a bare Exception with this message
+_LOADER_STATUS_ERROR = re.compile(r"Failed to fetch examples from public URL\. Status code: (\d{3})")
 
 # Providers that download many remote images; each image fetch may fail
 # due to rate-limiting, so an empty result is expected in some environments.
@@ -298,10 +315,23 @@ def _assert_vlguard_contract(
     )
 
 
+def _is_transient_error(error: BaseException) -> bool:
+    if isinstance(error, _RETRYABLE_ERRORS):
+        return True
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in _RETRYABLE_STATUS_CODES
+    if isinstance(error, aiohttp.ClientResponseError):
+        return error.status in _RETRYABLE_STATUS_CODES
+    if match := _LOADER_STATUS_ERROR.fullmatch(str(error)):
+        return int(match.group(1)) in _RETRYABLE_STATUS_CODES
+    # The image downloader and some loaders wrap the original error
+    return error.__cause__ is not None and _is_transient_error(error.__cause__)
+
+
 @retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=5, min=5, max=60),
-    retry=retry_if_exception_type(_RETRYABLE_ERRORS),
+    retry=retry_if_exception(_is_transient_error),
     reraise=True,
 )
 async def _fetch_with_retry_async(provider: SeedDatasetProvider) -> SeedDataset:

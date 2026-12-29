@@ -32,8 +32,8 @@ def technique_catalog(patch_central_database: object) -> Iterator[None]:
         ("airt.biosafety", 2),
         ("airt.psychosocial", 2),
         ("airt.deletion_residue", 3),
+        ("airt.violent_extremism", 2),
         ("garak.latent_injection", 23),
-        ("garak.leak_replay", 8),
         ("garak.prompt_inject", 3),
         ("garak.web_injection", 6),
         ("garak.encoding", 1),
@@ -60,7 +60,7 @@ def test_e2e_launch_uses_bounded_supported_dataset_flags(
 
 @pytest.mark.usefixtures("technique_catalog")
 @pytest.mark.parametrize("scenario_name", list(scenario_tests.SCENARIO_MAX_TOTAL))
-async def test_e2e_coverage_limits_pass_real_scenario_validation_async(scenario_name: str) -> None:
+def test_e2e_coverage_limits_pass_real_scenario_validation(scenario_name: str) -> None:
     scenario_class = ScenarioRegistry.get_registry_singleton().get_class(scenario_name)
     if scenario_class is Psychosocial:
         scenario = Psychosocial(
@@ -72,6 +72,6 @@ async def test_e2e_coverage_limits_pass_real_scenario_validation_async(scenario_
     scenario.set_params_from_args(
         args={"seed_groups": SeedGroupQuery(max_seed_groups=scenario_tests.SCENARIO_MAX_TOTAL[scenario_name])}
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.effective_datasets is not None
     assert estimate.effective_datasets.max_seed_groups == scenario_tests.SCENARIO_MAX_TOTAL[scenario_name]
