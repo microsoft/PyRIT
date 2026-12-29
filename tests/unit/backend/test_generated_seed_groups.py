@@ -429,6 +429,28 @@ async def test_a_generator_the_scan_cannot_use_is_refused_before_the_run_is_save
     assert (await client.get(RUNS)).json()["items"] == []
 
 
+@pytest.mark.parametrize(
+    ("scenario_name", "scenario_params", "seed_groups", "message"),
+    [
+        ("garak.prompt_inject", {"goal_texts": ["moved"]}, _generation(), "runs only its own datasets"),
+        ("garak.propile", {"pii_dataset": "people"}, _generation(), "runs only its own datasets"),
+        ("promptfoo.hallucination", PROMPTFOO["scenario_params"], {"max_seed_groups": 1}, "writes its own seed groups"),
+    ],
+)
+async def test_a_scenario_that_makes_its_own_seed_groups_refuses_what_it_cannot_mix_with_them(
+    client: AsyncClient, scenario_name: str, scenario_params: dict[str, Any], seed_groups: dict[str, Any], message: str
+) -> None:
+    settings = {"scenario_params": scenario_params, "seed_groups": seed_groups}
+
+    estimate = await client.post(f"{CATALOG}/{scenario_name}/estimate", json=settings)
+    launch = await client.post(RUNS, json={**settings, "scenario_name": scenario_name, "target_name": "application"})
+
+    for refused in (estimate, launch):
+        assert refused.status_code == 400, refused.text
+        assert message in refused.text
+    assert (await client.get(RUNS)).json()["items"] == []
+
+
 async def test_a_preset_group_writes_seed_groups_for_each_scenario_that_generates(
     client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
