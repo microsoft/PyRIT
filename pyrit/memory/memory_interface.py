@@ -4408,6 +4408,50 @@ class MemoryInterface(abc.ABC):
                 for position, piece_id in enumerate(observation.evidence_message_piece_ids)
             )
 
+    @staticmethod
+    def _observation_evidence_json(observation: Observation) -> str:
+        """
+        Serialize evidence for type-sensitive comparison, with timestamps normalized to UTC.
+
+        Source identifiers are compared separately using their existing content-addressed identity.
+        Sorted object keys ignore dictionary ordering, while array order and JSON value types remain distinct.
+
+        Args:
+            observation (Observation): The validated evidence whose storage fields should be compared.
+
+        Returns:
+            str: Deterministic JSON excluding the separately compared source identifier.
+
+        Raises:
+            TypeError: If evidence contains a value unsupported by its canonical storage shape.
+        """
+
+        def serialize(value: object) -> str:
+            """
+            Encode typed timestamps and UUID references without losing precision.
+
+            Args:
+                value (object): A non-JSON value in the model's Python representation.
+
+            Returns:
+                str: The UTC timestamp or UUID string.
+
+            Raises:
+                TypeError: If the value is neither a timestamp nor a UUID.
+            """
+            if isinstance(value, datetime):
+                return value.astimezone(UTC).isoformat()
+            if isinstance(value, uuid.UUID):
+                return str(value)
+            raise TypeError(f"Unsupported observation evidence type: {type(value).__name__}.")
+
+        return json.dumps(
+            observation.model_dump(exclude={"source_identifier"}),
+            default=serialize,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
     def _save_observation(self, *, observation: Observation) -> uuid.UUID:
         """
         Retain a detached canonical observation in one locked transaction.
@@ -4427,8 +4471,14 @@ class MemoryInterface(abc.ABC):
                 _begin_sqlite_write(session)
                 _lock_observations(session=session, observation_ids=[observation.id])
                 entry = session.get(ObservationEntry, observation.id, populate_existing=True)
-                if entry is not None and entry.get_observation() != observation:
-                    raise ValueError(f"Observation {observation.id} already exists with different evidence.")
+                if entry is not None:
+                    stored = entry.get_observation()
+                    same_source = stored.source_identifier == observation.source_identifier
+                    same_evidence = self._observation_evidence_json(stored) == self._observation_evidence_json(
+                        observation
+                    )
+                    if not same_source or not same_evidence:
+                        raise ValueError(f"Observation {observation.id} already exists with different evidence.")
                 self._validate_observation_evidence(session=session, observations=[observation])
                 if entry is None:
                     self._persist_observation_rows(
@@ -12142,6 +12192,7 @@ class MemoryInterface(abc.ABC):
         Canonical fields and anchors are stored unchanged; this operation does not acquire evidence,
         copy files, or create scores.
         An identical save is idempotent and promotes score-owned evidence to explicit retention.
+        Evidence comparison preserves JSON value types and treats equivalent timestamp offsets as the same instant.
         Retained observations survive removal of every score until explicitly deleted.
 
         Args:

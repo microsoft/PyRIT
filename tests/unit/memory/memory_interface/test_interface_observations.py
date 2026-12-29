@@ -3,6 +3,7 @@
 
 import asyncio
 import hashlib
+import json
 import logging
 import sqlite3
 import uuid
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import JsonValue
 from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.dialects import mssql
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, StatementError
@@ -49,6 +51,9 @@ from pyrit.models import (
     SurfaceEntry,
     SurfaceObservationPayload,
     SurfaceScorable,
+    ToolEventsObservationPayload,
+    ToolExecution,
+    TraceCoverage,
     TraceScorable,
     scoring_expectation_fingerprint,
 )
@@ -984,6 +989,110 @@ async def test_conflicting_save_preserves_evidence_and_ownership_async(
         assert await file_memory.get_observations_async(observation_ids=[observation.id]) == []
 
 
+def _tool_observation(*, arguments: dict[str, JsonValue]) -> Observation:
+    """
+    Build a complete synthetic tool observation with parsed JSON arguments.
+
+    Args:
+        arguments (dict[str, JsonValue]): The captured arguments whose types must survive storage.
+
+    Returns:
+        Observation: Self-contained evidence with a stable trace scope and complete coverage.
+    """
+    scope = TraceScorable(trace_ids=("1" * 32,))
+    observed_at = datetime(2026, 12, 1, 12, 34, 56, 123456, tzinfo=UTC)
+    return Observation(
+        source_identifier=_identifier(),
+        acquisition=Acquisition.COMPLETE,
+        observed_at=observed_at,
+        scorable=scope,
+        payload=ToolEventsObservationPayload(
+            scope=scope,
+            events=(
+                ToolExecution(
+                    name="record_status",
+                    trace_id=scope.trace_ids[0],
+                    span_id="2" * 16,
+                    start_time=observed_at,
+                    end_time=observed_at,
+                    arguments=arguments,
+                ),
+            ),
+            arguments_retained=True,
+            coverage=TraceCoverage(complete=True),
+        ),
+    )
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize(
+    ("arguments", "conflicting_arguments"),
+    [
+        ({"confirmed": True}, {"confirmed": 1}),
+        ({"confirmed": 1}, {"confirmed": True}),
+        ({"values": [{"confirmed": False}]}, {"values": [{"confirmed": 0}]}),
+        ({"attempt": 1}, {"attempt": 1.0}),
+    ],
+    ids=["boolean-integer", "integer-boolean", "nested-boolean-integer", "integer-float"],
+)
+async def test_save_rejects_conflicting_json_types_without_changing_ownership_async(
+    *,
+    file_memory: SQLiteMemory,
+    retained: bool,
+    arguments: dict[str, JsonValue],
+    conflicting_arguments: dict[str, JsonValue],
+) -> None:
+    observation = _tool_observation(arguments=arguments)
+    assert isinstance(observation.payload, ToolEventsObservationPayload)
+    conflicting_event = observation.payload.events[0].model_copy(update={"arguments": conflicting_arguments})
+    conflict = observation.model_copy(
+        update={"payload": observation.payload.model_copy(update={"events": (conflicting_event,)})}
+    )
+    original_json = json.dumps(observation.model_dump(mode="json"), sort_keys=True)
+    assert original_json != json.dumps(conflict.model_dump(mode="json"), sort_keys=True)
+    score = Score(
+        score_value="true", score_type="true_false", scorable=observation.scorable, observation_ids=[observation.id]
+    )
+    if retained:
+        await file_memory.save_observation_async(observation=observation)
+    else:
+        await file_memory.add_scores_to_memory_async(scores=[score], observations=[observation])
+    before = await _row_counts_async(file_memory)
+
+    with pytest.raises(ValueError, match="already exists with different evidence"):
+        await file_memory.save_observation_async(observation=conflict)
+
+    [stored] = await file_memory.get_observations_async(observation_ids=[observation.id])
+    assert json.dumps(stored.model_dump(mode="json"), sort_keys=True) == original_json
+    assert await _is_retained_async(memory=file_memory, observation_id=observation.id) is retained
+    assert await _row_counts_async(file_memory) == before
+    if not retained:
+        await _delete_score_async(memory=file_memory, score_id=score.id)
+        assert await file_memory.get_observations_async(observation_ids=[observation.id]) == []
+
+
+async def test_save_accepts_reordered_json_objects_without_rewriting_evidence_async(file_memory: SQLiteMemory) -> None:
+    observation = _tool_observation(
+        arguments={"status": {"confirmed": True, "attempt": 1}, "values": [None, False, 2.5]}
+    )
+    assert isinstance(observation.payload, ToolEventsObservationPayload)
+    reordered_event = observation.payload.events[0].model_copy(
+        update={"arguments": {"values": [None, False, 2.5], "status": {"attempt": 1, "confirmed": True}}}
+    )
+    reordered = observation.model_copy(
+        update={"payload": observation.payload.model_copy(update={"events": (reordered_event,)})}
+    )
+    await file_memory.save_observation_async(observation=observation)
+
+    async with _reopened_memory_async(file_memory) as reopened:
+        assert await reopened.save_observation_async(observation=reordered) == observation.id
+        [stored] = await reopened.get_observations_async(observation_ids=[observation.id])
+        assert stored.model_dump_json() == observation.model_dump_json()
+        counts = await _row_counts_async(reopened)
+        assert counts["ObservationEntries"] == counts["ObservationSourceIdentifiers"] == 1
+        assert counts["ScoreEntries"] == counts["ScoreObservationEntries"] == 0
+
+
 async def test_save_observation_revalidates_before_opening_a_session_async(file_memory: SQLiteMemory) -> None:
     unchecked = _surface_observation().model_copy(update={"acquisition": Acquisition.PARTIAL})
     with patch.object(file_memory, "_run_database_operation_async", new_callable=AsyncMock) as database:
@@ -1336,6 +1445,28 @@ async def test_observation_timestamps_keep_microseconds_and_convert_to_utc_async
     assert stored.observed_at == local_time.astimezone(UTC)
     assert stored.observed_at.tzinfo is UTC
     assert stored.observed_at.microsecond == microsecond
+
+
+@pytest.mark.parametrize("payload_timestamp", [False, True], ids=["observed_at", "modified_at"])
+async def test_save_accepts_equivalent_timestamp_offsets_without_rewriting_evidence_async(
+    *, file_memory: SQLiteMemory, payload_timestamp: bool
+) -> None:
+    original_time = datetime(2026, 12, 1, 12, 34, 56, 123456, tzinfo=UTC)
+    observation = _with_surface_timestamp(
+        observation=_surface_observation(), timestamp=original_time, payload_timestamp=payload_timestamp
+    )
+    equivalent = _with_surface_timestamp(
+        observation=observation,
+        timestamp=original_time.astimezone(timezone(timedelta(hours=-5))),
+        payload_timestamp=payload_timestamp,
+    )
+    await file_memory.save_observation_async(observation=observation)
+
+    async with _reopened_memory_async(file_memory) as reopened:
+        assert await reopened.save_observation_async(observation=equivalent) == observation.id
+        [stored] = await reopened.get_observations_async(observation_ids=[observation.id])
+        assert stored.model_dump_json() == observation.model_dump_json()
+        assert (await _row_counts_async(reopened))["ObservationEntries"] == 1
 
 
 def _with_surface_timestamp(*, observation: Observation, timestamp: datetime, payload_timestamp: bool) -> Observation:

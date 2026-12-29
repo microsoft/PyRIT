@@ -219,13 +219,7 @@ background accessibility.
 
 ### SQL Server migration check
 
-The `SQL Server migrations` CI job uses disposable SQL Server 2022 Developer on
-GitHub-hosted Linux, without Azure credentials. On PRs and merge groups, it runs
-migrations on a fresh database to the **checked-out branch's Alembic head**, then
-checks schema agreement with models. It also runs seeded identifier and observation
-migration tests on SQL Server. The observation cases cover retention defaults, guarded
-downgrade, legacy timestamp preservation, and exact microsecond saves through native async
-storage. These checks do not cover every data-dependent backfill.
+The `SQL Server migrations` CI job uses disposable SQL Server 2022 Developer on GitHub-hosted Linux, without Azure credentials. On PRs and merge groups, it runs migrations on a fresh database to the **checked-out branch's Alembic head**, then checks schema agreement with models. It also runs seeded identifier and observation migration tests on SQL Server. The observation cases cover retention defaults, guarded downgrade, legacy timestamp preservation, and exact microsecond saves through native async storage. These checks do not cover every data-dependent backfill.
 
 To run locally, install ODBC Driver 18 and the normal `uv sync` dependencies.
 Set `PYRIT_TEST_SQLSERVER_URL` to a disposable server's `mssql+pyodbc://.../master`

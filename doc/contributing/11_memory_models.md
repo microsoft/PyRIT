@@ -112,25 +112,11 @@ Azure SQL check-only initialization logs a warning on schema mismatch. Internal 
 
 ### Observation retention
 
-`ObservationEntries.is_explicitly_retained` is storage ownership, not part of the immutable
-`Observation` model or its metadata. Existing rows and ordinary score writes default to
-false. Only `save_observation_async` creates or promotes explicit retention; last-score
-cleanup reads the current marker before releasing evidence-message links. See
-[Observations](../code/memory/3_memory_data_types.md#observations) for the public lifecycle.
+`ObservationEntries.is_explicitly_retained` is storage ownership, not part of the immutable `Observation` model or its metadata. Existing rows and ordinary score writes default to false. Only `save_observation_async` creates or promotes explicit retention; last-score cleanup reads the current marker before releasing evidence-message links. See [Observations](../code/memory/3_memory_data_types.md#observations) for the public lifecycle.
 
-On SQL Server, only `ObservationEntries.observed_at` uses `DATETIME2(6)`, retaining the
-existing UTC conversion and preserving new Python microseconds. The migration preserves
-legacy `DATETIME` values exactly as previously returned to Python, including rounded
-milliseconds. It cannot recover precision already lost in old writes, and its legacy
-correction runs only during upgrade. Unrelated timestamp columns are unchanged.
+On SQL Server, only `ObservationEntries.observed_at` uses `DATETIME2(6)`, retaining the existing UTC conversion and preserving new Python microseconds. The migration preserves legacy `DATETIME` values exactly as previously returned to Python, including rounded milliseconds. It cannot recover precision already lost in old writes, and its legacy correction runs only during upgrade. Unrelated timestamp columns are unchanged.
 
-Downgrade refuses **before changing the schema** if explicitly retained observations
-remain, or a SQL Server observation timestamp cannot return to its legacy app-visible
-value without loss. Explicitly delete retained evidence when unlinked before downgrading;
-do not silently discard or round it. Upgrade application writers together with the schema:
-old writers do not understand retention and are unsupported against the upgraded database.
-SQLite keeps automatic startup migrations; Azure SQL still needs the explicit deployment
-migration described above.
+Downgrade refuses **before changing the schema** if explicitly retained observations remain, or a SQL Server observation timestamp cannot return to its legacy app-visible value without loss. Explicitly delete retained evidence when unlinked before downgrading; do not silently discard or round it. Upgrade application writers together with the schema: old writers do not understand retention and are unsupported against the upgraded database. SQLite keeps automatic startup migrations; Azure SQL still needs the explicit deployment migration described above.
 
 ### Stored-result analytics queries
 
