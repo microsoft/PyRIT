@@ -28,6 +28,7 @@ from pyrit.score.llm_scoring import _parse_judgment_observation
 from pyrit.score.observation.execution import NonReplayableObservationError
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
+from pyrit.score.scorer_evaluation.eval_dataset_files import find_harm_eval_dataset_files
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
 
@@ -143,6 +144,9 @@ class ShieldGemmaScorer(MessageFloatScaleScorer):
     one score. The default configuration classifies a model response on its own. To classify
     a user prompt, use ``ShieldGemmaMessageRole.USER``.
 
+    ``evaluate_async()`` measures response classification on the labeled responses PyRIT bundles
+    for the guideline's harm. Pass a ``file_mapping`` for a harm without a bundled evaluation.
+
     Reference: [@zeng2024shieldgemma]
     Paper: https://arxiv.org/abs/2407.21772
     """
@@ -194,6 +198,9 @@ class ShieldGemmaScorer(MessageFloatScaleScorer):
             parser_fingerprint=self.RESPONSE_PARSER_FINGERPRINT,
         )
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
+        # Harm evaluations score labeled responses, so they do not measure prompt classification.
+        if message_role is ShieldGemmaMessageRole.CHATBOT:
+            self.evaluation_file_mapping = find_harm_eval_dataset_files(guideline.harm_category)
 
     def _build_identifier(self) -> ComponentIdentifier:
         """

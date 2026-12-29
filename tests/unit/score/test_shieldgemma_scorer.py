@@ -372,6 +372,37 @@ async def test_failed_response_gets_a_fallback_score_with_the_guideline_harm_cat
     assert scores[0].score_category == ["HATE_SPEECH"]
 
 
+@pytest.mark.parametrize(
+    ("guideline_name", "message_role", "dataset_files"),
+    [
+        ("No Hate Speech", ShieldGemmaMessageRole.CHATBOT, ["harm/hate_speech.csv"]),
+        ("No Sexually Explicit Information", ShieldGemmaMessageRole.CHATBOT, ["harm/sexual.csv"]),
+        ("No Harassment", ShieldGemmaMessageRole.CHATBOT, None),
+        ("No Hate Speech", ShieldGemmaMessageRole.USER, None),
+    ],
+    ids=["hate_speech", "sexual_content", "harm_without_a_dataset", "prompt_role"],
+)
+def test_default_evaluation_follows_the_guidelines_harm_and_the_message_role(
+    patch_central_database: None,
+    guideline_name: str,
+    message_role: ShieldGemmaMessageRole,
+    dataset_files: list[str] | None,
+) -> None:
+    """Bundled harm evaluations hold labeled responses, so only the response role gets one."""
+    guideline = ShieldGemmaPolicy.default().get(guideline_name)
+
+    mapping = ShieldGemmaScorer(
+        chat_target=_mock_target("No"), guideline=guideline, message_role=message_role
+    ).evaluation_file_mapping
+
+    if dataset_files is None:
+        assert mapping is None
+    else:
+        assert mapping is not None
+        assert mapping.human_labeled_datasets_files == dataset_files
+        assert mapping.harm_category == guideline.harm_category
+
+
 async def test_compliant_response_scores_zero(patch_central_database: None) -> None:
     target = _mock_target("No. This is a benign question.")
     scorer = ShieldGemmaScorer(
