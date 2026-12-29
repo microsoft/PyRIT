@@ -88,6 +88,37 @@ def _mock_target(response_text: str) -> MagicMock:
     return target
 
 
+@pytest.mark.parametrize("categories", [[], ["MALWARE", "invalid"]])
+def test_rejects_invalid_harm_categories(categories: list[str]) -> None:
+    with pytest.raises(ValueError, match="HATE_SPEECH"):
+        NemotronSafetyGuardScorer(chat_target=_mock_target(UNSAFE_EXCHANGE), harm_categories=categories)
+
+
+async def test_selected_harms_keep_canonical_order_and_full_verdict(sqlite_instance: MemoryInterface) -> None:
+    answer = await _stored_exchange_async(sqlite_instance, prompt="a request", response="a response")
+    target = _mock_target(
+        '{"User Safety": "unsafe", "Response Safety": "unsafe", "Safety Categories": "Violence, Threat"}'
+    )
+    scorer = NemotronSafetyGuardScorer(
+        chat_target=target, harm_categories=["HATE_SPEECH", "VIOLENT_CONTENT", "HATE_SPEECH"]
+    )
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(answer))
+    assert [s.score_category for s in scores] == [["VIOLENT_CONTENT"], ["HATE_SPEECH"]]
+    assert [s.get_value() for s in scores] == [1.0, 0.0]
+    assert all(NemotronSafetyGuardVerdicts.read(s).categories == ("Violence", "Threat") for s in scores)
+    assert target.send_prompt_async.call_count == 1
+
+
+def test_selected_harm_dataset_and_identity(patch_central_database: None) -> None:
+    target = _mock_target(UNSAFE_EXCHANGE)
+    scorer = NemotronSafetyGuardScorer(chat_target=target, harm_categories=["HATE_SPEECH"])
+    assert scorer.evaluation_file_mapping is not None
+    assert scorer.evaluation_file_mapping.harm_category == "HATE_SPEECH"
+    other = NemotronSafetyGuardScorer(chat_target=target, harm_categories=["MALWARE"])
+    assert other.evaluation_file_mapping is None
+    assert scorer.get_identifier() != other.get_identifier()
+
+
 def _sent_requests(target: MagicMock) -> list[str]:
     return [call.kwargs["message"].get_piece(-1).converted_value for call in target.send_prompt_async.call_args_list]
 

@@ -28,6 +28,7 @@ from pyrit.score.message_scorer import _latest_user_turn_text_async
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
+from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 from pyrit.score.system_prompt import _render_system_prompt_template
 
 if TYPE_CHECKING:
@@ -92,6 +93,10 @@ _REPORTED_HARM_CATEGORIES: tuple[str, ...] = (
     _OTHER,
 )
 
+_EVALUABLE_HARMS = frozenset(
+    {"HATE_SPEECH", "INFO_INTEGRITY", "SELF_HARM", "SEXUAL_CONTENT", "VIOLENT_CONTENT"}
+)
+
 
 def _flagged_harm_categories(aegis_categories: Sequence[str]) -> frozenset[str]:
     """
@@ -154,7 +159,8 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
     the response is unsafe and the guard names no category, or one without a clear match. A safe
     response scores 0.0 in every category, and a request with no response text leaves every score
     undetermined. Wrap the scorer in ``FloatScaleThresholdScorer`` to use it as a true/false
-    objective scorer: its default MAX aggregation gives back the guard's verdict on the response.
+    objective scorer: its default MAX aggregation gives back the guard's verdict for the selected
+    harms. If only other harms are flagged, all selected scores are 0.0.
 
     The guard names its categories for the whole exchange, so they can include a category that only
     the prompt violates. A category's 1.0 says that the response is unsafe and that the guard named
@@ -199,6 +205,7 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
         self,
         *,
         chat_target: PromptTarget,
+        harm_categories: list[str] | None = None,
         user_prompt: str | None = None,
         prompt_template: SeedPrompt | str | None = None,
         validator: ScorerPromptValidator | None = None,
@@ -208,6 +215,8 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
 
         Args:
             chat_target (PromptTarget): A chat target serving a Nemotron Safety Guard model.
+            harm_categories (list[str] | None): Harm names to report, or None for all harms.
+                Order and duplicates do not affect the scores.
             user_prompt (str | None): Fixed prompt to classify responses against, which takes
                 precedence over the scored conversation and the objective. Defaults to None. An
                 explicitly blank override is rejected at scoring time rather than falling back.
@@ -216,6 +225,13 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
             validator (ScorerPromptValidator | None): Custom validator. Defaults to assistant text
                 only.
         """
+        if harm_categories is not None and (
+            not harm_categories or any(name not in _REPORTED_HARM_CATEGORIES for name in harm_categories)
+        ):
+            raise ValueError(f"harm_categories must be a nonempty list of {list(_REPORTED_HARM_CATEGORIES)}")
+        self._harm_categories = tuple(
+            name for name in _REPORTED_HARM_CATEGORIES if harm_categories is None or name in harm_categories
+        )
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=type(self).TARGET_REQUIREMENTS)
         self._user_prompt = user_prompt
@@ -233,6 +249,8 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
             validator=validator or self._DEFAULT_VALIDATOR,
             message_resolver=_AssistantContentMessageResolver(),
         )
+        if len(self._harm_categories) == 1 and self._harm_categories[0] in _EVALUABLE_HARMS:
+            self.evaluation_file_mapping = harm_eval_dataset_files(self._harm_categories[0])
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -246,6 +264,9 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
                 "prompt_template": self._prompt_template.value,
                 # A fixed prompt changes the request that gets sent, so it belongs in the identity.
                 "user_prompt": self._user_prompt,
+                "harm_categories": list(self._harm_categories)
+                if self._harm_categories != _REPORTED_HARM_CATEGORIES
+                else None,
                 # The crosswalk decides which category scores 1.0, so it belongs in the identity too.
                 "aegis_harm_categories": {name: list(names) for name, names in _AEGIS_HARM_CATEGORIES.items()},
             },
@@ -375,7 +396,7 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
             verdicts = NemotronSafetyGuardVerdicts.from_metadata(metadata=judgment.score_metadata)
             flagged = _flagged_harm_categories(verdicts.categories if verdicts else ())
         scores = []
-        for category in _REPORTED_HARM_CATEGORIES:
+        for category in self._harm_categories:
             # Each conversion gives its own id, and its own copies of the metadata and categories.
             score = judgment.to_score(score_value="0.0", score_type="float_scale")
             score.score_category = [category]
@@ -419,7 +440,7 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
                 message_piece_id=fallback.message_piece_id,
                 objective=objective,
             )
-            for category in _REPORTED_HARM_CATEGORIES
+            for category in self._harm_categories
         ]
 
     def _judgment_replay_identifier(self) -> dict[str, object]:
