@@ -746,7 +746,7 @@ class Scenario(ABC):
         default = scenario.get_default_seed_groups()
         # A generator's count isn't a maximum for a query, which draws all of its datasets unless it says less.
         described = SeedGroupQuery() if isinstance(default, SeedGroupGenerator) else default
-        return _describe_seed_groups(described, required_datasets=self.REQUIRED_DATASETS)
+        return _describe_seed_groups(ScenarioSettings(seed_groups=described), required_datasets=self.REQUIRED_DATASETS)
 
     # ===== How the parts work together =====
 
@@ -948,11 +948,7 @@ class Scenario(ABC):
         )
 
     def _describe_effective_datasets(self) -> ScenarioDatasetSettings:
-        return _describe_seed_groups(
-            self.settings.seed_groups,
-            required_datasets=self.get_required_datasets(),
-            maximum=self.settings.max_seed_groups,
-        )
+        return _describe_seed_groups(self.settings, required_datasets=self.get_required_datasets())
 
     def _check_own_targets_and_scorers(
         self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]

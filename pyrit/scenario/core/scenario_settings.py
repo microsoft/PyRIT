@@ -151,7 +151,8 @@ def _resolve_seed_groups(
         return list(requested)
     if isinstance(default, SeedGroupGenerator) and not requested.dataset_names:
         raise DatasetConstraintError(
-            "This scenario writes its own seed groups. Leave out seed_groups, or name stored datasets to draw from."
+            "This scenario writes its own seed groups. Leave out any maximum or filter and set how many it writes in "
+            "its parameters, or name stored datasets to draw from."
         )
     default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
     query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
@@ -206,33 +207,25 @@ def _count(seed_groups: SeedGroupGenerator | Sequence[AttackSeedGroup]) -> int:
 
 
 def _describe_seed_groups(
-    seed_groups: ScenarioSeedGroups,
-    *,
-    required_datasets: Sequence[str] = (),
-    maximum: ResolvedDatasetLimit | None = None,
+    settings: ScenarioSettings, *, required_datasets: Sequence[str] = ()
 ) -> ScenarioDatasetSettings:
     """
     Describe what a run attacks for the launch form.
 
     Args:
-        seed_groups (ScenarioSeedGroups): What the run uses.
+        settings (ScenarioSettings): The run's settings.
         required_datasets (Sequence[str]): The datasets to read in full.
-        maximum (ResolvedDatasetLimit | None): The most of a list that the run keeps. None for all of it.
 
     Returns:
-        ScenarioDatasetSettings: The description. A list and a generator have no datasets, and their maximum is how
-            many seed groups they have or write.
+        ScenarioDatasetSettings: The description. A list and a generator have no datasets.
     """
-    if not isinstance(seed_groups, SeedGroupQuery):
-        return ScenarioDatasetSettings(
-            required_datasets=list(required_datasets), max_seed_groups=maximum or _count(seed_groups) or "all"
-        )
+    query = settings.seed_groups if isinstance(settings.seed_groups, SeedGroupQuery) else SeedGroupQuery()
     return ScenarioDatasetSettings(
         required_datasets=list(required_datasets),
-        dataset_names=seed_groups.dataset_names or [],
-        harm_categories=seed_groups.harm_categories or [],
-        data_types=seed_groups.data_types or [],
-        max_seed_groups=seed_groups.max_seed_groups or "all",
+        dataset_names=query.dataset_names or [],
+        harm_categories=query.harm_categories or [],
+        data_types=query.data_types or [],
+        max_seed_groups=settings.max_seed_groups,
     )
 
 

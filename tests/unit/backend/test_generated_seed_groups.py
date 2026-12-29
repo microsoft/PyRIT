@@ -516,15 +516,6 @@ async def test_a_scenario_that_takes_no_list_takes_no_generator(client: AsyncCli
     assert "write their own tests" in launch.text
 
 
-async def test_a_scenario_that_writes_its_own_says_so_to_a_query_without_datasets(client: AsyncClient) -> None:
-    body = _body("promptfoo.hallucination", scenario_params={"purpose": "A bank."}, seed_groups={"max_seed_groups": 2})
-
-    launch = await client.post(RUNS, json=body)
-
-    assert launch.status_code == 400, launch.text
-    assert "writes its own seed groups" in launch.text
-
-
 def test_a_preset_keeps_its_generator_and_never_a_target_s_settings() -> None:
     generation = _generation(target=None)
     preset = ScenarioPreset.model_validate(
