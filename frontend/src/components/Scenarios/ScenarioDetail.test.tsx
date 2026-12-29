@@ -826,7 +826,8 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
       expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ max_seed_groups: 3 })
 
-      await user.click(screen.getByRole('tab', { name: 'Exact list' }))
+      // Tabster can keep the form behind the preview hidden for up to 250 ms after the preview closes.
+      await user.click(await screen.findByRole('tab', { name: 'Exact list' }))
       expect(listedRows()).toHaveLength(3)
       await confirmRunPreview(user)
       expect(mockStartRun.mock.calls[1][0].seed_groups).toEqual(seedGroupList)
@@ -3357,7 +3358,7 @@ describe('ScenarioDetail', () => {
 
     await screen.findByText('boom')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument())
-    expect(screen.getByRole('alert')).toHaveTextContent('boom')
+    expect(await screen.findByRole('alert')).toHaveTextContent('boom')
     // Focus moves to the banner at the top of the form so the browser scrolls the reason into view.
     await waitFor(() => expect(screen.getByRole('alert').closest('[tabindex="-1"]')).toHaveFocus())
     expect(screen.getByTestId('launch-scenario-btn')).not.toHaveFocus()
