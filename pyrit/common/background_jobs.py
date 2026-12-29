@@ -88,7 +88,8 @@ class BackgroundJobs(Generic[KeyT, JobT]):
     One owner's background jobs. Jobs of different owners never wait for each other.
 
     A job is a ``run`` that can be stopped and a ``finish`` that can't, so every job can record how it ended.
-    ``finish`` is called exactly once, even when ``asyncio.run`` ends while the job is running.
+    ``finish`` is called exactly once, even when ``asyncio.run`` ends while the job is running. Only a job that
+    hasn't started by then ends without it.
 
     With ``max_running``, further jobs wait in the order they started. Scans keep their own queue instead,
     because their order and state are saved.
@@ -178,6 +179,8 @@ class BackgroundJobs(Generic[KeyT, JobT]):
         entry.end = asyncio.create_task(self._end_async(entry=entry, finish=finish), name=f"{self._name}: end {key}")
         del self._reserved[key]
         self._jobs[key] = entry
+        # A callback, because an event loop that is ending can cancel the task before its first step.
+        entry.end.add_done_callback(lambda _: self._remove(entry))
 
     def get(self, key: KeyT) -> JobT | None:
         """
@@ -312,10 +315,11 @@ class BackgroundJobs(Generic[KeyT, JobT]):
             else:
                 entry.finish_error = error
             logger.exception(f"{self._name}: couldn't finish the job for {entry.key}.")
-        finally:
-            del self._jobs[entry.key]
-            if self._slots is not None and entry.holds_slot:
-                self._slots.release()
+
+    def _remove(self, entry: _Job[KeyT, JobT]) -> None:
+        del self._jobs[entry.key]
+        if self._slots is not None and entry.holds_slot:
+            self._slots.release()
 
     @staticmethod
     def _get_result(entry: _Job[KeyT, JobT]) -> JobResult[Any]:

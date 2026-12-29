@@ -389,6 +389,27 @@ async def test_a_job_that_waited_sees_its_own_callers_context_async() -> None:
     assert seen == ["second", "second"]
 
 
+def test_a_job_that_never_got_to_start_before_asyncio_run_ended_frees_its_key(results: _Results) -> None:
+    jobs = Jobs(name="Test jobs", max_running=1)
+
+    async def start_async() -> None:
+        _start(jobs, "job", _return_async, results.record("job"))
+
+    async def end_before_the_job_starts_async() -> None:
+        started.append(asyncio.create_task(start_async()))
+
+    started: list[asyncio.Task[None]] = []
+    asyncio.run(end_before_the_job_starts_async())
+    assert not jobs.has_active_work()
+
+    async def start_and_wait_async() -> None:
+        await start_async()
+        await jobs.wait_async("job")
+
+    asyncio.run(start_and_wait_async())
+    assert results.endings() == {"job": [JobEnding.COMPLETED]}
+
+
 @pytest.mark.parametrize("limit", [None, 1])
 def test_jobs_finish_when_asyncio_run_ends_and_the_next_run_can_reuse_their_keys(
     results: _Results, limit: int | None
