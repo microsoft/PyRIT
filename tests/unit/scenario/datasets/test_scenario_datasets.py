@@ -104,6 +104,7 @@ def _pre_2358_fairness() -> SeedDataset:
 async def _load_fairness_for_a_run_async(*, memory: MemoryInterface, caplog: pytest.LogCaptureFixture) -> None:
     datasets = ScenarioDatasets(
         settings=ScenarioSettings(seed_groups=SeedGroupQuery(dataset_names=["airt_fairness"])),
+        required_datasets=[],
         defaults=ScenarioDatasetSettings(),
         options=ScenarioDatasetOptions(),
         requirements=SeedGroupRequirements(),

@@ -55,7 +55,7 @@ _LOCAL_DATASETS = {
 _LOCAL_PROVIDERS = {
     provider._DATASET_NAME: provider
     for provider in (getattr(local, name) for name in local.__all__)
-    if issubclass(provider, _GarakRequestDataset)
+    if isinstance(provider, type) and issubclass(provider, _GarakRequestDataset)
 }
 #: Made-up values for datasets that this repository doesn't store, or stores without every field.
 _MADE_UP_DATASETS = {
