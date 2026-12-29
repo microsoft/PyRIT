@@ -16,6 +16,7 @@ from pyrit.models import (
     SeedGroupQuery,
 )
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
+from pyrit.scenario.core.scenario_error_policy import ScenarioErrorPolicy
 from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME, DatasetConstraintError
 
 if TYPE_CHECKING:
@@ -46,6 +47,7 @@ class ScenarioSettings:
         trials_per_objective (int): How many times each technique sends each objective.
         max_concurrency (int): The most objectives to run at once.
         max_retries (int): How many objectives may fail before the run does.
+        error_policy (ScenarioErrorPolicy): What a failed attack does to the rest of the run.
     """
 
     objective_target: PromptTarget | None = None
@@ -58,6 +60,7 @@ class ScenarioSettings:
     trials_per_objective: int = 1
     max_concurrency: int = 4
     max_retries: int = 0
+    error_policy: ScenarioErrorPolicy = ScenarioErrorPolicy.CONTINUE
 
     def __post_init__(self) -> None:
         """

@@ -103,6 +103,8 @@
 #    - `max_concurrency`: Number of concurrent operations (default: 4)
 #    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete
 #      (each trial counts separately) before the run fails (default: 0)
+#    - `error_policy`: `continue` (default) keeps starting the other atomic attacks after one fails;
+#      `fail_fast` stops once the failures exceed `max_retries`
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
@@ -295,10 +297,12 @@ print_scenario_list(items=response.items)
 #         INCOMPLETE --> EXECUTOR_RESULT
 #         EXECUTOR_RESULT --> HAS_INCOMPLETE{"Any incomplete objectives?"}
 #
-#         HAS_INCOMPLETE -->|Yes| SCENARIO_RETRY{"Scenario retry budget remains?"}
-#         SCENARIO_RETRY -->|Yes; keep going, then<br/>rerun only unfinished work| RESUME["Continue with the next atomic attack;<br/>a later pass repeats the objective flow<br/>for incomplete objectives"]
+#         HAS_INCOMPLETE -->|Yes; the other atomic attacks<br/>go on as error_policy says| SCENARIO_RETRY{"Scenario retry budget remains?"}
+#         SCENARIO_RETRY -->|Yes| RESUME["Start another pass that repeats<br/>the objective flow only<br/>for incomplete objectives"]
 #         SCENARIO_RETRY -->|No / exhausted| PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
+#         SCENARIO_RETRY -->|The target looks broken and no budget is left,<br/>or a retry got no result| NO_PROGRESS["Raise ScenarioNoProgressException<br/>from those failures"]
 #         PARTIAL --> SCENARIO_FAILED["Persist ScenarioRunState.FAILED"]
+#         NO_PROGRESS --> SCENARIO_FAILED
 #
 #         HAS_INCOMPLETE -->|No| KEEP["Keep every completed AttackResult<br/>SUCCESS, FAILURE, and UNDETERMINED"]
 #         KEEP --> ALL_DONE{"All atomic attacks complete?"}
@@ -313,7 +317,7 @@ print_scenario_list(items=response.items)
 #     class RESPONSE,REFUSAL model;
 #     class RETRY_TARGET,RETRY_SCORE,RETRY_ATTACK,RESUME,NEXT_ATTACK retry;
 #     class SUCCESS,FAILURE,UNDETERMINED,COMPLETE,SCENARIO_COMPLETE complete;
-#     class RUNTIME_ERROR,EXEC_ERROR,ERROR_ROW,INCOMPLETE,PARTIAL,SCENARIO_FAILED incomplete;
+#     class RUNTIME_ERROR,EXEC_ERROR,ERROR_ROW,INCOMPLETE,PARTIAL,NO_PROGRESS,SCENARIO_FAILED incomplete;
 # ```
 
 # %% [markdown]
@@ -330,8 +334,10 @@ print_scenario_list(items=response.items)
 # exception as its cause. This typed exception is also used when **none** of the objectives in the
 # returned `AttackExecutorResult` completed (`completed_count == 0`). If an `AtomicAttack` raises before
 # it can return an `AttackExecutorResult`, the Scenario instead retries and ultimately re-raises that
-# exception; multiple concurrent atomic-attack failures are surfaced as an `ExceptionGroup`. In every
-# terminal execution-failure case, the persisted Scenario state is `ScenarioRunState.FAILED`.
+# exception; multiple concurrent atomic-attack failures are surfaced as an `ExceptionGroup`. A run that
+# ends early because its failures look like a broken target raises `ScenarioNoProgressException` from
+# them. In every terminal execution-failure case, the persisted Scenario state is
+# `ScenarioRunState.FAILED`.
 #
 # ### Automatic Resume
 #
@@ -339,7 +345,7 @@ print_scenario_list(items=response.items)
 #
 # ### Retry Mechanism
 #
-# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception or a returned `ERROR` result uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
+# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception or a returned `ERROR` result uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario reruns only the work that didn't finish. Once the failures exceed `max_retries`, the run fails; the stored work stays resumable. By default, the scenario's other attacks still run after one fails, unless the failures look like a broken target; `error_policy` changes that.
 #
 # ### Dynamic Configuration
 #

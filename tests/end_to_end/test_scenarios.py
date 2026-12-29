@@ -164,6 +164,9 @@ def test_scenario_with_pyrit_scan(scenario_name: str, capsys: pytest.CaptureFixt
             *dataset_args,
             "--log-level",
             "WARNING",
+            # Any failure fails this test, so stop starting new attacks at the first one.
+            "--error-policy",
+            "fail_fast",
             *extra_args,
         ]
     )

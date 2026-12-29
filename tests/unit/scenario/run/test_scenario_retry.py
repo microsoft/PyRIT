@@ -466,7 +466,12 @@ class TestScenarioRetry:
         second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
         scenario = ConcreteScenario(name="Persistent Error", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": max_retries}
+            args={
+                "objective_target": mock_objective_target,
+                "max_concurrency": 1,
+                "max_retries": max_retries,
+                "error_policy": "fail_fast",
+            }
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -684,7 +689,12 @@ class TestScenarioFailureBudget:
         second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
         scenario = ConcreteScenario(name="Zero Budget", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 0}
+            args={
+                "objective_target": mock_objective_target,
+                "max_concurrency": 1,
+                "max_retries": 0,
+                "error_policy": "fail_fast",
+            }
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -740,7 +750,12 @@ class TestScenarioFailureBudget:
         second.run_async = create_mock_run_async([create_attack_result(3)], atomic_attack=second)
         scenario = ConcreteScenario(name="Over Budget", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
+            args={
+                "objective_target": mock_objective_target,
+                "max_concurrency": 1,
+                "max_retries": 1,
+                "error_policy": "fail_fast",
+            }
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -790,7 +805,8 @@ class TestScenarioFailureBudget:
         )
         second = create_mock_atomic_attack("attack_2", ["objective2"])
         second.run_async = AsyncMock(side_effect=RuntimeError("attack crashed"))
-        scenario = ConcreteScenario(name="Mixed Failures", atomic_attacks_to_return=[first, second])
+        third = create_mock_atomic_attack("attack_3", ["objective3"], run_async_mock=AsyncMock())
+        scenario = ConcreteScenario(name="Mixed Failures", atomic_attacks_to_return=[first, second, third])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
         )
@@ -805,6 +821,7 @@ class TestScenarioFailureBudget:
         assert raised.group_contains(RuntimeError, match="attack crashed")
         assert call_order == ["attack_1"]
         second.run_async.assert_awaited_once()
+        third.run_async.assert_not_called()
         [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
             scenario_result_ids=[runner.scenario_result_id]
         )

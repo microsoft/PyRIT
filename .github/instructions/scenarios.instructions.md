@@ -86,7 +86,7 @@ result = await ScenarioRunner(scenario).run_async()
 `await runner.prepare_async()` builds and saves the run without sending anything, and
 `ScenarioRunner(scenario, scenario_result_id=...)` resumes one.
 
-`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
+`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `error_policy` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
 
 `trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
 included, that many times. The runner copies each one per trial (`_trial_{n}` name suffix, the same
@@ -101,6 +101,10 @@ does, reject trials with that option instead (see `AdversarialBenchmark` with `u
 builders and apply shared requirement helpers in manual builders. Skip only known incompatibility,
 with one summary per technique/dataset. The runner raises if no selected technique can run, even
 with a baseline. Readiness and launch apply the policy to what the draw keeps (see Seed groups).
+
+`error_policy` accepts `continue` (default, `ERROR_POLICY`) or `fail_fast`. Under `continue`, the runner tells
+a broken target from a broken technique by which techniques, datasets, and objectives fail, so give every
+`AtomicAttack` its `technique_name`.
 
 ### Declaring custom parameters — add via `additional_parameters`
 

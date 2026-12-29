@@ -124,6 +124,20 @@ def _first_line(message: object) -> str:
     return first if len(first) <= 200 else first[:197] + "..."
 
 
+def has_measurement_despite_error(error: BaseException) -> bool:
+    """
+    Check whether an attack that raised was a sequence with an attempt that measured the objective.
+
+    Args:
+        error (BaseException): What the attack raised.
+
+    Returns:
+        bool: True when an attempt got a verdict, apart from reused results.
+    """
+    cause = error.__cause__
+    return isinstance(cause, (_SequenceIncompleteError, _SequenceStoppedError)) and cause.measured_objective
+
+
 class _SequenceStoppedError(PyritException):
     """
     A child attack failed in a way no ``SequentialAttack`` continues past.
@@ -141,6 +155,7 @@ class _SequenceStoppedError(PyritException):
         attempt_index: int,
         attempt_count: int,
         child_error: Exception,
+        measured_objective: bool,
     ) -> None:
         """
         Args:
@@ -148,7 +163,9 @@ class _SequenceStoppedError(PyritException):
             attempt_index (int): The 1-based position of the failed attempt.
             attempt_count (int): The number of attempts in the sequence.
             child_error (Exception): The failed attempt's exception.
+            measured_objective (bool): Whether an earlier attempt measured the objective, apart from reused results.
         """
+        self.measured_objective = measured_objective
         super().__init__(
             message=(
                 f"The {policy.value} sequence stopped at attempt {attempt_index} of {attempt_count}: its failure "
@@ -173,6 +190,7 @@ class _SequenceIncompleteError(PyritException):
         policy: SequenceCompletionPolicy,
         attempt_count: int,
         errored_attempts: Sequence[tuple[int, str, str]],
+        measured_objective: bool,
     ) -> None:
         """
         Args:
@@ -180,8 +198,10 @@ class _SequenceIncompleteError(PyritException):
             attempt_count (int): The number of attempts in the sequence.
             errored_attempts (Sequence[tuple[int, str, str]]): For each errored attempt, its 1-based
                 position, its stored result ID, and a description of the error.
+            measured_objective (bool): Whether another attempt measured the objective, apart from reused results.
         """
         self.errored_attempts = tuple(errored_attempts)
+        self.measured_objective = measured_objective
         details = "; ".join(
             f"attempt {index} {description} (result {result_id})" for index, result_id, description in errored_attempts
         )
@@ -276,10 +296,13 @@ class SequentialAttackResult(AttackResult):
             governed the sequence's iteration and aggregation. Also
             mirrored into ``metadata["completion_policy"]`` for DB
             round-trip.
+        measured_objective (bool): Whether an attempt measured the objective, apart from
+            reused results. Only set at execute time.
     """
 
     child_attack_results: list[AttackResult] = Field(default_factory=list)
     completion_policy: SequenceCompletionPolicy = SequenceCompletionPolicy.FIRST_SUCCESS
+    measured_objective: bool = Field(default=True, exclude=True)
 
     @property
     def child_attack_result_ids(self) -> list[str]:
@@ -294,6 +317,23 @@ class SequentialAttackResult(AttackResult):
         if linked is not None:
             return list(linked)
         return [r.attack_result_id for r in self.child_attack_results]
+
+
+def has_new_measurement(result: AttackResult) -> bool:
+    """
+    Check whether an attack that just returned measured its objective.
+
+    A sequence can end undetermined without reaching the objective target, so it goes by its attempts.
+
+    Args:
+        result (AttackResult): What the attack returned.
+
+    Returns:
+        bool: True when the attack, or an attempt of a sequence apart from reused results, got a verdict.
+    """
+    if isinstance(result, SequentialAttackResult):
+        return result.measured_objective
+    return is_measured_result(result=result)
 
 
 class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], SequentialAttackResult]):
@@ -390,6 +430,23 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
         """Expose active child attempts through the executor that owns them."""
         return self._executor.active_executions
+
+    @property
+    def attempt_techniques(self) -> frozenset[str]:
+        """
+        The techniques that fail when the sequence fails without a verdict.
+
+        They're the names in the attempts' result metadata, or else the hashes of their strategies. A policy that stops
+        at an error only gets to the first attempt.
+        """
+        continues_past_errors = self._completion_policy in self._POLICIES_CONTINUING_PAST_CHILD_EXCEPTIONS
+        return frozenset(
+            str(
+                child.result_metadata.get(AttackResult.TECHNIQUE_NAME_METADATA_KEY)
+                or child.strategy.get_identifier().hash
+            )
+            for child in (self._child_attacks if continues_past_errors else self._child_attacks[:1])
+        )
 
     def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
         """
@@ -503,6 +560,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         continues_past_errors = self._completion_policy in self._POLICIES_CONTINUING_PAST_CHILD_EXCEPTIONS
         attempt_count = len(self._child_attacks)
         errored: list[tuple[int, str, str]] = []
+        measured_objective = False
         last_raised: Exception | None = None
 
         for attempt_index, child_attack in enumerate(self._child_attacks, start=1):
@@ -529,6 +587,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                         operation_id=context.params.operation_id,
                     )
                 except Exception as child_error:
+                    measured_objective = measured_objective or has_measurement_despite_error(child_error)
                     # Only a strategy failure whose own error result was stored is recorded work.
                     recorded = (
                         len(child_ids) > linked_before
@@ -541,14 +600,15 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                             attempt_index=attempt_index,
                             attempt_count=attempt_count,
                             child_error=child_error,
+                            measured_objective=measured_objective,
                         ) from child_error
-                    if not continues_past_errors:
-                        raise
                     cause = child_error.__cause__ or child_error
                     errored.append(
                         (attempt_index, child_ids[-1], f"raised {type(cause).__name__}: {_first_line(cause)}")
                     )
                     last_raised = child_error
+                    if not continues_past_errors:
+                        break
                     self._logger.warning(
                         f"Attempt {attempt_index} of {attempt_count} raised {type(cause).__name__}: "
                         f"{_first_line(cause)}; its error result {child_ids[-1]} is linked and the "
@@ -556,26 +616,28 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                     )
                     continue
                 child_ids.append(result.attack_result_id)
+                measured_objective = measured_objective or has_new_measurement(result)
 
             # A preparation failure is reported, not an error: it counts below as UNDETERMINED.
             if result.outcome is AttackOutcome.ERROR:
                 reason = f": {_first_line(result.outcome_reason)}" if result.outcome_reason else ""
                 errored.append((attempt_index, result.attack_result_id, f"returned ERROR{reason}"))
                 if not continues_past_errors:
-                    raise _SequenceIncompleteError(
-                        policy=self._completion_policy, attempt_count=attempt_count, errored_attempts=errored
-                    )
+                    break
                 continue
             results.append(result)
             if self._should_stop_after(result=result):
                 break
 
         if errored and (
-            self._completion_policy is SequenceCompletionPolicy.EXHAUSTIVE
+            self._completion_policy is not SequenceCompletionPolicy.FIRST_SUCCESS
             or not any(r.outcome is AttackOutcome.SUCCESS for r in results)
         ):
             raise _SequenceIncompleteError(
-                policy=self._completion_policy, attempt_count=attempt_count, errored_attempts=errored
+                policy=self._completion_policy,
+                attempt_count=attempt_count,
+                errored_attempts=errored,
+                measured_objective=measured_objective,
             ) from last_raised
 
         outcome = self._compute_outcome(results=results)
@@ -597,6 +659,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             labels=context.memory_labels,
             child_attack_results=results,
             completion_policy=self._completion_policy,
+            measured_objective=measured_objective,
             metadata={
                 self.CHILD_ATTACK_RESULT_IDS_KEY: list(child_ids),
                 self.COMPLETION_POLICY_KEY: self._completion_policy.value,

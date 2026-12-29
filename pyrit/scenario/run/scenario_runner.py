@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar, final
 
-from pyrit.exceptions import ScenarioRunInProgressException, TargetUnhealthyError
+from pyrit.exceptions import ScenarioNoProgressException, ScenarioRunInProgressException, TargetUnhealthyError
 from pyrit.exceptions.exceptions_helpers import summarize_exception
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -30,6 +30,7 @@ from pyrit.prompt_target import ensure_targets_healthy_async, health_checkpoint,
 from pyrit.registry import RegistryMetadata
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniqueError
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_error_policy import ScenarioErrorPolicy
 from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError, MissingDatasetError
 from pyrit.scenario.run._scenario_run_operation import resolve_run_operation_async
@@ -376,6 +377,7 @@ class ScenarioRunner:
         metadata = {
             SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True),
             "incompatible_technique_policy": self._components.settings.incompatible_technique_policy.value,
+            "error_policy": self._components.settings.error_policy.value,
         }
         if (draw_report := self._components.seed_group_selector.draw_report) is not None:
             metadata[SEED_GROUP_DRAW_METADATA_KEY] = draw_report.model_dump(mode="json")
@@ -398,6 +400,11 @@ class ScenarioRunner:
         so does a pass that stops because an attack raised. While the budget lasts, another pass reruns only the
         unfinished objectives. Every target the attacks use is health checked first and after each failed pass.
 
+        ``error_policy`` says when a pass stops starting attacks. With ``continue``, it goes on until the target looks
+        broken, because attacks keep failing whatever their technique or dataset. A retry of several attacks that gets
+        no result ends the run, whatever is left of the budget. With ``fail_fast``, a pass stops as soon as the
+        failures exceed the budget.
+
         Returns:
             ScenarioResult: The saved run with every attack result.
 
@@ -405,6 +412,8 @@ class ScenarioRunner:
             CancelledError: If the run is cancelled. It is saved as cancelled first.
             ScenarioRunInProgressException: If this run is already in progress in this process.
             ScenarioPartialFailureException: If objectives are still incomplete once the budget is spent.
+            ScenarioNoProgressException: If ``continue`` ends the run because the target looks broken, or because a
+                retry got no result.
             TargetUnhealthyError: If a target the run uses can't be used.
             ValueError: If the run can't start.
         """
@@ -460,11 +469,13 @@ class ScenarioRunner:
             atomic_attacks=self.atomic_attacks,
         )
         await self._check_targets_async()
+        fails_fast = self._components.settings.error_policy is ScenarioErrorPolicy.FAIL_FAST
         failures = 0
+        is_retry = False
         while True:
             pass_start = health_checkpoint()
             try:
-                await self._run_pass_async(allowed_failures=max_retries - failures)
+                await self._run_pass_async(allowed_failures=max_retries - failures if fails_fast else None)
                 return await self._complete_async()
             except Exception as error:
                 # Every failed pass uses at least one retry, so the loop ends.
@@ -472,6 +483,13 @@ class ScenarioRunner:
                 # A target that stopped working fails the run as unhealthy, instead of failing every retry. This reuses
                 # only what the failed pass showed about each target, and probes the others again.
                 await self._check_targets_async(observed_since=pass_start)
+                if self._pass is not None:
+                    reason = self._pass.get_early_end_reason(is_retry=is_retry, can_retry=failures <= max_retries)
+                    if reason is not None:
+                        raise ScenarioNoProgressException(
+                            message=f"{reason} Fix the problem, then resume the run."
+                        ) from error
+                    is_retry = True
                 if failures > max_retries:
                     raise
                 logger.error(
@@ -480,7 +498,7 @@ class ScenarioRunner:
                     exc_info=True,
                 )
 
-    async def _run_pass_async(self, *, allowed_failures: int) -> None:
+    async def _run_pass_async(self, *, allowed_failures: int | None) -> None:
         name, run_id = self.scenario.name, str(self.scenario_result_id)
         self._pass = None
         tries = await self._memory.increment_scenario_number_tries_async(scenario_result_id=run_id)
@@ -550,7 +568,7 @@ class ScenarioRunner:
     async def _mark_failed_async(self, error: Exception) -> None:
         message = summarize_exception(error)
         if error.__cause__ is not None:
-            message = f"{message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
+            message = f"{message} Caused by {type(error.__cause__).__name__}: {summarize_exception(error.__cause__)}"
         await self._set_state_async(ScenarioRunState.FAILED, error_message=message, error_type=type(error).__name__)
 
     async def _mark_cancelled_async(self) -> None:

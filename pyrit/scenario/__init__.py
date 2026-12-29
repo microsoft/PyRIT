@@ -73,6 +73,9 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import (
         ScenarioContext,
     )
+    from pyrit.scenario.core.scenario_error_policy import (
+        ScenarioErrorPolicy,
+    )
     from pyrit.scenario.core.scenario_requirements import (
         ScenarioRequirements,
     )
@@ -167,6 +170,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ResolvedTechnique": "pyrit.scenario.attack_techniques.technique_checker",
     "Scenario": "pyrit.scenario.core.scenario",
     "ScenarioContext": "pyrit.scenario.core.scenario_context",
+    "ScenarioErrorPolicy": "pyrit.scenario.core.scenario_error_policy",
     "ScenarioRequirements": "pyrit.scenario.core.scenario_requirements",
     "ScenarioRunner": "pyrit.scenario.run.scenario_runner",
     "ScenarioTechnique": "pyrit.scenario.attack_techniques.scenario_technique",

@@ -21,7 +21,7 @@
 #
 # 1. Low-level Retries (e.g. `pyrit_target_retry`). These automatically attempt to retry certain target errors under known conditions. For example, if there is an HTTP `RateLimitError` on an LLM endpoint, the target can use this attribute to automatically make the HTTP request again with an exponential backoff.
 # 2. Mid-level Retries (e.g. `pyrit_json_retry`). These automatically attempt to retry under known conditions. As an example, if a scorer expects an LLM response to have specific JSON, and that JSON is malformed, the scorer can use this attribute to ask the LLM to try scoring again. This does not have an exponential backoff.
-# 3. High-level/Scenario-Level Retries: The scenario owns everything else, including unknown exceptions. If you are sending thousands of prompts, this can happen! `max_retries` sets how many unplanned failures a run absorbs; the scenario keeps going while that budget lasts, then retries only the work that didn't finish.
+# 3. High-level/Scenario-Level Retries: The scenario owns everything else, including unknown exceptions. If you are sending thousands of prompts, this can happen! `max_retries` sets how many unplanned failures a run absorbs, and the scenario retries only the work that didn't finish. By default, a failed attack doesn't stop the scenario's other attacks (`error_policy`).
 #
 # Nothing between these levels retries or swallows an unknown exception. Content-filter blocks are the one exception: targets return them as blocked responses.
 #
@@ -109,20 +109,21 @@
 #
 # ### Key Features
 #
-# - **Keeps going while the budget lasts**: An incomplete objective doesn't stop the run. The scenario keeps starting atomic attacks, then comes back to the unfinished work.
+# - **Keeps going past failures**: An incomplete objective doesn't stop the run. The scenario keeps starting its other atomic attacks, then comes back to the unfinished work.
 # - **Never repeats finished work**: A retry reruns only incomplete objectives and, within a compound attack (one that tries several attacks in turn), only the children that didn't finish, with the exceptions below.
 # - **Broad exception handling**: Catches any exception during scenario execution (network issues, target failures, scoring errors, etc.)
-# - **Fails early when the budget runs out**: Once the unplanned failures exceed `max_retries`, no new atomic attack starts and the run fails. Everything already stored stays resumable.
+# - **Stops early for a broken target**: No new atomic attack starts while the failures look like a broken target, as described under [Choosing an error policy](#choosing-an-error-policy).
+# - **Gives up when the budget runs out**: Once the unplanned failures exceed `max_retries`, the run fails without another pass. Everything already stored stays resumable.
 # - **Progress tracking**: The `number_tries` field in `ScenarioResult` counts the execution passes started for the run, across retries and resumes
 #
 # ### How It Works
 #
 # When you call `ScenarioRunner(scenario).run_async()`, PyRIT:
 #
-# 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception or returns an `ERROR` result ends incomplete and uses one retry; the pass keeps starting the remaining atomic attacks while the budget lasts.
+# 1. **First pass**: Runs the atomic attacks. An objective that raises an unexpected exception or returns an `ERROR` result ends incomplete and uses one retry; the other atomic attacks still run.
 # 2. **Next pass**: If the pass finished with incomplete objectives, PyRIT queries memory for finished work and runs a new pass with only the incomplete objectives.
 # 3. **Inside a compound attack**: Only the children that didn't finish run again; the stored results of the others are reused. A compound attack nested in another, one with a compound child, or a decomposition reruns every child.
-# 4. **Repeat or give up**: Passes continue until every objective completes, or until the unplanned failures exceed `max_retries`. Then no new work starts and the run fails.
+# 4. **Repeat or give up**: Passes continue until every objective completes, the unplanned failures exceed `max_retries`, or several atomic attacks fail in a retry and none gets a result. In the last two cases, the run fails.
 #
 # An exception that an atomic attack raises itself also stops the pass and uses one retry, and cancellation stops the run right away.
 #
@@ -175,11 +176,35 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # The `max_retries` parameter is the number of **unplanned failures** a run absorbs:
 #
-# - `max_retries=0` (default): No retries - the first incomplete objective stops new work and fails the run
-# - `max_retries=1`: One objective may end incomplete; the scenario finishes its pass and reruns that objective. A second failure stops the run
+# - `max_retries=0` (default): No retries - an incomplete objective fails the run once the pass ends
+# - `max_retries=1`: One objective may end incomplete; the scenario finishes its pass and reruns that objective. A second failure fails the run
 # - `max_retries=3`: Up to three failures are retried, whether three different objectives or the same objective failing in three passes
 #
 # Each retry reruns only unfinished work, so a larger budget costs only the work that actually failed.
+#
+# ### Choosing an error policy
+#
+# `error_policy` says what a failed atomic attack does to the rest of the run:
+#
+# - `continue` (default): The other atomic attacks still run, so an error in one technique, dataset, or objective doesn't cost you the rest of the scan.
+# - `fail_fast`: No new atomic attack starts once the unplanned failures exceed `max_retries`, which is the first failure when it's 0. Use it for debugging and end-to-end tests.
+#
+# With `continue`, two patterns still stop a run early, because more attacks would most likely fail too:
+#
+# - **The target looks broken.** Since the last verdict, at least five atomic attacks failed, and they cover five techniques, five datasets, and five objectives, or all that are left if there are fewer. When a pass ends there, another one starts while the budget lasts.
+# - **A retry changes nothing.** Several atomic attacks fail in a retry, and none gets a verdict.
+#
+# The run then raises `ScenarioNoProgressException`, which says why.
+#
+# PyRIT goes by where the failures land, not by what the errors say, because a broken technique and a broken target can raise the same error. A broken technique fails with every dataset, and a broken dataset fails with every technique. Only a broken target fails with all of them. So up to four broken techniques, datasets, or objectives never keep the others from running. Once only their attacks are left, the pass ends after a few more failures. A compound attack that fails counts for every technique it tries, even one that couldn't be prepared. To find out soon, the attack that covers most of what is still missing goes next after a failure. The attacks already running finish before the scenario decides, because failures come back sooner than verdicts.
+#
+# With either policy, a run with incomplete objectives ends `FAILED`, their errors stay in its results, and resuming it reruns only the unfinished work.
+#
+# ```python
+# scenario.set_params_from_args(args={"objective_target": target, "error_policy": "fail_fast"})
+# ```
+#
+# On the command line, pass `--error-policy fail_fast`.
 #
 # ### When to Use Scenario-Level Retries
 #
@@ -192,7 +217,7 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # Don't use scenario-level retries when:
 #
-# - ❌ You want immediate failure feedback for debugging
+# - ❌ You want immediate failure feedback for debugging (use `max_retries=0` with `error_policy="fail_fast"`)
 # - ❌ Testing configurations where retries would mask real issues
 # - ❌ Cost-sensitive environments (retries consume additional API calls)
 
@@ -251,7 +276,7 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # Imagine a scenario with 100 objectives and `max_retries=3`:
 # - The first pass runs all 100 objectives; objective 61 ends incomplete because of a network timeout
-# - The pass keeps going, because one failure fits the budget
+# - The pass keeps going, because one failed objective doesn't stop the others
 # - The next pass reruns only objective 61
 # - No wasted work - the other 99 objectives are never attempted again
 
@@ -306,13 +331,13 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # ### 1. Start Conservative for Scenario retries
 #
-# For scenarios, begin with `max_retries=0` during development to catch issues quickly.
+# For scenarios, begin with `max_retries=0` and `error_policy="fail_fast"` during development to catch issues quickly.
 #
 # ```python
 # # Development: fail fast
 # dev_scenario = RedTeamAgent()
 # dev_scenario.set_params_from_args(
-#     args={"objective_target": target, "max_retries": 0}  # No retries - see failures immediately
+#     args={"objective_target": target, "max_retries": 0, "error_policy": "fail_fast"}  # Stop at the first failure
 # )
 #
 # # Production: resilient execution

@@ -17,6 +17,7 @@ from pyrit.executor.attack import AttackContext, AttackExecutor
 from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution, _observe_interrupted_executions
 from pyrit.memory import CentralMemory
 from pyrit.models import SCENARIO_CONVERSATIONS_METADATA_KEY, AttackOutcome
+from pyrit.scenario.run._failure_window import _FailureWindow
 
 if TYPE_CHECKING:
     import uuid
@@ -44,7 +45,7 @@ class _ScenarioRunPass:
         scenario_result_id: str,
         operation_id: uuid.UUID | None,
         max_concurrency: int,
-        allowed_failures: int,
+        allowed_failures: int | None,
     ) -> None:
         """
         Set up a pass.
@@ -56,7 +57,8 @@ class _ScenarioRunPass:
             scenario_result_id (str): The run the results belong to.
             operation_id (uuid.UUID | None): The run's operation.
             max_concurrency (int): How many objectives run at once.
-            allowed_failures (int): How many objectives may fail before no new attack starts.
+            allowed_failures (int | None): How many objectives may fail before no new attack starts. None keeps
+                starting them until the failures look like a broken target.
         """
         self._name = name
         self._waiting = deque(attacks)
@@ -64,6 +66,12 @@ class _ScenarioRunPass:
         self._operation_id = operation_id
         self._max_concurrency = max_concurrency
         self._allowed_failures = allowed_failures
+        self._window = _FailureWindow(attacks) if allowed_failures is None else None
+        self._attack_count = len(attacks)
+        #: Why the pass stopped before its last attacks, if the target looks broken.
+        self._stop_reason: str | None = None
+        #: Set when the next attack finishes.
+        self._next_finish = asyncio.Event()
         self._executor = AttackExecutor(max_concurrency=max_concurrency)
         self._progress_bar = tqdm(
             desc=f"Executing {name}", unit="attack", total=planned_count, initial=planned_count - len(attacks)
@@ -91,12 +99,32 @@ class _ScenarioRunPass:
         """How many retries this pass used: one for each incomplete objective, and one if an attack raised."""
         return self._incomplete_count + self._attack_raised
 
+    def get_early_end_reason(self, *, is_retry: bool, can_retry: bool) -> str | None:
+        """
+        Say why the run should end now, when this failed pass shows that more attacks would most likely fail too.
+
+        Args:
+            is_retry (bool): Whether an earlier pass ran attacks too.
+            can_retry (bool): Whether the failure budget allows another pass.
+
+        Returns:
+            str | None: The reason, or None to go by the failure budget. Always None with ``allowed_failures``.
+        """
+        if self._window is None:
+            return None
+        # One attack that keeps failing says too little about the others, so it can use the whole budget.
+        failed_count = self._window.failed_count
+        if is_retry and failed_count > 1 and not self._window.has_verdict:
+            return f"A retry of {failed_count} attacks got no result, so another one would most likely get none."
+        return None if can_retry else self._stop_reason
+
     async def run_async(self) -> None:
         """
         Run the attacks, then raise what went wrong.
 
         No new attack starts once more than ``allowed_failures`` objectives are incomplete, or an attack raises.
-        The attacks already started finish, so their results are saved for the next pass.
+        Without that limit, none starts once the failures look like a broken target. The attacks already started
+        finish, so their results are saved for the next pass.
 
         Raises:
             ExceptionGroup: If more than one attack failed. A single error is raised as it is.
@@ -130,7 +158,15 @@ class _ScenarioRunPass:
     async def _work_async(self) -> None:
         """Run attacks until none is left or the pass stops."""
         while self._waiting and not self._stopped:
-            attack = self._waiting.popleft()
+            if self._window is not None and self._window.target_looks_broken:
+                if self._window.has_running_attacks:
+                    # Failures come back sooner than verdicts, so the next attack to finish can still show otherwise.
+                    await self._next_finish.wait()
+                else:
+                    self._stop_for_broken_target(self._window)
+                continue
+            attack = self._waiting[0] if self._window is None else self._window.pick_next(self._waiting)
+            self._waiting.remove(attack)
             self._active_groups.add(attack.logical_group_id)
             try:
                 await self._run_attack_async(attack)
@@ -145,6 +181,8 @@ class _ScenarioRunPass:
             finally:
                 self._active_groups.discard(attack.logical_group_id)
                 self._progress_bar.update(1)
+                self._next_finish.set()
+                self._next_finish = asyncio.Event()
 
     async def _run_attack_async(self, attack: AtomicAttack) -> None:
         attack.set_scenario_result_id(self._scenario_result_id)
@@ -159,6 +197,8 @@ class _ScenarioRunPass:
             if one.outcome == AttackOutcome.ERROR
         ]
         incomplete = [*result.incomplete_objectives, *returned_errors]
+        if self._window is not None:
+            self._window.record(attack, result=result)
         completed_count = len(result.completed_results) - len(returned_errors)
         if not incomplete:
             logger.info(f"Atomic attack ('{name}') completed successfully with {completed_count} results")
@@ -174,8 +214,16 @@ class _ScenarioRunPass:
             )
         )
         self._incomplete_count += len(incomplete)
-        if self._incomplete_count > self._allowed_failures:
+        if self._allowed_failures is not None and self._incomplete_count > self._allowed_failures:
             self._stopped = True
+
+    def _stop_for_broken_target(self, window: _FailureWindow) -> None:
+        self._stopped = True
+        self._stop_reason = (
+            f"{window.failed_count} attacks in a row failed, so the rest would most likely fail too. "
+            f"This pass didn't start {len(self._waiting)} of its {self._attack_count} attacks."
+        )
+        logger.warning(f"Scenario '{self._name}' starts no more atomic attacks. {self._stop_reason}")
 
     async def _cancel_workers_async(
         self, workers: Sequence[asyncio.Task[None]], *, group: asyncio.Future[list[None]]

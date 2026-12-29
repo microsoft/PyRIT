@@ -1136,6 +1136,7 @@ class TestScenarioInitialization2:
             "scenario_role_references_v1": stored.metadata["scenario_role_references_v1"],
             "run_plan": stored.metadata["run_plan"],
             "incompatible_technique_policy": "skip",
+            "error_policy": "continue",
         }
 
     async def test_initialize_async_requires_objective_target(self):

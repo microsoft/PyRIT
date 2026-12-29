@@ -311,6 +311,24 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # [Technique Requirements](./6_technique_requirements.ipynb) lists what each technique needs.
 
 # %% [markdown]
+# ## Error Policy
+#
+# `error_policy` says what a failed attack does to the rest of the run. With `continue` (default), the
+# other attacks still run, so an error in one technique, dataset, or objective doesn't cost you the rest
+# of the scan. The run ends early only when its failures look like a broken target, or when a retry gets no
+# result at all. With `fail_fast`, no new attack starts once the failures exceed `max_retries`, which suits
+# debugging and end-to-end tests. Either way, a run with failures left ends `FAILED` and keeps their errors.
+#
+# ```python
+# scenario = RedTeamAgent()
+# scenario.set_params_from_args(args={"objective_target": objective_target, "error_policy": "fail_fast"})
+# result = await ScenarioRunner(scenario).run_async()
+# ```
+#
+# Use `--error-policy fail_fast` on the CLI, or set it in a preset's `scenario_params`. The
+# [resiliency guide](../setup/2_resiliency.ipynb) says when a run stops early.
+
+# %% [markdown]
 # ## Trials Per Objective
 #
 # `trials_per_objective` sends each objective that many independent times with each technique, in

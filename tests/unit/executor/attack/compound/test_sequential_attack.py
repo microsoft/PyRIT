@@ -25,7 +25,12 @@ from pyrit.executor.attack import (
     SequentialAttackResult,
     SequentialChildAttack,
 )
-from pyrit.executor.attack.compound.sequential_attack import _SequenceIncompleteError, _SequenceStoppedError
+from pyrit.executor.attack.compound.sequential_attack import (
+    _SequenceIncompleteError,
+    _SequenceStoppedError,
+    has_measurement_despite_error,
+    has_new_measurement,
+)
 from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure, AttackPreparationFailureKind
 from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
 from pyrit.executor.core.strategy import _StrategyRuntimeError
@@ -1370,6 +1375,124 @@ class TestChildExceptions:
         assert isinstance(outer_incomplete, _SequenceIncompleteError)
         assert [index for index, _, _ in outer_incomplete.errored_attempts] == [1]
         assert "_SequenceIncompleteError" in str(outer_incomplete)
+
+    @pytest.mark.parametrize(
+        ("script", "measured"),
+        [
+            ([AttackOutcome.FAILURE, RuntimeError("rejected"), AttackOutcome.ERROR], True),
+            # A preparation failure never reached the objective target, so it isn't a verdict.
+            ([_PREPARATION_FAILURE, RuntimeError("rejected")], False),
+        ],
+    )
+    @pytest.mark.parametrize("nested", [False, True])
+    async def test_failed_sequence_says_whether_an_attempt_measured_the_objective(
+        self, seed_group: AttackSeedGroup, script: list[AttackOutcome | Exception | str], measured: bool, nested: bool
+    ) -> None:
+        target = MockPromptTarget()
+        strategy = _ScriptedChildStrategy(objective_target=target, script=script)
+        sequence = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=strategy, seed_group=seed_group) for _ in script],
+        )
+        if nested:
+            child = SequentialChildAttack(strategy=sequence, seed_group=seed_group)
+            sequence = SequentialAttack(objective_target=target, child_attacks=[child])
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await sequence.execute_async(objective="obj")
+
+        assert has_measurement_despite_error(raised.value) is measured
+
+    @pytest.mark.parametrize("error", [RuntimeError("rejected"), AttackOutcome.ERROR])
+    @pytest.mark.parametrize(
+        ("policy", "outcomes"),
+        [
+            (SequenceCompletionPolicy.FIRST_DECISIVE, [AttackOutcome.FAILURE]),
+            (SequenceCompletionPolicy.STRICT_ALL, [AttackOutcome.SUCCESS]),
+            (SequenceCompletionPolicy.LAST_RESULT, [AttackOutcome.SUCCESS]),
+            (SequenceCompletionPolicy.LAST_RESULT, []),
+        ],
+    )
+    async def test_sequence_that_stops_at_an_error_says_whether_an_attempt_measured_the_objective(
+        self,
+        seed_group: AttackSeedGroup,
+        policy: SequenceCompletionPolicy,
+        outcomes: list[AttackOutcome | Exception | str],
+        error: AttackOutcome | Exception,
+    ) -> None:
+        target = MockPromptTarget()
+        strategy = _ScriptedChildStrategy(objective_target=target, script=[*outcomes, error])
+        sequence = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=strategy, seed_group=seed_group)] * 3,
+            completion_policy=policy,
+        )
+
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await sequence.execute_async(objective="obj")
+
+        assert has_measurement_despite_error(raised.value) is bool(outcomes)
+
+    @pytest.mark.parametrize(
+        ("script", "measured"),
+        [
+            ([_PREPARATION_FAILURE, AttackOutcome.UNDETERMINED], True),
+            ([_PREPARATION_FAILURE, _PREPARATION_FAILURE], False),
+        ],
+    )
+    async def test_finished_sequence_says_whether_an_attempt_measured_the_objective(
+        self, seed_group: AttackSeedGroup, script: list[AttackOutcome | Exception | str], measured: bool
+    ) -> None:
+        target = MockPromptTarget()
+        strategy = _ScriptedChildStrategy(objective_target=target, script=[*script, *script])
+        sequence = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=strategy, seed_group=seed_group) for _ in script],
+        )
+        outer = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=child, seed_group=seed_group)
+                for child in (sequence, _BoomChildStrategy(objective_target=target))
+            ],
+        )
+
+        result = await sequence.execute_async(objective="obj")
+        with pytest.raises(RuntimeError, match="sequence is incomplete") as raised:
+            await outer.execute_async(objective="obj")
+
+        assert result.outcome is AttackOutcome.UNDETERMINED
+        assert has_new_measurement(result) is measured
+        assert has_measurement_despite_error(raised.value) is measured
+
+    async def test_reused_result_isnt_a_new_measurement(self, seed_group: AttackSeedGroup) -> None:
+        target = MockPromptTarget()
+        strategy = _ScriptedChildStrategy(objective_target=target, script=[_PREPARATION_FAILURE])
+        sequence = SequentialAttack(
+            objective_target=target,
+            child_attacks=[SequentialChildAttack(strategy=strategy, seed_group=seed_group)] * 2,
+        )
+        reused = AttackResult(conversation_id="", objective="obj", outcome=AttackOutcome.FAILURE)
+
+        with patch.object(SequentialAttack, "_load_completed_attempts_async", AsyncMock(return_value={1: reused})):
+            result = await sequence.execute_async(objective="obj")
+
+        assert result.child_attack_results[0] is reused
+        assert has_new_measurement(result) is False
+
+    async def test_stopped_sequence_says_whether_an_attempt_measured_the_objective(self, target, seed_group) -> None:
+        child = SequentialChildAttack(strategy=_make_strategy(outcomes=[], name="a"), seed_group=seed_group)
+        compound = SequentialAttack(objective_target=target, child_attacks=[child] * 3)
+        measured = AttackResult(conversation_id="", objective="obj", outcome=AttackOutcome.FAILURE)
+        run_child = AsyncMock(side_effect=[measured, ValueError("child preparation failed")])
+
+        with (
+            patch.object(SequentialAttack, "_run_child_attack_async", run_child),
+            pytest.raises(RuntimeError, match="stopped at attempt 2 of 3") as raised,
+        ):
+            await compound.execute_async(objective="obj")
+
+        assert has_measurement_despite_error(raised.value) is True
 
     async def test_child_failure_without_a_confirmed_error_result_still_stops(self, target, seed_group) -> None:
         """A failure the executor could not record (no confirmed row) stops the sequence even under FIRST_SUCCESS."""

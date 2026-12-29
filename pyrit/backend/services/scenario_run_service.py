@@ -136,6 +136,7 @@ from pyrit.registry.resolution import reject_non_external_params, resolve_declar
 from pyrit.scenario import (
     IncompatibleTechniquePolicy,
     Scenario,
+    ScenarioErrorPolicy,
     ScenarioRunner,
     get_default_adversarial_target,
     override_default_adversarial_target,
@@ -832,16 +833,17 @@ class ScenarioRunService:
                 if name not in {"version", "techniques", "datasets"}
             },
         )
-        saved_policy = raw_request.get(
-            "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
-        )
-        if saved_policy is not None:
+        for name, policy_class, label in (
+            ("incompatible_technique_policy", IncompatibleTechniquePolicy, "incompatible-technique policy"),
+            ("error_policy", ScenarioErrorPolicy, "error policy"),
+        ):
+            saved_policy = raw_request.get(name, stored.metadata.get(name))
+            if saved_policy is None or name not in declared_names:
+                continue
             try:
-                custom_params["incompatible_technique_policy"] = IncompatibleTechniquePolicy(saved_policy).value
+                custom_params[name] = policy_class(saved_policy).value
             except ValueError as exc:
-                raise ScenarioRunConflictError(
-                    "The saved incompatible-technique policy is invalid; resume was not started."
-                ) from exc
+                raise ScenarioRunConflictError(f"The saved {label} is invalid; resume was not started.") from exc
         seed_groups = self._restore_seed_groups(
             raw_request=raw_request, scenario_name=request.scenario_name, scenario_params=custom_params
         )
@@ -2063,27 +2065,20 @@ class ScenarioRunService:
         declared = scenario_class.supported_parameters()
         declared_names = {parameter.name for parameter in declared}
         launch_request = request.model_dump(mode="json", include=set(_LAUNCH_REQUEST_FIELDS))
-        policy_parameter = next(
-            (parameter for parameter in declared if parameter.name == "incompatible_technique_policy"),
-            None,
+        default_policies = {
+            "incompatible_technique_policy": scenario_class.INCOMPATIBLE_TECHNIQUE_POLICY,
+            "error_policy": scenario_class.ERROR_POLICY,
+        }
+        policy_parameters = [parameter for parameter in declared if parameter.name in default_policies]
+        policies = resolve_declared_params(
+            declared=policy_parameters,
+            raw_args={
+                parameter.name: (request.scenario_params or {}).get(parameter.name) for parameter in policy_parameters
+            },
+            owner=f"Scenario '{request.scenario_name}'",
         )
-        policy = (
-            resolve_declared_params(
-                declared=[policy_parameter],
-                raw_args={
-                    "incompatible_technique_policy": (request.scenario_params or {}).get(
-                        "incompatible_technique_policy"
-                    )
-                },
-                owner=f"Scenario '{request.scenario_name}'",
-            )["incompatible_technique_policy"]
-            if policy_parameter is not None
-            else None
-        )
-        if policy_parameter is not None:
-            launch_request["incompatible_technique_policy"] = (
-                policy or scenario_class.INCOMPATIBLE_TECHNIQUE_POLICY
-            ).value
+        for parameter in policy_parameters:
+            launch_request[parameter.name] = (policies[parameter.name] or default_policies[parameter.name]).value
         numeric_parameters = [
             parameter for parameter in declared if parameter.name in {"max_concurrency", "max_retries"}
         ]

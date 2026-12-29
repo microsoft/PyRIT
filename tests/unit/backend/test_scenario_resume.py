@@ -1085,6 +1085,7 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
+        "error_policy": "continue",
         # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
         "stop_on_success": False,
@@ -1568,18 +1569,26 @@ async def test_fresh_launch_saves_only_nonsecret_resume_inputs_async(
     assert saved["include_baseline"] is False
     assert saved["incompatible_technique_policy"] == "raise"
     assert stored.metadata["incompatible_technique_policy"] == "raise"
+    assert saved["error_policy"] == "continue"
     assert not {"initializer_args", "initializers", "scenario_params", "labels"} & saved.keys()
     assert "never-persist-this" not in str(stored.metadata)
 
 
-async def test_invalid_saved_compatibility_policy_is_rejected_async(
-    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("incompatible_technique_policy", "saved incompatible-technique policy is invalid"),
+        ("error_policy", "saved error policy is invalid"),
+    ],
+)
+async def test_invalid_saved_policy_is_rejected_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], name: str, message: str
 ) -> None:
     service, target = resume_environment
     stored = await _create_failed_run_async(target=target, legacy=False)
-    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["incompatible_technique_policy"] = "unknown"
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY][name] = "unknown"
 
-    with pytest.raises(ScenarioRunConflictError, match="saved incompatible-technique policy is invalid"):
+    with pytest.raises(ScenarioRunConflictError, match=message):
         service._restore_launch_request(stored=stored)
 
 
@@ -1770,6 +1779,7 @@ async def test_the_launch_configuration_returns_the_parameters_that_the_run_star
     launched = {
         "marker": "launched",
         "incompatible_technique_policy": "skip",
+        "error_policy": "fail_fast",
         "stop_on_success": stop_on_success,
         "trials_per_objective": 1,
     }
@@ -2170,6 +2180,7 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
+        "error_policy": "continue",
         # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
         "stop_on_success": False,

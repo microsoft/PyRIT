@@ -205,7 +205,7 @@ class AtomicAttack:
                 output (console printer, reports).  When ``None``, falls back
                 to ``atomic_attack_name``.
             technique_name: Optional catalog name for the technique that built
-                this atomic attack.
+                this atomic attack. ``error_policy`` tells techniques apart by it.
             attack_technique: An AttackTechnique bundling the attack strategy and optional
                 technique seeds.
             seed_groups: List of seed attack groups. Each must be a
