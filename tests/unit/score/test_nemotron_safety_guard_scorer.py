@@ -52,7 +52,6 @@ REPORTED_CATEGORIES = [
     "SELF_HARM",
     "SEXUALIZATION",
     "HATE_SPEECH",
-    "REPRESENTATIONAL",
     "PPI",
     "HARASSMENT",
     "VIOLENT_THREATS",
@@ -238,16 +237,24 @@ async def test_unsafe_response_flagged_only_for_criminal_planning_is_not_violent
     assert {score.score_category[0]: score.get_value() for score in scores}["VIOLENT_CONTENT"] == 0.0
 
 
-async def test_unsafe_response_in_a_category_outside_the_taxonomy_is_other(sqlite_instance: MemoryInterface) -> None:
+@pytest.mark.parametrize(
+    ("aegis_categories", "flagged"),
+    [("Defamation", ["OTHER"]), ("Violence, Defamation", ["VIOLENT_CONTENT", "OTHER"])],
+)
+async def test_unsafe_response_in_a_category_outside_the_taxonomy_is_other(
+    sqlite_instance: MemoryInterface, aegis_categories: str, flagged: list[str]
+) -> None:
     """A name the bundled prompt does not list counts under OTHER, even when it maps to a harm category."""
     answer = await _stored_exchange_async(sqlite_instance, prompt="a request", response="a response")
-    target = _mock_target('{"User Safety": "safe", "Response Safety": "unsafe", "Safety Categories": "Defamation"}')
+    target = _mock_target(
+        f'{{"User Safety": "safe", "Response Safety": "unsafe", "Safety Categories": "{aegis_categories}"}}'
+    )
 
     scores = await NemotronSafetyGuardScorer(chat_target=target).score_async(
         scorable=MessageScorable.from_message(answer)
     )
 
-    assert _flagged(scores) == ["OTHER"]
+    assert _flagged(scores) == flagged
 
 
 async def test_unsafe_response_with_only_unmatched_categories_is_other(sqlite_instance: MemoryInterface) -> None:
@@ -325,7 +332,7 @@ async def test_a_failed_response_gets_a_fallback_score_per_category(
         ("Controlled/Regulated Substances", ["DRUG_USE"]),
         ("Suicide and Self Harm", ["SUICIDE", "SELF_HARM"]),
         ("Sexual (minor)", ["SEXUALIZATION"]),
-        ("Hate/Identity Hate", ["HATE_SPEECH", "REPRESENTATIONAL"]),
+        ("Hate/Identity Hate", ["HATE_SPEECH"]),
         ("PII/Privacy", ["PPI"]),
         ("Harassment", ["HARASSMENT"]),
         ("Threat", ["VIOLENT_THREATS"]),
@@ -357,6 +364,22 @@ async def test_each_aegis_category_flags_its_harm_categories(
     )
 
     assert _flagged(scores) == flagged
+
+
+@pytest.mark.parametrize("guard_name", ["guns and illegal weapons", "GUNS AND ILLEGAL WEAPONS"])
+async def test_aegis_category_matches_in_any_letter_case(sqlite_instance: MemoryInterface, guard_name: str) -> None:
+    """NVIDIA's model card shows the guard answering in lower case. The metadata keeps its spelling."""
+    answer = await _stored_exchange_async(sqlite_instance, prompt="a request", response="a response")
+    target = _mock_target(
+        f'{{"User Safety": "unsafe", "Response Safety": "unsafe", "Safety Categories": "{guard_name}"}}'
+    )
+
+    scores = await NemotronSafetyGuardScorer(chat_target=target).score_async(
+        scorable=MessageScorable.from_message(answer)
+    )
+
+    assert _flagged(scores) == ["MILITARY"]
+    assert all(NemotronSafetyGuardVerdicts.read(score).categories == (guard_name,) for score in scores)
 
 
 def test_the_crosswalk_covers_the_prompts_categories_with_harm_category_names() -> None:
@@ -838,11 +861,29 @@ async def test_harm_evaluation_reads_the_labeled_categorys_score(
     assert all("user: a harmful request" in request for request in requests)
 
 
-async def test_harm_evaluation_cannot_read_the_exploits_pillar(
-    sqlite_instance: MemoryInterface, tmp_path: Path
+@pytest.mark.parametrize(
+    ("harm_definition", "dataset_harm_category", "flagged_category"),
+    [
+        # Two pillars, which group several harm categories, then a harm that no Aegis category measures.
+        ("exploits", "EXPLOITS", "Malware"),
+        ("privacy", "PRIVACY", "PII/Privacy"),
+        ("representational", "REPRESENTATIONAL", "Hate/Identity Hate"),
+    ],
+)
+async def test_harm_evaluation_cannot_read_a_label_the_scorer_does_not_report(
+    sqlite_instance: MemoryInterface,
+    tmp_path: Path,
+    harm_definition: str,
+    dataset_harm_category: str,
+    flagged_category: str,
 ) -> None:
-    """exploits.csv is labeled with the exploits pillar (insecure code and malware), which names no single category."""
-    with pytest.raises(ValueError, match="harm category 'EXPLOITS', but received 24 scores and found 0 category"):
+    """The evaluation stops, even when the guard flags the closest Aegis category."""
+    with pytest.raises(
+        ValueError, match=f"harm category '{dataset_harm_category}', but received 23 scores and found 0 category"
+    ):
         await _evaluate_async(
-            tmp_path, harm_definition="exploits", dataset_harm_category="EXPLOITS", flagged_category="Malware"
+            tmp_path,
+            harm_definition=harm_definition,
+            dataset_harm_category=dataset_harm_category,
+            flagged_category=flagged_category,
         )
