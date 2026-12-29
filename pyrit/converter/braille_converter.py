@@ -109,9 +109,9 @@ class BrailleConverter(Converter):
             "$": "\u2808\u280e",
             ":": "\u2812",
             ";": "\u2806",
-            "(": "\u2836",
-            ")": "\u2836",
             # Remaining printable ASCII, as two-cell UEB symbol sequences.
+            "(": "\u2810\u2823",
+            ")": "\u2810\u281c",
             "@": "\u2808\u2801",
             "#": "\u2838\u2839",
             "%": "\u2828\u2834",
