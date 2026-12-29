@@ -108,9 +108,11 @@ class BackgroundJobs(Generic[KeyT, JobT]):
         if max_running is not None and max_running < 1:
             raise ValueError(f"max_running must be at least 1, not {max_running}.")
         self._name = name
-        self._slots = asyncio.Semaphore(max_running) if max_running is not None else None
+        self._max_running = max_running
+        self._slots: asyncio.Semaphore | None = None
         self._jobs: dict[KeyT, _Job[KeyT, JobT]] = {}
-        self._reserved: set[KeyT] = set()
+        # Each reservation has its own token, so leaving its block never releases a later one of the same key.
+        self._reserved: dict[KeyT, object] = {}
         self._admits = True
         self._shut_down = False
 
@@ -130,11 +132,13 @@ class BackgroundJobs(Generic[KeyT, JobT]):
             raise JobAdmissionClosedError(f"{self._name} are shutting down.")
         if key in self._reserved or key in self._jobs:
             raise JobConflictError(f"{self._name} already have a job for {key}.")
-        self._reserved.add(key)
+        token = object()
+        self._reserved[key] = token
         try:
             yield
         finally:
-            self._reserved.discard(key)
+            if self._reserved.get(key) is token:
+                del self._reserved[key]
 
     def start(
         self,
@@ -166,10 +170,13 @@ class BackgroundJobs(Generic[KeyT, JobT]):
             raise JobAdmissionClosedError(f"{self._name} have shut down.")
         if key not in self._reserved:
             raise ValueError(f"Reserve {key} before starting its job.")
+        if self._max_running is not None and not self._jobs:
+            # A semaphore belongs to the event loop it first waited in, and every slot is free here.
+            self._slots = asyncio.Semaphore(self._max_running)
         entry = _Job[KeyT, JobT](key=key, job=job)
         entry.work = asyncio.create_task(self._work_async(entry=entry, run=run), name=f"{self._name}: {key}")
         entry.end = asyncio.create_task(self._end_async(entry=entry, finish=finish), name=f"{self._name}: end {key}")
-        self._reserved.discard(key)
+        del self._reserved[key]
         self._jobs[key] = entry
 
     def get(self, key: KeyT) -> JobT | None:
@@ -254,14 +261,16 @@ class BackgroundJobs(Generic[KeyT, JobT]):
         """
         Accept no more jobs, stop every job, and wait for each ``finish``.
 
-        Cancelling the caller cancels only its wait. Calling this again is safe.
+        Cancelling the caller cancels only its wait. Calling this again is safe. Jobs that an earlier event loop
+        left behind are skipped, because they can't run anymore.
 
         Raises:
             ExceptionGroup: What the ``finish`` calls raised.
         """
         self._admits = False
         self._shut_down = True
-        entries = list(self._jobs.values())
+        loop = asyncio.get_running_loop()
+        entries = [entry for entry in self._jobs.values() if entry.end.get_loop() is loop]
         for entry in entries:
             self._ask(entry=entry, ending=JobEnding.INTERRUPTED)
         if entries:
@@ -296,8 +305,12 @@ class BackgroundJobs(Generic[KeyT, JobT]):
             result = self._get_result(entry)
             entry.ending = result.ending
             await finish(result)
-        except Exception as error:
-            entry.finish_error = error
+        except (Exception, asyncio.CancelledError) as error:
+            # A cancelled finish may not have recorded anything, so it counts as an error too.
+            if isinstance(error, asyncio.CancelledError):
+                entry.finish_error = RuntimeError("Recording how the job ended was cancelled.")
+            else:
+                entry.finish_error = error
             logger.exception(f"{self._name}: couldn't finish the job for {entry.key}.")
         finally:
             del self._jobs[entry.key]

@@ -47,12 +47,11 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Protocol
-from weakref import WeakKeyDictionary
 
 from pyrit.common import get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
@@ -85,8 +84,6 @@ DEFAULT_PROBE_RETRY_BACKOFF_SECONDS: float = 0.1
 MAX_PROBE_RETRY_BACKOFF_SECONDS: float = 1.0
 # How long automatic detection may spend on one registered target, across all of its requests.
 DETECTION_TIMEOUT_SECONDS: float = 240.0
-# Held while automatic detection checks or changes a target.
-_DETECTION_LOCKS: WeakKeyDictionary[PromptTarget, asyncio.Lock] = WeakKeyDictionary()
 
 # Longest error message a failed check reports, so a provider's full response body
 # does not flood the result.
@@ -1276,58 +1273,23 @@ def get_credential_generations(target: PromptTarget) -> list[int]:
     return [owner._credential_generation for owner in [target, *getattr(target, "inner_targets", [])]]
 
 
-@contextmanager
-def record_detection_failure(*, target: PromptTarget) -> Generator[None, None, None]:
+def describe_detection_failure(*, target: PromptTarget, error: Exception) -> str:
     """
-    Record on a target why detecting its capabilities inside this block failed, then raise the error again.
-
-    Nothing is recorded when the target or its credentials changed during detection, since the error doesn't
-    describe it anymore. Finishing without an error clears an earlier one.
+    Say why detecting a target's capabilities failed, without its credentials.
 
     Args:
-        target (PromptTarget): The target whose capabilities are detected.
+        target (PromptTarget): The target whose capabilities were being detected.
+        error (Exception): What stopped detection.
 
-    Yields:
-        None: The block that detects them.
-
-    Raises:
-        FileExistsError: The target changed, which isn't a failure to record.
-        Exception: Any other error from the block, after recording it.
+    Returns:
+        str: The reason to show.
     """
-    generations = get_credential_generations(target)
-    try:
-        yield
-        target._capability_detection_error = None
-    except FileExistsError:
-        raise
-    except Exception as error:
-        if get_credential_generations(target) == generations:
-            if isinstance(error, TimeoutError):
-                reason = "Detection timed out."
-            elif isinstance(error, (CapabilityDiscoveryError, ValueError)):
-                reason = _redact_secrets(str(error), secrets=target._credential_values())
-            else:
-                reason = _describe_error(error, secrets=target._credential_values())
-            target.record_capability_detection_error(reason=reason)
-        raise
-
-
-@asynccontextmanager
-async def exclusive_detection_async(*, targets: Sequence[PromptTarget]) -> AsyncGenerator[None, None]:
-    """
-    Let one automatic detection at a time check and change these targets, waiting for any that is running.
-
-    Args:
-        targets (Sequence[PromptTarget]): The targets to check or change.
-
-    Yields:
-        None: The block that has the targets to itself.
-    """
-    async with AsyncExitStack() as stack:
-        # Everyone takes the locks in one order, so round robins that share inner targets can't block each other.
-        for target in sorted(set(targets), key=id):
-            await stack.enter_async_context(_DETECTION_LOCKS.setdefault(target, asyncio.Lock()))
-        yield
+    secrets = target._credential_values()
+    if isinstance(error, TimeoutError):
+        return "Detection timed out."
+    if isinstance(error, (CapabilityDiscoveryError, ValueError)):
+        return _redact_secrets(str(error), secrets=secrets)
+    return _describe_error(error, secrets=secrets)
 
 
 def get_detection_input_modalities() -> set[frozenset[PromptDataType]]:

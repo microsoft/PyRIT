@@ -3,18 +3,16 @@
 
 """Tests for the DetectTargetCapabilities initializer."""
 
-import asyncio
 import logging
 from collections.abc import Callable, Iterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from unit.async_utils import wait_for_completion_async
 from unit.mocks import MockPromptTarget
 
 from pyrit.models import TargetCapabilities
 from pyrit.prompt_target import PromptTarget, RoundRobinTarget
-from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError, exclusive_detection_async
+from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError
 from pyrit.registry import TargetRegistry, owner_metadata
 from pyrit.setup.initializers import DetectTargetCapabilities
 
@@ -162,7 +160,7 @@ async def test_target_deleted_while_it_waits_is_sent_nothing_async(registry: Tar
     assert await _detect_async(_discover(delete_second)) == [first]
 
 
-async def test_failure_with_replaced_credentials_is_not_recorded_async(registry: TargetRegistry) -> None:
+async def test_failure_with_replaced_credentials_does_not_blame_the_new_ones_async(registry: TargetRegistry) -> None:
     target = _ProbedTarget()
     registry.instances.register(target, name="target")
 
@@ -172,39 +170,9 @@ async def test_failure_with_replaced_credentials_is_not_recorded_async(registry:
 
     await _detect_async(_discover(replace_credentials))
 
-    assert target.capability_detection_error is None
-
-
-async def test_target_another_detection_just_checked_is_not_checked_again_async(registry: TargetRegistry) -> None:
-    target = _ProbedTarget()
-    registry.instances.register(target, name="target")
-    discover = _discover()
-
-    with patch(_DISCOVER, discover):
-        async with exclusive_detection_async(targets=[target]):
-            detection = asyncio.create_task(DetectTargetCapabilities().initialize_async())
-            await asyncio.sleep(0)
-            target.apply_detected_capabilities(
-                capabilities=target.capabilities.model_copy(update={"supports_json_output": True})
-            )
-        await wait_for_completion_async(future=detection)
-
-    discover.assert_not_awaited()
-
-
-async def test_target_a_user_checks_before_its_turn_is_not_checked_again_async(registry: TargetRegistry) -> None:
-    first, second = _ProbedTarget(id="first"), _ProbedTarget(id="second")
-    registry.instances.register(first, name="first")
-    registry.instances.register(second, name="second")
-
-    def check_second(_: PromptTarget) -> dict[str, bool]:
-        second.apply_detected_capabilities(
-            capabilities=second.capabilities.model_copy(update={"supports_json_output": True})
-        )
-        return {}
-
-    assert await _detect_async(_discover(check_second)) == [first]
-    assert second.capabilities.supports_json_output
+    assert target.capability_detection_error == (
+        "The target changed during capability detection, so the result wasn't used. Detect it again."
+    )
 
 
 async def test_change_made_during_the_checks_is_kept_async(registry: TargetRegistry) -> None:

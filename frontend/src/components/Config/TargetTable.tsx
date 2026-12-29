@@ -413,7 +413,7 @@ export default function TargetTable({
   )
   const noTargetsMatch = displayedTargets.length > 0 && filteredTargets.length === 0
   const isSelected = (target: TargetInstance): boolean => detecting
-    ? Boolean(detectionResults[target.target_registry_name])
+    ? detectionResults[target.target_registry_name]?.requested === true
     : !excludedTargets.has(target.target_registry_name)
   const selectedTargets = filteredTargets.filter(isSelected)
   const selectionVisible = selecting || detecting
@@ -510,7 +510,7 @@ export default function TargetTable({
             </Button>
           </div>
           <TargetFiltersBar filters={filters} options={filterOptions} onFiltersChange={setFilters} />
-          {Object.entries(detectionResults).filter(([, result]) => result.error).map(([name, result]) => (
+          {Object.entries(detectionResults).filter(([, result]) => result.requested && result.error).map(([name, result]) => (
             <MessageBar key={name} intent="error">
               <MessageBarBody>{name}: {result.error}</MessageBarBody>
             </MessageBar>

@@ -21,7 +21,7 @@ import os
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 from pyrit.auth import clean_credential_value, get_caller_principal
 from pyrit.backend.mappers import target_object_to_instance
@@ -42,6 +42,7 @@ from pyrit.backend.models.targets import (
 )
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.common import AUTH_MODES, REQUIRED_VALUE, AuthMode, default_values
+from pyrit.common.background_jobs import JobState
 from pyrit.models import Parameter, TargetCapabilities, TargetIdentifier
 from pyrit.models.catalog import (
     ComponentRecipe,
@@ -57,9 +58,6 @@ from pyrit.prompt_target import (
     PromptTarget,
     check_target_health_async,
     ensure_targets_healthy_async,
-)
-from pyrit.prompt_target.common.discover_target_capabilities import (
-    CapabilityDiscoveryError,
 )
 from pyrit.registry import (
     NotSaveableError,
@@ -86,6 +84,12 @@ from pyrit.registry.instance_registry import (
 from pyrit.registry.registry_recipe_rules import SavedEntryRefusedError, resolve_listed_credential
 
 logger = logging.getLogger(__name__)
+
+_DETECTION_STATES: Mapping[JobState | None, Literal["waiting", "checking"]] = {
+    JobState.WAITING: "waiting",
+    JobState.RUNNING: "checking",
+    JobState.FINISHING: "checking",
+}
 
 # Constructor parameter through which a target accepts an explicit auth mode.
 _AUTH_MODE_PARAM = "auth_mode"
@@ -140,31 +144,24 @@ class TargetService:
         with target.capabilities_scope(capabilities):
             yield
 
-    async def detect_capabilities_async(self, *, target_registry_name: str, expected_hash: str) -> TargetInstance:
+    def start_capability_detection(self, *, target_registry_name: str, expected_hash: str) -> TargetInstance:
         """
-        Detect what a live target supports and apply it.
+        Queue the detection of what a live target supports. The target shows its progress and result.
 
         Returns:
-            TargetInstance: The updated live target.
+            TargetInstance: The target, waiting for detection or being checked.
 
         Raises:
             LookupError: The target is not registered.
-            FileExistsError: The target changed, or another detection of it is still running.
-            ValueError: The target cannot be probed safely.
-            CapabilityDiscoveryError: A check was inconclusive.
-            TimeoutError: Discovery exceeded its operation deadline.
+            FileExistsError: The target isn't the one the caller saw.
+            ValueError: The target can't be checked.
         """
         target = self.get_target_object(target_registry_name=target_registry_name)
         if target is None:
             raise LookupError("Target not found")
         if target.get_identifier().hash != expected_hash:
             raise FileExistsError("The target changed. Refresh the target registry.")
-        try:
-            entry = await self._registry.detect_capabilities_async(name=target_registry_name)
-        except (CapabilityDiscoveryError, ValueError) as exc:
-            logger.warning("Capability detection failed for target %r: %s", target_registry_name, exc, exc_info=exc)
-            raise
-        return self._build_instance_from_entry(entry)
+        return self._build_instance_from_entry(self._registry.start_capability_detection(name=target_registry_name))
 
     def _build_instance_from_entry(
         self, entry: RegistryEntry[PromptTarget], *, origin: RegistryEntryOrigin | None = None
@@ -185,6 +182,9 @@ class TargetService:
             private=is_private_entry(entry),
             allow_credential_updates=allows_credential_updates(entry),
             origin=origin if origin is not None else registry_entry_origin(entry.metadata),
+            capability_detection_state=_DETECTION_STATES.get(
+                self._registry.get_capability_detection_state(entry.instance)
+            ),
         )
 
     async def list_targets_async(

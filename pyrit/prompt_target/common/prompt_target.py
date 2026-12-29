@@ -863,12 +863,12 @@ class PromptTarget(Identifiable):
         """
         return self._capability_detection_error
 
-    def record_capability_detection_error(self, *, reason: str) -> None:
+    def record_capability_detection_error(self, *, reason: str | None) -> None:
         """
-        Record that detecting this target's capabilities failed.
+        Record that detecting this target's capabilities failed, or that it works again.
 
         Args:
-            reason (str): Why it failed, without credentials.
+            reason (str | None): Why it failed, without credentials. None clears an earlier failure.
         """
         self._capability_detection_error = reason
 

@@ -345,12 +345,12 @@ class RoundRobinTarget(PromptTarget):
                 return f"Inner target {number}: {target.capability_detection_error}"
         return None
 
-    def record_capability_detection_error(self, *, reason: str) -> None:
+    def record_capability_detection_error(self, *, reason: str | None) -> None:
         """
         Record why the latest detection failed, or only forget an earlier reason when an inner target has its own.
 
         Args:
-            reason (str): Why it failed, without credentials.
+            reason (str | None): Why it failed, without credentials. None clears an earlier failure.
         """
         inner_failed = any(target.capability_detection_error is not None for target in self._targets)
         self._capability_detection_error = None if inner_failed else reason

@@ -376,7 +376,10 @@ Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
-Use **Auto-detect capabilities** to select targets and run live checks. Results
+Use **Auto-detect capabilities** to select targets and run live checks. The backend
+checks one target at a time and continues if you leave the page; the table shows
+which targets are waiting or being checked, including those checked when the
+backend starts. Results
 apply automatically for the current backend session. Checks can incur provider
 charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's

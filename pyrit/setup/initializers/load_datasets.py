@@ -86,20 +86,6 @@ class LoadDatasets(PyRITInitializer):
         if not names:
             logger.warning("No datasets matched the requested selection")
             return
-        await self._load_selection_async(names=names)
-
-    async def _load_selection_async(self, *, names: list[str]) -> None:
-        """
-        Load the selected datasets that need loading, one at a time; the first failure raises.
-
-        Each dataset has its own ``pyrit.datasets.load_datasets_async`` call and nothing here keeps it after
-        it's stored, so memory holds one fetched dataset at a time.
-        ``reload`` fetches each dataset again from its provider without the cache and replaces its stored
-        seeds in one transaction.
-
-        Args:
-            names (list[str]): The selected dataset names.
-        """
         reload = self.params["reload"]
         stored = set() if reload else set(await CentralMemory.get_memory_instance().get_seed_dataset_names_async())
         to_load = [name for name in names if name not in stored]
@@ -109,6 +95,7 @@ class LoadDatasets(PyRITInitializer):
         with tqdm(
             total=len(to_load), desc="Loading datasets - this can take a few minutes", unit="dataset"
         ) as progress:
+            # One call per dataset, so memory holds one fetched dataset at a time.
             for name in to_load:
                 await load_datasets_async(names=[name], reload=reload)
                 progress.update(1)

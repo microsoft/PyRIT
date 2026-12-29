@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from pyrit.setup import (
+from pyrit.common.background_jobs import (
     BackgroundJobs,
     JobAdmissionClosedError,
     JobConflictError,
@@ -47,6 +47,10 @@ async def _run_forever_async() -> None:
 
 async def _return_async() -> int:
     return 5
+
+
+async def _return_later_async() -> None:
+    await asyncio.sleep(0)
 
 
 async def _raise_async() -> None:
@@ -150,27 +154,46 @@ async def test_stop_and_shutdown_wait_for_finish_and_keep_its_ending_async() -> 
     assert finished == [JobEnding.COMPLETED]
 
 
-async def test_waiting_jobs_run_in_order_once_the_one_before_has_finished_async() -> None:
-    jobs = Jobs(name="Test jobs", max_running=1)
-    events: list[str] = []
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_waiting_jobs_run_in_order_when_a_slot_is_free_async(limit: int) -> None:
+    jobs = Jobs(name="Test jobs", max_running=limit)
+    keys = ["a", "b", "c", "d", "e", "f"]
+    holding: list[str] = []
+    ran: list[str] = []
+    most = 0
 
     def add(key: str) -> None:
         async def run_async() -> None:
-            events.append(f"run {key}")
+            nonlocal most
+            ran.append(key)
+            holding.append(key)
+            most = max(most, len(holding))
+            await asyncio.sleep(0)
+            if key == "a":
+                await asyncio.Event().wait()
+            if key == "b":
+                raise OSError("run failed")
 
         async def finish_async(result: JobResult[Any]) -> None:
             await asyncio.sleep(0)
-            events.append(f"finish {key}")
-            if key == "first":
+            if key in holding:
+                holding.remove(key)
+            if key == "c":
                 raise RuntimeError("couldn't save")
 
         _start(jobs, key, run_async, finish_async)
 
-    for key in ("first", "second", "third"):
+    for key in keys:
         add(key)
-    await jobs.wait_async("third")
+    # A job that never got a slot must not free one, and a stopped, failed, or badly finished job must.
+    await jobs.stop_async("d")
+    while "a" not in ran:
+        await asyncio.sleep(0)
+    await jobs.stop_async("a")
+    await jobs.wait_async("f")
 
-    assert events == ["run first", "finish first", "run second", "finish second", "run third", "finish third"]
+    assert ran == ["a", "b", "c", "e", "f"]
+    assert most == limit
 
 
 def test_a_limit_below_one_is_refused() -> None:
@@ -194,7 +217,10 @@ async def test_a_reserved_key_is_taken_until_the_block_or_its_job_ends_async(res
         jobs.start(key="key", job=job, run=_return_async, finish=results.record("key"))
 
     with jobs.reserve("key"):
+        assert jobs.has_active_work()
         jobs.start(key="key", job=job, run=_run_forever_async, finish=results.record("key"))
+        with pytest.raises(ValueError, match="Reserve key"):
+            jobs.start(key="key", job=job, run=_return_async, finish=results.record("key"))
     assert jobs.get("key") is job
     with pytest.raises(JobConflictError), jobs.reserve("key"):
         pass
@@ -202,6 +228,21 @@ async def test_a_reserved_key_is_taken_until_the_block_or_its_job_ends_async(res
     await jobs.stop_async("key")
     assert (jobs.get("key"), jobs.get_state("key"), jobs.active_keys()) == (None, None, frozenset())
     assert await jobs.stop_async("key") is None
+
+
+async def test_leaving_a_block_late_keeps_the_next_callers_reservation_async(results: _Results) -> None:
+    jobs = Jobs(name="Test jobs")
+    first, second = jobs.reserve("key"), jobs.reserve("key")
+
+    with first:
+        jobs.start(key="key", job=None, run=_return_async, finish=results.record("key"))
+        await jobs.wait_async("key")
+        second.__enter__()
+    jobs.start(key="key", job=None, run=_return_async, finish=results.record("key"))
+    second.__exit__(None, None, None)
+    await jobs.wait_async("key")
+
+    assert results.endings() == {"key": [JobEnding.COMPLETED] * 2}
 
 
 async def test_a_reservation_outlives_the_end_of_admission_but_not_a_shutdown_async(results: _Results) -> None:
@@ -223,7 +264,7 @@ async def test_an_error_in_finish_is_logged_once_and_reaches_everyone_who_waits_
     results: _Results, caplog: pytest.LogCaptureFixture
 ) -> None:
     jobs = Jobs(name="Test jobs")
-    for key in ("stopped", "shut down"):
+    for key in ("stopped", "shut down", "shut down too"):
         _start(jobs, key, _run_forever_async, _fail_to_finish_async)
     _start(jobs, "healthy", _run_forever_async, results.record("healthy"))
 
@@ -233,12 +274,64 @@ async def test_an_error_in_finish_is_logged_once_and_reaches_everyone_who_waits_
         with pytest.raises(ExceptionGroup) as shutdown_error:
             await jobs.shutdown_async()
 
-    assert [str(error) for error in shutdown_error.value.exceptions] == ["couldn't save"]
+    assert [str(error) for error in shutdown_error.value.exceptions] == ["couldn't save"] * 2
     assert [record.getMessage() for record in caplog.records] == [
         "Test jobs: couldn't finish the job for stopped.",
         "Test jobs: couldn't finish the job for shut down.",
+        "Test jobs: couldn't finish the job for shut down too.",
     ]
+    assert all(record.exc_info and str(record.exc_info[1]) == "couldn't save" for record in caplog.records)
     assert results.endings() == {"healthy": [JobEnding.INTERRUPTED]}
+
+
+async def test_finish_waits_for_the_cleanup_of_a_stopped_run_and_nothing_cuts_it_short_async(
+    results: _Results,
+) -> None:
+    jobs = Jobs(name="Test jobs")
+    cleaning, release = asyncio.Event(), asyncio.Event()
+    events: list[str] = []
+
+    async def run_async() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+            events.append("cleaned up")
+
+    async def finish_async(result: JobResult[Any]) -> None:
+        events.append("finished")
+
+    _start(jobs, "job", run_async, finish_async)
+    _start(jobs, "quick", _run_forever_async, results.record("quick"))
+    await asyncio.sleep(0)
+    first = asyncio.create_task(jobs.stop_async("job"))
+    await cleaning.wait()
+    others = [asyncio.create_task(jobs.stop_async("job")), asyncio.create_task(jobs.shutdown_async())]
+    await jobs.wait_async("quick")
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert [task.done() for task in others] == [False, False]
+    assert jobs.get_state("job") is JobState.RUNNING
+    assert events == []
+
+    release.set()
+    await asyncio.gather(first, *others)
+    assert events == ["cleaned up", "finished"]
+
+
+async def test_a_cancelled_finish_is_an_error_async(caplog: pytest.LogCaptureFixture) -> None:
+    jobs = Jobs(name="Test jobs")
+
+    async def cancel_finish_async(result: JobResult[Any]) -> None:
+        raise asyncio.CancelledError
+
+    _start(jobs, "job", _return_async, cancel_finish_async)
+    with pytest.raises(ExceptionGroup) as error:
+        await jobs.shutdown_async()
+
+    assert [str(each) for each in error.value.exceptions] == ["Recording how the job ended was cancelled."]
+    assert "couldn't finish the job for job" in caplog.text
 
 
 @pytest.mark.parametrize("wait", ["wait", "stop", "shutdown"])
@@ -296,14 +389,23 @@ async def test_a_job_that_waited_sees_its_own_callers_context_async() -> None:
     assert seen == ["second", "second"]
 
 
-def test_a_job_finishes_when_asyncio_run_ends_and_the_next_run_can_reuse_its_key(results: _Results) -> None:
-    jobs = Jobs(name="Test jobs")
+@pytest.mark.parametrize("limit", [None, 1])
+def test_jobs_finish_when_asyncio_run_ends_and_the_next_run_can_reuse_their_keys(
+    results: _Results, limit: int | None
+) -> None:
+    jobs = Jobs(name="Test jobs", max_running=limit)
 
     async def start_async() -> None:
-        _start(jobs, "job", _run_forever_async, results.record("job"))
+        for key in ("completes", "waits", "stays"):
+            _start(jobs, key, _run_forever_async if key == "stays" else _return_later_async, results.record(key))
+        await jobs.wait_async("waits")
 
     for _ in range(2):
         asyncio.run(start_async())
         assert not jobs.has_active_work()
 
-    assert results.endings() == {"job": [JobEnding.INTERRUPTED] * 2}
+    assert results.endings() == {
+        "completes": [JobEnding.COMPLETED] * 2,
+        "waits": [JobEnding.COMPLETED] * 2,
+        "stays": [JobEnding.INTERRUPTED] * 2,
+    }

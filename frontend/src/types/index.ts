@@ -669,6 +669,8 @@ export type RegistryEntryOrigin = 'saved' | 'configuration' | 'temporary'
 export interface TargetInstance {
   /** Why the latest capability detection failed, so the target kept the capabilities it had. */
   capability_detection_error?: string | null
+  /** Whether the target waits for capability detection or is being checked now; empty when neither. */
+  capability_detection_state?: 'waiting' | 'checking' | null
   target_registry_name: string
   /** Saved, from the server's configuration, or Temporary. Absent for inner targets. */
   origin?: RegistryEntryOrigin | null

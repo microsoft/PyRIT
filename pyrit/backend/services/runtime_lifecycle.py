@@ -222,7 +222,8 @@ class RuntimeLifecycle:
                 _, self.version = await self.source.read_with_version_async()
                 if await self._restore_saved_entries_async(config):
                     self._publish(config)
-                    start_background()
+                    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+                        start_background()
         except Exception:
             self.state, self.outcome = "restart-required", "initialization-failed"
             self.message = "PyRIT setup failed. Repair saved configuration, then restart the backend."
@@ -313,7 +314,8 @@ class RuntimeLifecycle:
                     self.version = current_version
                     if await self._restore_saved_entries_async(config):
                         self._publish(config)
-                        start_background()
+                        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+                            start_background()
             except (Exception, asyncio.CancelledError, BaseExceptionGroup) as error:
                 logger.exception(
                     "PyRIT live apply failed phase=%s generation=%s",

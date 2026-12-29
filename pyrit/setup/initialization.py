@@ -216,9 +216,11 @@ async def initialize_pyrit_async(
     configure_random_seed(seed=seed)
 
     # Imported here because this module loads before the initializers do
+    from pyrit.registry import TargetRegistry
     from pyrit.setup.background_initializers import stop_background_initializers_async
 
     await stop_background_initializers_async()
+    await TargetRegistry.get_registry_singleton().stop_capability_detection_async()
 
     # Reset all default values before executing initialization scripts
     # This ensures a clean state for each initialization

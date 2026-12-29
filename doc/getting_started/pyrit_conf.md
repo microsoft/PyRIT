@@ -136,7 +136,7 @@ initializers:
 
 `background: true` is an error for the other built-in initializers, because PyRIT needs what they set up. A custom initializer can opt in by setting `background = True` on its class.
 
-From Python, `get_initializer_jobs()` in `pyrit.setup` shows which are still running. To wait for one, call `await get_initializer_jobs().wait_async(initializer)` with the initializer you passed to `initialize_pyrit_async`.
+From Python, `get_initializer_jobs()` in `pyrit.setup` shows which are still running. To wait for one, call `await get_initializer_jobs().wait_async(initializer)` with the initializer you passed to `initialize_pyrit_async`. That returns even if the initializer failed, so if your script needs the result, set `initializer.background = False` before you initialize; setup then waits and raises the error.
 
 ```{important}
 The default initializers were consolidated and renamed as part of the cleanup leading up to the **v1.0.0** release. Configurations created before v1.0.0 may still reference the removed names `simple`, `airt`, `scenario_technique`, or `scenario_objective_list` — replace them with the current initializers listed above.
@@ -159,7 +159,7 @@ initializers:
 
 #### Target Capability Detection
 
-`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. It runs [in the background](#background-initializers), sending each target small test requests, one target at a time, and applies what the target supports. On `pyrit_backend`, it starts after saved targets are restored, so it checks those too.
+`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. It runs [in the background](#background-initializers), sending each target small test requests, one target at a time, and applies what the target supports. The Targets table shows which targets are waiting or being checked. On `pyrit_backend`, detection starts after saved targets are restored, so it checks those too.
 
 The requests can incur provider charges each time PyRIT starts. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets.
 

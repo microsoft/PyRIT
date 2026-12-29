@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from functools import partial
 
 from pyrit.common.azure_storage import redact_urls
-from pyrit.setup.background_jobs import BackgroundJobs, JobEnding, JobResult
+from pyrit.common.background_jobs import BackgroundJobs, JobEnding, JobResult
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
@@ -98,4 +98,4 @@ async def _log_ending_async(result: JobResult[None], *, name: str) -> None:
         reason = f"{type(result.error).__name__}: {redact_urls(str(result.error))}"
         logger.error(f"Background initializer {name} failed: {reason}")
     else:
-        logger.info(f"Background initializer {name} was stopped before it finished; it runs again at the next start")
+        logger.info(f"Background initializer {name} was stopped before it finished")

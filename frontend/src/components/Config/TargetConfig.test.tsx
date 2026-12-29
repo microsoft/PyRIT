@@ -197,6 +197,18 @@ describe("TargetConfig", () => {
     ).toBeInTheDocument();
   });
 
+  it("should follow the detection that is running when the page opens, and still allow a new target", async () => {
+    mockedTargetsApi.listTargets.mockResolvedValue({
+      items: [{ ...sampleTargets[0], capability_detection_state: "checking" }, sampleTargets[1]],
+      pagination: { limit: 200, has_more: false },
+    });
+    render(<TestWrapper><TargetConfig {...defaultProps} /></TestWrapper>);
+
+    expect(await screen.findByText("Checking...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New Target" })).toBeEnabled();
+    expect(mockedTargetsApi.detectCapabilities).not.toHaveBeenCalled();
+  });
+
   it("should retain a detection completed during an older registry fetch", async () => {
     const user = userEvent.setup();
     const updated: TargetInstance = {

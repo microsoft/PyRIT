@@ -6,9 +6,12 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
+from pyrit.registry import TargetRegistry
 from pyrit.setup import (
     IN_MEMORY,
     ConfigurationLoader,
@@ -146,6 +149,35 @@ async def test_initializing_again_stops_what_still_runs_async(caplog: pytest.Log
 
     assert "Background initializer _RecordInBackground was stopped before it finished" in caplog.text
     assert ran == ["second"]
+
+
+def test_setup_works_after_another_event_loop_left_an_initializer_running(patch_central_database: None) -> None:
+    ran: list[str] = []
+    abandoned = asyncio.new_event_loop()
+    left = _RecordInBackground(ran=ran, name="left", gate=asyncio.Event())
+    abandoned.run_until_complete(_initialize_async(left))
+    pending = asyncio.all_tasks(abandoned)
+
+    async def initialize_again_async() -> None:
+        await _initialize_async(_RecordInBackground(ran=ran, name="second"))
+        await _finish_async()
+
+    try:
+        asyncio.run(asyncio.wait_for(initialize_again_async(), timeout=TEST_WATCHDOG_SECONDS))
+    finally:
+        for task in pending:
+            task.cancel()
+        abandoned.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        abandoned.close()
+
+    assert ran == ["second"]
+
+
+async def test_initializing_again_stops_capability_detection_async() -> None:
+    with patch.object(TargetRegistry, "stop_capability_detection_async", AsyncMock()) as stop:
+        await _initialize_async()
+
+    stop.assert_awaited_once()
 
 
 def test_configuration_can_make_startup_wait() -> None:

@@ -22,6 +22,8 @@ name, endpoint, model name, generation params, inner-target identifiers) and is
 embedded ``TargetCapabilities``.
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from pyrit.models.catalog.registry_recipe import RegistryEntryOrigin
@@ -97,6 +99,13 @@ class TargetInstance(BaseModel):
         description=(
             "Why the latest capability detection failed, so the target kept the capabilities it had. Null when it "
             "didn't fail, and after the target's credentials change"
+        ),
+    )
+    capability_detection_state: Literal["waiting", "checking"] | None = Field(
+        None,
+        description=(
+            "Whether the target is waiting for capability detection or being checked, whoever started it. Null when "
+            "no detection is queued"
         ),
     )
     origin: RegistryEntryOrigin | None = Field(

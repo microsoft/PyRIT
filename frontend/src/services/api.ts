@@ -566,6 +566,7 @@ export const savedEntriesApi = {
 }
 
 export const targetsApi = {
+  /** Starts the checks and returns before they finish; the target's detection state then says how far they are. */
   detectCapabilities: async (target: TargetInstance): Promise<TargetInstance> => {
     const response = await apiClient.post<TargetInstance>(
       `/targets/${encodeURIComponent(target.target_registry_name)}/detect-capabilities`,
