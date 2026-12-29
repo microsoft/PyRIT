@@ -7,6 +7,7 @@ import { scenarioSuitesApi } from '@/services/api'
 import { useRuntime } from '@/hooks/useRuntime'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { readUserPreferences } from '@/utils/userPreferences'
+import { capabilities } from '@/test-utils/promptGenerationFixtures'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
   LaunchValueSource,
@@ -250,6 +251,35 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')
     await user.click(screen.getByRole('button', { name: 'Launch' }))
     expect(mockLaunch).toHaveBeenCalledWith('nightly_suite', expect.objectContaining({ target_name: 'adversarial-target' }))
+    expect(mockLaunch.mock.calls[0][1]).not.toHaveProperty('adversarial_target_name')
+  })
+
+  it('keeps the adversarial target it showed when detection finds that it cannot be used', async () => {
+    const user = userEvent.setup()
+    const rendered = render(dialog({
+      defaultObjectiveTarget: OBJECTIVE_TARGET, defaultAdversarialTarget: ADVERSARIAL_TARGET,
+    }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled())
+    mockGetReadiness.mockImplementation(async (_suite: string, request: ScenarioSuiteReadinessRequest) => ({
+      bindings: [], issues: request.adversarial_target_name === undefined ? [] : [{
+        role: 'adversarial_target', component: 'adversarial-target',
+        reason: 'Default adversarial target must support multi_turn.', remediation: 'Select an available compatible target.',
+      }],
+    }))
+
+    const singleTurn = { ...ADVERSARIAL_TARGET, capabilities: capabilities({ supports_multi_turn: false }) }
+    // The app's saved default resolves to nothing once it isn't multi-turn.
+    rendered.rerender(dialog({ targets: [OBJECTIVE_TARGET, singleTurn], defaultObjectiveTarget: OBJECTIVE_TARGET }))
+
+    const picker = screen.getByRole('combobox', { name: 'Adversarial Target' })
+    expect(picker).toHaveDisplayValue('Unavailable: adversarial-target')
+    expect(await screen.findByLabelText('Preset configuration issues'))
+      .toHaveTextContent('Default adversarial target must support multi_turn.')
+    expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
+
+    await user.selectOptions(picker, 'Use server default')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Launch' }))
     expect(mockLaunch.mock.calls[0][1]).not.toHaveProperty('adversarial_target_name')
   })
 

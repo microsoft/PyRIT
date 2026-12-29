@@ -1751,6 +1751,40 @@ describe('ScenarioDetail', () => {
     if (!name) expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
   })
 
+  it('keeps and flags the adversarial target when detection finds that it cannot be used', async () => {
+    const user = userEvent.setup()
+    const adversary = makeAdversarialTarget('adversary')
+    const singleTurn = { ...adversary, capabilities: { ...adversary.capabilities!, supports_multi_turn: false } }
+    const view = renderDetail('/scanner/launch/foundry.red_team_agent', {
+      targets: [makeTarget('target-a'), adversary], defaultAdversarialTarget: adversary,
+    })
+    const picker = await screen.findByRole('combobox', { name: 'Adversarial Target' })
+    expect(picker).toHaveValue('adversary')
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(1))
+    mockGetReadiness.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
+      bindings: [], issues: request.adversarial_target_name === undefined ? [] : [{
+        role: 'adversarial_target', component: 'adversary',
+        reason: 'Default adversarial target must support multi_turn.', remediation: 'Select an available compatible target.',
+      }],
+    }))
+
+    view.updateDefaults({ targets: [makeTarget('target-a'), singleTurn], defaultAdversarialTarget: null })
+
+    expect(picker).toHaveDisplayValue('Unavailable: adversary')
+    expect(picker).toHaveAccessibleDescription(/The selected target can't be used here\. Select another\./)
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    expect(await screen.findByTestId('launch-problems')).toHaveTextContent(
+      'Default adversarial target must support multi_turn. Select an available compatible target.Go to Adversarial Target')
+    expect(picker).toHaveAccessibleDescription(/Default adversarial target must support multi_turn\./)
+    expect(mockStartRun).not.toHaveBeenCalled()
+
+    await user.selectOptions(picker, 'Use server default')
+    await confirmRunPreview(user)
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
+  })
+
   it('ignores an ineligible adversarial default', async () => {
     renderDetail('/scanner/launch/foundry.red_team_agent', { defaultAdversarialTarget: makeTarget('target-a') })
     expect(await screen.findByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
+from pyrit.common.background_jobs import JobConflictError
 from pyrit.registry import TargetRegistry
 from pyrit.setup import (
     IN_MEMORY,
@@ -214,6 +215,17 @@ def test_setup_works_after_another_event_loop_left_an_initializer_running(patch_
         abandoned.close()
 
     assert ran == ["second"]
+
+
+async def test_failed_setup_stops_the_background_initializers_it_started_async() -> None:
+    ran: list[str] = []
+    slow = _RecordInBackground(ran=ran, name="slow", gate=asyncio.Event())
+
+    with pytest.raises(JobConflictError):
+        await _initialize_async(slow, slow)
+
+    assert not get_initializer_jobs().has_active_work()
+    assert ran == []
 
 
 async def test_initializing_again_stops_capability_detection_async() -> None:

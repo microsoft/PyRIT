@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
-import type { ScenarioReadiness, SeedGroupSelectionProblem } from '@/types'
+import type {
+  ScenarioReadiness, ScenarioRunSizeEstimateRequest, SeedGroupSelectionProblem, TargetCapabilities, TargetInstance,
+} from '@/types'
 
 /** The library's answer to whether a launch request can launch, without launching it. */
 export type Readiness =
@@ -66,6 +68,15 @@ export function readinessFailure(err: unknown): ReadinessFailure {
   return {
     state: 'error', detail: apiErrorMessage(error), status: error.status, ...(selectionProblems ? { selectionProblems } : {}),
   }
+}
+
+/** What the request's targets support, for its key: readiness reads it, and detection can change it at any time. */
+export function requestedTargetCapabilities(
+  request: Pick<ScenarioRunSizeEstimateRequest, 'target_name' | 'adversarial_target_name'>, targets: TargetInstance[],
+): (TargetCapabilities | null | undefined)[] {
+  return targets
+    .filter(({ target_registry_name: name }) => name === request.target_name || name === request.adversarial_target_name)
+    .map(({ capabilities }) => capabilities)
 }
 
 /**

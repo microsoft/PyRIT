@@ -1267,8 +1267,13 @@ async def test_apply_detects_the_new_registrys_targets_async(
     config = await runtime._load_async()
     config.apply_prepared_reinitialization_async.side_effect = reinitialize_async
     lifecycle_module.close_services_async.side_effect = _forget_registry_services_async
-    discover = AsyncMock(return_value=startup_chat.capabilities)
+    states: list[str] = []
 
+    async def discover_async(**_: object) -> TargetCapabilities:
+        states.append(runtime.state)
+        return startup_chat.capabilities
+
+    discover = AsyncMock(side_effect=discover_async)
     with patch("pyrit.prompt_target.discover_target_capabilities_async", discover):
         await apply_async(runtime)
         assert (runtime.state, runtime.outcome) == ("ready", "success"), runtime.message
@@ -1276,6 +1281,8 @@ async def test_apply_detects_the_new_registrys_targets_async(
 
     saved_chat = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
     assert [call.kwargs["target"] for call in discover.await_args_list] == [saved_chat, startup_chat]
+    # Like startup, an apply is ready before it detects in the background, and only after a detection it waits for.
+    assert states == ["ready" if background else "initializing"] * 2
 
 
 @pytest.mark.usefixtures("patch_central_database")

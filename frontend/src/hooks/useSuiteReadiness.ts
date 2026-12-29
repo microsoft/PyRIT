@@ -1,9 +1,9 @@
 import { useCallback, useMemo } from 'react'
 
 import { scenarioSuitesApi } from '@/services/api'
-import type { ScenarioReadiness, ScenarioSuiteReadinessRequest } from '@/types'
+import type { ScenarioReadiness, ScenarioSuiteReadinessRequest, TargetInstance } from '@/types'
 
-import { type Readiness, useReadinessCheck } from './useReadinessCheck'
+import { type Readiness, requestedTargetCapabilities, useReadinessCheck } from './useReadinessCheck'
 
 /** The library's readiness preview for one suite launch request. */
 export type SuiteReadiness = Exclude<Readiness, { state: 'idle' }>
@@ -21,11 +21,12 @@ const LOADING: SuiteReadiness = { state: 'loading' }
 /**
  * Ask the server whether `request` can launch suite `suiteName`, without launching it.
  * An answer for an earlier request or attempt is stale, so it reads as loading until the
- * current one arrives. Nothing is requested while `enabled` is false.
+ * current one arrives. A change in what its `targets` support asks again. Nothing is requested while `enabled` is false.
  */
 export function useSuiteReadiness(
   suiteName: string,
   request: ScenarioSuiteReadinessRequest,
+  targets: TargetInstance[],
   enabled: boolean,
 ): SuiteReadinessCheck {
   const check = useCallback(
@@ -33,7 +34,10 @@ export function useSuiteReadiness(
       scenarioSuitesApi.getReadiness(suiteName, current, signal),
     [suiteName],
   )
-  const requestKey = useMemo(() => JSON.stringify([suiteName, request]), [suiteName, request])
+  const requestKey = useMemo(
+    () => JSON.stringify([suiteName, request, requestedTargetCapabilities(request, targets)]),
+    [suiteName, request, targets],
+  )
   const { readiness, shown, retry } = useReadinessCheck({ request, requestKey, check, enabled })
   return { readiness: readiness.state === 'idle' ? LOADING : readiness, shown, retry }
 }

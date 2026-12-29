@@ -182,11 +182,13 @@ export default function LaunchSuiteDialog({
       : targets.find((target: TargetInstance) => target.target_registry_name === selectedTargetName) ?? null,
     targets,
   )
-  const adversarialTargetName = initialTargetName(
-    selectedAdversarialTargetName === undefined ? defaultAdversarialTarget
-      : adversarialTargets.find((target: TargetInstance) => target.target_registry_name === selectedAdversarialTargetName) ?? null,
-    adversarialTargets,
-  )
+  const defaultAdversarialTargetName = initialTargetName(defaultAdversarialTarget, adversarialTargets)
+  // Once shown, the default stays selected. Otherwise, if detection finds that it isn't multi-turn, the launch would
+  // use the server default instead without the user choosing that.
+  if (selectedAdversarialTargetName === undefined && defaultAdversarialTargetName !== '') {
+    setAdversarialTargetName(defaultAdversarialTargetName)
+  }
+  const adversarialTargetName = selectedAdversarialTargetName ?? defaultAdversarialTargetName
   const [maxConcurrency, setMaxConcurrency] = useState(DEFAULT_MAX_CONCURRENCY)
   const [maxRetries, setMaxRetries] = useState(DEFAULT_MAX_RETRIES)
   const [scorerOverride, setScorerOverride] = useState<RegisteredComponentReference | null>(null)
@@ -199,7 +201,7 @@ export default function LaunchSuiteDialog({
     ...(scorerOverride ? { objective_scorer: scorerOverride } : {}),
   }), [suite.version, members, targetName, adversarialTargetName, scorerOverride])
   const { readiness, shown: shownReadiness, retry: retryReadiness } = useSuiteReadiness(
-    suite.suite.name, readinessRequest, !staleSelection && runtime.ready,
+    suite.suite.name, readinessRequest, targets, !staleSelection && runtime.ready,
   )
   // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
   const suiteChanged = readiness.state === 'error' && readiness.status === 409

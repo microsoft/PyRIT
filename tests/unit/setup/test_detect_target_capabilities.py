@@ -3,18 +3,23 @@
 
 """Tests for the DetectTargetCapabilities initializer."""
 
+import asyncio
 import logging
 from collections.abc import Callable, Iterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from unit.async_utils import wait_for_event_async
 from unit.mocks import MockPromptTarget
 
 from pyrit.auth import caller_principal_scope
+from pyrit.common import Singleton
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import TargetCapabilities
 from pyrit.prompt_target import PromptTarget, RoundRobinTarget
 from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError
 from pyrit.registry import TargetRegistry, owner_metadata
+from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import DetectTargetCapabilities
 
 _DISCOVER = "pyrit.prompt_target.discover_target_capabilities_async"
@@ -58,6 +63,47 @@ async def test_detection_applies_what_every_registered_target_supports_async(reg
 
     assert first.capabilities.supports_json_output
     assert second.capabilities.supports_json_output
+
+
+@pytest.mark.parametrize("memory_is_new", [True, False])
+async def test_stopping_setup_while_it_detects_stops_the_checks_before_memory_closes_async(
+    registry: TargetRegistry, monkeypatch: pytest.MonkeyPatch, memory_is_new: bool
+) -> None:
+    for name in ("first", "second"):
+        registry.instances.register(_ProbedTarget(id=name), name=name)
+    if memory_is_new:
+        monkeypatch.setattr(CentralMemory, "_memory_instance", None)
+        monkeypatch.setattr(Singleton, "_instances", {})
+    initializer = DetectTargetCapabilities()
+    initializer.background = False
+    checking = asyncio.Event()
+    events: list[str] = []
+    dispose_engine_async = SQLiteMemory.dispose_engine_async
+
+    async def discover_async(**_: object) -> None:
+        events.append("check started")
+        checking.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("check stopped")
+
+    async def dispose_async(memory: SQLiteMemory) -> None:
+        events.append("memory closed")
+        await dispose_engine_async(memory)
+
+    with patch(_DISCOVER, discover_async), patch.object(SQLiteMemory, "dispose_engine_async", dispose_async):
+        setup = asyncio.create_task(
+            initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=[initializer], load_defaults=False)
+        )
+        await wait_for_event_async(event=checking, tasks=[setup])
+        setup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await setup
+
+    assert events == ["check started", "check stopped", *(["memory closed"] if memory_is_new else [])]
+    entries = registry.instances.get_all_instances()
+    assert [registry.get_capability_detection_state(entry.instance) for entry in entries] == [None, None]
 
 
 async def test_failed_target_keeps_its_capabilities_and_the_rest_are_checked_async(

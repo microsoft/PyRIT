@@ -45,7 +45,7 @@ import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { useScenarioDetail } from '@/hooks/useScenarioDetail'
 import { useScenarioPreset } from '@/hooks/useScenarioPreset'
 import {
-  type ReadinessFailure, readinessErrorMessage, readinessRetryable, useReadinessCheck,
+  type ReadinessFailure, readinessErrorMessage, readinessRetryable, requestedTargetCapabilities, useReadinessCheck,
 } from '@/hooks/useReadinessCheck'
 import { useScenarioLaunch } from '@/hooks/useScenarioLaunch'
 import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from '@/hooks/useScenarioRunEstimate'
@@ -708,11 +708,12 @@ function ScenarioLaunchForm({
     }),
     [launchInput, prepareDatasetsInBackground, datasetSelectionMessage],
   )
-  // Readiness is the library's verdict on whether the scan can launch. Loading a dataset changes what it reads, so
-  // the selected datasets that aren't loaded are part of the key.
-  const readinessKey = estimateRequestKey === null ? null : JSON.stringify([
+  // Readiness is the library's verdict on whether the scan can launch. Loading a dataset or detecting what a target
+  // supports changes what it reads, so the selected datasets that aren't loaded and the capabilities are in the key.
+  const readinessKey = estimateRequest === null ? null : JSON.stringify([
     estimateRequestKey,
     selectedDatasetNames.filter((name) => datasetMetadata.items.some((item) => item.name === name && !item.loaded)),
+    requestedTargetCapabilities(estimateRequest, targets),
   ])
   const checkReadiness = useCallback(
     (request: ScenarioRunSizeEstimateRequest, signal: AbortSignal) =>
