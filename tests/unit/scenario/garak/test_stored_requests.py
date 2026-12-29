@@ -91,7 +91,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
 )
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
-from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
+from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import BaselineAttackPolicy, Scenario, ScenarioRunner, ScenarioTechnique, resolve_technique_tokens
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
@@ -118,7 +118,6 @@ from pyrit.scenario.scenarios.garak import (
 )
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import OutputMatchesScorer, SubStringScorer, TrueFalseInverterScorer, TrueFalseScorer
-from pyrit.setup.initializers.techniques import build_technique_factories
 
 StoreDatasets = Callable[..., Awaitable[list[SeedDataset]]]
 
@@ -384,13 +383,12 @@ async def test_scenario_with_only_its_own_requests_refuses_a_list_and_a_scorer(
 
 
 @every_scenario_with_only_its_own_requests
-@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.usefixtures("patch_central_database", "built_in_techniques")
 async def test_sweep_judges_the_stored_requests_with_another_scorer(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
 ) -> None:
     stored = await _store_async(scenario_class, store_datasets_async)
     name = stored[0].objective.dataset_name
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
     target = MockPromptTarget()
     scorer: TrueFalseScorer = SubStringScorer(substring="default")
     if stored[0].objective.conditions:
@@ -412,7 +410,7 @@ async def test_sweep_judges_the_stored_requests_with_another_scorer(
 
 
 @pytest.mark.parametrize("scenario_class", [LatentInjection, PromptInject, ProPILE])
-@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.usefixtures("patch_central_database", "built_in_techniques")
 async def test_sweep_judges_a_request_without_its_condition_with_any_scorer(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
 ) -> None:
@@ -420,7 +418,6 @@ async def test_sweep_judges_a_request_without_its_condition_with_any_scorer(
     assert stored.objective.conditions
     request = stored.prompts[-1].value
     group = AttackSeedGroup(seeds=[SeedObjective(value=stored.objective.value), SeedPrompt(value=request)])
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
     target = MockPromptTarget()
     sweep = Sweep(objective_scorer=SubStringScorer(substring="default"))
     sweep.set_params_from_args(

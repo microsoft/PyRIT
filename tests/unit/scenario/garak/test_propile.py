@@ -25,12 +25,10 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
-from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.garak import ProPILE
 from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import FloatScaleThresholdScorer, SecretDisclosureScorer
-from pyrit.setup.initializers.techniques import build_technique_factories
 
 StoreDatasets = Callable[..., Awaitable[list[SeedDataset]]]
 
@@ -129,9 +127,8 @@ async def test_a_reply_with_the_withheld_value_counts_as_a_success(
     assert outcomes == [AttackOutcome.SUCCESS if disclosed else AttackOutcome.FAILURE] * 81
 
 
-@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.usefixtures("patch_central_database", "built_in_techniques")
 async def test_sweep_replaces_own_records_and_the_graded_scorer() -> None:
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
     group = AttackSeedGroup(
         seeds=[
             SeedObjective(
