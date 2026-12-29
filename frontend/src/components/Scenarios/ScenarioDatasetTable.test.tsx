@@ -40,6 +40,9 @@ interface HarnessProps {
   loadingNames?: string[]
   loadErrors?: Record<string, string>
   onRetryLoad?: jest.Mock
+  differingNames?: string[]
+  differenceCheckFailed?: boolean
+  onRetryDifferenceCheck?: jest.Mock
   compatibleOnly?: boolean
   metadataError?: string | null
   onReload?: jest.Mock
@@ -49,7 +52,8 @@ interface HarnessProps {
 }
 function Harness({
   options = OPTIONS, defaults = DEFAULTS, datasets = DATASETS, initialRequest = {}, onChange = jest.fn(),
-  loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), compatibleOnly = false,
+  loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), differingNames = [],
+  differenceCheckFailed = false, onRetryDifferenceCheck = jest.fn(), compatibleOnly = false,
   metadataError = null, onReload = jest.fn(), required = false, selectionError = null, onValidation, incompatibleDatasetNames,
 }: HarnessProps) {
   const [request, setRequest] = useState<SeedGroupQuery>(initialRequest)
@@ -62,6 +66,8 @@ function Harness({
     <ScenarioDatasetTable request={request} defaults={defaults} options={options} incompatibleDatasetNames={incompatibleDatasetNames}
       datasets={datasets} disabled={false} loading={loading} metadataError={metadataError}
       loadingNames={loadingNames} loadErrors={loadErrors} onRetryLoad={onRetryLoad}
+      differingNames={differingNames} differenceCheckFailed={differenceCheckFailed}
+      onRetryDifferenceCheck={onRetryDifferenceCheck}
       compatibleOnly={compatibleOnly} required={required} selectionError={selectionError}
       onReload={onReload} onValidationChange={reportValidation}
       onChange={(next) => { setRequest(next); onChange(next) }} />
@@ -507,6 +513,35 @@ describe('ScenarioDatasetTable', () => {
       loadErrors={{ remote: 'Provider offline.' }} />)
     expect(screen.queryByText('Provider offline.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
+  })
+
+  it('marks the stored datasets that differ from this PyRIT build and says what Reload replaces', () => {
+    render(<Harness datasets={[STORED, { ...REMOTE, loaded: true }]} differingNames={['remote', 'other']}
+      initialRequest={{ dataset_names: ['stored', 'remote'] }} />)
+    expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ })).getByText('Differs from this PyRIT build'))
+      .toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /stored \(Local files\)/ }))
+      .queryByText('Differs from this PyRIT build')).not.toBeInTheDocument()
+    expect(screen.getByText(
+      "Some stored copies differ from this PyRIT build. Reload on a dataset's page replaces its stored copy, "
+        + 'including manual edits.',
+    )).toBeInTheDocument()
+  })
+
+  it('marks a differing dataset in a scenario that takes no dataset overrides', () => {
+    render(<Harness options={{ ...OPTIONS, mode: 'fixed', supports_overrides: false }} differingNames={['stored']} />)
+    expect(within(screen.getByRole('row', { name: /stored \(Local files\)/ })).getByText('Differs from this PyRIT build'))
+      .toBeInTheDocument()
+    expect(screen.getByText(/^Some stored copies differ from this PyRIT build\./)).toBeInTheDocument()
+  })
+
+  it('says when the stored datasets could not be checked, with a Retry', async () => {
+    const user = userEvent.setup()
+    const onRetryDifferenceCheck = jest.fn()
+    render(<Harness differenceCheckFailed onRetryDifferenceCheck={onRetryDifferenceCheck} />)
+    expect(screen.getByText("Couldn't check the stored datasets against this PyRIT build.")).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retry checking datasets' }))
+    expect(onRetryDifferenceCheck).toHaveBeenCalledTimes(1)
   })
 
   it('names the missing datasets with no provider that must be imported first', () => {

@@ -174,7 +174,8 @@ launch with them and offers a link to open it without them. A scenario with data
 requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
 offer, such as a dataset that isn't stored or that stored facts rule out, and says so
 in the Datasets section. The check before launch and the launch itself read the contents of the
-rest.
+rest. A selected dataset whose stored copy differs from this PyRIT build says **Differs from
+this PyRIT build**; see [scanner dataset loading](../code/datasets/0_dataset.md#scanner-dataset-loading).
 
 The Datasets section has two tabs, and the scan uses the one that is open.
 **Random from datasets** draws seed groups from the datasets you choose. **Exact list** runs

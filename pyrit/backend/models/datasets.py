@@ -108,6 +108,14 @@ class DatasetLoadRequest(BaseModel):
     )
 
 
+class DatasetsDifferingFromPackagedResponse(BaseModel):
+    """Stored datasets whose stored copy differs from the version this PyRIT build installs."""
+
+    names: list[str] = Field(
+        ..., description="The requested stored datasets whose stored copy differs from the installed version"
+    )
+
+
 @dataclass(frozen=True)
 class DatasetUploadLimits:
     """Positive environment-configured limits, in bytes except for prompt count."""

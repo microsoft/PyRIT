@@ -36,6 +36,7 @@ import TargetSelect from '@/components/Config/TargetSelect'
 import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
 import { useConversationDraft } from '@/hooks/useConversationDraft'
 import { useDatasetAutoLoad } from '@/hooks/useDatasetAutoLoad'
+import { useDatasetsDifferingFromPackaged } from '@/hooks/useDatasetsDifferingFromPackaged'
 import { useExactSeedGroupProblems } from '@/hooks/useExactSeedGroupProblems'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
@@ -692,6 +693,7 @@ function ScenarioLaunchForm({
   // An exact list's datasets are already named by its seed groups, so none are chosen or loaded here.
   const selectedDatasetNames = queriedDatasetNames(seedGroupEdits, datasetDefaults).filter(() => seedGroupList === null)
   const chosenDatasetNames = selectedDatasetNames.filter((name) => !datasetDefaults.required_datasets.includes(name))
+  const datasetDifferences = useDatasetsDifferingFromPackaged(selectedDatasetNames)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
   // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
   const minimumDatasets = scenario.dataset_options?.min_selected ?? 0
@@ -1342,6 +1344,8 @@ function ScenarioLaunchForm({
                 datasets={datasetMetadata.items} disabled={submitting}
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
+                differingNames={datasetDifferences.names} differenceCheckFailed={datasetDifferences.failed}
+                onRetryDifferenceCheck={datasetDifferences.retry}
                 {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly} incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
                 required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}

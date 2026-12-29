@@ -53,6 +53,7 @@ import type {
   DatasetListResponse,
   DatasetManifest,
   DatasetMutationResponse,
+  DatasetsDifferingFromPackagedResponse,
   SeedGroupDetailResponse,
   SeedGroupListParams,
   SeedGroupListResponse,
@@ -1303,6 +1304,17 @@ export const datasetsApi = {
       params: dataset_name === undefined ? { loaded_only } : { loaded_only, dataset_name },
       signal,
     }))
+    return response.data
+  },
+
+  /** Checks which of the named stored datasets differ from the version this PyRIT build installs. */
+  listDifferingFromPackaged: async (
+    names: readonly string[], signal?: AbortSignal,
+  ): Promise<DatasetsDifferingFromPackagedResponse> => {
+    const response = await apiClient.get<DatasetsDifferingFromPackagedResponse>(
+      '/datasets/differing-from-packaged',
+      withConfig({ params: { name: names }, paramsSerializer: { indexes: null }, signal }),
+    )
     return response.data
   },
 
