@@ -24,6 +24,8 @@ interface CapabilityTagsProps {
 export default function CapabilityTags({ capabilities }: CapabilityTagsProps) {
   const styles = useCapabilityTagsStyles()
   const narrow = useMediaQuery(NARROW_SCREEN_QUERY)
+  // On a touch screen, the mouse events that follow a tap would close a list that opens on hover, so only a tap opens it.
+  const canHover = !useMediaQuery('(hover: none)')
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const surface = useRef<HTMLDivElement>(null)
@@ -42,13 +44,13 @@ export default function CapabilityTags({ capabilities }: CapabilityTagsProps) {
         </Tooltip>
       ))}
       <Popover
-        openOnHover
+        openOnHover={canHover}
         // Beside the button, so the list doesn't cover the row's Hide and Delete buttons, which needs more room than a phone has.
         positioning={{ autoSize: 'height', position: narrow ? 'above' : 'before' }}
         open={open}
         onOpenChange={(event, data) => {
           // Hovering already opened the list, so clicking the button keeps it open instead of closing it.
-          const clicked = event.type === 'click' && event.target instanceof Node && trigger.current?.contains(event.target)
+          const clicked = canHover && event.type === 'click' && event.target instanceof Node && trigger.current?.contains(event.target)
           setOpen(data.open || clicked === true)
         }}
       >

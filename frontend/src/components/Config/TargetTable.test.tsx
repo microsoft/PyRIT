@@ -684,6 +684,64 @@ describe('TargetTable', () => {
     await waitFor(() => expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument())
   })
 
+  describe('capability list with a pointer', () => {
+    const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation()
+
+    /** Render one target on a touch screen or a screen that can hover, and return the button that opens its list. */
+    function renderListButton({ touch }: { touch: boolean }): HTMLElement {
+      jest.mocked(window.matchMedia).mockImplementation((query: string) => (
+        { ...defaultMatchMedia?.(query), matches: touch && query === '(hover: none)' } as MediaQueryList
+      ))
+      render(
+        <TestWrapper>
+          <TargetTable {...defaultProps} targets={[makeModalityTarget('chat', ['text'], ['text'])]} />
+        </TestWrapper>
+      )
+      return screen.getByRole('button', { name: 'Capability details' })
+    }
+
+    /** Wait longer than the list stays open after the pointer leaves. */
+    async function waitPastHoverClose(): Promise<void> {
+      await act(async () => { await jest.advanceTimersByTimeAsync(2000) })
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      if (defaultMatchMedia) jest.mocked(window.matchMedia).mockImplementation(defaultMatchMedia)
+    })
+
+    it('should close the list after a mouse pointer leaves it', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const button = renderListButton({ touch: false })
+
+      await user.hover(button)
+      expect(screen.getByLabelText('All capabilities')).toBeInTheDocument()
+      await user.unhover(button)
+      await waitPastHoverClose()
+
+      expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument()
+    })
+
+    it('should keep the list open after a tap on a touch screen until a second tap', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const button = renderListButton({ touch: true })
+
+      // A tap also sends the events of a mouse that reaches, clicks, and leaves the button.
+      await user.click(button)
+      await user.unhover(button)
+      await waitPastHoverClose()
+      expect(screen.getByLabelText('All capabilities')).toBeInTheDocument()
+
+      await user.click(button)
+      await waitPastHoverClose()
+      expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument()
+    })
+  })
+
   it('should render modality icons with tooltips for inputs and outputs', () => {
     render(
       <TestWrapper>
