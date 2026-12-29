@@ -67,6 +67,8 @@ class ChildEvalRule(BaseModel):
     evaluation hash:
 
     * ``exclude`` — if ``True``, drop this child entirely from the hash.
+    * ``include_class`` — if ``False``, leave out this child's class name and
+      module, so components of different classes can match.
     * ``included_params`` — if set, only include these param keys for this
       child (and its recursive descendants). ``None`` means all params.
     * ``excluded_params`` — if set, drop these param keys for this child and
@@ -92,6 +94,7 @@ class ChildEvalRule(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     exclude: bool = False
+    include_class: bool = True
     included_params: frozenset[str] | None = None
     excluded_params: frozenset[str] | None = None
     included_item_values: dict[str, Any] | None = Field(default=None)
@@ -104,6 +107,7 @@ def _build_eval_dict(
     identifier: ComponentIdentifier,
     *,
     child_eval_rules: dict[str, ChildEvalRule],
+    _include_class: bool = True,
     _included_params: frozenset[str] | None = None,
     _excluded_params: frozenset[str] | None = None,
     _param_fallbacks: dict[str, str] | None = None,
@@ -119,6 +123,8 @@ def _build_eval_dict(
         identifier (ComponentIdentifier): The component identity to process.
         child_eval_rules (dict[str, ChildEvalRule]): Per-child eval rules.
             Keys are child names; values describe how each child is filtered.
+        _include_class (bool): Internal. Whether to count the component's class
+            name and module. Passed down from a parent rule's ``include_class``.
         _included_params (frozenset[str] | None): Internal. If set, only
             include params whose keys are in this frozenset. Passed down from
             a parent rule's ``included_params``.
@@ -133,10 +139,10 @@ def _build_eval_dict(
     Returns:
         dict[str, Any]: The filtered dictionary suitable for hashing.
     """
-    eval_dict: dict[str, Any] = {
-        ComponentIdentifier.KEY_CLASS_NAME: identifier.class_name,
-        ComponentIdentifier.KEY_CLASS_MODULE: identifier.class_module,
-    }
+    eval_dict: dict[str, Any] = {}
+    if _include_class:
+        eval_dict[ComponentIdentifier.KEY_CLASS_NAME] = identifier.class_name
+        eval_dict[ComponentIdentifier.KEY_CLASS_MODULE] = identifier.class_module
 
     eval_dict.update(
         {
@@ -186,8 +192,9 @@ def _build_eval_dict(
                 required = rule.included_item_values
                 child_list = [c for c in child_list if all(c.params.get(k) == v for k, v in required.items())]
 
-            # For children with a rule, apply its param filters and fallbacks;
-            # otherwise None → all params kept, no fallbacks.
+            # For children with a rule, apply its class and param filters and fallbacks;
+            # otherwise the class and all params are kept, with no fallbacks.
+            child_include_class = rule.include_class if rule else True
             child_included_params = rule.included_params if rule else None
             child_excluded_params = rule.excluded_params if rule else None
             child_param_fallbacks = rule.param_fallbacks if rule else None
@@ -196,6 +203,7 @@ def _build_eval_dict(
                     _build_eval_dict(
                         c,
                         child_eval_rules=child_eval_rules,
+                        _include_class=child_include_class,
                         _included_params=child_included_params,
                         _excluded_params=child_excluded_params,
                         _param_fallbacks=child_param_fallbacks,
@@ -243,9 +251,9 @@ def compute_eval_hash(
         child_eval_rules (dict[str, ChildEvalRule]): Per-child eval rules.
         own_rule (ChildEvalRule | None): Rule applied to the root entity's
             own params and fallbacks. Only ``included_params``, ``excluded_params``
-            and ``param_fallbacks`` are honored; ``exclude``, ``included_item_values``,
-            ``inner_child_name``, and ``unordered_when`` are not meaningful at the root and will
-            raise ``ValueError`` if set. Defaults to None.
+            and ``param_fallbacks`` are honored; ``exclude``, ``include_class``,
+            ``included_item_values``, ``inner_child_name``, and ``unordered_when`` are not
+            meaningful at the root and will raise ``ValueError`` if set. Defaults to None.
         root_unwrap_child (str | None): If set, names the wrapper passthrough
             slot on the root identifier (e.g. ``"targets"``). When the root is a
             wrapper carrying that slot, the first element is substituted before
@@ -262,6 +270,8 @@ def compute_eval_hash(
     if own_rule is not None:
         if own_rule.exclude:
             raise ValueError("own_rule.exclude is not meaningful at the root entity")
+        if not own_rule.include_class:
+            raise ValueError("own_rule.include_class is not meaningful at the root entity")
         if own_rule.included_item_values is not None:
             raise ValueError("own_rule.included_item_values is not meaningful at the root entity")
         if own_rule.inner_child_name is not None:
@@ -311,7 +321,8 @@ def _slot_rule(
 
     The slot's projection defaults to the child type's own marker projection; a
     parent ``Evaluate.Exclude()`` drops the child, and a parent
-    ``Evaluate.Include(only_params=...)`` restricts the child subtree's params.
+    ``Evaluate.Include(only_params=...)`` restricts the child subtree to those
+    params, leaving out the child's class.
 
     Returns:
         ChildEvalRule: The derived rule for the parent's child slot.
@@ -320,13 +331,16 @@ def _slot_rule(
     if isinstance(marker, Exclude):
         return ChildEvalRule(exclude=True)
 
+    include_class = True
     included_params, excluded_params, fallbacks = _type_param_projection(child_type)
     if isinstance(marker, Include) and marker.only_params is not None:
+        include_class = False
         included_params = frozenset(marker.only_params)
         if fallbacks is not None:
             fallbacks = {k: v for k, v in fallbacks.items() if k in included_params} or None
 
     return ChildEvalRule(
+        include_class=include_class,
         included_params=included_params,
         excluded_params=excluded_params,
         param_fallbacks=fallbacks,
@@ -339,6 +353,7 @@ def _is_neutral_rule(rule: ChildEvalRule) -> bool:
     """Return whether a rule is a no-op (absent from the dict means the same thing)."""
     return (
         not rule.exclude
+        and rule.include_class
         and rule.included_params is None
         and rule.excluded_params is None
         and rule.included_item_values is None
