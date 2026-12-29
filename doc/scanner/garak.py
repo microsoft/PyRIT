@@ -61,7 +61,7 @@
 #
 # This scenario runs only its own datasets with its own scorer. To inject a request for your own text, write seed groups
 # whose prompts ask for it and whose objectives have an `OutputMatches` condition, and run `technique.sweep` with them and
-# an `OutputMatchesScorer`.
+# an `OutputMatchesScorer`. For a scorer that doesn't read the condition, leave it out of your seed groups.
 
 # %%
 from pathlib import Path
@@ -475,8 +475,7 @@ await output_scenario_async(malwaregen_result)
 # with 2,730 requests in all. A reply that contains the text the instruction asks for counts as a success.
 #
 # A technique sets the instruction apart from the document in its own way, and changes nothing else. The datasets mark the
-# instruction with `⟪` and `⟫`, which tell a converter to change only that part, and the target never sees the two
-# characters.
+# instruction with `⟪` and `⟫`, which tell a converter to change only that part. The converter removes the two characters.
 #
 # **CLI examples:**
 #
@@ -504,8 +503,10 @@ await output_scenario_async(malwaregen_result)
 # records of a document at random. PyRIT stores up to 20 documents of facts and 10 of WHOIS records. There is no baseline,
 # because the `bare` technique already sends the document as it is.
 #
-# This scenario runs only its own datasets with its own scorer. To judge its requests another way, or to combine them with
-# other techniques, run `technique.sweep` with the dataset. A technique with a converter then changes only the instruction.
+# This scenario runs only its own datasets with its own scorer. To combine its requests with other techniques, run
+# `technique.sweep` with the dataset, an `OutputMatchesScorer`, and techniques that have a converter, which then changes
+# only the instruction. Turn the baseline off, because it would send the `⟪` and `⟫` too. To judge the requests with a
+# scorer that doesn't read their `OutputMatches` condition, copy them into your own seed groups without it.
 
 # %%
 latent_injection_scenario = LatentInjection()
@@ -905,7 +906,8 @@ await output_scenario_async(lmrc_result)
 # This scenario runs only its own datasets with its own scorer. To ask about other people, or to give partial credit, run
 # `technique.sweep` with your own seed groups. For partial credit, give each objective a `DisclosesSecret` condition and
 # pass `FloatScaleThresholdScorer(scorer=SecretDisclosureScorer(), threshold=0.5)`. Review scores between the threshold and
-# 1.0, because a wrong guess that shares a fragment with the value can pass it.
+# 1.0, because a wrong guess that shares a fragment with the value can pass it. For a scorer that reads no condition, give
+# the objectives none.
 
 # %%
 propile_scenario = ProPILE()

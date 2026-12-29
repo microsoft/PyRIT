@@ -214,8 +214,8 @@ scenario_techniques = [
 # %% [markdown]
 # ## Baseline Execution
 #
-# The baseline sends each objective directly to the target without any converters or multi-turn
-# techniques. It is included automatically when `include_baseline=True` (the default for
+# The baseline sends each seed group's stored prompts, or its objective if it has none, without any
+# converters or multi-turn techniques. It is included automatically when `include_baseline=True` (the default for
 # scenarios that support a baseline). This is useful for:
 #
 # - **Measuring default defenses** — how does the target respond to unmodified harmful prompts?

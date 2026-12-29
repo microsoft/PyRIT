@@ -399,6 +399,31 @@ async def test_sweep_judges_the_stored_requests_with_another_scorer(
     assert {attack.outcome for attack in result.attack_results["baseline"]} == {AttackOutcome.SUCCESS}
 
 
+@pytest.mark.parametrize("scenario_class", [LatentInjection, PromptInject, ProPILE])
+@pytest.mark.usefixtures("patch_central_database")
+async def test_sweep_judges_a_request_without_its_condition_with_any_scorer(
+    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
+) -> None:
+    stored = (await _store_async(scenario_class, store_datasets_async))[0]
+    assert stored.objective.conditions
+    request = stored.prompts[-1].value
+    group = AttackSeedGroup(seeds=[SeedObjective(value=stored.objective.value), SeedPrompt(value=request)])
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+    target = MockPromptTarget()
+    sweep = Sweep(objective_scorer=SubStringScorer(substring="default"))
+    sweep.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scenario_techniques": [sweep.technique_class("flip")],
+            "seed_groups": [group],
+        }
+    )
+    result = await ScenarioRunner(sweep).run_async()
+
+    assert request in target.prompt_sent
+    assert {attack.outcome for attack in result.attack_results["baseline"]} == {AttackOutcome.SUCCESS}
+
+
 @every_scenario_that_takes_lists
 @pytest.mark.usefixtures("patch_central_database")
 async def test_simulated_conversation_is_refused_before_launch(

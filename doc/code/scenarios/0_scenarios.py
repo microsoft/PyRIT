@@ -215,11 +215,11 @@ print_scenario_list(items=response.items)
 # ## Baseline Execution
 #
 # Every scenario can optionally include a **baseline attack** — a `PromptSendingAttack` that sends
-# each objective directly to the target without any converters or multi-turn techniques. This is
-# controlled by the `include_baseline` scenario parameter, supplied through the CLI, config, or
-# `set_params_from_args` before the run; when omitted, each scenario falls back to its
-# own `BASELINE_ATTACK_POLICY` class attribute (most scenarios, including `Jailbreak`, default it
-# on). See
+# each seed group's stored prompts, or its objective if it has none, without any converters or
+# multi-turn techniques. This is controlled by the `include_baseline` scenario parameter, supplied
+# through the CLI, config, or `set_params_from_args` before the run; when omitted, each scenario
+# falls back to its own `BASELINE_ATTACK_POLICY` class attribute (most scenarios, including
+# `Jailbreak`, default it on). See
 # [Common Scenario Parameters](./1_common_scenario_parameters.ipynb) for a worked example.
 #
 # Custom scenarios should choose their `BASELINE_ATTACK_POLICY` based on whether an unmodified
