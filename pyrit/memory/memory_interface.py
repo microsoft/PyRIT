@@ -1162,7 +1162,7 @@ class MemoryInterface(abc.ABC):
 
         Each entry counts the runs that its name finds in scenario history. History matches a run's registered
         name or its scenario's own name, so runs without a registered name are counted with the others of the
-        same scenario.
+        same scenario. A run that two of the listed names find is counted in both.
 
         Returns:
             list[OperationScenario]: The scenarios, sorted by registered name.
@@ -1186,10 +1186,12 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             rows = (await session.execute(statement)).all()
         partly_registered = {row.scenario_name for row in rows if row.registry_name is None}
-        rows_by_name: dict[str, list[Any]] = {}
-        for row in rows:
-            name = row.scenario_name if row.scenario_name in partly_registered else row.registry_name
-            rows_by_name.setdefault(name, []).append(row)
+        listed_names = {
+            row.scenario_name if row.scenario_name in partly_registered else row.registry_name for row in rows
+        }
+        rows_by_name = {
+            name: [row for row in rows if name in (row.registry_name, row.scenario_name)] for name in listed_names
+        }
         scenarios = [
             OperationScenario(
                 name=name,
@@ -1199,7 +1201,7 @@ class MemoryInterface(abc.ABC):
             )
             for name, named in rows_by_name.items()
         ]
-        return sorted(scenarios, key=lambda scenario: scenario.registry_names or [scenario.name])
+        return sorted(scenarios, key=lambda scenario: (scenario.registry_names or [scenario.name], scenario.name))
 
     async def get_operation_activity_async(self) -> dict[uuid.UUID, OperationActivity]:
         """

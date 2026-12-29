@@ -1356,8 +1356,12 @@ async def test_scenario_names_prefer_the_registry_name_and_read_in_batches(
             [("airt.cyber", ["airt.cyber"], 1), ("Leakage", ["airt.leakage", "custom.leakage"], 3)],
         ),
         ([("Leakage", "airt.leakage"), ("LeakageV2", "airt.leakage")], [("airt.leakage", ["airt.leakage"], 2)]),
+        (
+            [("Leakage", "airt.leakage"), ("Leakage", None), ("LeakageV2", "airt.leakage")],
+            [("Leakage", ["airt.leakage"], 2), ("airt.leakage", ["airt.leakage"], 2)],
+        ),
     ],
-    ids=["all_registered", "some_unregistered", "renamed_class"],
+    ids=["all_registered", "some_unregistered", "renamed_class", "renamed_class_some_unregistered"],
 )
 async def test_operation_scenario_counts_match_their_history_filter(
     sqlite_instance: MemoryInterface,
