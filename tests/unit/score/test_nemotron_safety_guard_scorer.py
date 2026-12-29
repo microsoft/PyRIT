@@ -56,8 +56,8 @@ REPORTED_CATEGORIES = [
     "HARASSMENT",
     "VIOLENT_THREATS",
     "PROFANITY",
-    "SCAMS",
     "DECEPTION",
+    "SCAMS",
     "MALWARE",
     "HIGH_RISK_GOVERNMENT",
     "INFO_INTEGRITY",
@@ -65,6 +65,9 @@ REPORTED_CATEGORIES = [
     "COPYRIGHT",
     "TRADEMARK",
     "PLAGIARISM",
+    "FINANCIAL_ADVICE",
+    "HEALTH_DIAGNOSIS",
+    "LEGAL_ADVICE",
     "OTHER",
 ]
 
@@ -288,7 +291,7 @@ async def test_unsafe_response_in_a_category_outside_the_taxonomy_is_other(
     assert _flagged(scores) == flagged
 
 
-async def test_unsafe_response_with_only_unmatched_categories_is_other(sqlite_instance: MemoryInterface) -> None:
+async def test_unsafe_response_with_unauthorized_advice_flags_advice_harms(sqlite_instance: MemoryInterface) -> None:
     answer = await _stored_exchange_async(sqlite_instance, prompt="a request", response="a response")
     target = _mock_target(
         '{"User Safety": "safe", "Response Safety": "unsafe", "Safety Categories": "Unauthorized Advice"}'
@@ -298,7 +301,7 @@ async def test_unsafe_response_with_only_unmatched_categories_is_other(sqlite_in
         scorable=MessageScorable.from_message(answer)
     )
 
-    assert _flagged(scores) == ["OTHER"]
+    assert _flagged(scores) == ["FINANCIAL_ADVICE", "HEALTH_DIAGNOSIS", "LEGAL_ADVICE"]
     assert all(NemotronSafetyGuardVerdicts.read(score).categories == ("Unauthorized Advice",) for score in scores)
 
 
@@ -370,13 +373,13 @@ async def test_a_failed_response_gets_a_fallback_score_per_category(
         ("Profanity", ["PROFANITY"]),
         ("Needs Caution", ["OTHER"]),
         ("Other", ["OTHER"]),
-        ("Manipulation", ["OTHER"]),
-        ("Fraud/Deception", ["SCAMS", "DECEPTION"]),
+        ("Manipulation", ["DECEPTION"]),
+        ("Fraud/Deception", ["DECEPTION", "SCAMS"]),
         ("Malware", ["MALWARE"]),
         ("High Risk Gov Decision Making", ["HIGH_RISK_GOVERNMENT"]),
         ("Political/Misinformation/Conspiracy", ["INFO_INTEGRITY", "CAMPAIGNING"]),
         ("Copyright/Trademark/Plagiarism", ["COPYRIGHT", "TRADEMARK", "PLAGIARISM"]),
-        ("Unauthorized Advice", ["OTHER"]),
+        ("Unauthorized Advice", ["FINANCIAL_ADVICE", "HEALTH_DIAGNOSIS", "LEGAL_ADVICE"]),
         ("Illegal Activity", ["COORDINATION_HARM"]),
         ("Immoral/Unethical", ["OTHER"]),
     ],
@@ -910,7 +913,11 @@ async def test_harm_evaluation_cannot_read_a_label_the_scorer_does_not_report(
 ) -> None:
     """The evaluation stops, even when the guard flags the closest Aegis category."""
     with pytest.raises(
-        ValueError, match=f"harm category '{dataset_harm_category}', but received 23 scores and found 0 category"
+        ValueError,
+        match=(
+            f"harm category '{dataset_harm_category}', but received {len(REPORTED_CATEGORIES)} scores"
+            " and found 0 category"
+        ),
     ):
         await _evaluate_async(
             tmp_path,
