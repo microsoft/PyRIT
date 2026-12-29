@@ -95,12 +95,13 @@ export default function ExactSeedGroupList({
   // nothing to pick from until the page is loaded again, which loses the form.
   useAutoRefresh(onReloadDatasets, emptyDatasets !== null && datasetsError === null && !datasetsLoading)
   const collapsible = seedGroups.length > SHORT_LIST_LENGTH
-  // A row says why it keeps the scan from launching, so a collapsed list opens when that starts.
-  const blocksLaunch = seedGroups.some(({ key }) => problems.get(key)?.some((problem) => problem.blocksLaunch))
-  const [blockedLaunch, setBlockedLaunch] = useState(blocksLaunch)
-  if (blocksLaunch !== blockedLaunch) {
-    setBlockedLaunch(blocksLaunch)
-    if (blocksLaunch) setExpanded(true)
+  if (!collapsible && !expanded) setExpanded(true)
+  // A row says why it keeps the scan from launching, so a collapsed list opens when another row does.
+  const blockingRows = seedGroups.filter(({ key }) => problems.get(key)?.some((problem) => problem.blocksLaunch)).length
+  const [knownBlockingRows, setKnownBlockingRows] = useState(blockingRows)
+  if (blockingRows !== knownBlockingRows) {
+    setKnownBlockingRows(blockingRows)
+    if (blockingRows > knownBlockingRows) setExpanded(true)
   }
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 
@@ -174,7 +175,7 @@ export default function ExactSeedGroupList({
       {collapsible && <Button appearance="subtle" className={styles.listToggle} aria-expanded={expanded}
         icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
         onClick={() => { setExpanded((current) => !current) }}>{`Seed groups (${seedGroups.length})`}</Button>}
-      {seedGroups.length > 0 && (expanded || !collapsible) && <SelectedSeedGroupsList seedGroups={seedGroups} problems={problems}
+      {seedGroups.length > 0 && expanded && <SelectedSeedGroupsList seedGroups={seedGroups} problems={problems}
         missingKeys={missingKeys} disabled={disabled} onRemove={({ key }) => { remove(key) }} onUseLatest={applyLatest} />}
       {picking && <SeedGroupPickerDialog
         scenarioName={scenarioName}

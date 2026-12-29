@@ -421,25 +421,41 @@ describe('ExactSeedGroupList', () => {
     expect(screen.queryByRole('button', { name: /^Seed groups/ })).not.toBeInTheDocument()
   })
 
-  it('opens a collapsed list when a row starts keeping the scan from launching', async () => {
+  it('opens a collapsed list each time another row keeps the scan from launching', async () => {
     const user = userEvent.setup()
     const rows = Array.from({ length: 11 }, (_, index) => storedSeedGroup(summary(`${index + 1}`)))
-    const problem: ExactSeedGroupProblem = { message: 'Needs one turn.', blocksLaunch: false, changed: false }
-    const form = (blocksLaunch: boolean) => (
+    const problem: ExactSeedGroupProblem = { message: 'Needs one turn.', blocksLaunch: true, changed: false }
+    const form = (blocked: readonly ExactSeedGroup[]) => (
       <FluentProvider theme={webLightTheme}>
-        <Harness initial={rows} problems={new Map([[rows[4].key, [{ ...problem, blocksLaunch }]]])} />
+        <Harness initial={rows} problems={new Map(rows.map((row) => [row.key, [{ ...problem, blocksLaunch: blocked.includes(row) }]]))} />
       </FluentProvider>
     )
-    const { rerender } = render(form(false))
-    const toggle = screen.getByRole('button', { name: 'Seed groups (11)' })
-    await user.click(toggle)
-    expect(screen.queryByText('Needs one turn.')).not.toBeInTheDocument()
+    const { rerender } = render(form([]))
+    const toggle = screen.getByRole('button', { name: 'Seed groups (11)', expanded: true })
+    for (const blocked of [rows.slice(0, 1), rows.slice(0, 2)]) {
+      await user.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      rerender(form(blocked))
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    }
 
-    rerender(form(true))
-    expect(screen.getByRole('row', { name: /Objective 5/ })).toHaveTextContent('Needs one turn.')
-
     await user.click(toggle)
-    expect(screen.queryByText('Needs one turn.')).not.toBeInTheDocument()
+    rerender(form(rows.slice(0, 1)))
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('stays open after a collapsed list drops to 10 and grows again', async () => {
+    const user = userEvent.setup()
+    renderList(Array.from({ length: 11 }, (_, index) => storedSeedGroup(summary(`${index + 1}`))))
+    await user.click(screen.getByRole('button', { name: 'Seed groups (11)' }))
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+
+    const objective = await screen.findByRole('checkbox', { name: 'Objective 1' })
+    await user.click(objective)
+    expect(list).toHaveLength(10)
+    await user.click(objective)
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(await screen.findByRole('button', { name: 'Seed groups (11)', expanded: true })).toBeInTheDocument()
   })
 
   it('takes the latest version of a changed seed group in its place', async () => {
