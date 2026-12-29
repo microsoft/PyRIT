@@ -85,6 +85,8 @@ import type {
   UpdateScenarioSuiteRequest,
   ScenarioRunSizeEstimateResponse,
   ScenarioRunSizeEstimateRequest,
+  ScenarioSeedGroupSearchRequest,
+  ScenarioSeedGroupSearchResponse,
   ScenarioCompatibleDatasetListResponse,
   ScenarioDatasetLoadResponse,
   ScenarioRunSummary,
@@ -920,6 +922,14 @@ export const scenariosApi = {
   ): Promise<ScenarioCompatibleDatasetListResponse> => {
     const response = await apiClient.get<ScenarioCompatibleDatasetListResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets`, withConfig({ signal }),
+    )
+    return response.data
+  },
+  searchSeedGroups: async (
+    scenarioName: string, request: ScenarioSeedGroupSearchRequest, signal?: AbortSignal,
+  ): Promise<ScenarioSeedGroupSearchResponse> => {
+    const response = await apiClient.post<ScenarioSeedGroupSearchResponse>(
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/seed-groups/search`, request, withConfig({ signal }),
     )
     return response.data
   },

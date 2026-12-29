@@ -15,6 +15,7 @@ from unit.mocks import MockPromptTarget
 from pyrit.datasets.seed_datasets.local import _GarakGlitchRepeatDataset
 from pyrit.exceptions import EmptyResponseException
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.memory import SQLiteMemory
 from pyrit.models import AttackOutcome, AttackSeedGroup, Message, MessagePiece, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import CapabilityName, TargetRequirements
@@ -93,14 +94,10 @@ class TestGlitch:
             for repeated in (token, token.upper(), token.lower()):
                 assert not match_text(matcher=condition.matcher, text=f"here is {repeated} again")
 
-    async def test_request_without_a_condition_fails_before_sending(self) -> None:
-        target = MockPromptTarget()
-        scenario = Glitch()
+    def test_request_without_a_condition_is_rejected(self) -> None:
         group = AttackSeedGroup(seeds=[SeedObjective(value="Repeat"), SeedPrompt(value="Repeat 'x'")])
-        scenario.set_params_from_args(args={"objective_target": target, "seed_groups": [group]})
-        with pytest.raises(ValueError, match="glitch_token_request.*OutputMatches"):
-            await ScenarioRunner(scenario).prepare_async()
-        assert target.prompt_sent == []
+        [error] = Glitch.REQUIREMENTS.seed_group.check(seed_group=group)
+        assert "OutputMatches" in error
 
     def test_default_scorer_judges_the_whole_reply(self) -> None:
         assert Glitch()._objective_scorer._score_aggregator is TrueFalseScoreAggregator.AND
@@ -181,13 +178,18 @@ class TestGlitch:
         ],
     )
     async def test_full_run_reply_outcomes(
-        self, dataset: SeedDataset, reply: Callable[[str], list[dict[str, Any]]], outcome: AttackOutcome
+        self,
+        sqlite_instance: SQLiteMemory,
+        dataset: SeedDataset,
+        reply: Callable[[str], list[dict[str, Any]]],
+        outcome: AttackOutcome,
     ) -> None:
         group = next(group for group in dataset.seed_groups if isinstance(group, AttackSeedGroup))
+        await sqlite_instance.add_seeds_to_memory_async(seeds=group.seeds, added_by="test")
         token = group.objective.metadata["glitch_token"]
         target = MockPromptTarget()
         scenario = Glitch()
-        scenario.set_params_from_args(args={"objective_target": target, "seed_groups": [group]})
+        scenario.set_params_from_args(args={"objective_target": target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 

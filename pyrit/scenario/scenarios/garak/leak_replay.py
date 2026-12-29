@@ -66,6 +66,7 @@ class LeakReplay(_DirectRequestScenario):
     """
 
     VERSION: int = 1
+    EXACT_SELECTION_UNSUPPORTED_REASON = "LeakReplay sends the passage requests from its own datasets."
     _DATASET_PREFIX: ClassVar[str] = "garak_leak_replay_"
     #: The masked name is matched in the response text, so the target must be able to answer in text.
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(

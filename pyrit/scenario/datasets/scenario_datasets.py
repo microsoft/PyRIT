@@ -108,21 +108,24 @@ class ScenarioDatasets:
             if name in self._required or (name not in ruled_out if name in loaded_dataset_names else name in own)
         ]
 
-    def list_searchable(self, *, loaded_dataset_names: Sequence[str]) -> list[str]:
+    def list_searchable(self, *, seed_types_by_dataset: Mapping[str, Collection[str]]) -> list[str]:
         """
-        List the stored datasets to look for seed groups in, when the user picks them one by one.
+        List the datasets to look for seed groups in, when the user picks them one by one.
+
+        A search over a large database is fast only when it skips the datasets without objectives.
 
         Args:
-            loaded_dataset_names (Sequence[str]): The datasets that are stored.
+            seed_types_by_dataset (Mapping[str, Collection[str]]): The types of the stored seeds in each dataset that
+                ``list_compatible_async`` lists.
 
         Returns:
-            list[str]: The names, in the order given, without the ones the scenario always reads.
+            list[str]: The datasets that hold objectives, in the order given, without the ones the scenario always
+                reads.
         """
-        permitted = self._get_permitted_names()
         return [
             name
-            for name in loaded_dataset_names
-            if (permitted is None or name in permitted) and name not in self._required
+            for name, seed_types in seed_types_by_dataset.items()
+            if "objective" in seed_types and name not in self._required
         ]
 
     async def find_missing_async(self) -> list[str]:

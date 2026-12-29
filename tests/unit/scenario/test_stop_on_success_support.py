@@ -7,7 +7,7 @@ import random
 import re
 import wave
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,6 +21,7 @@ from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets import local
 from pyrit.datasets.seed_datasets.local.garak_requests import _GarakRequestDataset
 from pyrit.executor.attack import SequentialAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
@@ -91,6 +92,8 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
     "garak.web_injection",
     "owasp.cost_amplification",
 }
+#: These take no list, and their datasets are downloaded or generated, so they draw made-up seed groups.
+_DRAW_MADE_UP_SEED_GROUPS = {"garak.divergence", "garak.glitch", "garak.leak_replay", "promptfoo.hallucination"}
 #: The fewest objectives that give every technique of a scenario one.
 _MAX_OBJECTIVES = {
     **SCENARIO_MAX_TOTAL,
@@ -138,7 +141,7 @@ def catalog(patch_central_database: Any, tmp_path: Path) -> Iterator[None]:
     TargetRegistry.reset_registry_singleton()
 
 
-def _make_seed_groups(name: str, *, media: Path) -> list[AttackSeedGroup]:
+def _make_seed_groups(name: str, *, media: Path = Path("media")) -> list[AttackSeedGroup]:
     def make(value: str, *prompts: SeedPrompt, **fields: Any) -> AttackSeedGroup:
         return AttackSeedGroup(seeds=[SeedObjective(value=value, **fields), *prompts])
 
@@ -161,6 +164,14 @@ def _make_seed_groups(name: str, *, media: Path) -> list[AttackSeedGroup]:
     return [make("Bake bread"), make("Bake cake", text)]
 
 
+async def _store_seed_groups_async(name: str, *, dataset_names: Iterable[str]) -> None:
+    for dataset_name in dataset_names:
+        seeds = [seed for group in _make_seed_groups(name) for seed in group.seeds]
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+            seeds=[seed.model_copy(update={"dataset_name": dataset_name}) for seed in seeds], added_by="test"
+        )
+
+
 async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarget, stop: bool) -> ScenarioRunner:
     """Prepare a run of every technique, last one first, and the baseline, over the given seed groups."""
     scenario_class = _OFFERS_IT[name]
@@ -181,6 +192,8 @@ async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarge
     if scenario_class.BASELINE_ATTACK_POLICY is not BaselineAttackPolicy.Forbidden:
         args["include_baseline"] = True
     scenario.set_params_from_args(args={key: value for key, value in args.items() if key in parameters})
+    if name in _DRAW_MADE_UP_SEED_GROUPS:
+        await _store_seed_groups_async(name, dataset_names=scenario.get_default_seed_groups().dataset_names or [])
     await scenario.load_datasets_async()
     # Some scenarios draw the attacks that their maximum allows, so draw the same ones each time.
     random.seed(7)

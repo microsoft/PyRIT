@@ -211,6 +211,7 @@ async def test_listing_maps_the_scenario_decision_onto_named_catalog_entries_asy
     assert {item.name: item.loaded for item in result.items} == {"other": True, "provider_only": False}
     # Only stored datasets are named as left out.
     assert result.incompatible_dataset_names == ["imported"]
+    assert result.searchable_dataset_names == ["other"]
     assert catalog.call_count == 1
     assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
 
@@ -256,7 +257,11 @@ async def test_eligible_route_is_one_read_only_request_with_encoded_names_async(
         ) as client:
             response = await client.get(f"/api/scenarios/catalog/{quote(scenario_name, safe='')}/datasets")
     assert response.status_code == 200
-    assert response.json() == {"items": [], "incompatible_dataset_names": ["stored"]}
+    assert response.json() == {
+        "items": [],
+        "incompatible_dataset_names": ["stored"],
+        "searchable_dataset_names": [],
+    }
     service.list_compatible_datasets_async.assert_awaited_once()
     assert service.list_compatible_datasets_async.call_args.kwargs["scenario_name"] == scenario_name
 

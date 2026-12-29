@@ -1277,7 +1277,8 @@ class TestFoundryTechniqueContracts:
             return {(issue.technique, issue.reason) for issue in readiness.seed_group_issues}
 
         refused = "Base64Converter doesn't accept audio_path input."
-        assert await get_issues_async(converted) == {("multi_turn", refused), ("base64", refused)}
+        # With only the converted composite, nothing can send the clip, so its row is rejected.
+        assert await get_issues_async(converted) == {(None, f"No selected technique can use it. {refused}")}
         assert await get_issues_async(alone, converted) == {("base64", refused)}
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])

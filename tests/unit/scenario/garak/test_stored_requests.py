@@ -231,9 +231,9 @@ _ONLY_OWN_REQUESTS = [Exploitation, LatentInjection, PackageHallucination, Promp
 every_scenario_with_only_its_own_requests = pytest.mark.parametrize(
     "scenario_class", _ONLY_OWN_REQUESTS, ids=lambda scenario: scenario.__name__
 )
-every_scenario_that_takes_lists = pytest.mark.parametrize(
+every_scenario_that_takes_a_list = pytest.mark.parametrize(
     "scenario_class",
-    [scenario for scenario in SCENARIOS if scenario not in _ONLY_OWN_REQUESTS],
+    [scenario for scenario in SCENARIOS if scenario.get_exact_selection_unsupported_reason() is None],
     ids=lambda scenario: scenario.__name__,
 )
 
@@ -360,7 +360,7 @@ async def test_run_with_one_dataset_sends_all_of_it(
     assert sorted(group.objective.value for group in groups) == sorted(expected)
 
 
-@every_scenario_that_takes_lists
+@every_scenario_that_takes_a_list
 @pytest.mark.usefixtures("patch_central_database")
 async def test_run_sends_a_list_of_seed_groups_as_given(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
@@ -436,7 +436,7 @@ async def test_sweep_judges_a_request_without_its_condition_with_any_scorer(
     assert {attack.outcome for attack in result.attack_results["baseline"]} == {AttackOutcome.SUCCESS}
 
 
-@every_scenario_that_takes_lists
+@every_scenario_that_takes_a_list
 @pytest.mark.usefixtures("patch_central_database")
 async def test_simulated_conversation_is_refused_before_launch(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
