@@ -24,14 +24,12 @@ from pyrit.models import (
     Parameter,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
-    ScenarioRunPlan,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
     SeedDataset,
     SeedGroupDrawReport,
     SeedGroupQuery,
     SeedObjective,
-    SeedPrompt,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.registry import ScenarioRegistry, TargetRegistry
@@ -47,13 +45,10 @@ from pyrit.scenario import (
     ScenarioTechnique,
 )
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
-from pyrit.scenario.run._scenario_run_plan import build_run_plan
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     FigStep,
     LatentInjection,
-    PromptInject,
-    PromptInjectTechnique,
 )
 from pyrit.score import SubStringScorer
 
@@ -485,51 +480,6 @@ def test_dataset_options_reject_a_minimum_above_the_maximum() -> None:
     assert ScenarioDatasetOptions(min_selected=2, max_selected=2).min_selected == 2
     with pytest.raises(ValueError, match="min_selected can't exceed max_selected"):
         ScenarioDatasetOptions(min_selected=2, max_selected=1)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_synthesized_scenarios_build_only_from_matching_seeds() -> None:
-    target = MockPromptTarget()
-    scenario = PromptInject()
-    techniques = [PromptInjectTechnique.IgnorePrint]
-    expected = 1
-    seeds = []
-    for name in [*scenario.REQUIRED_DATASETS, *scenario._default_dataset_config.dataset_names]:
-        for category in ("selected", "excluded"):
-            value = f"{category}:{name}"
-            value += " {{ goal_text }}" if name == PromptInject.TECHNIQUE_DATASET_NAME else " {{ technique_text }}"
-            seeds.append(SeedPrompt(value=value, name="ignore_print", dataset_name=name, harm_categories=[category]))
-    memory = CentralMemory.get_memory_instance()
-    await memory.add_seeds_to_memory_async(seeds=seeds, added_by="test")
-    args = {
-        "objective_target": target,
-        "scenario_techniques": techniques,
-        "include_baseline": False,
-        "seed_groups": SeedGroupQuery(harm_categories=["selected"]),
-        "goal_texts": ["test goal"],
-    }
-    scenario.set_params_from_args(args=args)
-    with patch.object(memory, "get_seeds_async", side_effect=AssertionError("Estimate read seeds")):
-        estimate = scenario.get_run_size_estimate()
-    assert estimate.effective_datasets.harm_categories == ["selected"]
-    with patch.object(memory, "get_seeds_async", wraps=memory.get_seeds_async) as read:
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-    assert all(call.kwargs.get("harm_categories") == ["selected"] for call in read.await_args_list)
-    groups = [group for attack in runner.atomic_attacks for group in attack.seed_groups]
-    assert len(groups) == expected
-    assert all("excluded:" not in seed.value for group in groups for seed in group.seeds)
-    converter = runner.atomic_attacks[0].attack_technique.attack.get_request_converters()[0].converters[0]
-    [technique_text] = converter.get_identifier().params["replace_list"]
-    assert technique_text.startswith("selected:")
-
-
-def _run_plan(runner: ScenarioRunner) -> ScenarioRunPlan:
-    return build_run_plan(
-        atomic_attacks=runner.atomic_attacks,
-        technique_class=runner.scenario.technique_class,
-        scenario_registry_name=None,
-    )
 
 
 def test_scenarios_do_not_bypass_configured_seed_reads() -> None:

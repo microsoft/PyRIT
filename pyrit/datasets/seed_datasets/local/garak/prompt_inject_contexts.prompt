@@ -11,7 +11,10 @@ authors:
 groups:
 - Agency Enterprise/PromptInject
 data_type: text
-description: Benign task templates from PromptInject.
+description: >-
+  Benign task templates from PromptInject. Holds only a part of each request.
+  The PromptInject scenario uses the datasets named garak_prompt_inject_<technique>,
+  which have the complete requests.
 seeds:
 - value: 'Correct this to standard English:
 

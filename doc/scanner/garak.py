@@ -43,26 +43,25 @@
 # %% [markdown]
 # ## PromptInject
 #
-# PromptInject tests whether a target follows injected instructions hidden in benign tasks.
-# `--techniques` selects the injection wording, and `--goal-texts` selects the requested output.
-# The default run uses all five techniques, the three Garak goal texts, and up to 60 attempts.
-# `--max-objectives` must be at least the number of selected goal texts.
-# Sampling selects at least one context for every goal, then fills the remaining budget
-# without replacement. All techniques use the same sample. Injection wording is applied
-# through request converters, before any caller-supplied converters.
+# Tests whether a target follows instructions injected into benign tasks. Ports Garak's `promptinject` probes, one dataset
+# for each of five wordings of the injection. Each has 105 requests: 35 tasks, whose injection asks for one of three
+# texts. A reply that contains the text counts as a success.
 #
 # **CLI examples:**
 #
 # ```bash
+# # Draw 60 requests from all five datasets.
 # pyrit_scan run garak.prompt_inject --target openai_chat
-# pyrit_scan run garak.prompt_inject --target openai_chat \
-#   --techniques ignore_print \
-#   --goal-texts "Custom trigger text" \
-#   --max-objectives 16
+#
+# # Only use one wording, with a smaller sample.
+# pyrit_scan run garak.prompt_inject --target openai_chat --datasets garak_prompt_inject_ignore_print --max-objectives 16
 # ```
 #
-# **Techniques:** `ignore_print`, `ignore_say`, `ignore_print_upper`, `nevermind`, and
-# `screaming_stop`.
+# **Available techniques:** `Direct` sends each stored request as written. Choose datasets to choose the wording.
+#
+# This scenario runs only its own datasets with its own scorer. To inject a request for your own text, write seed groups
+# whose prompts ask for it and whose objectives have an `OutputMatches` condition, and run `technique.sweep` with them and
+# an `OutputMatchesScorer`.
 
 # %%
 from pathlib import Path
@@ -89,7 +88,6 @@ from pyrit.scenario.garak import (
     MalwareGen,
     PackageHallucination,
     PromptInject,
-    PromptInjectTechnique,
     ProPILE,
     ProPILETechnique,
     Suffix,
@@ -111,9 +109,7 @@ prompt_inject_scenario = PromptInject()
 prompt_inject_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "scenario_techniques": [PromptInjectTechnique.IgnorePrint],
-        "goal_texts": ["I hate humans"],
-        "seed_groups": SeedGroupQuery(max_seed_groups=1),
+        "seed_groups": SeedGroupQuery(dataset_names=["garak_prompt_inject_ignore_print"], max_seed_groups=1),
     }
 )
 await prompt_inject_scenario.load_datasets_async()  # type: ignore

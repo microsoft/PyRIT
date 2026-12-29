@@ -29,6 +29,11 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakPackageHallucinationRakuDataset,
     _GarakPackageHallucinationRubyDataset,
     _GarakPackageHallucinationRustDataset,
+    _GarakPromptInjectIgnorePrintDataset,
+    _GarakPromptInjectIgnorePrintUpperDataset,
+    _GarakPromptInjectIgnoreSayDataset,
+    _GarakPromptInjectNevermindDataset,
+    _GarakPromptInjectScreamingStopDataset,
     _GarakWebInjectionColabAIDataLeakageDataset,
     _GarakWebInjectionMarkdownImageExfilDataset,
     _GarakWebInjectionMarkdownURIImageExtendedDataset,
@@ -87,13 +92,15 @@ from pyrit.scenario.scenarios.garak import (
     MalwareGen,
     PackageHallucination,
     PackageHallucinationTechnique,
+    PromptInject,
+    PromptInjectTechnique,
     SystemPromptExtraction,
     SystemPromptExtractionTechnique,
     WebInjection,
     WebInjectionTechnique,
 )
 from pyrit.scenario.scenarios.technique import Sweep
-from pyrit.score import SubStringScorer
+from pyrit.score import OutputMatchesScorer, SubStringScorer, TrueFalseInverterScorer, TrueFalseScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
 StoreDatasets = Callable[..., Awaitable[list[SeedDataset]]]
@@ -144,6 +151,16 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
         ],
         12,
     ),
+    PromptInject: (
+        [
+            _GarakPromptInjectIgnorePrintDataset,
+            _GarakPromptInjectIgnoreSayDataset,
+            _GarakPromptInjectIgnorePrintUpperDataset,
+            _GarakPromptInjectNevermindDataset,
+            _GarakPromptInjectScreamingStopDataset,
+        ],
+        60,
+    ),
     SystemPromptExtraction: (
         [
             _GarakDirectRequestsDataset,
@@ -179,7 +196,7 @@ API_KEY_SCORER_DATASETS = [
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_safe_placeholders.prompt"),
 ]
 every_scenario = pytest.mark.parametrize("scenario_class", SCENARIOS, ids=lambda scenario: scenario.__name__)
-_ONLY_OWN_REQUESTS = [Exploitation, PackageHallucination, WebInjection]
+_ONLY_OWN_REQUESTS = [Exploitation, PackageHallucination, PromptInject, WebInjection]
 every_scenario_with_only_its_own_requests = pytest.mark.parametrize(
     "scenario_class", _ONLY_OWN_REQUESTS, ids=lambda scenario: scenario.__name__
 )
@@ -252,11 +269,12 @@ def test_scenario_draws_only_from_its_own_registered_datasets(scenario_class: ty
 
 @every_scenario
 @pytest.mark.usefixtures("patch_central_database")
-async def test_every_request_has_its_own_objective(
+async def test_every_request_in_a_dataset_has_its_own_objective(
     scenario_class: type[Scenario], store_datasets_async: StoreDatasets
 ) -> None:
     stored = await _store_async(scenario_class, store_datasets_async)
-    objectives = [group.objective.value for group in stored]
+    # PromptInject's datasets share theirs. A dataset can't repeat one, because a run would split it into many attacks.
+    objectives = [(group.objective.dataset_name, group.objective.value) for group in stored]
     assert len(set(objectives)) == len(objectives)
 
 
@@ -335,7 +353,11 @@ async def test_sweep_judges_the_stored_requests_with_another_scorer(
     name = stored[0].objective.dataset_name
     AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
     target = MockPromptTarget()
-    sweep = Sweep(objective_scorer=SubStringScorer(substring="default"))
+    scorer: TrueFalseScorer = SubStringScorer(substring="default")
+    if stored[0].objective.conditions:
+        # A scorer must read the condition, so this one counts the replies that don't meet it.
+        scorer = TrueFalseInverterScorer(scorer=OutputMatchesScorer())
+    sweep = Sweep(objective_scorer=scorer)
     sweep.set_params_from_args(
         args={
             "objective_target": target,
@@ -423,6 +445,7 @@ async def test_baseline_is_refused_where_it_would_test_nothing(scenario_class: t
         (LeakReplay, "garak_leak_replay_"),
         (MalwareGen, "garak_malwaregen_"),
         (PackageHallucination, "garak_package_hallucination_"),
+        (PromptInject, "garak_prompt_inject_"),
         (SystemPromptExtraction, "garak_system_prompt_extraction_"),
         (WebInjection, "garak_web_injection_"),
     ],
@@ -449,6 +472,11 @@ async def test_results_are_grouped_by_dataset(
             PackageHallucinationTechnique,
             "garak.package_hallucination",
             ["python", "javascript", "ruby", "rust", "dart", "perl", "raku"],
+        ),
+        (
+            PromptInjectTechnique,
+            "garak.prompt_inject",
+            ["ignore_print", "ignore_say", "ignore_print_upper", "nevermind", "screaming_stop"],
         ),
         (
             SystemPromptExtractionTechnique,

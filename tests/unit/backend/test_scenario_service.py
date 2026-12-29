@@ -542,8 +542,8 @@ class TestAdversarialEstimateScope:
         [
             (
                 "garak.prompt_inject",
-                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
-                "must be at least the number of goal_texts",
+                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(dataset_names=["harmbench"])),
+                "Select datasets from: garak_prompt_inject_",
             ),
         ],
     )

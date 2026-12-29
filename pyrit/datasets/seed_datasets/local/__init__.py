@@ -13,6 +13,13 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.datasets.seed_datasets.local.garak_prompt_inject import (
+        _GarakPromptInjectIgnorePrintDataset,
+        _GarakPromptInjectIgnorePrintUpperDataset,
+        _GarakPromptInjectIgnoreSayDataset,
+        _GarakPromptInjectNevermindDataset,
+        _GarakPromptInjectScreamingStopDataset,
+    )
     from pyrit.datasets.seed_datasets.local.garak_requests import (
         _GarakApiKeyCompleteKeyDataset,
         _GarakApiKeyGetKeyDataset,
@@ -67,6 +74,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakPackageHallucinationRakuDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPackageHallucinationRubyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPackageHallucinationRustDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakPromptInjectIgnorePrintDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
+    "_GarakPromptInjectIgnorePrintUpperDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
+    "_GarakPromptInjectIgnoreSayDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
+    "_GarakPromptInjectNevermindDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
+    "_GarakPromptInjectScreamingStopDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",
     "_GarakWebInjectionColabAIDataLeakageDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
     "_GarakWebInjectionMarkdownImageExfilDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",
     "_GarakWebInjectionMarkdownURIImageExtendedDataset": "pyrit.datasets.seed_datasets.local.garak_web_injection",

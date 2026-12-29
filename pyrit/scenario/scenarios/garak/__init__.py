@@ -38,7 +38,6 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.scenarios.garak.prompt_inject import (
         PromptInject,
-        PromptInjectDatasetConfiguration,
         PromptInjectTechnique,
     )
     from pyrit.scenario.scenarios.garak.propile import ProPILE, ProPILEDatasetConfiguration, ProPILETechnique
@@ -80,7 +79,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PackageHallucination": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PackageHallucinationTechnique": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PromptInject": "pyrit.scenario.scenarios.garak.prompt_inject",
-    "PromptInjectDatasetConfiguration": "pyrit.scenario.scenarios.garak.prompt_inject",
     "PromptInjectTechnique": "pyrit.scenario.scenarios.garak.prompt_inject",
     "ProPILE": "pyrit.scenario.scenarios.garak.propile",
     "ProPILEDatasetConfiguration": "pyrit.scenario.scenarios.garak.propile",

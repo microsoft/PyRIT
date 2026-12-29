@@ -48,8 +48,6 @@ from pyrit.scenario.scenarios.garak import (
     Encoding,
     FigStep,
     LatentInjection,
-    PromptInject,
-    PromptInjectDatasetConfiguration,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import TrueFalseScorer
@@ -158,14 +156,6 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
     ("scenario_class", "constructor_args", "run_args", "message"),
     [
         (
-            PromptInject,
-            {},
-            {"seed_groups": SeedGroupQuery(max_seed_groups=1)},
-            "must be at least the number of goal_texts",
-        ),
-        (PromptInject, {}, {"goal_texts": []}, "non-empty strings"),
-        (PromptInject, {}, {"goal_texts": ["duplicate", "duplicate"]}, "duplicate"),
-        (
             LatentInjection,
             {},
             {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
@@ -218,33 +208,6 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
                 await ScenarioRunner(scenario).prepare_async()
     select.assert_not_called()
     select_configured.assert_not_called()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("cap", [3, 12, "all"])
-def test_prompt_inject_valid_coverage_caps_still_have_configuration_only_previews(cap: int | str) -> None:
-    scenario = PromptInject()
-    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=cap)})
-    estimate = scenario.get_run_size_estimate()
-    if cap == "all":
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    else:
-        assert estimate.estimated_attack_count == cap * 5
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_compound_configuration_checks_children_before_a_bounded_preview() -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[
-            DatasetAttackConfiguration(dataset_names=["missing"]),
-            PromptInjectDatasetConfiguration(max_total=1),
-        ],
-        max_dataset_size=10,
-    )
-    scenario = _MatrixEstimateScenario(config=config)
-    scenario.set_params_from_args(args={})
-    with pytest.raises(ValueError, match="number of goal_texts"):
-        scenario.get_run_size_estimate()
 
 
 @pytest.mark.usefixtures("patch_central_database")

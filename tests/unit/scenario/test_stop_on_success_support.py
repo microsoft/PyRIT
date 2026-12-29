@@ -97,6 +97,7 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
     "garak.lmrc",
     "garak.malwaregen",
     "garak.package_hallucination",
+    "garak.prompt_inject",
     "garak.propile",
     "garak.system_prompt_extraction",
     "garak.web_injection",

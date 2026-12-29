@@ -372,6 +372,12 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak_prompt_inject.py",
+      "sources": [
+        "garak/probes/promptinject.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak_web_injection.py",
       "sources": [
         "garak/probes/web_injection.py",
