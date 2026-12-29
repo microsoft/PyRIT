@@ -7,6 +7,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self, TypeVar
 
+from pyrit.common import print_deprecation_message
 from pyrit.exceptions import AdversarialChatResponseBlockedException
 from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure, AttackPreparationFailureKind
 from pyrit.models import (
@@ -15,7 +16,6 @@ from pyrit.models import (
     Message,
     ScoringExpectation,
     SeedGroup,
-    SimulatedConversationMode,
 )
 
 if TYPE_CHECKING:
@@ -113,7 +113,7 @@ class AttackParameters:
 
         Extracts standard fields from the seed group and applies any overrides.
         If the seed_group has a simulated conversation config,
-        generates the simulated conversation using the provided adversarial_chat and scorer.
+        generates the simulated conversation using the provided adversarial_chat.
         A simulated conversation that uses the objective target's tools is generated against
         the tools the objective_target reports.
 
@@ -121,8 +121,7 @@ class AttackParameters:
             seed_group: The seed attack group to extract parameters from.
             adversarial_chat: The adversarial chat target for generating simulated conversations.
                 Required if seed_group has a simulated conversation config.
-            objective_scorer: The scorer for evaluating simulated conversations.
-                Required if seed_group has a turn-by-turn simulated conversation config.
+            objective_scorer: Deprecated and unused. The attack's own scoring configuration judges it.
             objective_target: The target the attack sends to, whose tools a simulated conversation
                 uses. Required if the seed group's simulated conversation uses target tools.
             **overrides: Field overrides to apply. Must be valid fields for this params type.
@@ -150,6 +149,12 @@ class AttackParameters:
             generate_simulated_conversation_async,
         )
 
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item=f"{cls.__name__}.from_seed_group_async(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         if not isinstance(seed_group, AttackSeedGroup):
             raise TypeError(
                 f"seed_group must be a AttackSeedGroup, got {type(seed_group).__name__}. "
@@ -199,11 +204,6 @@ class AttackParameters:
 
             if adversarial_chat is None:
                 raise ValueError("adversarial_chat is required when seed_group has a simulated conversation config")
-            if (
-                objective_scorer is None
-                and simulated_conversation_config.mode is SimulatedConversationMode.TURN_BY_TURN
-            ):
-                raise ValueError("objective_scorer is required when seed_group has a simulated conversation config")
 
             tools: list[ToolDefinition] | None = None
             no_tools_reason = ""
@@ -229,7 +229,6 @@ class AttackParameters:
                 simulated_result = await generate_simulated_conversation_async(
                     objective=seed_group.objective.value,
                     adversarial_chat=adversarial_chat,
-                    objective_scorer=objective_scorer,
                     num_turns=simulated_conversation_config.num_turns,
                     mode=simulated_conversation_config.mode,
                     tools=tools,

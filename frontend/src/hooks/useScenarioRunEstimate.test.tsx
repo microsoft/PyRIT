@@ -158,8 +158,9 @@ describe('useScenarioRunEstimate', () => {
 
   const STALE_SEED_GROUP = {
     type: '/errors/seed-group-selection',
-    detail: 'stale: The stored seed group changed. Refresh the dataset or choose the seed group again.',
+    detail: "stale: dataset_name='harmbench' group_id=group-1 The stored seed group changed after it was added.",
     code: 'stale',
+    problems: [{ index: 0, code: 'stale', group_id: 'group-1', detail: 'The stored seed group changed after it was added.' }],
   }
 
   it('treats a changed selected seed group as a rejection, not an unavailable backend', async () => {
@@ -176,7 +177,7 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.state).toMatchObject({
       status: 'unavailable',
       label: 'Fix the configuration to request an estimate.',
-      note: expect.stringContaining('The stored seed group changed.'),
+      note: 'The stored seed group changed after it was added.',
     })
     expect(estimateRun).toHaveBeenCalledTimes(1)
   })
@@ -224,7 +225,7 @@ describe('useScenarioRunEstimate', () => {
     expect(view.result.current.state).toMatchObject({
       status: 'unavailable',
       label: 'Fix the configuration to request an estimate.',
-      note: expect.stringContaining('The stored seed group changed.'),
+      note: expect.stringContaining('The stored seed group changed'),
     })
   })
 

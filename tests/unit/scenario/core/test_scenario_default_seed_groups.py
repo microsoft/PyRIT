@@ -94,7 +94,6 @@ def technique_catalog() -> Iterator[None]:
 
 #: Scenarios that build every seed group themselves, so a passed list can't run.
 _RUNS_ONLY_ITS_OWN_SEED_GROUPS = {
-    "airt.decomposition",
     "airt.deletion_residue",
     "airt.psychosocial",
     "foundry.assert_policy",

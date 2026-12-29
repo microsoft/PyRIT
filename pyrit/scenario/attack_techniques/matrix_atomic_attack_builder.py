@@ -9,11 +9,6 @@ target) grid into a flat list of ``AtomicAttack`` instances. It centralizes the
 seed-technique compatibility filtering, ``factory.create`` wiring, ``AtomicAttack``
 construction, and baseline emission for scenarios whose attacks form such a
 cross-product.
-
-``first_success_atomic_attack_builder`` is the other way to combine techniques and
-seed groups: one attack per objective, which tries techniques until one succeeds.
-Both build from the same ``ScenarioContext``, and each has an estimate to go with its
-build. A scenario calls the pair it needs directly.
 """
 
 from __future__ import annotations
@@ -190,7 +185,6 @@ def build_baseline_atomic_attack(
             ),
         ),
         seed_groups=seed_groups,
-        objective_scorer=cast("TrueFalseScorer", objective_scorer),
         memory_labels=memory_labels or {},
         display_group=display_group,
         group_kind=ScenarioRunPlanGroupKind.BASELINE,
@@ -212,6 +206,8 @@ def build_baseline_atomic_attacks(
     """
     Build baseline units without collapsing repeated objectives.
 
+    Seed groups with a simulated conversation run apart from the others, as in ``split_seed_groups``.
+
     Args:
         objective_target (PromptTarget): The target to attack.
         objective_scorer (Scorer): The scorer used to evaluate the baseline.
@@ -222,7 +218,7 @@ def build_baseline_atomic_attacks(
         objective_scorer_selection (ScorerSelection | None): The pool selection this baseline
             shares with its attack population, for pool runs.
         display_group (str | None): Report grouping for every unit. Defaults to ``name`` when
-            repeated objectives split the units, so they roll up together, and to none otherwise.
+            there are several units, so they roll up together, and to none otherwise.
         objective_only (bool): Send only each group's objective, for groups whose stored prompts carry the
             attack. The baseline keeps the original groups, so its results still pair with the attack's.
 
@@ -230,24 +226,27 @@ def build_baseline_atomic_attacks(
         list[AtomicAttack]: One batch or independently named groups with a shared display group.
     """
     repeated = len({group.objective.value for group in seed_groups}) != len(seed_groups)
-    populations = [[group] for group in seed_groups] if repeated else [seed_groups]
     occurrences: Counter[str] = Counter()
+    populations = (
+        [
+            (_unique_group_name(name=f"{name}__{group.logical_id}", occurrences=occurrences), [group])
+            for group in seed_groups
+        ]
+        if repeated
+        else _separate_simulated_conversations(name=name, seed_groups=seed_groups)
+    )
     return [
         build_baseline_atomic_attack(
             objective_target=objective_target,
             objective_scorer=objective_scorer,
             seed_groups=population,
             memory_labels=memory_labels,
-            atomic_attack_name=(
-                _unique_group_name(name=f"{name}__{population[0].logical_id}", occurrences=occurrences)
-                if repeated
-                else name
-            ),
-            display_group=display_group or (name if repeated else None),
+            atomic_attack_name=attack_name,
+            display_group=display_group or (name if len(populations) > 1 else None),
             objective_scorer_selection=objective_scorer_selection,
             objective_only=objective_only,
         )
-        for population in populations
+        for attack_name, population in populations
     ]
 
 
@@ -315,6 +314,17 @@ def filter_technique_seed_groups(
     return {dataset_name: groups for dataset_name, groups in compatible.items() if groups}
 
 
+def _separate_simulated_conversations(
+    *, name: str, seed_groups: Sequence[AttackSeedGroup]
+) -> list[tuple[str, list[AttackSeedGroup]]]:
+    # An attack's hash can include the chat that writes simulated conversations, so the other seed groups run apart.
+    simulated = [group for group in seed_groups if group.has_simulated_conversation]
+    others = [group for group in seed_groups if not group.has_simulated_conversation]
+    if not simulated or not others:
+        return [(name, list(seed_groups))]
+    return [(name, others), (f"{name}__simulated_conversation", simulated)]
+
+
 def split_seed_groups(
     *, name: str, seed_groups: Sequence[AttackSeedGroup]
 ) -> list[tuple[str, list[AttackSeedGroup], AttackSeedGroup | None]]:
@@ -323,7 +333,8 @@ def split_seed_groups(
 
     A group's own adversarial prompts configure a separate attack, and an attack can't run two groups
     with the same objective. So when any group carries adversarial prompts or objectives repeat, each
-    group runs alone under ``<name>__<logical_id>``; otherwise all groups run together under ``name``.
+    group runs alone under ``<name>__<logical_id>``; otherwise all groups run together under ``name``,
+    except that those with a simulated conversation run apart from the others.
     Units of one cell share its display group.
 
     Args:
@@ -339,7 +350,12 @@ def split_seed_groups(
         {group.objective.value for group in seed_groups}
     ) != len(seed_groups)
     if not per_group:
-        return [(name, list(seed_groups), None)] if seed_groups else []
+        if not seed_groups:
+            return []
+        return [
+            (attack_name, population, None)
+            for attack_name, population in _separate_simulated_conversations(name=name, seed_groups=seed_groups)
+        ]
     occurrences: Counter[str] = Counter()
     return [
         (_unique_group_name(name=f"{name}__{group.logical_id}", occurrences=occurrences), [group], group)
@@ -474,7 +490,8 @@ class MatrixAtomicAttackBuilder:
 
         Args:
             context (ScenarioContext): The run's target, scorer, labels, requirements and policy. From a pool, each
-                technique and dataset gets the first scorer that can judge it, and so does its baseline.
+                technique and dataset gets the first scorer that can judge it, and so does its baseline. When the run
+                stops on success, each dataset has one scorer, and a technique that it can't judge can't run.
         """
         self._objective_target = context.objective_target
         self._requirements = context.requirements
@@ -528,7 +545,10 @@ class MatrixAtomicAttackBuilder:
         for technique_name, factory in technique_factories.items():
             converters = list((technique_converters or {}).get(technique_name) or [])
             judged = self._select_seed_groups(
-                technique_name, factory=factory, dataset_groups=dataset_groups, converters=converters
+                technique_name,
+                factory=factory,
+                dataset_groups=dataset_groups,
+                converters=converters,
             )
             all_judged.extend(judged)
             for target_name, adversarial_target in adversarial_targets or [(None, None)]:
@@ -580,7 +600,10 @@ class MatrixAtomicAttackBuilder:
         for dataset_name, seed_groups in usable.items():
             try:
                 selection = self._scorers.select_for_technique(
-                    factory, dataset_name=dataset_name, seed_groups=seed_groups
+                    factory,
+                    dataset_name=dataset_name,
+                    seed_groups=seed_groups,
+                    dataset_seed_groups=dataset_groups[dataset_name],
                 )
             except NoCompatibleScorerError as error:
                 message = f"Technique '{technique_name}', dataset '{dataset_name}': {error}"
@@ -622,7 +645,6 @@ class MatrixAtomicAttackBuilder:
                 ),
                 seed_groups=seed_groups,
                 adversarial_chat=adversarial_target or factory.resolve_adversarial_chat(),
-                objective_scorer=cell.scorer,
                 memory_labels=self._memory_labels,
                 display_group=display_group,
                 technique_name=technique_name,

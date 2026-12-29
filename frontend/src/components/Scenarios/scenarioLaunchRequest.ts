@@ -22,7 +22,7 @@ import type { DatasetSettingProblem } from './datasetPresentation'
  * concurrency, retries, baseline); `technique_converters` and the configured
  * `scoring_target` have none.
  *
- * `incompatible_technique_policy` and `trials_per_objective` are deliberately absent:
+ * `incompatible_technique_policy`, `trials_per_objective`, and `stop_on_success` are deliberately absent:
  * they have no purpose-built controls, so their dynamic fields are the only way to set them.
  */
 const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
@@ -100,13 +100,6 @@ export function omittedLinkedDatasetsMessage(names: readonly string[]): string {
     : `The linked datasets ${labels} aren't stored datasets this scenario can use, so they weren't selected.`
 }
 
-/** What the form shows instead of the dataset table while exact seed groups replace the datasets. */
-export function exactSelectionSummary(count: number): string {
-  const seedGroups = count === 1 ? 'the 1 seed group' : `the ${count} seed groups`
-  return `This scan runs ${seedGroups} selected for the saved run. `
-    + "Dataset sources, limits, and filters don't apply."
-}
-
 /**
  * The scenario-specific parameters the launch form and the preset editor render, without the
  * common ones. Both forms share this one filter so a field hidden from one stays hidden from the other.
@@ -145,7 +138,7 @@ export interface ScenarioLaunchInput {
    */
   presetScenarioParams?: Record<string, unknown>
   seedGroupEdits: SeedGroupQuery
-  /** A saved run's exact list, sent as is in place of the query; null otherwise. */
+  /** The exact list, sent in place of the query; null while the form draws from datasets. */
   seedGroupList?: SeedGroupSelectionEntry[] | null
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
@@ -246,6 +239,7 @@ export function buildEstimateRequest({
   if (supportsSeedGroups && seedGroupList === null) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
+  if (seedGroupList?.length === 0) addProblem('datasets', 'Add at least one seed group.')
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
   addProblem('scorer', scorerError)

@@ -22,6 +22,9 @@ jest.mock('@/hooks/useScenarioRunProgress', () => ({
 }))
 
 jest.mock('@/services/api', () => ({
+  datasetsApi: {
+    listDifferingFromPackaged: jest.fn().mockResolvedValue({ names: [] }),
+  },
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [{
       name: 'harmbench', dataset_name: 'harmbench', loaded: true, provider_available: true,
@@ -80,6 +83,7 @@ const SCENARIO: RegisteredScenario = {
     tags: [],
   }],
   default_datasets: ['harmbench'],
+  exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
   baseline_policy: 'enabled',
   include_baseline_by_default: true,
   uses_default_adversarial_target: true,

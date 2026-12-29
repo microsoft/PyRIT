@@ -60,6 +60,7 @@ class Glitch(Scenario):
     """
 
     VERSION: int = 1
+    EXACT_SELECTION_UNSUPPORTED_REASON = "Glitch sends the token requests from its own dataset."
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({OutputMatches})})),

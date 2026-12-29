@@ -86,7 +86,7 @@ result = await ScenarioRunner(scenario).run_async()
 `await runner.prepare_async()` builds and saves the run without sending anything, and
 `ScenarioRunner(scenario, scenario_result_id=...)` resumes one.
 
-`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective`.
+`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
 
 `trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
 included, that many times. The runner copies each one per trial (`_trial_{n}` name suffix, the same
@@ -189,8 +189,9 @@ launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
 The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
-refused if it can't use one of its groups; a scenario that can't run a list sets
-`EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses it with that reason.
+refused if it can't use one of its groups; a scenario that can't run a list, or
+rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
+a list with that reason.
 
 ### The draw
 
@@ -218,7 +219,9 @@ never a reason to refuse the run. The result has an entry for every chosen datas
 
 Datasets are read from `CentralMemory`, and a scan never fetches or stores one. Preparing a run
 raises `MissingDatasetError` naming `await scenario.load_datasets_async()`, which loads only what's
-missing; the server calls it before starting a run. Readiness (`await scenario.readiness_checker.check_async()`)
+missing; the server calls it before starting a run. It also reads each stored dataset of the run whose name
+ships with PyRIT, in full, and logs a warning when one differs from the installed version
+(`get_dataset_names_differing_from_packaged_async`). Readiness (`await scenario.readiness_checker.check_async()`)
 lists what isn't stored in `missing_datasets` and isn't ready while there are any. To replace a stored
 dataset, call `pyrit.datasets.load_datasets_async(names=..., providers=..., reload=True)`, or use
 **Reload** on the dataset's page. Reloading can remove manual edits; started runs keep their planned seed
@@ -342,12 +345,17 @@ building, such as a random sample, in `context.run_metadata`, which the run save
 the stored planned population before builders check compatibility. Saved adaptive
 choices must identify the full technique, including its prompts, not only its inner attack.
 
-### Trying techniques until one succeeds
+### Stopping on success
 
-`build_first_success_atomic_attacks_async(context=context)` builds one attack per objective, which tries the baseline
-and then each selected technique until one succeeds. It takes the same `context` as the default build, so switching is
-one call. Return `estimate_first_success_atomic_attacks(...)` from `_estimate_one_trial` too, or the launch form counts
-the wrong number of attacks. `Sweep` does both when `stop_on_success` is set.
+Every scenario offers `stop_on_success`, with no code of its own. The runner takes the attacks that the scenario built,
+joins those on the same objective into one attack that tries them in order, and groups the results by dataset. So build
+every attempt, in the order to try them, from the seed groups in `context.seed_groups_by_dataset` or copies that keep
+their objective. `_estimate_one_trial` counts every attempt too.
+
+Add `stop_on_success` to `UNSUPPORTED_PARAMETERS` when the scenario:
+- needs every attempt, such as to compare them,
+- judges the attempts at one objective with different scorers, or
+- reports objectives of one dataset separately because success means something else for each.
 
 ### The default build
 

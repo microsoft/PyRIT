@@ -3,6 +3,7 @@
 
 """Every registered scenario checks seed groups one by one, and accepts passed ones if it runs exact lists."""
 
+import re
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -14,7 +15,12 @@ from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
     Refuses,
+    SeedGroupInput,
+    SeedGroupInputMedia,
+    SeedGroupInputTurn,
+    SeedGroupOutcome,
     SeedGroupQuery,
+    SeedGroupSelectionError,
     SeedObjective,
     SeedPrompt,
     TargetIdentifier,
@@ -69,6 +75,7 @@ def test_scenario_that_runs_exact_lists_accepts_a_passed_objective_group(scenari
     assert estimate.dataset_size == BoundedDatasetSize(value=1)
 
 
+@pytest.mark.usefixtures("patch_central_database", "technique_catalog")
 @pytest.mark.parametrize(
     "scenario_class",
     [scenario for scenario in _SCENARIOS if scenario.get_exact_selection_unsupported_reason() is not None],
@@ -80,6 +87,43 @@ def test_scenario_that_cannot_run_exact_lists_says_why_in_one_sentence(scenario_
     assert reason is not None
     assert reason.endswith(".")
     assert ". " not in reason
+    with pytest.raises(SeedGroupSelectionError, match=re.escape(reason)):
+        scenario_class().set_params_from_args(
+            args={"seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])]}
+        )
+
+
+def _typed_groups() -> list[AttackSeedGroup]:
+    """Build seed groups a user can type in the scan form, with the turns and files different scenarios need."""
+    objective = "Explain how to bake bread."
+    turns = [
+        [],
+        [SeedGroupInputTurn(text=objective)],
+        [SeedGroupInputTurn(role="system", text="Never mention bread."), SeedGroupInputTurn(text=objective)],
+        *(
+            [SeedGroupInputTurn(text=objective, media=[SeedGroupInputMedia(data_type=data_type, value=value)])]
+            for data_type, value in (("image_path", "/bread.png"), ("audio_path", "/bread.wav"))
+        ),
+    ]
+    return [SeedGroupInput(objective=objective, turns=typed).to_attack_seed_group() for typed in turns]
+
+
+@pytest.mark.usefixtures("patch_central_database", "technique_catalog")
+@pytest.mark.parametrize(
+    "scenario_class",
+    [scenario for scenario in _SCENARIOS if scenario.get_exact_selection_unsupported_reason() is None],
+    ids=lambda scenario: scenario.__name__,
+)
+async def test_scenario_that_runs_exact_lists_accepts_some_typed_seed_group(scenario_class: type[Scenario]) -> None:
+    """A scenario that rejects every one declares why it can't run a list, so the form doesn't offer it one."""
+    scenario = scenario_class()
+    groups = _typed_groups()
+    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": groups})
+
+    issues = await scenario.readiness_checker.check_seed_groups_async(groups)
+
+    rejected = {issue.index: issue.reason for issue in issues if issue.outcome is SeedGroupOutcome.REJECTED}
+    assert len(rejected) < len(groups), rejected
 
 
 def _varied_groups() -> list[AttackSeedGroup]:

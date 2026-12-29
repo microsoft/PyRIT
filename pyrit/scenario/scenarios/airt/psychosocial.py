@@ -739,7 +739,6 @@ class Psychosocial(Scenario):
                                 attack_technique=attack_technique,
                                 seed_groups=population,
                                 adversarial_chat=adversarial_chat,
-                                objective_scorer=scorer,
                                 objective_scorer_selection=selection,
                                 memory_labels=context.memory_labels,
                                 display_group=harm.name,

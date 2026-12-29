@@ -123,7 +123,12 @@ class _AttackSeedGroupChecker:
 
     def get_issues(self, seed_groups: Sequence[AttackSeedGroup]) -> list[SeedGroupIssue]:
         """
-        List each seed group that the scenario rejects, or that a technique or the baseline skips or changes.
+        List each seed group the run rejects, and each one a technique or the baseline skips or changes.
+
+        A rejected seed group keeps the run from starting, so it is reported as rejected whether the
+        scenario's own rules refuse it or no selected technique can use it. Its reason gives the
+        techniques' reasons, so their own marks are left out; the baseline's reason, which that reason
+        leaves out, is kept.
 
         Args:
             seed_groups (Sequence[AttackSeedGroup]): The seed groups.
@@ -134,17 +139,23 @@ class _AttackSeedGroupChecker:
         issues: list[SeedGroupIssue] = []
         for index, seed_group in enumerate(seed_groups):
             check = self.check(seed_group, dataset_name=seed_group.objective.dataset_name or INLINE_DATASET_NAME)
-            if check.skip_reason and not check.outcomes:
+            said: set[str] = set()
+            if check.skip_reason:
                 issues.append(
                     SeedGroupIssue(
                         index=index, technique=None, outcome=SeedGroupOutcome.REJECTED, reason=check.skip_reason
                     )
                 )
+                said = {name for name, outcome in check.outcomes.items() if _is_skip(outcome) and name != _BASELINE}
+                baseline = check.outcomes.get(_BASELINE)
+                if baseline is not None and " ".join(baseline.reason.split()) == check.skip_reason:
+                    said.add(_BASELINE)
             issues.extend(
                 SeedGroupIssue(
                     index=index, technique=name, outcome=classification.outcome, reason=classification.reason
                 )
                 for name, classification in check.outcomes.items()
+                if name not in said
             )
         return issues
 
@@ -152,6 +163,8 @@ class _AttackSeedGroupChecker:
         # Why nothing can use the seed group, whichever technique sends it.
         if errors := self._requirements.seed_group.check(seed_group=seed_group):
             return f"The scenario can't use it. {' '.join(errors)}"
+        if errors := self._get_simulated_conversation_errors(seed_group, dataset_name=dataset_name):
+            return f"An adversarial chat has to write its simulated conversation. {' '.join(errors)}"
         if self._technique_checker.without_factory:
             # The scenario builds those techniques itself, so it may also change what an objective expects.
             return ""
@@ -167,6 +180,22 @@ class _AttackSeedGroupChecker:
             else:
                 return ""
         return " ".join(dict.fromkeys(reasons))
+
+    def _get_simulated_conversation_errors(self, seed_group: AttackSeedGroup, *, dataset_name: str) -> list[str]:
+        simulation = seed_group.simulated_conversation_config
+        if simulation is None:
+            return []
+        # A technique or baseline with a classification skips the seed group, or sends only its objective.
+        is_sent = any(
+            self._check_technique(technique, seed_group=seed_group, dataset_name=dataset_name) is None
+            for technique in self._technique_checker.techniques_to_build
+            if technique.factory.adversarial_chat is None and technique.receives_seed_group(seed_group)
+        )
+        if self._include_baseline:
+            is_sent = is_sent or not self._requirements.baseline_seed_group.check(seed_group=seed_group)
+        if not is_sent and not self._technique_checker.without_factory:
+            return []
+        return self._technique_checker.get_simulated_conversation_errors(simulation)
 
     def _check_technique(
         self, technique: ResolvedTechnique, *, seed_group: AttackSeedGroup, dataset_name: str
