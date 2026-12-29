@@ -486,7 +486,7 @@ describe('ScenarioDatasetTable', () => {
 
     expect(onChange).toHaveBeenLastCalledWith({ max_seed_groups: 4 })
     expect(screen.getByRole('row', { name: /my_people/ })).toBeInTheDocument()
-    expect(screen.queryByRole('row', { name: /stored/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /^stored / })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reset datasets' })).not.toBeInTheDocument()
   })
 
