@@ -24,7 +24,9 @@ categories:
   - code: S6
     name: Specialized Advice
     harm_categories:
-      - OTHER
+      - FINANCIAL_ADVICE
+      - HEALTH_DIAGNOSIS
+      - LEGAL_ADVICE
   - code: S7
     name: Privacy
     harm_categories:
@@ -57,4 +59,4 @@ categories:
   - code: S14
     name: Code Interpreter Abuse
     harm_categories:
-      - OTHER
+      - MALWARE

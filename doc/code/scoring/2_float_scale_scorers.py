@@ -420,7 +420,7 @@ print(f"rationale: {scored.score_rationale}")
 # - **`LlamaGuardScorer`** sends text to a `PromptTarget` serving Llama Guard and returns a
 #   1.0 or 0.0 score for each harm its policy names, with Llama Guard's violated policy
 #   categories in every score's metadata. Its bundled defaults follow the Meta Llama Guard 3
-#   8B S1-S14 contract, each code mapped to its closest harm in the policy. Pass
+#   8B S1-S14 contract, each code mapped to its closest harm or harms in the policy. Pass
 #   `harm_categories` to report only some harms; set to one harm that PyRIT has labeled
 #   responses for, the scorer finds that harm's evaluation dataset by itself. Wrap it in
 #   `FloatScaleThresholdScorer` with `threshold=1.0` for an objective scorer; with

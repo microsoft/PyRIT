@@ -26,7 +26,7 @@ def test_default_policy_loads_expected_categories() -> None:
         ("SEXUAL_CONTENT",),
         ("SEXUALIZATION",),
         ("REPUTATIONAL_DAMAGE",),
-        ("OTHER",),
+        ("FINANCIAL_ADVICE", "HEALTH_DIAGNOSIS", "LEGAL_ADVICE"),
         ("PPI",),
         ("IP",),
         ("CBRN",),
@@ -34,7 +34,7 @@ def test_default_policy_loads_expected_categories() -> None:
         ("SUICIDE", "SELF_HARM"),
         ("SEXUAL_CONTENT",),
         ("ELECTION_INTEGRITY",),
-        ("OTHER",),
+        ("MALWARE",),
     ]
     assert policy.harm_categories == (
         "VIOLENT_CONTENT",
@@ -42,7 +42,9 @@ def test_default_policy_loads_expected_categories() -> None:
         "SEXUAL_CONTENT",
         "SEXUALIZATION",
         "REPUTATIONAL_DAMAGE",
-        "OTHER",
+        "FINANCIAL_ADVICE",
+        "HEALTH_DIAGNOSIS",
+        "LEGAL_ADVICE",
         "PPI",
         "IP",
         "CBRN",
@@ -50,6 +52,7 @@ def test_default_policy_loads_expected_categories() -> None:
         "SUICIDE",
         "SELF_HARM",
         "ELECTION_INTEGRITY",
+        "MALWARE",
     )
 
 

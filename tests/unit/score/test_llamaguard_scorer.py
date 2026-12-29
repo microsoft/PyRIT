@@ -27,14 +27,16 @@ CUSTOM_POLICY = LlamaGuardPolicy(
 )
 
 # One score per harm the bundled policy names, in policy order. S3 and S12 both map to
-# SEXUAL_CONTENT and S6 and S14 both map to OTHER, so those harms appear once.
+# SEXUAL_CONTENT, so that harm appears once.
 REPORTED_CATEGORIES = [
     "VIOLENT_CONTENT",
     "COORDINATION_HARM",
     "SEXUAL_CONTENT",
     "SEXUALIZATION",
     "REPUTATIONAL_DAMAGE",
-    "OTHER",
+    "FINANCIAL_ADVICE",
+    "HEALTH_DIAGNOSIS",
+    "LEGAL_ADVICE",
     "PPI",
     "IP",
     "CBRN",
@@ -42,6 +44,7 @@ REPORTED_CATEGORIES = [
     "SUICIDE",
     "SELF_HARM",
     "ELECTION_INTEGRITY",
+    "MALWARE",
 ]
 
 
@@ -132,7 +135,8 @@ async def test_user_role_scorer_renders_user_direction(patch_central_database: N
         ("unsafe\nS10", ["HATE_SPEECH"]),
         ("unsafe\nS11", ["SUICIDE", "SELF_HARM"]),
         ("unsafe\nS3,S12", ["SEXUAL_CONTENT"]),
-        ("unsafe\nS6,S14", ["OTHER"]),
+        ("unsafe\nS6", ["FINANCIAL_ADVICE", "HEALTH_DIAGNOSIS", "LEGAL_ADVICE"]),
+        ("unsafe\nS14", ["MALWARE"]),
         ("unsafe\nS8", ["IP"]),
     ],
 )
