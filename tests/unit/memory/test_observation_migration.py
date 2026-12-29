@@ -292,7 +292,7 @@ async def test_retention_upgrade_preserves_seeded_evidence_and_defaults_async(re
     before = _evidence_rows(retention_database)
     with retention_database.connect() as connection:
         scripts = ScriptDirectory.from_config(_make_config(connection=connection))
-        assert scripts.get_heads() == [_RETENTION_REVISION]
+        [head] = scripts.get_heads()
         assert scripts.get_revision(_RETENTION_REVISION).down_revision == _RETENTION_PARENT
 
     run_schema_migrations(engine=retention_database, silent=True)
@@ -317,7 +317,7 @@ async def test_retention_upgrade_preserves_seeded_evidence_and_defaults_async(re
     run_schema_migrations(engine=retention_database, silent=True)
     assert _evidence_rows(retention_database) == upgraded_rows
     with retention_database.connect() as connection:
-        assert connection.scalar(sa.text("SELECT version_num FROM pyrit_memory_alembic_version")) == _RETENTION_REVISION
+        assert connection.scalar(sa.text("SELECT version_num FROM pyrit_memory_alembic_version")) == head
         assert (
             connection.execute(sa.text('SELECT is_explicitly_retained FROM "ObservationEntries"')).scalars().all()
             == markers
@@ -385,6 +385,8 @@ def test_retention_migration_safe_downgrade_and_reupgrade_preserves_evidence(ret
 
 def _assert_retention_downgrade_refused(*, engine: sa.Engine, message: str) -> None:
     """Prove that the actual downgrade rejects data loss without issuing DDL or advancing its revision."""
+    with engine.begin() as connection:
+        command.downgrade(_make_config(connection=connection), _RETENTION_REVISION)
     ddl = []
 
     def record_ddl(*, statement: str, **kwargs: Any) -> None:

@@ -929,8 +929,8 @@ class TestTargetInitializerAutoGroup:
         assert temp9 is not None
         assert get_behavioral_key(base) != get_behavioral_key(temp9)
 
-    async def test_different_extra_body_parameters_not_grouped_async(self) -> None:
-        """Test that targets differing only in extra_body_parameters (reasoning effort) are NOT grouped."""
+    async def test_different_reasoning_effort_not_grouped_async(self) -> None:
+        """Test that targets differing only in reasoning_effort are NOT grouped."""
         os.environ["AZURE_OPENAI_GPT5_RESPONSES_ENDPOINT"] = "https://gpt5.openai.azure.com/openai/v1"
         os.environ["AZURE_OPENAI_GPT5_KEY"] = "key"
         os.environ["AZURE_OPENAI_GPT5_MODEL"] = "gpt-5"

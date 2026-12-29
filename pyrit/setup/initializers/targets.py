@@ -12,7 +12,6 @@ Note: This module only includes PRIMARY endpoint configurations from .env_exampl
       reference other primary configurations.
 """
 
-import json
 import logging
 import os
 from collections import defaultdict
@@ -331,7 +330,7 @@ ENV_TARGET_CONFIGS: list[TargetConfig] = [
         key_var="AZURE_OPENAI_GPT5_KEY",
         model_var="AZURE_OPENAI_GPT5_MODEL",
         underlying_model_var="AZURE_OPENAI_GPT5_UNDERLYING_MODEL",
-        extra_kwargs={"extra_body_parameters": {"reasoning": {"effort": "high"}}},
+        extra_kwargs={"reasoning_effort": "high"},
     ),
     TargetConfig(
         registry_name="platform_openai_responses",
@@ -512,7 +511,7 @@ class TargetInitializer(PyRITInitializer):
             If not provided, only "default" targets are registered.
         auto_group: Whether to automatically create round-robin groups from
             targets with matching behavioral eval params (underlying model,
-            temperature, top_p) and extra body parameters. Defaults to True.
+            temperature, top_p, reasoning effort). Defaults to True.
 
     Supported Endpoints by Category:
 
@@ -629,10 +628,9 @@ class TargetInitializer(PyRITInitializer):
         tags matching the configured tags are registered.
 
         When ``auto_group`` is True (the default), targets that share the
-        same behavioral eval params (underlying model, temperature, top_p),
-        extra body parameters, and target class are automatically grouped into
-        ``RoundRobinTarget`` instances for rate-limit distribution and fault
-        tolerance.
+        same behavioral eval params (underlying model, temperature, top_p,
+        reasoning effort) and target class are automatically grouped into ``RoundRobinTarget``
+        instances for rate-limit distribution and fault tolerance.
         """
         await run_legacy_sync_async(self._register_targets)
 
@@ -717,7 +715,7 @@ class TargetInitializer(PyRITInitializer):
         if config.temperature is not None:
             kwargs["temperature"] = config.temperature
 
-        # Add any extra constructor kwargs (e.g. extra_body_parameters for reasoning).
+        # Add any extra constructor kwargs (e.g. reasoning_effort).
         # NOTE: extra_kwargs are defined in TARGET_CONFIGS (code-controlled, not user input),
         # so there is no risk of untrusted data overriding safety-critical parameters.
         if config.extra_kwargs:
@@ -778,10 +776,11 @@ class TargetInitializer(PyRITInitializer):
     def _auto_group_targets(self) -> None:
         """
         Automatically create round-robin groups from registered targets with
-        matching behavior.
+        matching behavioral eval params.
 
-        Groups targets by ``get_behavioral_key``. For each group with 2+
-        members, creates a ``RoundRobinTarget`` wrapping them.
+        Groups targets by class and ``TARGET_EVAL_PARAMS``, the same params
+        ``RoundRobinTarget._validate_behavioral_consistency`` checks. For each group
+        with 2+ members, creates a ``RoundRobinTarget`` wrapping them.
 
         The ``RoundRobinTarget`` constructor validates both behavioral AND
         configuration consistency, so any group that would fail validation
@@ -848,8 +847,6 @@ def get_behavioral_key(target: PromptTarget) -> tuple[Any, ...]:
     Uses ``TARGET_EVAL_PARAMS`` with ``TARGET_EVAL_PARAM_FALLBACKS`` — the
     same params that ``RoundRobinTarget._validate_behavioral_consistency``
     checks. Prepends ``class_name`` so different target types never mix.
-    Also adds ``extra_body_parameters`` when set, since it can change the
-    request (e.g. reasoning effort).
 
     Args:
         target: The target to extract the key from.
@@ -864,10 +861,6 @@ def get_behavioral_key(target: PromptTarget) -> tuple[Any, ...]:
         if (value is None or value == "") and param in TARGET_EVAL_PARAM_FALLBACKS:
             value = identifier.params.get(TARGET_EVAL_PARAM_FALLBACKS[param])
         parts.append((param, value))
-    extra_body = identifier.params.get("extra_body_parameters")
-    if extra_body is not None:
-        # Serialize so the key stays hashable.
-        parts.append(("extra_body_parameters", json.dumps(extra_body, sort_keys=True)))
     return tuple(parts)
 
 
