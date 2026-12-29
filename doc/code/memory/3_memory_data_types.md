@@ -225,7 +225,7 @@ If a deployment has its own name, set the target's `underlying_model` to the mod
 
 Each field of a typed identifier, such as `TargetIdentifier`, declares whether the evaluation hash counts it, with a marker in its [`typing.Annotated`](https://docs.python.org/3/library/typing.html#typing.Annotated) type:
 
-- `Evaluate.Include()` — count the field (the default for an unmarked field). On a param, `fallback="model_name"` uses another param's value when this one is empty. On a child, `only_params={...}` counts only those params.
+- `Evaluate.Include()` — count the field (the default for an unmarked field). On a param, `fallback="model_name"` uses another param's value when this one is empty. On a child, `only_params={...}` counts only those params, not the child's class.
 - `Evaluate.Exclude()` — leave out the field, such as a target's `endpoint`. Excluding a param also leaves out params without a declared field, unless the type sets `eval_keeps_undeclared_params = True`, as `ScorerIdentifier` does to keep a scorer's prompts.
 - `Evaluate.Unwrap()` — look through a wrapper to the component inside. `RoundRobinTarget` gets the same evaluation hash as its inner target.
 
@@ -253,8 +253,7 @@ When a component's fixed rules change, rather than a setting, record a version, 
 
 A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb): what it supports, and how PyRIT adapts messages to it. Adapting isn't the target's job, so it doesn't change which target ran.
 
-For now, PyRIT doesn't follow these rules in three places:
+For now, PyRIT doesn't follow these rules in two places:
 
 - **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
 - **A target's evaluation hash ignores some settings that matter,** such as the reasoning effort. It counts only the model, `temperature`, `top_p`, and an HTTP target's request.
-- **A technique's evaluation hash also counts the objective target's class.**
