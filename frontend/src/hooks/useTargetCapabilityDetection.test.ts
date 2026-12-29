@@ -99,7 +99,8 @@ describe('useTargetCapabilityDetection', () => {
 
     serve(detectedFirst, second)
     await pollAsync()
-    expect(states()).toEqual({ first: 'Saved' })
+    expect(states()).toEqual({})
+    expect(result.current.detectedTargets.first).toBe(detectedFirst)
     expect(onTargetDetected).toHaveBeenCalledWith(detectedFirst, checking(first), false)
     expect(detectCapabilities).not.toHaveBeenCalled()
   })
@@ -109,11 +110,12 @@ describe('useTargetCapabilityDetection', () => {
     const loaded = checking(first)
     serve({ ...first, capability_detection_error: 'Provider unavailable' })
     await act(async () => { result.current.follow([loaded]) })
-    expect(states()).toEqual({ first: 'Failed' })
+    expect(states()).toEqual({})
+    expect(result.current.detectedTargets.first.capability_detection_error).toBe('Provider unavailable')
     listTargets.mockClear()
 
     await act(async () => { result.current.follow([loaded, second]) })
-    expect(states()).toEqual({ first: 'Failed' })
+    expect(states()).toEqual({})
     expect(listTargets).not.toHaveBeenCalled()
 
     serve(checking(first))
@@ -133,9 +135,9 @@ describe('useTargetCapabilityDetection', () => {
     serve(checking(first), second)
     await act(async () => { answer() })
 
-    expect(states()).toEqual({ first: 'Waiting', second: 'Saved' })
+    expect(states()).toEqual({ first: 'Waiting' })
     await pollAsync()
-    expect(states()).toEqual({ first: 'Checking...', second: 'Saved' })
+    expect(states()).toEqual({ first: 'Checking...' })
   })
 
   it('should keep the failure of a start while the server still checks that target', async () => {

@@ -861,13 +861,9 @@ describe("App", () => {
 
     await user.click(screen.getByRole("button", { name: "Show startup detection" }));
 
-    await waitFor(() => {
-      const results = JSON.parse(screen.getByLabelText("Detection results").textContent!);
-      expect(results.test_target).toEqual({ state: "Saved", requested: false });
-    });
-    expect(readUserPreferences("local").targets.adversarial).toEqual(saved);
     await user.click(screen.getByTestId("nav-chat"));
-    expect(await screen.findByLabelText("Active target multi-turn")).toHaveTextContent("false");
+    await waitFor(() => expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false"));
+    expect(readUserPreferences("local").targets.adversarial).toEqual(saved);
   });
 
   it("uses what startup detected in a chat that was open before it finished", async () => {

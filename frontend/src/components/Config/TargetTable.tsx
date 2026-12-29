@@ -483,7 +483,7 @@ export default function TargetTable({
             </Button>
           </div>
           <TargetFiltersBar filters={filters} options={filterOptions} onFiltersChange={setFilters} />
-          {Object.entries(detectionResults).filter(([, result]) => result.requested && result.error).map(([name, result]) => (
+          {Object.entries(detectionResults).filter(([, result]) => result.error).map(([name, result]) => (
             <MessageBar key={name} intent="error">
               <MessageBarBody>{name}: {result.error}</MessageBarBody>
             </MessageBar>

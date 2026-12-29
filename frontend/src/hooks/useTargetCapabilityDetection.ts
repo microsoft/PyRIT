@@ -42,7 +42,7 @@ export interface TargetCapabilityDetection {
   results: Record<string, DetectionResult>
   detectedTargets: Record<string, TargetInstance>
   start: (targets: TargetInstance[]) => Promise<void>
-  /** Shows the progress of detections that loaded targets say are waiting or running. */
+  /** Shows the detections that loaded targets say are waiting or running, until they finish. */
   follow: (targets: TargetInstance[]) => void
 }
 
@@ -82,9 +82,13 @@ export function useTargetCapabilityDetection({
   ): void => {
     setState((previous) => {
       const current = previous.generation === lifetime.generation ? previous : emptyState(lifetime.generation)
+      // Only the page that started a detection says how it ended. Elsewhere, the target already shows that.
+      const shown = result.requested || isUnfinished(result)
       return {
         ...current,
-        results: { ...current.results, [name]: result },
+        results: shown
+          ? { ...current.results, [name]: result }
+          : Object.fromEntries(Object.entries(current.results).filter(([other]) => other !== name)),
         detectedTargets: detected ? { ...current.detectedTargets, [name]: detected } : current.detectedTargets,
       }
     })

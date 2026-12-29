@@ -155,7 +155,9 @@ async def test_an_initializer_that_runs_last_fails_setup_unless_errors_are_skipp
     assert "Error executing initializer _FailInBackground" in caplog.text
 
 
-async def test_background_failure_is_logged_without_its_secrets_async(caplog: pytest.LogCaptureFixture) -> None:
+async def test_background_failure_is_logged_with_its_traceback_but_not_its_secrets_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     ran: list[str] = []
 
     with caplog.at_level(logging.ERROR):
@@ -163,7 +165,9 @@ async def test_background_failure_is_logged_without_its_secrets_async(caplog: py
         await _finish_async()
 
     assert ran == ["other"]
-    assert "Background initializer _FailInBackground failed: PermissionError: 401" in caplog.text
+    assert "Background initializer _FailInBackground failed:\nTraceback" in caplog.text
+    assert "in initialize_async" in caplog.text
+    assert "PermissionError: 401" in caplog.text
     assert "hunter2" not in caplog.text
 
 

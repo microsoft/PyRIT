@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import traceback
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, cast
@@ -417,6 +418,9 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         elif result.error is not None:
             detection.error = result.error
             reason = describe_detection_failure(target=target, error=result.error)
+            # Only where it failed, because the error's own text can hold the target's credentials.
+            frames = "".join(traceback.format_tb(result.error.__traceback__)).rstrip()
+            logger.debug(f"Detecting the capabilities of target '{detection.name}' failed here:\n{frames}")
         else:
             target.apply_detected_capabilities(capabilities=cast("TargetCapabilities", result.value))
             return

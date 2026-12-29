@@ -4,6 +4,7 @@
 """Run the initializers that PyRIT doesn't wait for, and hold the ones that run after the others."""
 
 import logging
+import traceback
 from collections.abc import Awaitable, Callable, Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -108,7 +109,7 @@ async def _log_ending_async(result: JobResult[None], *, name: str) -> None:
     if result.ending is JobEnding.COMPLETED:
         logger.info(f"Background initializer {name} finished")
     elif result.error is not None:
-        reason = f"{type(result.error).__name__}: {redact_urls(str(result.error))}"
-        logger.error(f"Background initializer {name} failed: {reason}")
+        details = "".join(traceback.format_exception(result.error)).rstrip()
+        logger.error(redact_urls(f"Background initializer {name} failed:\n{details}"))
     else:
         logger.info(f"Background initializer {name} was stopped before it finished")

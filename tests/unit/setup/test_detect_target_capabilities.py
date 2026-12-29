@@ -119,7 +119,7 @@ async def test_failed_target_keeps_its_capabilities_and_the_rest_are_checked_asy
             raise CapabilityDiscoveryError("credentials rejected")
         return {"supports_json_output": True}
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.DEBUG):
         await _detect_async(_discover(change))
 
     assert broken.capabilities == declared
@@ -127,6 +127,7 @@ async def test_failed_target_keeps_its_capabilities_and_the_rest_are_checked_asy
     assert working.capability_detection_error is None
     assert working.capabilities.supports_json_output
     assert "target 'a_broken': credentials rejected" in caplog.text
+    assert ", in change\n" in caplog.text
 
 
 async def test_targets_without_checks_and_private_targets_are_sent_nothing_async(registry: TargetRegistry) -> None:

@@ -270,13 +270,12 @@ describe('TargetTable', () => {
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
   })
 
-  it('should show a detection that startup runs without locking the table or announcing its failure', async () => {
+  it('should show a detection that startup runs without locking the table', async () => {
     const running: TargetInstance = { ...sampleTargets[0], capability_detection_state: 'checking' }
     const detection = {
       running: false,
       results: {
         openai_chat_gpt4: { state: 'Checking...' as const, requested: false },
-        azure_image_dalle: { state: 'Failed' as const, requested: false, error: 'Endpoint unavailable' },
       },
       detectedTargets: {},
       start: jest.fn(),
@@ -289,8 +288,6 @@ describe('TargetTable', () => {
     )
 
     expect(screen.getByText('Checking...')).toBeInTheDocument()
-    expect(screen.getByText('Failed')).toBeInTheDocument()
-    expect(screen.queryByText(/Endpoint unavailable/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Auto-detect capabilities' })).toBeEnabled()
     expect(screen.queryByRole('checkbox', { name: 'Select all shown targets' })).not.toBeInTheDocument()
   })
