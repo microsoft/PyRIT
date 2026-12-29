@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.5
+#       jupytext_version: 1.19.8
 # ---
 
 # %% [markdown]
@@ -417,6 +417,14 @@ print(f"rationale: {scored.score_rationale}")
 #   whole exchange, so they can include one only the prompt violates. `exploits.csv` names a pillar, not
 #   one `HarmCategory`, so it cannot evaluate this scorer. Wrap it in `FloatScaleThresholdScorer` for an
 #   objective scorer, and serve the model at temperature 0.
+# - **`LlamaGuardScorer`** sends text to a `PromptTarget` serving Llama Guard and returns a
+#   1.0 or 0.0 score for each harm its policy names, with Llama Guard's violated policy
+#   categories in every score's metadata. Its bundled defaults follow the Meta Llama Guard 3
+#   8B S1-S14 contract, each code mapped to its closest harm in the policy. Pass
+#   `harm_categories` to report only some harms; set to one harm that PyRIT has labeled
+#   responses for, the scorer finds that harm's evaluation dataset by itself. Wrap it in
+#   `FloatScaleThresholdScorer` with `threshold=1.0` for an objective scorer; with
+#   `harm_categories` set, that verdict covers only the listed harms.
 # %% [markdown]
 # ## Multimodal scorers
 #
