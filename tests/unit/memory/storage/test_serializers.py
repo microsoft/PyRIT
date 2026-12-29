@@ -441,6 +441,70 @@ async def test_get_data_filename_preserves_dotted_basename(sqlite_instance):
     assert Path(filename).name == "2024.10.15_report.pdf"
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("file_name", "extension"),
+    [
+        ("", "png"),
+        (".", "png"),
+        ("..", "png"),
+        ("nested/photo.png", "png"),
+        (r"nested\photo.png", "png"),
+        ("/photo", "png"),
+        ("C:photo", "png"),
+        ("photo\x00", "png"),
+        ("NUL.png", "png"),
+        (None, "folder/png"),
+        ("photo", r"folder\png"),
+        ("photo", "png:part"),
+    ],
+)
+async def test_get_data_filename_rejects_unsafe_components_async(*, file_name: str | None, extension: str) -> None:
+    serializer = data_serializer_factory(category="seed-prompt-entries", data_type="image_path", extension=extension)
+    with pytest.raises(ValueError, match="file name"):
+        await serializer.get_data_filename_async(file_name=file_name)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_get_data_filename_validates_repeated_reservations_async() -> None:
+    serializer = data_serializer_factory(category="seed-prompt-entries", data_type="image_path")
+    path = await serializer.get_data_filename_async(file_name="café 1.PNG")
+    assert Path(path).name == "café 1.png"
+    with pytest.raises(ValueError, match="single file name"):
+        await serializer.get_data_filename_async(file_name="folder/photo")
+    assert await serializer.get_data_filename_async() == path
+
+
+async def test_get_data_filename_rejects_redirected_category_before_mkdir_async(
+    *, sqlite_instance: MemoryInterface, tmp_path: Path
+) -> None:
+    category = Path(sqlite_instance.results_path) / "seed-prompt-entries"
+    try:
+        await asyncio.to_thread(category.symlink_to, tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Cannot create symlink in this environment: {exc}")
+
+    serializer = data_serializer_factory(category="seed-prompt-entries", data_type="image_path")
+    with pytest.raises(ValueError, match="storage directory"):
+        await serializer.get_data_filename_async(file_name="photo.png")
+    assert not await asyncio.to_thread((tmp_path / "images").exists)
+
+
+async def test_save_rechecks_reserved_path_after_link_change_async(sqlite_instance: MemoryInterface) -> None:
+    serializer = data_serializer_factory(category="seed-prompt-entries", data_type="image_path")
+    path = Path(await serializer.get_data_filename_async(file_name="photo.png"))
+    target = Path(sqlite_instance.results_path) / "other.png"
+    await asyncio.to_thread(target.write_bytes, b"existing")
+    try:
+        await asyncio.to_thread(path.symlink_to, target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Cannot create symlink in this environment: {exc}")
+
+    with pytest.raises(ValueError, match="storage directory"):
+        await serializer.save_data_async(data=b"new")
+    assert await asyncio.to_thread(target.read_bytes) == b"existing"
+
+
 async def test_concurrent_default_filenames_are_unique_and_preserve_payloads(tmp_path: Path) -> None:
     storage = ConcurrentWriteStorageIO()
     mock_memory = MagicMock(spec=MemoryInterface)
