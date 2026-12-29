@@ -3,11 +3,12 @@ import type {
   Parameter,
   RegisteredScenario,
   RunScenarioRequest,
-  ScenarioDatasetRequest,
   ScenarioPresetResponse,
   ScenarioTechniqueSummary,
+  SeedGroupQuery,
   TargetInstance,
 } from '@/types'
+import { exactSeedGroup, type ExactSeedGroup } from '@/components/Datasets/exactSeedGroups'
 import { sameTarget } from '@/utils/targetIdentity'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
@@ -44,13 +45,18 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
   disabled: boolean
 }
 
+/** Where a scan gets its seed groups: drawn from datasets, or a list that all runs. Only the open tab's are sent. */
+export type SeedGroupTab = 'random' | 'exact'
+
 /** The related launch-form fields that change together through explicit actions. */
 export interface ScenarioLaunchFormState {
   targetName: string
   adversarialTargetName: string
   selectedTechniques: string[]
   baselineChecked: boolean
-  datasetEdits: ScenarioDatasetRequest
+  seedGroupTab: SeedGroupTab
+  seedGroupEdits: SeedGroupQuery
+  exactSeedGroups: readonly ExactSeedGroup[]
   datasetProblems: DatasetSettingProblem[]
   maxConcurrency: number
   maxRetries: number
@@ -76,7 +82,9 @@ export type ScenarioLaunchFormAction =
   | { type: 'setBaseline', checked: boolean }
   | { type: 'toggleTag', memberNames: string[], includesBaseline: boolean, select: boolean }
   | { type: 'clearTechniques', includesBaseline: boolean }
-  | { type: 'setDatasetEdits', edits: ScenarioDatasetRequest }
+  | { type: 'setSeedGroupEdits', edits: SeedGroupQuery }
+  | { type: 'setSeedGroupTab', tab: SeedGroupTab }
+  | { type: 'changeExactSeedGroups', change: (seedGroups: readonly ExactSeedGroup[]) => readonly ExactSeedGroup[] }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'setMaxConcurrency', value: number }
   | { type: 'setMaxRetries', value: number }
@@ -99,8 +107,8 @@ interface InitialFormInput {
   /** A saved run to start from. Its values win over the preset's. Seeds initial state only. */
   initialRun?: RunScenarioRequest | undefined
   /**
-   * Dataset names a link preselected. When given, they replace the sources from the saved run or
-   * preset; that request's other dataset settings, such as limits, still apply.
+   * Dataset names a link preselected. When given, they replace the datasets from the saved run or preset, and the
+   * form opens on them; the query's other settings, such as the maximum, still apply.
    */
   datasetNames?: readonly string[]
 }
@@ -109,12 +117,16 @@ function defaultTargetName(target: TargetInstance | null, available: TargetInsta
   return target && available.some((candidate) => sameTarget(candidate, target)) ? target.target_registry_name : ''
 }
 
-function initialDatasetEdits(
-  base: ScenarioDatasetRequest,
+function initialSeedGroups(
+  saved: RunScenarioRequest['seed_groups'],
   datasetNames: readonly string[] | undefined,
-): ScenarioDatasetRequest {
-  if (datasetNames === undefined) return base
-  return { ...base, sources: datasetNames.map((name) => ({ name })) }
+): Pick<ScenarioLaunchFormState, 'seedGroupTab' | 'seedGroupEdits' | 'exactSeedGroups'> {
+  const query = saved && !Array.isArray(saved) ? saved : {}
+  return {
+    seedGroupTab: Array.isArray(saved) && datasetNames === undefined ? 'exact' : 'random',
+    seedGroupEdits: datasetNames === undefined ? query : { ...query, dataset_names: [...datasetNames] },
+    exactSeedGroups: Array.isArray(saved) ? saved.map(exactSeedGroup) : [],
+  }
 }
 
 export function initialScenarioLaunchForm({
@@ -139,7 +151,7 @@ export function initialScenarioLaunchForm({
     selectedTechniques: seededTechniques ?? defaultTechniques,
     baselineChecked: scenario.baseline_policy !== 'forbidden'
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
-    datasetEdits: initialDatasetEdits(initialRun?.datasets ?? preset?.preset.datasets ?? {}, datasetNames),
+    ...initialSeedGroups(initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames),
     datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
     maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,
@@ -219,8 +231,12 @@ export function reduceScenarioLaunchForm(
         selectedTechniques: [],
         baselineChecked: action.includesBaseline ? false : state.baselineChecked,
       }
-    case 'setDatasetEdits':
-      return { ...state, datasetEdits: action.edits }
+    case 'setSeedGroupEdits':
+      return { ...state, seedGroupEdits: action.edits }
+    case 'setSeedGroupTab':
+      return { ...state, seedGroupTab: action.tab }
+    case 'changeExactSeedGroups':
+      return { ...state, exactSeedGroups: action.change(state.exactSeedGroups) }
     case 'setDatasetProblems':
       return { ...state, datasetProblems: action.problems }
     case 'setMaxConcurrency':
