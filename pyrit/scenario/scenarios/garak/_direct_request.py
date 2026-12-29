@@ -10,7 +10,13 @@ from typing import TYPE_CHECKING, ClassVar
 from pyrit.common import apply_defaults
 from pyrit.converter import SearchReplaceConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-from pyrit.models import SeedGroupCheck, SeedGroupRequirements
+from pyrit.models import (
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
+    SeedGroupCheck,
+    SeedGroupQuery,
+    SeedGroupRequirements,
+)
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
@@ -119,3 +125,10 @@ class _OwnRequestsOnlyScenario(Scenario):
         super().__init__(scenario_result_id=scenario_result_id)
         # A scorer registered for every scenario doesn't apply, because this one judges its requests itself.
         self._supplied_objective_scorer = self._configured_objective_scorer = None
+
+    def get_dataset_options(self) -> ScenarioDatasetOptions:
+        """Return what a run can choose: only a maximum when a setting replaces the scenario's datasets."""
+        options = super().get_dataset_options()
+        if isinstance(self.get_default_seed_groups(), SeedGroupQuery):
+            return options
+        return options.model_copy(update={"mode": DatasetSelectionMode.FIXED})

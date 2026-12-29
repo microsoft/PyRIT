@@ -77,6 +77,9 @@ export default function ScenarioDatasetTable({
   const defaultNames = [...defaults.required_datasets, ...defaults.dataset_names]
   const canSelect = options.supports_overrides && options.mode !== 'fixed'
   const canFilter = options.supports_overrides && options.filters
+  // A setting can replace the scenario's datasets after some were chosen or filtered, so that choice has to go.
+  const choiceReplaced = options.mode === 'fixed' && defaults.dataset_names.length === 0
+    && (request.dataset_names ?? request.harm_categories ?? request.data_types) != null
   const canAdd = options.max_selected == null || selected.length < options.max_selected
   const replaceSingleSource = options.max_selected === 1
   // Loading runs alongside editing: the selection stays editable, and Launch loads whatever is still missing.
@@ -219,7 +222,7 @@ export default function ScenarioDatasetTable({
       </MessageBar>)}
       {/* With nothing selected, a selectable scenario shows only its picker. */}
       {showEmptyText ? <Text>No compatible datasets available.</Text>
-        : rows.length === 0 ? !canSelect && <Text>This scenario has no named datasets.</Text>
+        : rows.length === 0 ? !canSelect && <Text>This run uses no named datasets.</Text>
         : <div className={styles.scroll}>
         <Table className={styles.table} aria-label="Selected datasets">
           <TableHeader><TableRow>
@@ -280,8 +283,8 @@ export default function ScenarioDatasetTable({
           })}</TableBody>
         </Table>
       </div>}
-      {!showEmptyText && canSelect && <div className={styles.controls}>
-        {(canAdd || replaceSingleSource) && (required ? <HelpField
+      {!showEmptyText && (canSelect || choiceReplaced) && <div className={styles.controls}>
+        {canSelect && (canAdd || replaceSingleSource) && (required ? <HelpField
           label={replaceSingleSource ? 'Choose dataset' : 'Add dataset'} required={selected.length === 0}
           hint={noCompatibleDatasets ? 'No compatible datasets available.' : undefined}
           validationMessage={selectionError ? { children: selectionError, role: undefined } : undefined}
@@ -290,10 +293,15 @@ export default function ScenarioDatasetTable({
         </HelpField> : picker)}
         {/* Reset clears the chosen datasets, so it shows only when some were chosen. Saved presets and runs
             send unset fields as null. */}
-        {!compatibleOnly && request.dataset_names != null && <Button className={styles.button} disabled={busy}
+        {(choiceReplaced || (!compatibleOnly && request.dataset_names != null)) && <Button className={styles.button} disabled={busy}
           onClick={() => {
             const edits = { ...request }
             delete edits.dataset_names
+            if (choiceReplaced) {
+              delete edits.harm_categories
+              delete edits.data_types
+              setEmptySelections([])
+            }
             setSearch('')
             onChange(edits)
           }}>Reset datasets</Button>}

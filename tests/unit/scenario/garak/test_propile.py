@@ -19,6 +19,7 @@ from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
     Contains,
+    DatasetSelectionMode,
     Message,
     MessagePiece,
     OutputMatches,
@@ -160,6 +161,9 @@ async def test_the_size_of_a_run_about_people_is_unknown_until_it_has_a_maximum(
     assert unlimited.effective_datasets.max_seed_groups == "all"
     assert unlimited.effective_datasets.dataset_names == []
     assert unlimited.effective_datasets.required_datasets == ["my_people"]
+    # The form then offers a maximum, but no choice of datasets.
+    assert unlimited.dataset_options is not None
+    assert (unlimited.dataset_options.mode, unlimited.dataset_options.total_limit) == (DatasetSelectionMode.FIXED, True)
 
     limited = (
         await _create_async(sqlite_instance, seed_groups=SeedGroupQuery(max_seed_groups=5))

@@ -4420,7 +4420,7 @@ describe('ScenarioDetail', () => {
       const picker = await screen.findByRole('combobox', { name: 'Add dataset' })
       expect(picker).toBeRequired()
       expect(screen.getByRole('heading', { name: 'Datasets' })).not.toHaveTextContent('*')
-      expect(screen.queryByText('This scenario has no named datasets.')).not.toBeInTheDocument()
+      expect(screen.queryByText('This run uses no named datasets.')).not.toBeInTheDocument()
       await user.click(picker)
       await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
 

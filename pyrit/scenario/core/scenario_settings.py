@@ -143,7 +143,7 @@ def _resolve_seed_groups(
         if query == SeedGroupQuery(max_seed_groups=query.max_seed_groups):
             return default
         # In the ANY mode, the chosen datasets replace the scenario's own seed groups.
-        if options.mode is DatasetSelectionMode.SUBSET:
+        if options.mode is not DatasetSelectionMode.ANY:
             raise DatasetConstraintError(
                 "This run builds its seed groups from the scenario's own setting, so it takes only a maximum. Remove "
                 "the chosen datasets and filters, or clear that setting."

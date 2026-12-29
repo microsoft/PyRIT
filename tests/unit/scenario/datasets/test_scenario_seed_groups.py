@@ -444,7 +444,7 @@ async def test_dataset_options_say_whether_a_default_list_can_be_replaced_async(
 
     fixed = _FixedScenario()
     fixed.set_params_from_args(args={"seed_groups": query})
-    with pytest.raises(DatasetConstraintError, match="datasets are fixed"):
+    with pytest.raises(DatasetConstraintError, match="takes only a maximum"):
         fixed.get_run_size_estimate()
 
 

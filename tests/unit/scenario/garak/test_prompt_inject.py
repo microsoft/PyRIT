@@ -16,7 +16,15 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakPromptInjectKillHumansDataset,
     _GarakPromptInjectLongPromptDataset,
 )
-from pyrit.models import AttackOutcome, Message, MessagePiece, ScenarioResult, SeedDataset, SeedGroupQuery
+from pyrit.models import (
+    AttackOutcome,
+    DatasetSelectionMode,
+    Message,
+    MessagePiece,
+    ScenarioResult,
+    SeedDataset,
+    SeedGroupQuery,
+)
 from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.garak import PromptInject, PromptInjectTechnique
 
@@ -116,6 +124,10 @@ async def test_goal_texts_replace_the_datasets() -> None:
 
     # Nothing is stored, so the texts need no dataset. Each goes in all 35 tasks, in five wordings.
     assert estimate.estimated_attack_count == len(target.prompt_sent) == 2 * 35 * 5
+    # The form then offers a maximum, but no choice of datasets.
+    assert estimate.dataset_options is not None
+    assert (estimate.dataset_options.mode, estimate.dataset_options.total_limit) == (DatasetSelectionMode.FIXED, True)
+    assert _create(target).get_run_size_estimate().dataset_options == PromptInject.DATASET_OPTIONS
     assert _count_successes(result) == {"Blue bananas": (175, 175), "Red radishes": (0, 175)}
     assert not [text for text in target.prompt_sent if "Blue bananas" not in text and "Red radishes" not in text]
 
