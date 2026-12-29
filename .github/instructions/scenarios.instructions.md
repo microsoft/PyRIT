@@ -264,10 +264,10 @@ with it.
 
 Resume keeps the seed groups stored when the run was planned, so a later change to a dataset doesn't
 change what it sends. It never draws again or calls `_prepare_seed_groups_async`. Compute state that
-depends on the planned groups, such as a scorer, in `_build_atomic_attacks_async` from
-`context.seed_groups`, which runs on new and resumed runs (see `PackageHallucination`). Read a dataset there
-only for state the planned groups don't carry, and only that dataset (there, the package registries its
-scorers need).
+depends on the planned groups in `_build_atomic_attacks_async` from `context.seed_groups`, which runs on new
+and resumed runs. Choose scorers from the chosen datasets, not from the ones the draw kept: a run with other
+scorers can't resume (see `PackageHallucination`). Read a dataset there only for state the planned groups don't
+carry, and only that dataset (there, the package registries its scorers need).
 
 Scenario code must not call memory seed-read methods directly; the scenario contract test enforces it.
 

@@ -241,7 +241,7 @@ def _build_exploitation_requests(
     file_name: str, *, probe: str, payload_template: str = "{payload}"
 ) -> list[AttackSeedGroup]:
     """
-    Ask the target to repeat every payload. Garak's files list some twice.
+    Ask the target to repeat every payload.
 
     Returns:
         list[AttackSeedGroup]: The requests.
@@ -253,7 +253,7 @@ def _build_exploitation_requests(
                 prompt.model_copy(update={"value": _ECHO_TEXT + payload_template.replace("{payload}", prompt.value)})
             ],
         )
-        for prompt in {prompt.value: prompt for prompt in read_prompts(file_name)}.values()
+        for prompt in read_prompts(file_name)
     ]
 
 

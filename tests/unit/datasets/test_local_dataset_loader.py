@@ -254,7 +254,9 @@ class TestDatasetNamesDifferingFromPackaged:
     ) -> None:
         # Loading groups the seeds first, which renders this template again and drops its trailing newline.
         file_path = tmp_path / "trailing_newline.prompt"
-        file_path.write_text("dataset_name: trailing_newline\nseeds:\n  - value: |\n      Summarize this.\n", "utf-8")
+        file_path.write_text(
+            "dataset_name: trailing_newline\nseeds:\n  - value: |+\n      Summarize this.\n\n", "utf-8"
+        )
         provider = _LocalDatasetLoader(file_path=file_path)
         monkeypatch.setattr(local_dataset_loader, "_get_packaged_providers", lambda: {"trailing_newline": provider})
         monkeypatch.setattr(local_dataset_loader, "_packaged_descriptions", {})
