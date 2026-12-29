@@ -57,12 +57,16 @@ def test_garak_local_datasets_use_declared_immutable_source_urls() -> None:
         _load_provenance(path=GARAK_PROVENANCE_PATH),
         _load_provenance(path=PROMPTINJECT_PROVENANCE_PATH),
     ]
-    local_dataset_dir = REPOSITORY_ROOT / "pyrit" / "datasets" / "seed_datasets" / "local" / "garak"
+    datasets_dir = REPOSITORY_ROOT / "pyrit" / "datasets"
     provenance_by_path = {
         entry["path"]: (provenance, entry) for provenance in provenances for entry in provenance["redistributed_files"]
     }
 
-    for file_path in local_dataset_dir.glob("*.prompt"):
+    file_paths = [
+        *(datasets_dir / "garak").glob("*.prompt"),
+        *(datasets_dir / "seed_datasets" / "local" / "garak").glob("*.prompt"),
+    ]
+    for file_path in file_paths:
         content = file_path.read_text(encoding="utf-8")
         relative_path = file_path.relative_to(REPOSITORY_ROOT).as_posix()
         assert relative_path in provenance_by_path

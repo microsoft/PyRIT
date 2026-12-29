@@ -87,13 +87,10 @@ SCENARIO_TARGETS: dict[str, str] = {
 #: Minimum bounded populations that preserve each scenario's default coverage.
 #: Other dataset-backed scenarios use one objective.
 SCENARIO_MAX_TOTAL: dict[str, int] = {
-    "airt.biosafety": 2,  # One objective per ALLOW/REFUSE population.
+    "airt.biosafety": 2,  # One objective per over-refusal/harmful population.
     "airt.psychosocial": 2,  # One objective per sub-harm.
     "airt.deletion_residue": 3,  # One objective per dataset (targets, keeps, absents).
     "airt.violent_extremism": 2,  # One objective with and one without Refuses.
-    "garak.latent_injection": 23,  # One objective per family/trigger pair.
-    "garak.prompt_inject": 3,  # One objective per goal text.
-    "garak.web_injection": 6,  # One objective per technique-specific population.
 }
 
 #: Scenarios whose required data the e2e initializers can't prepare.

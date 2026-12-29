@@ -86,7 +86,6 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.datasets.dataset_configuration import (
         INLINE_DATASET_NAME,
-        CompoundDatasetAttackConfiguration,
         DatasetAttackConfiguration,
         DatasetConfiguration,
         DatasetConstraintError,
@@ -159,7 +158,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackTechnique": "pyrit.scenario.attack_techniques.attack_technique",
     "AttackTechniqueFactory": "pyrit.scenario.attack_techniques.attack_technique_factory",
     "BaselineAttackPolicy": "pyrit.scenario.core.scenario",
-    "CompoundDatasetAttackConfiguration": "pyrit.scenario.datasets.dataset_configuration",
     "DatasetAttackConfiguration": "pyrit.scenario.datasets.dataset_configuration",
     "DatasetConfiguration": "pyrit.scenario.datasets.dataset_configuration",
     "DatasetSource": "pyrit.scenario.datasets.dataset_configuration",

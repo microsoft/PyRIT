@@ -18,14 +18,10 @@ from pyrit.models import (
 )
 from pyrit.models.dataset_limit import DatasetLimit
 from pyrit.scenario import (
-    CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetConfiguration,
     DatasetConstraintError,
     DatasetSource,
-)
-from pyrit.scenario.datasets.dataset_configuration import (
-    require_min_size,
 )
 
 
@@ -136,16 +132,8 @@ def test_duplicate_total_arguments_raise_even_when_equal(limit: DatasetLimit) ->
         DatasetAttackConfiguration(max_total=limit, max_dataset_size=limit)
 
 
-@pytest.mark.parametrize("compound", [False, True])
-async def test_preparation_checks_names_without_reading_seeds_async(*, memory: MagicMock, compound: bool) -> None:
-    sources = [DatasetSource(name="a"), DatasetSource(name="b")]
-    config = (
-        CompoundDatasetAttackConfiguration(
-            configurations=[DatasetAttackConfiguration(sources=[source]) for source in sources]
-        )
-        if compound
-        else DatasetAttackConfiguration(sources=sources)
-    )
+async def test_preparation_checks_names_without_reading_seeds_async(memory: MagicMock) -> None:
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="a"), DatasetSource(name="b")])
     memory.get_seeds_async.side_effect = AssertionError("Preparation must not load seed contents")
     with (
         patch.object(CentralMemory, "get_memory_instance", return_value=memory),
@@ -227,17 +215,8 @@ async def test_explicit_source_limits_control_selection_async(
     assert changed.get_size_budget() == BoundedDatasetSize(value=3)
 
 
-@pytest.mark.parametrize("compound", [False, True])
-async def test_total_sampling_keeps_empty_source_keys_async(*, memory: MagicMock, compound: bool) -> None:
-    sources = [DatasetSource(name="a"), DatasetSource(name="b")]
-    config = (
-        CompoundDatasetAttackConfiguration(
-            configurations=[DatasetAttackConfiguration(sources=[source]) for source in sources],
-            max_total=1,
-        )
-        if compound
-        else DatasetAttackConfiguration(sources=sources, max_total=1)
-    )
+async def test_total_sampling_keeps_empty_source_keys_async(memory: MagicMock) -> None:
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name="a"), DatasetSource(name="b")], max_total=1)
     with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
         groups = await config.get_attack_groups_by_dataset_async()
     assert list(groups) == ["a", "b"]
@@ -303,25 +282,6 @@ def test_limit_setters_use_constructor_defaults(default: DatasetLimit) -> None:
     assert named.max_per_dataset == 5
 
 
-@pytest.mark.parametrize("default", [None, "", "default"])
-async def test_compound_default_and_all_preserve_child_caps_async(default: DatasetLimit) -> None:
-    child = DatasetAttackConfiguration(seeds=dataset("inline").seeds, max_total=3)
-    compound = CompoundDatasetAttackConfiguration(configurations=[child], max_total=default)
-    assert compound.max_total == "all"
-    assert len(await compound.get_attack_seed_groups_async()) == 3
-    capped = compound.with_overrides(max_total=2)
-    assert len(await capped.with_overrides(max_total=default).get_attack_seed_groups_async()) == 2
-    assert len(await capped.with_overrides(max_total="all").get_attack_seed_groups_async()) == 3
-
-
-def test_compound_source_override_rejects_inline_child_cap() -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[DatasetAttackConfiguration(seeds=[SeedObjective(value="inline")])]
-    )
-    with pytest.raises(DatasetConstraintError, match="Inline.*max_total"):
-        config.with_overrides(max_per_dataset=2)
-
-
 def test_overrides_keep_class_and_do_not_mutate_containers() -> None:
     class CustomConfiguration(DatasetAttackConfiguration):
         pass
@@ -337,20 +297,6 @@ def test_overrides_keep_class_and_do_not_mutate_containers() -> None:
     assert changed.sources[0].provider is provider
     assert original.max_total == "all"
     assert original.filters == {"harm_categories": ["first"]}
-    compound = CompoundDatasetAttackConfiguration(configurations=[original])
-    copied = compound.with_overrides(filters={"harm_categories": ["second"]})
-    assert copied._configurations[0] is not original
-    assert copied._configurations[0].sources[0].provider is provider
-    assert original.filters == {"harm_categories": ["first"]}
-
-
-async def test_compound_validates_full_population_before_sampling(memory: MagicMock) -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[DatasetAttackConfiguration(sources=[DatasetSource(name="a")], max_total=1)],
-        validators=[require_min_size(12)],
-    )
-    with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
-        assert len(await config.get_attack_seed_groups_async()) == 1
 
 
 async def test_filter_miss_never_fetches(*, memory: MagicMock, configured_provider: bool) -> None:
@@ -391,32 +337,3 @@ async def test_preparation_resolves_only_unconfigured_missing_providers(memory: 
     configured.fetch_dataset_async.assert_awaited_once()
     registered.fetch_dataset_async.assert_awaited_once()
     assert memory.add_seed_datasets_to_memory_async.await_count == 2
-
-
-async def test_compound_preparation_loads_a_shared_dataset_once_async(memory: MagicMock) -> None:
-    provider = MagicMock(spec=SeedDatasetProvider)
-    provider.dataset_name = "fresh"
-    provider.fetch_dataset_async.return_value = dataset("fresh")
-    child = DatasetAttackConfiguration(sources=[DatasetSource(name="fresh", provider=provider)])
-    config = CompoundDatasetAttackConfiguration(configurations=[child, child])
-    with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
-        await config.prepare_async()
-    provider.fetch_dataset_async.assert_awaited_once()
-    memory.add_seed_datasets_to_memory_async.assert_awaited_once()
-
-
-async def test_preparation_rejects_two_providers_for_one_dataset_async(memory: MagicMock) -> None:
-    providers = [MagicMock(spec=SeedDatasetProvider, dataset_name="fresh") for _ in range(2)]
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[
-            DatasetAttackConfiguration(sources=[DatasetSource(name="fresh", provider=provider)])
-            for provider in providers
-        ]
-    )
-    with (
-        patch.object(CentralMemory, "get_memory_instance", return_value=memory),
-        pytest.raises(DatasetConstraintError, match="'fresh' has two different providers"),
-    ):
-        await config.prepare_async()
-    for provider in providers:
-        provider.fetch_dataset_async.assert_not_awaited()

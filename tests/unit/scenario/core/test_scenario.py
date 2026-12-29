@@ -844,7 +844,7 @@ class TestScenarioCompatibilityPolicy:
             seed_groups=sources if change == "adaptation_identity" else sources[:1],
         )
 
-        with pytest.raises(ValueError, match="cannot resume"):
+        with pytest.raises(ValueError, match=r"cannot resume: .+\. Drop scenario_result_id to start a new run\.$"):
             match_attacks_to_plan(atomic_attacks=[current], stored_plan=stored_plan, scenario_result_id="run")
 
 
