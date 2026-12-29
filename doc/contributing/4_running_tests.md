@@ -32,6 +32,8 @@ prints the 25 slowest test phases. Override the report path with
 `make unit-test-junit JUNIT_XML=junit/custom-results.xml`.
 CI uploads JUnit reports for every OS, Python version, and extras combination,
 including failed test runs, with those dimensions in each artifact name.
+If a unit test runs for more than 10 minutes there, the job's log names the test and
+shows the stack of every thread (only the name if the test had already failed).
 
 LiteLLM unit tests mock the SDK and do not need tokenizer data or a local HTTP
 server, including when the `litellm` or `all` extra is installed. Real adapter
