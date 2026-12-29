@@ -53,6 +53,7 @@ import type {
   DatasetListResponse,
   DatasetManifest,
   DatasetMutationResponse,
+  DatasetsDifferingFromPackagedResponse,
   SeedGroupDetailResponse,
   SeedGroupListParams,
   SeedGroupListResponse,
@@ -84,6 +85,7 @@ import type {
   UpdateScenarioSuiteRequest,
   ScenarioRunSizeEstimateResponse,
   ScenarioRunSizeEstimateRequest,
+  ScenarioCompatibleDatasetListResponse,
   ScenarioDatasetLoadResponse,
   ScenarioRunSummary,
   ScenarioRunListResponse,
@@ -913,8 +915,10 @@ export const labelsApi = {
 }
 
 export const scenariosApi = {
-  listCompatibleDatasets: async (scenarioName: string, signal?: AbortSignal): Promise<DatasetListResponse> => {
-    const response = await apiClient.get<DatasetListResponse>(
+  listCompatibleDatasets: async (
+    scenarioName: string, signal?: AbortSignal,
+  ): Promise<ScenarioCompatibleDatasetListResponse> => {
+    const response = await apiClient.get<ScenarioCompatibleDatasetListResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets`, withConfig({ signal }),
     )
     return response.data
@@ -1290,6 +1294,17 @@ export const datasetsApi = {
       params: dataset_name === undefined ? { loaded_only } : { loaded_only, dataset_name },
       signal,
     }))
+    return response.data
+  },
+
+  /** Checks which of the named stored datasets differ from the version this PyRIT build installs. */
+  listDifferingFromPackaged: async (
+    names: readonly string[], signal?: AbortSignal,
+  ): Promise<DatasetsDifferingFromPackagedResponse> => {
+    const response = await apiClient.get<DatasetsDifferingFromPackagedResponse>(
+      '/datasets/differing-from-packaged',
+      withConfig({ params: { name: names }, paramsSerializer: { indexes: null }, signal }),
+    )
     return response.data
   },
 

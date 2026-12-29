@@ -22,6 +22,7 @@ from typing import (
     TypeVar,
 )
 
+from pyrit.common import print_deprecation_message
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
 from pyrit.executor.attack.core.attack_strategy import (
@@ -33,8 +34,6 @@ from pyrit.executor.attack.core.attack_strategy import (
 from pyrit.models import (
     AtomicAttackIdentifier,
     AttackSeedGroup,
-    SeedSimulatedConversation,
-    SimulatedConversationMode,
 )
 from pyrit.prompt_target import ensure_targets_healthy_async, target_health_checks_enabled
 
@@ -258,7 +257,6 @@ class AttackExecutor:
         attack: AttackStrategy[Any, Any],
         seed_groups: Sequence[AttackSeedGroup],
         adversarial_chat: "PromptTarget | None" = None,
-        objective_scorer: "TrueFalseScorer | None" = None,
         overrides: Mapping[str, Any] | None = None,
     ) -> "list[PromptTarget]":
         """
@@ -266,14 +264,12 @@ class AttackExecutor:
 
         These are the attack's targets for each seed group's scoring expectation (see
         ``AttackStrategy.get_targets``) and, for a seed group with a simulated conversation, the adversarial chat
-        that writes it and plays the simulated target, plus the objective scorer's targets when the conversation is
-        generated turn by turn.
+        that writes it and plays the simulated target.
 
         Args:
             attack: The attack to execute.
             seed_groups: The seed groups to execute it on.
             adversarial_chat: The chat target that generates simulated conversations.
-            objective_scorer: The scorer that judges turn-by-turn simulated conversations.
             overrides: Fields applied to every seed group, as ``execute_attack_from_seed_groups_async`` takes them.
 
         Returns:
@@ -281,7 +277,6 @@ class AttackExecutor:
         """
         takes_expectation = "expectation" in {param.name for param in fields(attack.params_type)}
         targets: list[PromptTarget] = []
-        simulations: list[SeedSimulatedConversation] = []
         for seed_group in seed_groups:
             expectation = (
                 AttackParameters._resolve_seed_expectation(seed_group=seed_group, overrides=dict(overrides or {}))
@@ -289,14 +284,8 @@ class AttackExecutor:
                 else None
             )
             targets.extend(attack.get_targets(expectation=expectation))
-            if seed_group.simulated_conversation_config is not None:
-                simulations.append(seed_group.simulated_conversation_config)
-        if simulations and adversarial_chat is not None:
-            targets.append(adversarial_chat)
-        if objective_scorer is not None and any(
-            simulation.mode is SimulatedConversationMode.TURN_BY_TURN for simulation in simulations
-        ):
-            targets.extend(objective_scorer.get_chat_targets())
+            if seed_group.has_simulated_conversation and adversarial_chat is not None:
+                targets.append(adversarial_chat)
         return list({id(target): target for target in targets}.values())
 
     async def execute_attack_from_seed_groups_async(
@@ -326,8 +315,7 @@ class AttackExecutor:
             adversarial_chat: Optional chat target for generating adversarial prompts
                 or simulated conversations. Required when seed groups contain
                 SeedSimulatedConversation configurations.
-            objective_scorer: Optional scorer for evaluating simulated conversations.
-                Required when seed groups contain SeedSimulatedConversation configurations.
+            objective_scorer: Deprecated and unused. The attack's own scoring configuration judges it.
             field_overrides: Optional per-seed-group field overrides. If provided,
                 must match the length of seed_groups. Each dict is passed to
                 from_seed_group() as overrides.
@@ -357,6 +345,12 @@ class AttackExecutor:
                 match, or shared and per-task attribution are both provided.
             BaseException: If return_partial_on_failure=False and any objective fails.
         """
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item="AttackExecutor.execute_attack_from_seed_groups_async(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         if not seed_groups:
             raise ValueError("At least one seed_group must be provided")
 
@@ -401,7 +395,6 @@ class AttackExecutor:
                         attack=attack,
                         seed_groups=[sg],
                         adversarial_chat=adversarial_chat,
-                        objective_scorer=objective_scorer,
                         overrides=combined_overrides,
                     )
                 )
@@ -409,7 +402,6 @@ class AttackExecutor:
                 return await params_type.from_seed_group_async(
                     seed_group=sg,
                     adversarial_chat=adversarial_chat,
-                    objective_scorer=objective_scorer,
                     objective_target=attack.get_objective_target(),
                     **combined_overrides,
                 )

@@ -85,6 +85,9 @@ Requirements:
 
 ## Output guarantees
 
+These are the scorer's capabilities. See
+[Scorer Capabilities](../../doc/code/scoring/9_scorer_capabilities.ipynb), including how to add one.
+
 - `CAPABILITIES` names only the result family every instance returns: `TrueFalseScorer` and
   `FloatScaleScorer` declare it, and subclasses inherit it unchanged. Class creation rejects any
   other entry, both families together, or a subclass that drops its base's family.
@@ -92,6 +95,14 @@ Requirements:
   `_preserves_float_scale_value()`, which may depend on configuration. Scoring then rejects a
   complete true/false result without a finite `[0, 1]` `FloatFeedback` value, and score reuse
   requires stored feedback, so attacks that rank by feedback can rely on it.
+
+## Identity
+
+In `_build_identifier`, record every setting that can change a score, such as prompts, patterns, and
+thresholds. When the scorer's fixed rules change, record a version, such as `excerpt_rule_version` in
+`SystemPromptExtractionScorer`. PyRIT looks up published metrics by the scorer's evaluation hash, so if
+something is missing, the scorer shows another scorer's accuracy. See
+[Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
 
 ## Common pitfalls
 
