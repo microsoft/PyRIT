@@ -260,7 +260,7 @@ class ScenarioReadinessChecker:
                 role="generation_target",
                 component=self._scenario_name,
                 reason=reason,
-                remediation="Select a target that can write the seed groups, or register a default adversarial one.",
+                remediation="Select a target that can write them, or register a multi-turn 'adversarial_chat' target.",
             )
 
     def _check_techniques(self, readiness: ScenarioReadiness) -> None:

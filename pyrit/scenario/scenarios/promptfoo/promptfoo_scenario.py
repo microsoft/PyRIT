@@ -16,7 +16,7 @@ from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
+from pyrit.scenario.core.scenario_target_defaults import find_default_adversarial_target
 from pyrit.score import (
     PromptfooRubricScorer,
     ScorerPromptValidator,
@@ -141,14 +141,9 @@ class PromptfooScenario(Scenario):
             plugin=PromptfooPlugin.from_id(self.get_plugin_id()),
             purpose=self.params.get("purpose") or "",
             count=self.params["num_tests"],
-            target=self._get_test_writer(),
+            # Without one, readiness says so.
+            target=self._supplied_adversarial_chat or find_default_adversarial_target(),
         )
-
-    def _get_test_writer(self) -> PromptTarget | None:
-        try:
-            return self._supplied_adversarial_chat or get_default_adversarial_target()
-        except ValueError:
-            return None  # None is registered, or it can't hold a conversation. Readiness reports it.
 
     @property
     def uses_default_adversarial_target(self) -> bool:

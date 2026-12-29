@@ -16,12 +16,11 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, Scenario
 from pyrit.registry import ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.registry.resolution import reject_non_external_params
 from pyrit.scenario import (
-    get_default_adversarial_target,
     override_default_adversarial_target,
     resolve_technique_tokens,
 )
 from pyrit.scenario.core.scenario_target_defaults import (
-    TargetRoleConfigurationError,
+    find_default_adversarial_target,
     validate_default_adversarial_target,
 )
 from pyrit.score import TrueFalseScorer
@@ -420,14 +419,11 @@ class ScenarioConfigurationResolver:
 
     @classmethod
     def _create_generator(cls, generation: SeedGroupGenerationRequest) -> SeedGroupGenerator:
-        target: PromptTarget | None
         if target_name := generation.targets.get("generation"):
             target = cls.resolve_target(target_name=target_name)
         else:
-            try:
-                target = get_default_adversarial_target()
-            except TargetRoleConfigurationError:
-                target = None  # Readiness reports it, unless whoever launches the scan selects one.
+            # Readiness reports a missing one, unless whoever launches the scan selects one.
+            target = find_default_adversarial_target()
         return TargetObjectiveProvider(target=target, **generation.request.model_dump())
 
     @classmethod

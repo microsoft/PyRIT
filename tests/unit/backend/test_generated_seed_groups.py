@@ -297,6 +297,31 @@ async def test_a_default_target_that_cannot_write_leaves_the_catalog_and_other_w
     assert resumed["status"] == "COMPLETED", resumed
 
 
+@pytest.mark.parametrize("scenario_name", ["technique.sweep", "promptfoo.hallucination"])
+async def test_a_preset_without_a_writer_has_an_estimate_when_the_default_target_cannot_write(
+    client: AsyncClient, scenario_name: str
+) -> None:
+    targets = TargetRegistry.get_registry_singleton().instances
+    targets.unregister("adversarial_chat")
+    single_turn = TargetConfiguration(capabilities=TargetCapabilities())
+    targets.register(MockPromptTarget(custom_configuration=single_turn), name="adversarial_chat")
+    if scenario_name == "technique.sweep":
+        settings = {"techniques": ["flip"], "seed_groups": _generation(target=None)}
+    else:
+        settings = PROMPTFOO
+
+    estimate = await client.post(f"{CATALOG}/{scenario_name}/estimate", json=settings)
+    readiness = await client.post(
+        f"{CATALOG}/{scenario_name}/readiness", json={**settings, "target_name": "application"}
+    )
+
+    assert estimate.status_code == 200, estimate.text
+    assert estimate.json()["dataset_size"] == {"kind": "bounded", "value": len(OBJECTIVES)}
+    issues = {issue["role"]: issue for issue in readiness.json()["issues"]}
+    assert "configuration" not in issues, readiness.text
+    assert "register a multi-turn 'adversarial_chat' target" in issues["generation_target"]["remediation"]
+
+
 async def test_a_failed_generation_stops_the_scan_and_reopens_the_same_settings(client: AsyncClient) -> None:
     _chat("writer").failure = "The model is offline."
 
