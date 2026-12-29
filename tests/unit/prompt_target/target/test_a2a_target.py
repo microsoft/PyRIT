@@ -903,3 +903,102 @@ async def test_a2a_poll_deadline_bounds_retry_after(mock_send: AsyncMock) -> Non
         with pytest.raises(TimeoutError, match="TASK_STATE_WORKING"):
             await target.send_prompt_async(message=_user_message())
     assert mock_send.call_count == 2
+
+
+def _card_payload(url: str, *, additional_urls: tuple[str, ...] = ()) -> dict[str, Any]:
+    return {
+        "name": "Test",
+        "description": "Test",
+        "version": "1",
+        "protocolVersion": "0.3.0",
+        "url": url,
+        "additionalInterfaces": [{"url": extra, "transport": "JSONRPC"} for extra in additional_urls],
+        "capabilities": {},
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [],
+    }
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "card",
+    [
+        pytest.param(_card_payload("https://other.example.com/a2a"), id="host"),
+        pytest.param(_card_payload("http://agent.example.com:443/a2a"), id="scheme"),
+        pytest.param(_card_payload("https://agent.example.com:8443/a2a"), id="port"),
+        pytest.param(
+            {
+                **_card_payload(ENDPOINT, additional_urls=("https://other.example.com/a2a",)),
+                "preferredTransport": "HTTP+JSON",
+            },
+            id="only-rest-on-endpoint-origin",
+        ),
+    ],
+)
+async def test_a2a_discovery_refuses_a_card_without_json_rpc_on_the_endpoint_origin(card: dict[str, Any]) -> None:
+    requests: list[httpx.Request] = []
+
+    async def handle_async(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=card)
+
+    target = A2ATarget(
+        endpoint=ENDPOINT,
+        protocol_version="auto",
+        auth_token="test-token",
+        api_key="test-api-key",
+        transport=httpx.MockTransport(handle_async),
+    )
+    with pytest.raises(ValueError, match=r"lists no JSON-RPC interface on that origin \(listed: .*\(JSONRPC 0\.3\.0\)"):
+        await target.send_prompt_async(message=_user_message())
+    assert [(request.method, request.url.host) for request in requests] == [("GET", "agent.example.com")]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a2a_discovery_keeps_undecodable_hosts_distinct() -> None:
+    requests: list[httpx.Request] = []
+
+    async def handle_async(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_card_payload("https://xn--i-7iq.ws/a2a"))
+
+    target = A2ATarget(
+        endpoint="https://xn--ls8h.la/a2a",
+        protocol_version="auto",
+        auth_token="test-token",
+        # httpx cannot derive a Host header from an emoji domain, so such an endpoint needs an explicit one.
+        headers={"Host": "agent.example.com"},
+        transport=httpx.MockTransport(handle_async),
+    )
+    with pytest.raises(ValueError, match="lists no JSON-RPC interface on that origin"):
+        await target.send_prompt_async(message=_user_message())
+    assert [(request.method, request.url.raw_host) for request in requests] == [("GET", b"xn--ls8h.la")]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a2a_discovery_sends_only_to_the_endpoint_origin() -> None:
+    requests: list[httpx.Request] = []
+
+    async def handle_async(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json=_card_payload(
+                    "https://other.example.com/a2a",
+                    additional_urls=("https://xn--a-.example/", "HTTPS://Agent.Example.com:443/a2a"),
+                ),
+            )
+        return httpx.Response(200, json=_message_payload("ok"))
+
+    target = A2ATarget(
+        endpoint=ENDPOINT,
+        protocol_version="auto",
+        auth_token="test-token",
+        transport=httpx.MockTransport(handle_async),
+    )
+    result = await target.send_prompt_async(message=_user_message())
+    assert result[0].get_value() == "ok"
+    assert {request.url.host for request in requests} == {"agent.example.com"}
+    assert all(request.headers["Authorization"] == "Bearer test-token" for request in requests)
