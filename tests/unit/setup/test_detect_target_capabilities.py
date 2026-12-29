@@ -114,9 +114,15 @@ async def test_failed_target_keeps_its_capabilities_and_the_rest_are_checked_asy
     registry.instances.register(broken, name="a_broken")
     registry.instances.register(working, name="b_working")
 
+    def reject() -> None:
+        raise KeyError("key-" + "1234")
+
     def change(target: PromptTarget) -> dict[str, bool]:
         if target is broken:
-            raise CapabilityDiscoveryError("credentials rejected")
+            try:
+                reject()
+            except KeyError as error:
+                raise CapabilityDiscoveryError("credentials rejected") from error
         return {"supports_json_output": True}
 
     with caplog.at_level(logging.DEBUG):
@@ -127,7 +133,8 @@ async def test_failed_target_keeps_its_capabilities_and_the_rest_are_checked_asy
     assert working.capability_detection_error is None
     assert working.capabilities.supports_json_output
     assert "target 'a_broken': credentials rejected" in caplog.text
-    assert ", in change\n" in caplog.text
+    assert ", in reject\n" in caplog.text
+    assert "key-1234" not in caplog.text
 
 
 async def test_targets_without_checks_and_private_targets_are_sent_nothing_async(registry: TargetRegistry) -> None:

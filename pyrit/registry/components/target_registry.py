@@ -418,9 +418,12 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         elif result.error is not None:
             detection.error = result.error
             reason = describe_detection_failure(target=target, error=result.error)
-            # Only where it failed, because the error's own text can hold the target's credentials.
-            frames = "".join(traceback.format_tb(result.error.__traceback__)).rstrip()
-            logger.debug(f"Detecting the capabilities of target '{detection.name}' failed here:\n{frames}")
+            # Only where each error came from, because its own text can hold the target's credentials.
+            error: BaseException | None = result.error
+            while error is not None:
+                frames = "".join(traceback.format_tb(error.__traceback__)).rstrip()
+                logger.debug(f"{type(error).__name__} while detecting target '{detection.name}':\n{frames}")
+                error = error.__cause__
         else:
             target.apply_detected_capabilities(capabilities=cast("TargetCapabilities", result.value))
             return
