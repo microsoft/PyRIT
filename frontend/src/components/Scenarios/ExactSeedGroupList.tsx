@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { Button, MessageBar, MessageBarActions, MessageBarBody, Text } from '@fluentui/react-components'
-import { AddRegular } from '@fluentui/react-icons'
+import { AddRegular, ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
 import {
   exactSeedGroup, storedSeedGroup, type ExactSeedGroup, type ExactSeedGroupProblem,
@@ -19,6 +19,9 @@ import type { DatasetInfo, ScenarioRunSizeEstimateRequest } from '@/types'
 import { fluentRef } from '@/utils/fluentRef'
 
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
+
+/** A longer list says how many seed groups it holds, and can be collapsed. */
+const SHORT_LIST_LENGTH = 10
 
 interface ExactSeedGroupListProps {
   scenarioName: string
@@ -54,6 +57,7 @@ export default function ExactSeedGroupList({
   const toast = useAppToast()
   const [picking, setPicking] = useState(false)
   const [opening, setOpening] = useState(false)
+  const [expanded, setExpanded] = useState(true)
   useReturnFocus(picking)
   const pickButton = useRef<HTMLButtonElement>(null)
   const newButton = useRef<HTMLButtonElement>(null)
@@ -90,6 +94,14 @@ export default function ExactSeedGroupList({
   // search looks again while it is the visible tab. Without it, a scenario whose datasets load at launch has
   // nothing to pick from until the page is loaded again, which loses the form.
   useAutoRefresh(onReloadDatasets, emptyDatasets !== null && datasetsError === null && !datasetsLoading)
+  const collapsible = seedGroups.length > SHORT_LIST_LENGTH
+  // A row says why it keeps the scan from launching, so a collapsed list opens when that starts.
+  const blocksLaunch = seedGroups.some(({ key }) => problems.get(key)?.some((problem) => problem.blocksLaunch))
+  const [blockedLaunch, setBlockedLaunch] = useState(blocksLaunch)
+  if (blocksLaunch !== blockedLaunch) {
+    setBlockedLaunch(blocksLaunch)
+    if (blocksLaunch) setExpanded(true)
+  }
   const fullMessage = seedGroups.length >= maxSeedGroups ? `An exact list holds at most ${maxSeedGroups} seed groups.` : null
 
   // A rerun's list names its stored seed groups by ID, so their text is read once; the browser limits how many
@@ -159,7 +171,10 @@ export default function ExactSeedGroupList({
             aria-label="Retry loading the text of seed groups" onClick={readAgain}>Retry</Button>
         </MessageBarActions>
       </MessageBar>}
-      {seedGroups.length > 0 && <SelectedSeedGroupsList seedGroups={seedGroups} problems={problems}
+      {collapsible && <Button appearance="subtle" className={styles.listToggle} aria-expanded={expanded}
+        icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+        onClick={() => { setExpanded((current) => !current) }}>{`Seed groups (${seedGroups.length})`}</Button>}
+      {seedGroups.length > 0 && (expanded || !collapsible) && <SelectedSeedGroupsList seedGroups={seedGroups} problems={problems}
         missingKeys={missingKeys} disabled={disabled} onRemove={({ key }) => { remove(key) }} onUseLatest={applyLatest} />}
       {picking && <SeedGroupPickerDialog
         scenarioName={scenarioName}

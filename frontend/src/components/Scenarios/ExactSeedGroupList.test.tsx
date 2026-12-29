@@ -405,6 +405,43 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByRole('button', { name: 'Add from datasets' })).toHaveFocus()
   })
 
+  it('counts and collapses only a list of more than 10, and keeps focus in the list when it gets shorter', async () => {
+    const user = userEvent.setup()
+    renderList(Array.from({ length: 11 }, (_, index) => storedSeedGroup(summary(`${index + 1}`))))
+
+    const toggle = screen.getByRole('button', { name: 'Seed groups (11)', expanded: true })
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('region', { name: 'Selected seed groups' })).not.toBeInTheDocument()
+    expect(list).toHaveLength(11)
+
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'Remove Objective 1' }))
+    expect(screen.getByRole('button', { name: 'Remove Objective 2' })).toHaveFocus()
+    expect(screen.queryByRole('button', { name: /^Seed groups/ })).not.toBeInTheDocument()
+  })
+
+  it('opens a collapsed list when a row starts keeping the scan from launching', async () => {
+    const user = userEvent.setup()
+    const rows = Array.from({ length: 11 }, (_, index) => storedSeedGroup(summary(`${index + 1}`)))
+    const problem: ExactSeedGroupProblem = { message: 'Needs one turn.', blocksLaunch: false, changed: false }
+    const form = (blocksLaunch: boolean) => (
+      <FluentProvider theme={webLightTheme}>
+        <Harness initial={rows} problems={new Map([[rows[4].key, [{ ...problem, blocksLaunch }]]])} />
+      </FluentProvider>
+    )
+    const { rerender } = render(form(false))
+    const toggle = screen.getByRole('button', { name: 'Seed groups (11)' })
+    await user.click(toggle)
+    expect(screen.queryByText('Needs one turn.')).not.toBeInTheDocument()
+
+    rerender(form(true))
+    expect(screen.getByRole('row', { name: /Objective 5/ })).toHaveTextContent('Needs one turn.')
+
+    await user.click(toggle)
+    expect(screen.queryByText('Needs one turn.')).not.toBeInTheDocument()
+  })
+
   it('takes the latest version of a changed seed group in its place', async () => {
     const user = userEvent.setup()
     mockDetail.mockResolvedValue({ ...summary('1', { fingerprint: 'new', preview: 'Objective 1, edited' }), members: [] })
