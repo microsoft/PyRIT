@@ -10,22 +10,17 @@ import type { TargetInstance } from '@/types'
 import { fluentRef } from '@/utils/fluentRef'
 
 import { useCapabilityTagsStyles } from './CapabilityTags.styles'
-import { CAPABILITIES, CAPABILITY_DETAILS, type CapabilityKey } from './targetFilters'
+import { CAPABILITIES } from './targetFilters'
 
-/** The capabilities every row shows, in this order, so targets can be compared down the column. */
-const TAG_LABELS: ReadonlyMap<CapabilityKey, string> = new Map([
-  ['supports_multi_turn', 'Multi-turn'],
-  ['supports_system_prompt', 'System prompt'],
-  ['supports_json_output', 'JSON'],
-  ['supports_function_tools', 'Tools'],
-])
+/** How many supported capabilities get their own tag. The rest are counted on the button. */
+const TAG_COUNT = 4
 
 interface CapabilityTagsProps {
   /** What the target supports, or null or undefined when that is unknown. */
   readonly capabilities: TargetInstance['capabilities']
 }
 
-/** Tags for the main capabilities, gray when the target lacks them, and a list of every capability on hover or click. */
+/** Tags for the most important capabilities a target supports, and a list of every capability on hover or click. */
 export default function CapabilityTags({ capabilities }: CapabilityTagsProps) {
   const styles = useCapabilityTagsStyles()
   const narrow = useMediaQuery(NARROW_SCREEN_QUERY)
@@ -37,31 +32,15 @@ export default function CapabilityTags({ capabilities }: CapabilityTagsProps) {
   }
   const supported = CAPABILITIES.filter(({ key }) => capabilities[key] === true)
   const unsupported = CAPABILITIES.filter(({ key }) => capabilities[key] !== true)
-  const more = supported.filter(({ key }) => !TAG_LABELS.has(key)).map(({ label }) => label)
+  const more = supported.slice(TAG_COUNT).map(({ label }) => label)
   const moreText = more.length > 0 ? `+${more.length} more` : 'Details'
   return (
     <div className={styles.tags}>
-      {[...TAG_LABELS].map(([key, tag]) => {
-        const isSupported = capabilities[key] === true
-        const { label, description } = CAPABILITY_DETAILS[key]
-        return (
-          <Tooltip
-            key={key}
-            content={`${label}: ${isSupported ? 'supports' : 'does not support'} ${description}`}
-            relationship="label"
-          >
-            <Badge
-              role="img"
-              appearance={isSupported ? 'filled' : 'ghost'}
-              color="informative"
-              size="small"
-              className={mergeClasses(styles.tag, isSupported ? styles.supported : styles.unsupported)}
-            >
-              {tag}
-            </Badge>
-          </Tooltip>
-        )
-      })}
+      {supported.slice(0, TAG_COUNT).map(({ key, label, tag, description }) => (
+        <Tooltip key={key} content={`${label}: supports ${description}`} relationship="label">
+          <Badge role="img" appearance="filled" color="informative" size="small" className={styles.tag}>{tag ?? label}</Badge>
+        </Tooltip>
+      ))}
       <Popover
         openOnHover
         // Beside the button, so the list doesn't cover the row's Hide and Delete buttons, which needs more room than a phone has.

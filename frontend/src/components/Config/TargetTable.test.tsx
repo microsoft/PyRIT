@@ -1,6 +1,6 @@
 import { act, render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { FluentProvider, tokens, webLightTheme } from '@fluentui/react-components'
+import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { useTargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
@@ -616,20 +616,26 @@ describe('TargetTable', () => {
     expect(dashes).toHaveLength(5)
   })
 
-  it('should tag the main capabilities and gray out the ones the target does not support', () => {
+  it('should tag the four most important capabilities the target supports and count the rest', () => {
+    const none = Object.fromEntries(CAPABILITIES.map(({ key }) => [key, false]))
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} targets={[
-          makeModalityTarget('chat', ['text'], ['text'], { supports_system_prompt: true, supports_json_output: false }),
+          makeModalityTarget('chat', ['text'], ['text'], {
+            ...none,
+            supports_responses: true,
+            supports_web_search: true,
+            supports_function_tools: true,
+            supports_system_prompt: true,
+            supports_multi_turn: true,
+          }),
         ]} />
       </TestWrapper>
     )
 
-    const supported = screen.getByRole('img', { name: 'System Prompt: supports instructions that apply to the whole conversation' })
-    const unsupported = screen.getByRole('img', { name: 'JSON Output: does not support replies in JSON format' })
-    expect(supported).toHaveTextContent('System prompt')
-    expect(getComputedStyle(supported).color).toBe(tokens.colorNeutralForeground2)
-    expect(getComputedStyle(unsupported).color).toBe(tokens.colorNeutralForegroundDisabled)
+    const tags = screen.getAllByRole('img', { name: /: supports / })
+    expect(tags.map((tag) => tag.textContent)).toEqual(['Multi-turn', 'System Prompt', 'Tools', 'Web Search'])
+    expect(screen.getByRole('button', { name: '+1 more: Responses' })).toBeInTheDocument()
   })
 
   it('should list every capability by name when the pointer reaches the button, and keep the list open on click', async () => {
@@ -637,13 +643,12 @@ describe('TargetTable', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} targets={[
-          makeModalityTarget('chat', ['text'], ['text'], { supports_web_search: true, supports_logprobs: false }),
+          makeModalityTarget('chat', ['text'], ['text'], { supports_responses: true, supports_logprobs: false }),
         ]} />
       </TestWrapper>
     )
 
-    // The web search capability has no tag of its own, so the button counts it.
-    const button = screen.getByRole('button', { name: /^\+\d+ more: .*Web Search/ })
+    const button = screen.getByRole('button', { name: /^(\+\d+ more: |Capability details)/ })
     await user.hover(button)
     const list = await screen.findByLabelText('All capabilities')
     await user.click(button)
@@ -651,7 +656,7 @@ describe('TargetTable', () => {
     expect(list).toBeInTheDocument()
     expect(within(list).getAllByRole('listitem')).toHaveLength(CAPABILITIES.length)
     const [supported, unsupported] = within(list).getAllByRole('list')
-    expect(supported).toHaveTextContent('Web Search:')
+    expect(supported).toHaveTextContent('Responses:')
     expect(unsupported).toHaveTextContent('Log Probabilities:')
   })
 
@@ -664,7 +669,7 @@ describe('TargetTable', () => {
         ]} />
       </TestWrapper>
     )
-    const button = screen.getByRole('button', { name: /^\+\d+ more: / })
+    const button = screen.getByRole('button', { name: /^(\+\d+ more: |Capability details)/ })
     act(() => button.focus())
 
     await user.keyboard('{Enter}')

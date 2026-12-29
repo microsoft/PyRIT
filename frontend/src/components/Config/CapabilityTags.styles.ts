@@ -9,19 +9,12 @@ export const useCapabilityTagsStyles = makeStyles({
     alignItems: 'center',
     gap: tokens.spacingHorizontalXS,
   },
-  tag: {
-    fontWeight: tokens.fontWeightRegular,
-    whiteSpace: 'nowrap',
-  },
   // A soft fill instead of an outline, since the tags repeat on every row and aren't buttons.
-  supported: {
+  tag: {
     color: tokens.colorNeutralForeground2,
     backgroundColor: tokens.colorNeutralBackground6,
-  },
-  unsupported: {
-    color: tokens.colorNeutralForegroundDisabled,
-    // High contrast replaces the color above, so keep unsupported capabilities gray there too.
-    '@media (forced-colors: active)': { color: 'GrayText' },
+    fontWeight: tokens.fontWeightRegular,
+    whiteSpace: 'nowrap',
   },
   more: {
     minWidth: 'auto',
