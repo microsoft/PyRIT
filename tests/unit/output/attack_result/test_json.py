@@ -68,6 +68,26 @@ def _make_score(*, piece_id: str, scorer_name: str = "ObjectiveScorer", value: s
     )
 
 
+def _make_atomic_attack_identifier(*, objective_scorer: ComponentIdentifier) -> ComponentIdentifier:
+    return ComponentIdentifier(
+        class_name="AtomicAttack",
+        class_module="pyrit.scenario",
+        children={
+            "attack_technique": ComponentIdentifier(
+                class_name="AttackTechnique",
+                class_module="pyrit.scenario",
+                children={
+                    "attack": ComponentIdentifier(
+                        class_name="PromptSendingAttack",
+                        class_module="pyrit.executor.attack",
+                        children={"objective_scorer": objective_scorer},
+                    )
+                },
+            )
+        },
+    )
+
+
 async def test_render_async_basic_attack_result():
     piece = _make_piece(conversation_id="conv-1", role="assistant", text="reply")
     score = _make_score(piece_id=str(piece.id))
@@ -120,6 +140,52 @@ async def test_render_async_basic_attack_result():
     assert "adversarial_conversations" not in parsed
 
 
+async def test_render_async_forwards_include_options():
+    conversations: dict[str, list[Message]] = {}
+    scores: dict[str, list[Score]] = {}
+    for conversation_id in ("main-1", "pruned-1", "adv-1"):
+        reasoning = MessagePiece(
+            role="assistant",
+            original_value=json.dumps({"summary": [{"text": "thinking"}]}),
+            original_value_data_type="reasoning",
+            conversation_id=conversation_id,
+            sequence=0,
+        )
+        reply = _make_piece(conversation_id=conversation_id, role="assistant", text=conversation_id)
+        conversations[conversation_id] = [Message(message_pieces=[reasoning, reply])]
+        scores[str(reply.id)] = [_make_score(piece_id=str(reply.id), scorer_name="AuxScorer")]
+    result = AttackResult(
+        conversation_id="main-1",
+        objective="test objective",
+        outcome=AttackOutcome.FAILURE,
+        related_conversations={
+            ConversationReference(conversation_id="pruned-1", conversation_type=ConversationType.PRUNED),
+            ConversationReference(conversation_id="adv-1", conversation_type=ConversationType.ADVERSARIAL),
+        },
+    )
+
+    rendered = await _StubAttackResultJsonPrinter(conversations=conversations, scores=scores).render_async(
+        result,
+        include_auxiliary_scores=True,
+        include_pruned_conversations=True,
+        include_adversarial_conversation=True,
+        include_reasoning_summaries=True,
+    )
+    parsed = json.loads(rendered)
+
+    pruned = parsed["pruned_conversations"][0]
+    adversarial = parsed["adversarial_conversations"][0]
+    for messages, text in (
+        (parsed["messages"], "main-1"),
+        (pruned["messages"], "pruned-1"),
+        (adversarial["messages"], "adv-1"),
+    ):
+        reasoning_piece, reply_piece = messages[0]["pieces"]
+        assert reasoning_piece["reasoning_summary"] == "thinking"
+        assert reply_piece["original_value"] == text
+    assert [s["scorer"] for s in parsed["messages"][0]["pieces"][1]["scores"]] == ["AuxScorer"]
+
+
 async def test_build_async_filters_auxiliary_scores_by_default():
     piece = _make_piece(conversation_id="conv-1", role="assistant", text="reply")
     obj_score = _make_score(piece_id=str(piece.id), scorer_name="ObjectiveScorer")
@@ -129,23 +195,7 @@ async def test_build_async_filters_auxiliary_scores_by_default():
         objective="test objective",
         outcome=AttackOutcome.SUCCESS,
         automated_score=obj_score,
-        atomic_attack_identifier=ComponentIdentifier(
-            class_name="AtomicAttack",
-            class_module="pyrit.scenario",
-            children={
-                "attack_technique": ComponentIdentifier(
-                    class_name="AttackTechnique",
-                    class_module="pyrit.scenario",
-                    children={
-                        "attack": ComponentIdentifier(
-                            class_name="PromptSendingAttack",
-                            class_module="pyrit.executor.attack",
-                            children={"objective_scorer": obj_score.scorer_class_identifier},
-                        )
-                    },
-                )
-            },
-        ),
+        atomic_attack_identifier=_make_atomic_attack_identifier(objective_scorer=obj_score.scorer_class_identifier),
     )
 
     printer = _StubAttackResultJsonPrinter(
@@ -209,6 +259,39 @@ async def test_build_async_includes_pruned_and_adversarial_conversations():
     assert payload["adversarial_conversations"][0]["conversation_id"] == "adv-1"
     assert payload["adversarial_conversations"][0]["description"] == "red teamer"
     assert _first_regular_piece(payload["adversarial_conversations"][0]["messages"])["original_value"] == "adv"
+
+
+async def test_build_async_shows_only_objective_scores_on_pruned_and_none_on_adversarial():
+    pruned_piece = _make_piece(conversation_id="pruned-1", role="assistant", text="pruned")
+    adv_piece = _make_piece(conversation_id="adv-1", role="assistant", text="adv")
+    obj_score = _make_score(piece_id=str(pruned_piece.id), scorer_name="ObjectiveScorer", value="false")
+    aux_score = _make_score(piece_id=str(pruned_piece.id), scorer_name="AuxScorer")
+    adv_score = _make_score(piece_id=str(adv_piece.id), scorer_name="ObjectiveScorer")
+    result = AttackResult(
+        conversation_id="",
+        objective="test objective",
+        outcome=AttackOutcome.FAILURE,
+        atomic_attack_identifier=_make_atomic_attack_identifier(objective_scorer=obj_score.scorer_class_identifier),
+        related_conversations={
+            ConversationReference(conversation_id="pruned-1", conversation_type=ConversationType.PRUNED),
+            ConversationReference(conversation_id="adv-1", conversation_type=ConversationType.ADVERSARIAL),
+        },
+    )
+    printer = _StubAttackResultJsonPrinter(
+        conversations={
+            "pruned-1": [Message(message_pieces=[pruned_piece])],
+            "adv-1": [Message(message_pieces=[adv_piece])],
+        },
+        scores={str(pruned_piece.id): [obj_score, aux_score], str(adv_piece.id): [adv_score]},
+    )
+
+    payload = await printer.build_async(
+        result, include_pruned_conversations=True, include_adversarial_conversation=True
+    )
+
+    pruned = _first_regular_piece(payload["pruned_conversations"][0]["messages"])
+    assert [s["scorer"] for s in pruned["scores"]] == ["ObjectiveScorer"]
+    assert "scores" not in _first_regular_piece(payload["adversarial_conversations"][0]["messages"])
 
 
 async def test_build_async_orders_related_conversations_by_id():

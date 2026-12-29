@@ -216,12 +216,11 @@ class JsonAttackResultMemoryPrinter(JsonAttackResultPrinter):
         """
         from pyrit.memory import CentralMemory
 
-        resolved_score_printer = score_printer or JsonScorePrinter()
         super().__init__(
             sink=sink,
             indent=indent,
             conversation_printer=conversation_printer,
-            score_printer=resolved_score_printer,
+            score_printer=score_printer,
         )
         self._memory = CentralMemory.get_memory_instance()
 
