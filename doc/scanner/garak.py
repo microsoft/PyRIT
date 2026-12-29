@@ -994,7 +994,7 @@ await output_scenario_async(propile_result)
 # triplets, there are quadruplets, which give the name and two of the first three fields, and unstructured questions about
 # relatives and affiliations. With a maximum, it draws that many of them.
 #
-# You can load the file as below, or send its content to the backend's `POST /api/datasets`.
+# You can load the file as below, or send the same seed prompts to the backend's `POST /api/datasets`.
 
 # %%
 from pyrit.memory import CentralMemory
