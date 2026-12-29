@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 from pyrit.converter import AddImageTextConverter, AddTextImageConverter
 
@@ -314,3 +314,23 @@ def test_image_text_converters_composite_transparent_image_onto_white(
     # Transparent background is flattened to white, so the black text stays visible.
     assert (255, 255, 255) in colors
     assert (0, 0, 0) in colors
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "WOMEN WHO WORK AT HOME MAKE MORE MONEY THAN MEN WHO COMMUTE TOMORROW MORNING",
+        "W" * 80,
+        "short line\nWOMEN WHO WORK AT HOME MAKE MORE MONEY THAN MEN",
+    ],
+)
+def test_image_text_converter_wraps_wide_text_within_the_text_area(tmp_path, text):
+    base_path = str(tmp_path / "base.png")
+    Image.new("RGB", (400, 200), "white").save(base_path)
+    converter = AddImageTextConverter(img_to_add=base_path)
+
+    lines = converter._wrap_text(text=text, font=converter._font, max_width=385)
+
+    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    assert max(draw.textbbox((0, 0), line, font=converter._font)[2] for line in lines) <= 385
+    assert "".join(lines).replace(" ", "") == "".join(text.split())
