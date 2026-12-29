@@ -15,11 +15,11 @@ describe('MarkdownPreview', () => {
     expect(container.querySelector('p, h1, ol, li')).toBeNull()
   })
 
-  it('shows the text of links and tables, drops images, and shows raw HTML as text', () => {
+  it('shows the text of links, tables, and images, and shows raw HTML as text', () => {
     const { container } = render(
-      <MarkdownPreview content={'[plan](https://example.com) ![logo](https://example.com/x.png)\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<b>raw</b>'} />,
+      <MarkdownPreview content={'[plan](https://example.com) ![logo](https://example.com/x.png) ![](https://example.com/y.png)\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n<b>raw</b>'} />,
     )
-    expect(container).toHaveTextContent('plan A B 1 2 <b>raw</b>')
+    expect(container).toHaveTextContent('plan logo https://example.com/y.png A B 1 2 <b>raw</b>')
     expect(container.querySelector('a, img, table, b')).toBeNull()
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
@@ -13,6 +13,7 @@ interface UseScenarioRunResumeResult {
   readonly pendingRunId: string | null
   readonly error: string | null
   readonly executionError: string | null
+  /** Stays the same while the two callbacks do. */
   readonly requestResume: (scenarioResultId: string) => void
 }
 
@@ -31,7 +32,7 @@ export function useScenarioRunResume({
     return () => { mountedRef.current = false }
   }, [])
 
-  const execute = async (scenarioResultId: string): Promise<void> => {
+  const execute = useCallback(async (scenarioResultId: string): Promise<void> => {
     if (pendingRef.current || !mountedRef.current) return
     pendingRef.current = true
     setPendingRunId(scenarioResultId)
@@ -58,12 +59,13 @@ export function useScenarioRunResume({
         setPendingRunId(null)
       }
     }
-  }
+  }, [onResumed, onRefresh])
+  const requestResume = useCallback((scenarioResultId: string): void => { void execute(scenarioResultId) }, [execute])
 
   return {
     pendingRunId,
     error,
     executionError,
-    requestResume: (scenarioResultId: string): void => { void execute(scenarioResultId) },
+    requestResume,
   }
 }

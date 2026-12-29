@@ -24,7 +24,10 @@ from sqlalchemy import (
     String,
     TypeDecorator,
     Unicode,
+    UnicodeText,
     UniqueConstraint,
+    func,
+    type_coerce,
 )
 from sqlalchemy.dialects.sqlite import CHAR
 from sqlalchemy.orm import (
@@ -34,6 +37,7 @@ from sqlalchemy.orm import (
     relationship,
     validates,
 )
+from sqlalchemy.sql import ColumnElement
 from sqlalchemy.types import Uuid
 
 import pyrit
@@ -3157,6 +3161,18 @@ class ScenarioResultEntry(Base):
             str: String representation of the scenario result entry
         """
         return f"ScenarioResultEntry: {self.scenario_name} (version {self.scenario_version})"
+
+
+def scenario_metadata_json() -> ColumnElement[Any]:
+    """
+    Read a scenario result's metadata as JSON text, or NULL when it has none.
+
+    A result without metadata is stored as the text ``null``, which SQL Server's JSON functions reject.
+
+    Returns:
+        ColumnElement[Any]: The metadata of each ScenarioResultEntry row.
+    """
+    return func.nullif(type_coerce(ScenarioResultEntry.scenario_metadata, UnicodeText), "null")
 
 
 SIMULATED_CONVERSATION_PROMPT_FIELDS = (

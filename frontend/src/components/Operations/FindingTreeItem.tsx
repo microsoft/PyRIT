@@ -41,17 +41,19 @@ interface FindingTreeItemProps {
   parentTitle?: string
   /** Changes whenever findings or the finding fields change, so expanded sub-findings reload. */
   revision: number
+  /** Changes when the page refreshes itself, so expanded sub-findings are read again while they stay on screen. */
+  refreshRevision: number
   expanded: ReadonlySet<string>
   actions: FindingTreeActions
 }
 
 type ChildrenLoad =
-  | { key: string; status: 'loaded'; children: FindingListItem[] }
+  | { key: string; status: 'loaded'; children: FindingListItem[]; refreshError?: string }
   | { key: string; status: 'error'; error: string }
 
 /** One finding, its evidence and actions, and its sub-findings and paths when expanded. */
 export default function FindingTreeItem({
-  operationId, finding, fields, number, depth, parentTitle, revision, expanded, actions,
+  operationId, finding, fields, number, depth, parentTitle, revision, refreshRevision, expanded, actions,
 }: FindingTreeItemProps) {
   const styles = useOperationsStyles()
   const treeStyles = useFindingTreeItemStyles()
@@ -89,7 +91,7 @@ export default function FindingTreeItem({
       )}
       {childCount > 0 && isExpanded && (
         <FindingChildren operationId={operationId} parent={finding} fields={fields} parentNumber={number} depth={depth + 1}
-          revision={revision} expanded={expanded} actions={actions} />
+          revision={revision} refreshRevision={refreshRevision} expanded={expanded} actions={actions} />
       )}
     </li>
   )
@@ -102,13 +104,14 @@ interface FindingChildrenProps {
   parentNumber: string
   depth: number
   revision: number
+  refreshRevision: number
   expanded: ReadonlySet<string>
   actions: FindingTreeActions
 }
 
 /** A finding's paths and every one of its direct sub-findings, which the paths choose their steps from. */
 function FindingChildren({
-  operationId, parent, fields, parentNumber, depth, revision, expanded, actions,
+  operationId, parent, fields, parentNumber, depth, revision, refreshRevision, expanded, actions,
 }: FindingChildrenProps) {
   const treeStyles = useFindingTreeItemStyles()
   const [retry, setRetry] = useState(0)
@@ -140,10 +143,13 @@ function FindingChildren({
     loadAllPages()
       .then(children => { if (children !== null) setLoad({ key: requestKey, status: 'loaded', children }) })
       .catch((cause: unknown) => {
-        if (!ignore) setLoad({ key: requestKey, status: 'error', error: toApiError(cause).detail })
+        if (ignore) return
+        const { detail } = toApiError(cause)
+        setLoad((loaded: ChildrenLoad | null) => loaded?.key === requestKey && loaded.status === 'loaded'
+          ? { ...loaded, refreshError: detail } : { key: requestKey, status: 'error', error: detail })
       })
     return () => { ignore = true }
-  }, [operationId, parent.id, requestKey])
+  }, [operationId, parent.id, requestKey, refreshRevision])
 
   const current = load?.key === requestKey ? load : null
   // The server lists sub-findings in report order, so their positions are their report numbers.
@@ -157,13 +163,17 @@ function FindingChildren({
         </MessageBarBody></MessageBar>
       ) : (
         <>
+          {current.refreshError && <MessageBar intent="error"><MessageBarBody>
+            Could not refresh these sub-findings: {current.refreshError}
+          </MessageBarBody></MessageBar>}
           <FindingPathsPanel parent={parent} subFindings={current.children} numbers={numbers}
             onEdit={trigger => { actions.onEditPaths(parent, parentNumber, current.children, trigger) }} />
           <ul className={treeStyles.childList}>
             {current.children.map(child => (
               <FindingTreeItem key={child.id} operationId={operationId} finding={child} fields={fields}
                 number={numbers.get(child.id) ?? ''} depth={depth}
-                parentTitle={parent.title} revision={revision} expanded={expanded} actions={actions} />
+                parentTitle={parent.title} revision={revision} refreshRevision={refreshRevision}
+                expanded={expanded} actions={actions} />
             ))}
           </ul>
         </>

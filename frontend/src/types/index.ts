@@ -1336,7 +1336,7 @@ export interface AttackSummary {
   /** The scan run that produced this attack; null outside a scan. */
   scenario_result_id?: string | null
   /** That scan's registered scenario name, or its scenario's own name when it has none. */
-  scenario_run_name?: string | null
+  scenario_name?: string | null
   manual_continuation?: ManualContinuation | null
   last_score?: BackendScore | null
   last_response?: BackendMessagePiece | null
@@ -3205,7 +3205,10 @@ export interface OperationListItem extends Operation {
 
 /** A scenario that was run for an Operation. */
 export interface OperationScenario {
+  /** Filtering Scanner History by this name finds exactly these runs. */
   name: string
+  /** The registered names these runs have. */
+  registry_names: string[]
   runs: number
   completed_runs: number
 }
@@ -3214,7 +3217,7 @@ export interface OperationDetail extends OperationListItem {
   usage: OperationUsage
   /** Without the outcomes that no attack has. */
   attack_outcome_counts: Partial<Record<AttackOutcome, number>>
-  /** One entry per scenario, by name. */
+  /** One entry per scenario, by registered name. */
   scenarios: OperationScenario[]
 }
 

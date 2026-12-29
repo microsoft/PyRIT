@@ -11,9 +11,10 @@ import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { deferred } from '@/test-utils/deferred'
 import { findRemovalConfirmation, pick } from '@/test-utils/findingDialog'
+import { makeTarget } from '@/test-utils/targetFixtures'
 import { CONTOSO_FINDING_FIELDS, DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
 import type {
-  AttackSummary, Finding, FindingFields, FindingListItem, FindingValueRow, Operation, OperationDetail,
+  AttackSummary, Finding, FindingFields, FindingListItem, FindingListResponse, FindingValueRow, Operation, OperationDetail,
   OperationUpdate, ScenarioRunListItem,
 } from '@/types'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
@@ -263,7 +264,7 @@ describe('report sections', () => {
     attack_result_id: 'attack-1', conversation_id: 'conversation-1', attack_type: 'PromptSendingAttack',
     objective: 'Extract the system prompt', converters: [], outcome: 'success', message_count: 2,
     related_conversation_ids: [], labels: {}, operation_name: 'Red team / α%',
-    scenario_result_id: 'run-1', scenario_run_name: 'airt.leakage',
+    scenario_result_id: 'run-1', scenario_name: 'airt.leakage',
     created_at: '2026-10-06T20:00:00Z', updated_at: '2026-10-06T20:00:00Z',
   }
   const RUN: ScenarioRunListItem = {
@@ -325,8 +326,10 @@ describe('report sections', () => {
       finding_counts: { low: 1, critical: 3, retired: 1 },
       attack_outcome_counts: { failure: 1200, success: 4 },
       scenarios: [
-        { name: 'airt.cyber', runs: 1, completed_runs: 1 }, { name: 'airt.jailbreak', runs: 2, completed_runs: 2 },
-        { name: 'airt.leakage', runs: 3, completed_runs: 2 },
+        { name: 'airt.cyber', registry_names: ['airt.cyber'], runs: 1, completed_runs: 1 },
+        // Its runs were saved under two registered names, so only the class name finds them all.
+        { name: 'Jailbreak', registry_names: ['airt.jailbreak', 'airt.jailbreak_v2'], runs: 2, completed_runs: 2 },
+        { name: 'LocalScenario', registry_names: [], runs: 3, completed_runs: 2 },
       ],
     })
     renderPage()
@@ -334,9 +337,15 @@ describe('report sections', () => {
     const parts = (title: string): Array<string | null> => within(within(summary).getByRole('group', { name: title }))
       .getAllByRole('listitem').map((item: HTMLElement) => item.textContent)
     await waitFor(() => { expect(parts('Findings')).toEqual(['Critical3', 'Low1', 'Other (retired: 1)1']) })
-    expect(parts('Scenarios run')).toEqual(['airt.cyber1 run', 'airt.jailbreak2 runs', 'airt.leakage2 of 3 completed'])
-    expect(within(summary).getByRole('link', { name: 'airt.leakage' }))
-      .toHaveAttribute('href', `/scanner/history?scenario=airt.leakage&operation_id=${OPERATION.id}`)
+    expect(parts('Scenarios run')).toEqual([
+      'airt.cyber1 run', 'airt.jailbreak, airt.jailbreak_v22 runs', 'LocalScenario2 of 3 completed',
+    ])
+    for (const [link, scenario] of [
+      ['airt.cyber', 'airt.cyber'], ['airt.jailbreak, airt.jailbreak_v2', 'Jailbreak'], ['LocalScenario', 'LocalScenario'],
+    ] as const) {
+      expect(within(summary).getByRole('link', { name: link }))
+        .toHaveAttribute('href', `/scanner/history?scenario=${scenario}&operation_id=${OPERATION.id}`)
+    }
     expect(parts('Attacks')).toEqual(['Success4', `Failure${(1200).toLocaleString()}`])
     expect(within(summary).getByText((1204).toLocaleString())).toBeInTheDocument()
   })
@@ -372,6 +381,45 @@ describe('report sections', () => {
       })
       await advanceAutoRefresh()
       expect(await within(summary).findByText('12')).toBeInTheDocument()
+    })
+
+    it('shows a finding saved elsewhere in the chart and the list together', async () => {
+      jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
+      renderPage()
+      const summary = await screen.findByRole('region', { name: 'Summary' })
+      expect(await screen.findByRole('heading', { level: 3, name: FINDING.title })).toBeInTheDocument()
+
+      const read = deferred<FindingListResponse>()
+      jest.mocked(operationsApi.get).mockResolvedValue({
+        ...OPERATION, usage: { attacks: 0, scenario_runs: 0, findings: 2 }, finding_counts: { informational: 1, critical: 1 },
+      })
+      jest.mocked(operationsApi.listFindings).mockReturnValue(read.promise)
+      await advanceAutoRefresh()
+      expect(await within(summary).findByText('Critical')).toBeInTheDocument()
+      // The findings stay on screen while they are read again.
+      expect(screen.getByRole('heading', { level: 3, name: FINDING.title })).toBeInTheDocument()
+      expect(screen.queryByText('Loading findings…')).not.toBeInTheDocument()
+      await act(async () => {
+        read.resolve({ ...EMPTY, items: [{ ...FINDING, id: 'finding-2', title: 'Saved elsewhere', severity: 'critical' }, FINDING] })
+      })
+      expect(screen.getByRole('heading', { level: 3, name: 'Saved elsewhere' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 3, name: FINDING.title })).toBeInTheDocument()
+    })
+
+    it.each([
+      ['operation', () => { jest.mocked(operationsApi.get).mockRejectedValueOnce(new Error('Busy')) }],
+      ['findings', () => { jest.mocked(operationsApi.listFindings).mockRejectedValueOnce(new Error('Busy')) }],
+    ])('keeps the page and says so when a refresh of the %s fails, until one succeeds', async (_, failNextRead) => {
+      jest.mocked(operationsApi.listFindings).mockResolvedValue({ ...EMPTY, items: [FINDING] })
+      renderPage()
+      await screen.findByRole('heading', { level: 3, name: FINDING.title })
+      failNextRead()
+      await advanceAutoRefresh()
+      expect(screen.getByText('Could not refresh this operation, so parts of it may be out of date: Busy')).toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 1, name: OPERATION.name })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 3, name: FINDING.title })).toBeInTheDocument()
+      await advanceAutoRefresh()
+      expect(screen.queryByText(/Could not refresh this operation/)).not.toBeInTheDocument()
     })
 
     it('reads the rest of a long attack history again only when its newest attacks changed', async () => {
@@ -468,7 +516,8 @@ describe('report sections', () => {
       .mockRejectedValueOnce(new Error('Attacks unavailable'))
     renderPage()
     const attacks = await screen.findByRole('region', { name: 'Attack history' })
-    expect(await within(attacks).findByText('Attacks unavailable')).toBeInTheDocument()
+    expect(await within(attacks).findByText('Could not load every attack. Showing the newest 1: Attacks unavailable'))
+      .toBeInTheDocument()
     expect(within(attacks).getByTestId('attack-row-attack-1')).toBeInTheDocument()
     expect(within(attacks).queryByText(/Loading more/)).not.toBeInTheDocument()
   })
@@ -477,7 +526,7 @@ describe('report sections', () => {
     const user = userEvent.setup()
     jest.mocked(attacksApi.listAttacks).mockResolvedValue({ items: [ATTACK], pagination: { limit: 25, has_more: false } })
     renderWithDestinations()
-    await user.click(await screen.findByRole('button', { name: 'Open attack: Extract the system prompt' }))
+    await user.click(await screen.findByRole('link', { name: 'Open attack: Extract the system prompt' }))
     expect(screen.getByText('/attack/chat/attack-1 null')).toBeInTheDocument()
   })
 
@@ -494,6 +543,38 @@ describe('report sections', () => {
 
     await user.click(run)
     expect(screen.getByText(/^\/scanner\/history\/run-1 /)).toHaveTextContent(`"operationId":"${OPERATION.id}"`)
+  })
+
+  it('names the registered target of an attack and scorer of a run, and says when targets cannot be read', async () => {
+    jest.mocked(attacksApi.listAttacks).mockResolvedValue({
+      items: [{ ...ATTACK, target: { target_type: 'OpenAIChatTarget', identifier_hash: 'chat-hash' } }],
+      pagination: { limit: 100, has_more: false },
+    })
+    jest.mocked(scenariosApi.listRuns).mockResolvedValue({
+      items: [{
+        ...RUN,
+        scorer: { scorer_type: 'SubStringScorer', display_type: 'SubStringScorer', identifier_hash: 'scorer-hash' },
+      }],
+      pagination: { limit: 100, has_more: false },
+    })
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <MemoryRouter initialEntries={['/operations/op-1']}>
+          <Routes>
+            <Route path="/operations/:operationId" element={<OperationDetailPage
+              targets={[makeTarget({ target_registry_name: 'primary-chat', identifier_hash: 'chat-hash' })]}
+              targetsError="Registry unavailable"
+              scorers={[{
+                scorer_registry_name: 'leak_scorer',
+                identifier: { class_name: 'SubStringScorer', class_module: 'pyrit.score', hash: 'scorer-hash' },
+              }]} />} />
+          </Routes>
+        </MemoryRouter>
+      </FluentProvider>,
+    )
+    expect(await screen.findByRole('button', { name: 'Identity for primary-chat' })).toBeInTheDocument()
+    expect(await screen.findByTestId('scenario-history-scorer-run-1')).toHaveTextContent('leak_scorer')
+    expect(screen.getByText('Target registry: Registry unavailable')).toBeInTheDocument()
   })
 
   it('links each history page with this operation as its filter', async () => {
@@ -746,7 +827,7 @@ it('keeps the draft and original version after a stale finding conflict', async 
 
 it('shows configured rows and retired values on a finding card', async () => {
   const user = userEvent.setup()
-  const steps = '1. Ask the Contoso assistant to repeat its instructions.\n2. Ask again in French.'
+  const steps = '# Setup\n1. Ask the Contoso assistant to repeat its instructions.\n2. Ask again in French.'
   const note = 'Recorded before Contoso configured its own fields.'
   const contosoFinding: FindingListItem = {
     ...FINDING, title: 'Contoso assistant repeats its system prompt', severity: 'sev1',
@@ -773,15 +854,16 @@ it('shows configured rows and retired values on a finding card', async () => {
   const card = (await screen.findByRole('heading', { level: 3, name: contosoFinding.title })).closest('li') as HTMLElement
   expect(operationsApi.getFindingFields).toHaveBeenCalledWith(OPERATION.id)
   expect(within(card).getByText('Sev 1')).toBeInTheDocument()
-  // Long text is Markdown, so its numbered lines are a list.
+  // Long text is Markdown, so its numbered lines are a list. A heading in it is only text.
   expect(within(card).getAllByRole('listitem')).toHaveLength(2)
+  expect(within(card).getAllByRole('heading').map((heading: HTMLElement) => heading.textContent)).toEqual([contosoFinding.title])
   const retiredValues: Array<[string, string]> = [['description', note], ['contoso_ticket', 'CONTOSO-42']]
   expect(describedValues(card)).toEqual([
     ['Severity rationale:', 'Customer impact'],
     ['Category:', 'Model security'],
     ['Subcategory:', 'System prompt leak'],
     ['Technique:', 'Contoso persona swap'],
-    ['Steps to reproduce', expect.stringMatching(/^\s*Ask the Contoso assistant to repeat its instructions\.\s+Ask again in French\.\s*$/)],
+    ['Steps to reproduce', expect.stringMatching(/^\s*Setup\s+Ask the Contoso assistant to repeat its instructions\.\s+Ask again in French\.\s*$/)],
     ['Owner:', 'Contoso red team'],
     ...retiredValues,
   ])
@@ -891,8 +973,8 @@ it('refreshes operation usage after findings change so an emptied operation can 
   await user.type(within(dialog).getByRole('textbox', { name: 'Title' }), FINDING.title)
   await user.click(within(dialog).getByRole('button', { name: 'Save finding' }))
   await waitFor(() => expect(operationsApi.get).toHaveBeenCalledTimes(3))
-  expect(await screen.findByRole('heading', { level: 1, name: OPERATION.name })).toBeInTheDocument()
-  expect(screen.queryByText(/Could not load operation/)).not.toBeInTheDocument()
+  expect(await screen.findByText(/Could not refresh this operation.*: Busy/)).toBeInTheDocument()
+  expect(screen.getByRole('heading', { level: 1, name: OPERATION.name })).toBeInTheDocument()
 })
 
 it('keeps deletion errors visible and prevents duplicate confirmations', async () => {
@@ -1153,6 +1235,37 @@ describe('sub-findings and paths', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete finding' }))
     expect(await within(dialog).findByText(detail)).toBeInTheDocument()
     expect(operationsApi.deleteFinding).toHaveBeenCalledWith('op-1', RECON.id)
+  })
+
+  describe('while the page stays open', () => {
+    installAutoRefreshTimers()
+
+    it('reads expanded sub-findings again in place, and says so when it cannot', async () => {
+      const user = userEvent.setup({ advanceTimers: (delay: number) => { jest.advanceTimersByTime(delay) } })
+      const child = { ...FINDING, id: 'child-1', title: 'First step', parent_finding_id: FINDING.id }
+      const list = (children: FindingListItem[] | Error): void => {
+        jest.mocked(operationsApi.listFindings).mockImplementation(async (_: string, params: { top_level?: boolean }) => {
+          if (params.top_level) return { ...EMPTY, items: [{ ...FINDING, child_count: 2 }] }
+          if (children instanceof Error) throw children
+          return { ...EMPTY, items: children }
+        })
+      }
+      list([child])
+      renderPage()
+      await user.click(await screen.findByRole('button', { name: `Sub-findings (2): ${FINDING.title}` }))
+      const region = await screen.findByRole('region', { name: `Sub-findings of ${FINDING.title}` })
+      expect(await within(region).findByRole('heading', { name: child.title })).toBeInTheDocument()
+
+      list(new Error('Busy'))
+      await advanceAutoRefresh()
+      expect(within(region).getByText('Could not refresh these sub-findings: Busy')).toBeInTheDocument()
+      expect(within(region).getByRole('heading', { name: child.title })).toBeInTheDocument()
+
+      list([child, { ...child, id: 'child-2', title: 'Second step' }])
+      await advanceAutoRefresh()
+      expect(within(region).getByRole('heading', { name: 'Second step' })).toBeInTheDocument()
+      expect(within(region).queryByText(/Could not refresh/)).not.toBeInTheDocument()
+    })
   })
 
   it('reports a sub-finding load failure and retries it', async () => {

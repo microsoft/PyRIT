@@ -847,6 +847,17 @@ describe('ScenarioHistory', () => {
     expect(screen.getByText('catalog unavailable')).toBeInTheDocument()
   })
 
+  it('reads its filter options again when the history refreshes itself', async () => {
+    mockedScenariosApi.listRuns.mockResolvedValue({ items: [RUN], pagination: { limit: 25, has_more: false } })
+    renderHistory()
+    await screen.findByTestId('scenario-history-table')
+    expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(1)
+    await advanceAutoRefresh()
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+    expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(2)
+    expect(mockedOperationsApi.list).toHaveBeenCalledTimes(2)
+  })
+
   it('shows request errors and recovers automatically without a Retry control', async () => {
     mockedScenariosApi.listRuns
       .mockRejectedValueOnce(new Error('history unavailable'))

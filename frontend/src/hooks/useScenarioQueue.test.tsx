@@ -57,6 +57,27 @@ describe('useScenarioQueue', () => {
     unmount()
   })
 
+  it('returns the same snapshot until the queue changes, even if its revision does not', async () => {
+    const LATER = '2026-01-01T00:00:03Z'
+    mockGetQueue
+      .mockResolvedValueOnce(FIRST_SNAPSHOT)
+      .mockResolvedValueOnce({ ...FIRST_SNAPSHOT, snapshot_at: LATER })
+      // A restarted backend counts its revisions from the start again.
+      .mockResolvedValueOnce({ ...SECOND_SNAPSHOT, revision: FIRST_SNAPSHOT.revision, snapshot_at: LATER })
+    const poll = async (): Promise<void> => {
+      await act(async () => { await jest.advanceTimersByTimeAsync(SCENARIO_QUEUE_POLL_INTERVAL_MS) })
+    }
+
+    const { result, unmount } = renderHook(() => useScenarioQueue())
+    await waitFor(() => expect(result.current.snapshot).toBe(FIRST_SNAPSHOT))
+    await poll()
+    expect(mockGetQueue).toHaveBeenCalledTimes(2)
+    expect(result.current.snapshot).toBe(FIRST_SNAPSHOT)
+    await poll()
+    expect(result.current.snapshot?.queued).toHaveLength(1)
+    unmount()
+  })
+
   it('keeps the last good snapshot across a transient failure', async () => {
     mockGetQueue
       .mockResolvedValueOnce(FIRST_SNAPSHOT)

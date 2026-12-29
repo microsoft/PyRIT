@@ -462,6 +462,16 @@ describe('FindingDialog', () => {
     }), ATTEMPT))
   })
 
+  it('keeps a required field required after an edit clears its saved value', async () => {
+    const user = userEvent.setup()
+    renderDialog({
+      fields: CONTOSO_FINDING_FIELDS, editing: true, initialValues: current('Saved', 'sev1', { steps: 'Ask twice' }),
+    })
+    const steps = screen.getByRole('textbox', { name: 'Steps to reproduce' })
+    await user.clear(steps)
+    expect(steps).toBeRequired()
+  })
+
   it('offers an optional evidence attack only when asked and sends it trimmed', async () => {
     const user = userEvent.setup()
     const onSave = jest.fn().mockResolvedValue(undefined)

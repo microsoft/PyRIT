@@ -80,6 +80,9 @@ export const useOperationsStyles = makeStyles({
     // Markdown's own line breaks already come with a newline.
     '& p br': { display: 'none' },
     [`& ${TEXT_LIST_ITEM} br`]: { display: 'none' },
+    // A wide table scrolls sideways instead of breaking words to fit.
+    '& table': { display: 'block', overflowX: 'auto' },
+    '& th, & td': { wordBreak: 'normal', overflowWrap: 'normal' },
   },
   overview: {
     display: 'grid',

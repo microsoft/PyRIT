@@ -52,6 +52,11 @@ export function isTerminalRunState(status: ScenarioRunState): boolean {
   return TERMINAL_STATES.has(status)
 }
 
+/** Shows a run state such as `IN_PROGRESS` as `In progress`. */
+export function formatState(value: string): string {
+  return value.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (letter: string) => letter.toUpperCase())
+}
+
 export function scenarioRunProgressReducer(
   state: ScenarioRunProgressState,
   action: ScenarioRunProgressAction,

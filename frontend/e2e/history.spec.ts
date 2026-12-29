@@ -59,8 +59,8 @@ for (const width of [1280, 390]) {
     await expect(row.getByRole("cell").nth(4)).toHaveText(operation.name);
     await expect(row.getByRole("cell").nth(5)).toHaveText("—");
     await expect(row.getByRole("cell").nth(6)).toHaveText("category: history");
-    const objectiveButton = row.getByRole("button", { name: `Open attack: ${objective}`, exact: true });
-    await expect(objectiveButton).toHaveText(objective);
+    const objectiveLink = row.getByRole("link", { name: `Open attack: ${objective}`, exact: true });
+    await expect(objectiveLink).toHaveText(objective);
     await expect(row.getByTestId(`open-attack-${created.attack_result_id}`)).toHaveCount(0);
 
     const toggle = row.getByRole("button", { name: "Identity for browser_offline" });
@@ -90,7 +90,7 @@ for (const width of [1280, 390]) {
     await toggle.press("Space");
     await expect(details).toHaveCount(0);
     await expect(toggle).toBeFocused();
-    await objectiveButton.press("Enter");
+    await objectiveLink.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/attack/chat/${created.attack_result_id}(?:/|$)`));
   });
 }

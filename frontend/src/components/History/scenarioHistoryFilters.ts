@@ -34,11 +34,6 @@ export const SCENARIO_RUN_STATES: readonly ScenarioRunState[] = Object.values(SC
 
 const RUN_STATES = new Set<string>(SCENARIO_RUN_STATES)
 
-/** Shows a run state such as `IN_PROGRESS` as `In progress`. */
-export function formatState(value: string): string {
-  return value.toLowerCase().replace(/_/g, ' ').replace(/^\w/, (letter: string) => letter.toUpperCase())
-}
-
 /** Whether the ID filter is empty or a complete ID, so runs can be read with it. */
 export function hasValidReferenceId(filters: ScenarioHistoryFilters): boolean {
   return !filters.referenceId || UUID_PATTERN.test(filters.referenceId)

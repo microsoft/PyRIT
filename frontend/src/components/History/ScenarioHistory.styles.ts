@@ -57,7 +57,7 @@ export const useScenarioHistoryStyles = makeStyles({
     overflow: 'auto',
   },
   table: {
-    minWidth: '1080px',
+    minWidth: '1000px',
     tableLayout: 'auto',
     backgroundColor: tokens.colorNeutralBackground2,
   },

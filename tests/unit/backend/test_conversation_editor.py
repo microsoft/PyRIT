@@ -882,6 +882,8 @@ class TestConversationEditor:
         )[0]
         bound = await service._bind_manual_target_async(attack=attack, registry_name="responses")
         assert bound.metadata["target_unbound"] is False
+        # Attack History lists attacks by their last update, which includes choosing a target.
+        assert bound.timestamp > attack.timestamp
         request.save_id = uuid.uuid4()
         request.target_registry_name = "responses"
         saved = await service.save_conversation_async(request=request)

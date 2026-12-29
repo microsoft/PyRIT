@@ -29,6 +29,7 @@ from pyrit.memory.memory_models import (
     ScorerIdentifierEntry,
     TargetIdentifierEntry,
     _linked_identifier_json,
+    scenario_metadata_json,
 )
 from pyrit.models import SCENARIO_CONVERSATIONS_METADATA_KEY, ScenarioDatasetPreparation
 
@@ -215,10 +216,10 @@ class _ScenarioHistoryQueries:
             ScenarioResultEntry.completion_time,
             ScenarioResultEntry.error_message,
             ScenarioResultEntry.error_type,
-            JsonContainer(ScenarioResultEntry.scenario_metadata, f"$.{ScenarioDatasetPreparation.METADATA_KEY}").label(
+            JsonContainer(scenario_metadata_json(), f"$.{ScenarioDatasetPreparation.METADATA_KEY}").label(
                 "dataset_preparation"
             ),
-            JsonKeyPresent(ScenarioResultEntry.scenario_metadata, "$", ScenarioDatasetPreparation.METADATA_KEY).label(
+            JsonKeyPresent(scenario_metadata_json(), "$", ScenarioDatasetPreparation.METADATA_KEY).label(
                 "dataset_preparation_present"
             ),
             *(
@@ -310,7 +311,7 @@ class _ScenarioHistoryQueries:
             ColumnElement[bool]: A correlated match against the saved conversation's owner.
         """
         records = JsonArrayItems(
-            JsonArrayValue(ScenarioResultEntry.scenario_metadata, f"$.{SCENARIO_CONVERSATIONS_METADATA_KEY}")
+            JsonArrayValue(scenario_metadata_json(), f"$.{SCENARIO_CONVERSATIONS_METADATA_KEY}")
         ).table_valued("value", "type")
         document = case((cast(records.c.type, String(8)).in_(("object", "5")), records.c.value), else_="{}")
         verified_link = (

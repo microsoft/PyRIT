@@ -332,7 +332,7 @@ class AttackService:
 
         # Phase 3: Build summaries from aggregated stats for the page
         operation_names = await self._get_operation_names_async(results=page_results)
-        scenario_run_names = await self._get_scenario_run_names_async(results=page_results)
+        scenario_names = await self._get_scenario_names_async(results=page_results)
         page: list[AttackSummary] = []
         for ar in page_results:
             # Merge stats for the main conversation and its pruned relatives.
@@ -357,7 +357,7 @@ class AttackService:
                     self._with_target_capabilities(ar),
                     stats=merged,
                     operation_name=operation_names.get(ar.operation_id) if ar.operation_id else None,
-                    scenario_run_name=scenario_run_names.get(ar.attribution_parent_id or ""),
+                    scenario_name=scenario_names.get(ar.attribution_parent_id or ""),
                     scoring_inputs=get_chat_scoring_service().inputs(ar),
                     execution_read_only=get_chat_scoring_service().execution_read_only(ar),
                 )
@@ -405,11 +405,11 @@ class AttackService:
         if attack is None:
             return None
 
-        scenario_run_names = await self._get_scenario_run_names_async(results=[attack.result])
+        scenario_names = await self._get_scenario_names_async(results=[attack.result])
         return await self._summarize_attack_async(
             ar=attack.result,
             in_progress=attack.in_progress,
-            scenario_run_name=scenario_run_names.get(attack.result.attribution_parent_id or ""),
+            scenario_name=scenario_names.get(attack.result.attribution_parent_id or ""),
         )
 
     async def get_attack_metadata_async(
@@ -505,7 +505,7 @@ class AttackService:
         return live.conversation_page(offset=offset, limit=limit, conversation_id=conversation_id)
 
     async def _summarize_attack_async(
-        self, *, ar: AttackResult, in_progress: bool = False, scenario_run_name: str | None = None
+        self, *, ar: AttackResult, in_progress: bool = False, scenario_name: str | None = None
     ) -> AttackSummary:
         """
         Map one loaded result with the shared presentation and scoring policy.
@@ -520,7 +520,7 @@ class AttackService:
             self._with_target_capabilities(ar),
             stats=stats,
             operation_name=operation_names.get(ar.operation_id) if ar.operation_id else None,
-            scenario_run_name=scenario_run_name,
+            scenario_name=scenario_name,
             scoring_inputs=get_chat_scoring_service().inputs(ar),
             execution_read_only=in_progress or get_chat_scoring_service().execution_read_only(ar),
             in_progress=in_progress,
@@ -597,9 +597,9 @@ class AttackService:
         operations = await self._memory.get_operations_async(operation_ids=list(operation_ids))
         return {operation.id: operation.name for operation in operations}
 
-    async def _get_scenario_run_names_async(self, *, results: Sequence[AttackResult]) -> dict[str, str]:
+    async def _get_scenario_names_async(self, *, results: Sequence[AttackResult]) -> dict[str, str]:
         """
-        Read the names of the scan runs that produced these attacks.
+        Read the names of the scenarios whose runs produced these attacks.
 
         Returns:
             dict[str, str]: Names keyed by scenario result ID.
@@ -607,7 +607,7 @@ class AttackService:
         scenario_result_ids = [ar.attribution_parent_id for ar in results if ar.attribution_parent_id is not None]
         if not scenario_result_ids:
             return {}
-        return await self._memory.get_scenario_run_names_async(scenario_result_ids=scenario_result_ids)
+        return await self._memory.get_scenario_names_async(scenario_result_ids=scenario_result_ids)
 
     async def get_conversation_messages_async(
         self,
@@ -1732,7 +1732,11 @@ class AttackService:
                 if attack.atomic_attack_identifier
                 else None
             },
-            update_fields={"atomic_attack_identifier": atomic.model_dump(), "attack_metadata": metadata},
+            update_fields={
+                "timestamp": datetime.now(UTC),
+                "atomic_attack_identifier": atomic.model_dump(),
+                "attack_metadata": metadata,
+            },
             conversation_target=target,
             expected_conversation_pieces={
                 conversation_id: [piece for message in messages for piece in message.message_pieces]

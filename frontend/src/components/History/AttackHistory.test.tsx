@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import { deferred } from '@/test-utils/deferred'
 import AttackHistory from './AttackHistory'
@@ -399,6 +400,32 @@ describe('AttackHistory', () => {
     await waitFor(() => {
       expect(mockedAttacksApi.listAttacks).toHaveBeenCalledTimes(2)
     })
+  })
+
+  it('should let a scan opened from an attack link back to the same filters', async () => {
+    mockedAttacksApi.listAttacks.mockResolvedValue({
+      items: [{ ...sampleAttacks[0], scenario_result_id: 'run-1', scenario_name: 'airt.leakage' }],
+      pagination: { limit: 25, has_more: false },
+    })
+    function Destination() {
+      const { pathname, state } = useLocation()
+      return <p>{`${pathname} ${JSON.stringify(state)}`}</p>
+    }
+    const user = userEvent.setup({ advanceTimers: (delay: number) => { jest.advanceTimersByTime(delay) } })
+    render(
+      <TestWrapper>
+        <MemoryRouter initialEntries={['/attack/history']}>
+          <Routes>
+            <Route path="/attack/history" element={
+              <AttackHistory {...defaultProps} filters={{ ...DEFAULT_HISTORY_FILTERS, outcome: 'success' }} />} />
+            <Route path="*" element={<Destination />} />
+          </Routes>
+        </MemoryRouter>
+      </TestWrapper>
+    )
+
+    await user.click(await screen.findByRole('link', { name: 'Open scan: airt.leakage' }))
+    expect(screen.getByText('/scanner/history/run-1 {"attackHistorySearch":"?outcome=success"}')).toBeInTheDocument()
   })
 
   it('should show pagination when there are results', async () => {

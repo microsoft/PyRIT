@@ -3,12 +3,13 @@
 
 import asyncio
 import os
+import re
 import uuid
 from collections.abc import AsyncGenerator, MutableSequence, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import inspect, or_, select, text
@@ -847,6 +848,35 @@ def test_scenario_history_started_at_uses_sql_server_json_value(
     compiled = select(expression).compile()
     assert "json_value" in str(compiled).lower()
     assert "$.started_at" in compiled.params.values()
+
+
+async def test_scenario_reads_leave_out_metadata_that_sql_server_rejects(memory_interface: AzureSQLMemory) -> None:
+    """A run without metadata is stored as the text null, which SQL Server's JSON functions reject."""
+    history = MagicMock(spec=Session)
+    history.execute.return_value.all.return_value = []
+    with patch.object(memory_interface, "_get_session", return_value=history):
+        memory_interface._execute_get_scenario_run_history_page(reference_id=uuid.uuid4(), limit=1)
+    operation = AsyncMock()
+    operation.__aenter__.return_value.execute.return_value = MagicMock(all=MagicMock(return_value=[]))
+    with patch.object(memory_interface, "get_session_async", AsyncMock(return_value=operation)):
+        assert await memory_interface.get_operation_scenarios_async(operation_id=uuid.uuid4()) == []
+        await memory_interface.get_scenario_names_async(scenario_result_ids=[str(uuid.uuid4())])
+    statements = [
+        " ".join(str(call.args[0].compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True})).split())
+        for call in (history.execute.call_args, *operation.__aenter__.return_value.execute.call_args_list)
+    ]
+
+    assert len(statements) == 3
+    for sql in statements:
+        assert "scenario_metadata" in sql
+        assert (
+            re.sub(r"(?i)nullif\(\[ScenarioResultEntries\]\.\[?scenario_metadata\]?, N?'null'\)", "", sql).count(
+                "scenario_metadata"
+            )
+            == 0
+        ), sql
+    # SQL Server can't group by an expression with bound values, so the query groups by a subquery's columns.
+    assert "GROUP BY anon_1.scenario_name, anon_1.registry_name" in statements[1]
 
 
 def test_scenario_history_seed_projection_defaults_to_empty_json(memory_interface: AzureSQLMemory) -> None:

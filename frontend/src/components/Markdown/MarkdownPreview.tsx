@@ -26,6 +26,7 @@ const PREVIEW_COMPONENTS: Components = {
   ol: previewPart('numbers'),
   ul: previewPart('bullets'),
   li: previewPart('item'),
+  img: ({ src, alt }) => <span>{alt || src}</span>,
 }
 
 const PREVIEW_ELEMENTS = [...Object.keys(PREVIEW_COMPONENTS), 'strong', 'em', 'del', 'code']
@@ -38,7 +39,8 @@ interface MarkdownPreviewProps {
 
 /**
  * Markdown for a card or row that is itself a control: text formatting and lists. Headings, links, tables,
- * and code blocks show only their text, so nothing inside is clickable. Use `MarkdownContent` for the full text.
+ * and code blocks show only their text, and images their description, so nothing inside is clickable. Use
+ * `MarkdownContent` for the full text.
  */
 export default function MarkdownPreview({ content }: MarkdownPreviewProps) {
   const styles = useMarkdownPreviewStyles()

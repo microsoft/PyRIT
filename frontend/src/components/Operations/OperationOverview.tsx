@@ -71,7 +71,7 @@ function ScenariosRun({ operationId, scenarios }: ScenariosRunProps) {
             <li key={scenario.name} className={styles.scenario}>
               <Link className={styles.scenarioLink} to={`/scanner/history?${scenarioHistoryFiltersToSearchParams({
                 ...DEFAULT_SCENARIO_HISTORY_FILTERS, scenarioNames: [scenario.name], operationId: [operationId],
-              })}`}>{scenario.name}</Link>
+              })}`}>{scenario.registry_names.join(', ') || scenario.name}</Link>
               <Text size={200} className={styles.muted}>{formatRuns(scenario)}</Text>
             </li>
           ))}

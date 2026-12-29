@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react'
+import { memo, useEffect, useState, type MouseEvent } from 'react'
 
 import {
   Badge,
@@ -17,10 +17,10 @@ import { PlayRegular } from '@fluentui/react-icons'
 
 import type { ScenarioQueueSnapshot, ScenarioRunListItem, ScorerInstance } from '@/types'
 import { scenarioRunRoutePath } from '@/utils/routeParams'
-import { isTerminalRunState } from '@/utils/scenarioRunProgress'
+import { formatState, isTerminalRunState } from '@/utils/scenarioRunProgress'
 
+import RowLink from './RowLink'
 import { useScenarioHistoryStyles } from './ScenarioHistory.styles'
-import { formatState } from './scenarioHistoryFilters'
 
 interface ScenarioHistoryTableProps {
   readonly runs: ScenarioRunListItem[]
@@ -35,7 +35,7 @@ interface ScenarioHistoryTableProps {
   readonly showOperation: boolean
 }
 
-export default function ScenarioHistoryTable({
+function ScenarioHistoryTable({
   runs, queueSnapshot, onOpenRun, onResume, resumingRunId, scorers, scorersLoading, scorersError, showOperation,
 }: ScenarioHistoryTableProps) {
   const styles = useScenarioHistoryStyles()
@@ -67,19 +67,11 @@ export default function ScenarioHistoryTable({
               onClick={() => onOpenRun(run.scenario_result_id)}
             >
             <TableCell>
-              <a
+              <RowLink
                 href={scenarioRunRoutePath(run.scenario_result_id)}
                 className={styles.rowLink}
-                aria-label={`Open ${run.scenario_registry_name ?? run.scenario_name} scenario run`}
-                onClick={(event) => {
-                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-                    event.stopPropagation()
-                    return
-                  }
-                  event.preventDefault()
-                  event.stopPropagation()
-                  onOpenRun(run.scenario_result_id)
-                }}
+                label={`Open ${run.scenario_registry_name ?? run.scenario_name} scenario run`}
+                onOpen={() => { onOpenRun(run.scenario_result_id) }}
               >
                 <span className={styles.identity}>
                   <Text weight="semibold">{run.scenario_registry_name ?? run.scenario_name}</Text>
@@ -89,7 +81,7 @@ export default function ScenarioHistoryTable({
                       : `v${run.scenario_version}`}
                   </Text>
                 </span>
-              </a>
+              </RowLink>
             </TableCell>
             <TableCell>
               <div className={styles.stackedCell}>
@@ -160,6 +152,9 @@ export default function ScenarioHistoryTable({
     </Table>
   )
 }
+
+/** Memoized because it can show hundreds of rows while the queue is polled every few seconds. */
+export default memo(ScenarioHistoryTable)
 
 /** How long a run took, or has taken so far. Only an active run keeps time, so the rest of the table stays still. */
 function Runtime({ run }: { readonly run: ScenarioRunListItem }) {

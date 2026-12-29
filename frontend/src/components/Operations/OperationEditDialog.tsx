@@ -31,7 +31,14 @@ export default function OperationEditDialog({ operation, onSaved }: OperationEdi
   const [saving, setSaving] = useState(false)
   const submitting = useRef(false)
 
-  const edit = (changes: OperationUpdate): void => { setDraft((current: OperationDraft) => ({ ...current, ...changes })) }
+  const edit = (edits: OperationUpdate): void => { setDraft((current: OperationDraft) => ({ ...current, ...edits })) }
+  // Sending only edited fields keeps a stale page from undoing someone else's change to another field.
+  const changes: OperationUpdate = {
+    ...(draft.name !== initial.name ? { name: draft.name } : {}),
+    ...(draft.description !== initial.description ? { description: draft.description } : {}),
+    ...(draft.summary !== initial.summary ? { summary: draft.summary } : {}),
+  }
+  const edited = Object.keys(changes).length > 0
 
   const save = async (): Promise<void> => {
     if (submitting.current) return
@@ -40,12 +47,6 @@ export default function OperationEditDialog({ operation, onSaved }: OperationEdi
     setError('')
     setExisting(null)
     try {
-      // Sending only edited fields keeps a stale page from undoing someone else's change to another field.
-      const changes: OperationUpdate = {
-        ...(draft.name !== initial.name ? { name: draft.name } : {}),
-        ...(draft.description !== initial.description ? { description: draft.description } : {}),
-        ...(draft.summary !== initial.summary ? { summary: draft.summary } : {}),
-      }
       onSaved(await operationsApi.update(operation.id, changes))
       setOpen(false)
     } catch (cause: unknown) {
@@ -61,6 +62,8 @@ export default function OperationEditDialog({ operation, onSaved }: OperationEdi
   return (
     <Dialog open={open} onOpenChange={(_, data) => {
       if (saving) return
+      // A stray click or Escape must not discard typed text. Cancel still does.
+      if (edited && (data.type === 'backdropClick' || data.type === 'escapeKeyDown')) return
       if (data.open) {
         setDraft(draftOf(operation))
         // Diff baseline is what the dialog opened with: the operation prop can

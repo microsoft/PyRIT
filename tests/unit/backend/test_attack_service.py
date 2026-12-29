@@ -201,10 +201,10 @@ async def test_attacks_name_the_scan_that_produced_them_async(sqlite_instance) -
     service = AttackService()
 
     listed = {item.conversation_id: item for item in (await service.list_attacks_async()).items}
-    assert (listed["scanned"].scenario_result_id, listed["scanned"].scenario_run_name) == (str(scan.id), "Contoso scan")
-    assert (listed["manual"].scenario_result_id, listed["manual"].scenario_run_name) == (None, None)
+    assert (listed["scanned"].scenario_result_id, listed["scanned"].scenario_name) == (str(scan.id), "Contoso scan")
+    assert (listed["manual"].scenario_result_id, listed["manual"].scenario_name) == (None, None)
     detail = await service.get_attack_async(attack_result_id=scanned.attack_result_id)
-    assert detail is not None and detail.scenario_run_name == "Contoso scan"
+    assert detail is not None and detail.scenario_name == "Contoso scan"
 
 
 @pytest.fixture

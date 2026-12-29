@@ -33,7 +33,7 @@ const PAGE_SIZE = 20
 const NO_ATTACKS = <Text>No attacks in this operation yet.</Text>
 
 type OperationState =
-  | { key: string; status: 'loaded'; operation: OperationDetail }
+  | { key: string; status: 'loaded'; operation: OperationDetail; refreshError?: string }
   | { key: string; status: 'missing' }
   | { key: string; status: 'error'; error: string }
 
@@ -75,22 +75,22 @@ function OperationDetailContent({
   const [params, setParams] = useSearchParams()
   const rawOffset = Number(params.get('offset') ?? 0)
   const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
-  // The history lists read again whenever a filter array changes identity.
-  const attackFilters = useMemo(() => ({ ...DEFAULT_HISTORY_FILTERS, operationId: [operationId] }), [operationId])
-  const scenarioFilters = useMemo(() => ({ ...DEFAULT_SCENARIO_HISTORY_FILTERS, operationId: [operationId] }), [operationId])
+  const attackFilters = { ...DEFAULT_HISTORY_FILTERS, operationId: [operationId] }
+  const scenarioFilters = { ...DEFAULT_SCENARIO_HISTORY_FILTERS, operationId: [operationId] }
   const historySearch = filtersToSearchParams(attackFilters)
   const openAttack = useCallback((attackResultId: string): void => {
     void navigate(attackRoutePath(attackResultId))
   }, [navigate])
   const [operationRevision, setOperationRevision] = useState(0)
-  // Raised to read the operation again without a loading state.
-  const [detailRevision, setDetailRevision] = useState(0)
+  // Raised to read the operation and its findings again while they stay on screen.
+  const [refreshRevision, setRefreshRevision] = useState(0)
   const [operationState, setOperationState] = useState<OperationState | null>(null)
   const operationKey = JSON.stringify([operationId, operationRevision])
   const [page, setPage] = useState<FindingListResponse>({ items: [], has_more: false, next_offset: null })
   const [revision, setRevision] = useState(0)
-  const [evidenceRevision, setEvidenceRevision] = useState(0)
   const [settledKey, setSettledKey] = useState('')
+  // The request whose findings are on screen, which a failed refresh keeps.
+  const [loadedKey, setLoadedKey] = useState('')
   const [error, setError] = useState('')
   const requestKey = JSON.stringify([operationId, offset, revision, fieldsRevision])
   const [notice, setNotice] = useState('')
@@ -122,24 +122,34 @@ function OperationDetailContent({
       .catch((cause: unknown) => {
         if (ignore) return
         const apiError = toApiError(cause)
-        // A failed refresh of the counts keeps the page; the server still checks before deleting.
-        setOperationState(state => state?.key === operationKey && state.status === 'loaded' ? state
+        // A failed refresh keeps the page; the server still checks before deleting.
+        setOperationState(state => state?.key === operationKey && state.status === 'loaded'
+          ? { ...state, refreshError: apiError.detail }
           : apiError.status === 404 ? { key: operationKey, status: 'missing' }
             : { key: operationKey, status: 'error', error: apiError.detail })
       })
     return () => { ignore = true }
-  }, [operationId, operationKey, revision, detailRevision])
-
-  // The counts keep up with the history tables, which refresh themselves the same way.
-  useAutoRefresh(() => { setDetailRevision(value => value + 1) })
+  }, [operationId, operationKey, revision, refreshRevision])
 
   useEffect(() => {
     let ignore = false
     operationsApi.listFindings(operationId, { limit: PAGE_SIZE, offset, top_level: true })
-      .then(result => { if (!ignore) { setPage(result); setError(''); setSettledKey(requestKey) } })
+      .then(result => {
+        if (ignore) return
+        setPage(result)
+        setError('')
+        setSettledKey(requestKey)
+        setLoadedKey(requestKey)
+      })
       .catch((cause: unknown) => { if (!ignore) { setError(toApiError(cause).detail); setSettledKey(requestKey) } })
     return () => { ignore = true }
-  }, [operationId, offset, requestKey, evidenceRevision])
+  }, [operationId, offset, requestKey, refreshRevision])
+
+  const current = operationState?.key === operationKey ? operationState : null
+  const findingsLoaded = loadedKey === requestKey
+  const refreshError = (current?.status === 'loaded' && current.refreshError) || (findingsLoaded && error) || ''
+  // The page keeps up with the history tables, which refresh themselves the same way.
+  useAutoRefresh(() => { setRefreshRevision(value => value + 1) }, true, refreshError !== '' || current?.status === 'error')
 
   const navigatePage = (nextOffset: number): void => {
     // Writing the same query again would push a duplicate history entry for an
@@ -220,15 +230,17 @@ function OperationDetailContent({
       returnFocusRef.current = trigger
       setPathsTarget({ finding, number, subFindings })
     },
-    onEvidenceDetached: () => { setEvidenceRevision(value => value + 1) },
+    onEvidenceDetached: () => { setRefreshRevision(value => value + 1) },
   }
 
   const backLink = (
     <Link to="/operations" className={styles.link}><ArrowLeftRegular /> Operations</Link>
   )
-  const current = operationState?.key === operationKey ? operationState : null
   const operationName = current?.status === 'loaded' ? current.operation.name : ''
   const scanLinkState = useMemo((): ScenarioRunNavigationState => ({ operationId, operationName }), [operationId, operationName])
+  const openRun = useCallback((scenarioResultId: string): void => {
+    void navigate(scenarioRunRoutePath(scenarioResultId), { state: scanLinkState })
+  }, [navigate, scanLinkState])
 
   if (current === null) {
     return <section className={styles.root} aria-label="Operation">{backLink}<Spinner label="Loading operation…" /></section>
@@ -267,7 +279,7 @@ function OperationDetailContent({
           <OperationEditDialog operation={current.operation} onSaved={operation => {
             setOperationState({ key: operationKey, status: 'loaded', operation: { ...current.operation, ...operation } })
             // A read that started before the save would bring the old text back, so a new one replaces it.
-            setDetailRevision(value => value + 1)
+            setRefreshRevision(value => value + 1)
             setNotice('Operation updated.')
             onOperationChanged?.()
           }} />
@@ -327,6 +339,9 @@ function OperationDetailContent({
       {notice && <MessageBar className={styles.notice} intent="success" aria-live="polite">
         <MessageBarBody>{notice}</MessageBarBody>
       </MessageBar>}
+      {refreshError && <MessageBar className={styles.notice} intent="error" aria-live="polite">
+        <MessageBarBody>Could not refresh this operation, so parts of it may be out of date: {refreshError}</MessageBarBody>
+      </MessageBar>}
       <OperationSection title="Description">
         {current.operation.description
           ? <MarkdownContent content={current.operation.description} className={styles.markdown} plainHeadings />
@@ -344,7 +359,7 @@ function OperationDetailContent({
             Could not load finding fields: {fieldsError}{' '}
             <Button className={styles.button} aria-label="Retry finding fields" onClick={retryFields}>Retry</Button>
           </MessageBarBody></MessageBar>
-        ) : fields === null || settledKey !== requestKey ? <Spinner label="Loading findings…" /> : error ? (
+        ) : fields === null || settledKey !== requestKey ? <Spinner label="Loading findings…" /> : !findingsLoaded ? (
           <MessageBar intent="error"><MessageBarBody>
             Could not load findings: {error}{' '}
             <Button className={styles.button} onClick={() => { setRevision(value => value + 1) }}>Retry</Button>
@@ -356,7 +371,7 @@ function OperationDetailContent({
                 // Numbered across pages, in the order the report lists top-level findings.
                 <FindingTreeItem key={finding.id} operationId={operationId} finding={finding} fields={fields}
                   number={String(offset + index + 1)} depth={0}
-                  revision={revision + evidenceRevision + fieldsRevision} expanded={expanded} actions={treeActions} />
+                  revision={revision + fieldsRevision} refreshRevision={refreshRevision} expanded={expanded} actions={treeActions} />
               ))}</ul>}
             {(offset > 0 || page.has_more) && <div className={styles.header}>
               <Button className={styles.button} disabled={offset === 0} onClick={() => { navigatePage(0) }}>First</Button>
@@ -372,8 +387,7 @@ function OperationDetailContent({
       }>
         <ScenarioHistoryList filters={scenarioFilters} showOperation={false} showAll
           scorers={scorers} scorersLoading={scorersLoading} scorersError={scorersError}
-          onOpenRun={scenarioResultId => { void navigate(scenarioRunRoutePath(scenarioResultId), { state: scanLinkState }) }}
-          emptyState={<Text>No scenario runs in this operation yet.</Text>} />
+          onOpenRun={openRun} emptyState={<Text>No scenario runs in this operation yet.</Text>} />
       </OperationSection>
       <OperationSection title="Attack history" action={
         <Link className={styles.link} to={`/attack/history?${historySearch}`}>Filter in Attack History</Link>

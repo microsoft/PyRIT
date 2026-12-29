@@ -2,7 +2,6 @@ import { memo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 
 import {
   Text,
-  Button,
   Badge,
   Tooltip,
   Table,
@@ -18,10 +17,11 @@ import OutcomeBadge from '@/components/OutcomeBadge'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import type { ScenarioRunNavigationState } from '@/components/Scenarios/scenarioRunNavigation'
 import type { AttackSummary, TargetInstance } from '@/types'
-import { scenarioRunRoutePath } from '@/utils/routeParams'
+import { attackRoutePath, scenarioRunRoutePath } from '@/utils/routeParams'
 import { resolveTargetByIdentifierHash } from '@/utils/targetIdentity'
 
 import { useAttackHistoryStyles } from './AttackHistory.styles'
+import RowLink from './RowLink'
 
 const COLUMN_COUNT = 8
 
@@ -75,7 +75,7 @@ function AttackTable({
               || registeredTarget?.target_registry_name || 'Unnamed target'
             : '—'
           // A scan's name is missing only if the scan was just deleted, so its ID stands in.
-          const scanName = attack.scenario_run_name ?? attack.scenario_result_id
+          const scanName = attack.scenario_name ?? attack.scenario_result_id
           const otherLabels = Object.entries(attack.labels).filter(([key]: [string, string]) => key !== 'source')
 
           return (
@@ -106,18 +106,15 @@ function AttackTable({
                   <OutcomeBadge outcome={attack.outcome} testId={`outcome-badge-${attack.attack_result_id}`} />
                 </TableCell>
                 <TableCell className={styles.colObjective}>
-                  <Button
-                    appearance="transparent"
+                  <RowLink
+                    href={attackRoutePath(attack.attack_result_id)}
                     className={styles.objectiveCell}
-                    aria-label={`Open attack: ${attack.objective || 'No objective'}`}
-                    onClick={(event: MouseEvent<HTMLButtonElement>) => {
-                      event.stopPropagation()
-                      onOpenAttack(attack.attack_result_id)
-                    }}
-                    data-testid={`attack-objective-${attack.attack_result_id}`}
+                    label={`Open attack: ${attack.objective || 'No objective'}`}
+                    onOpen={() => { onOpenAttack(attack.attack_result_id) }}
+                    testId={`attack-objective-${attack.attack_result_id}`}
                   >
                     {attack.objective || '—'}
-                  </Button>
+                  </RowLink>
                 </TableCell>
               </>}
             >

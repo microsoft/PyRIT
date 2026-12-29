@@ -25,13 +25,13 @@ import type { FilterOption, ScenarioRunState, ScorerInstance } from '@/types'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
 import { UUID_PATTERN } from '@/utils/routeParams'
+import { formatState } from '@/utils/scenarioRunProgress'
 
 import type { ViewName } from '../Sidebar/Navigation'
 import { useScenarioHistoryStyles } from './ScenarioHistory.styles'
 import ScenarioHistoryList from './ScenarioHistoryList'
 import {
   DEFAULT_SCENARIO_HISTORY_FILTERS,
-  formatState,
   hasValidReferenceId,
   SCENARIO_RUN_STATES,
   type ScenarioHistoryFilters,

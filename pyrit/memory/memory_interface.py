@@ -1160,27 +1160,46 @@ class MemoryInterface(abc.ABC):
         """
         List the scenarios whose runs refer to an Operation by ID, with how many runs each has.
 
+        Each entry counts the runs that its name finds in scenario history. History matches a run's registered
+        name or its scenario's own name, so runs without a registered name are counted with the others of the
+        same scenario.
+
         Returns:
-            list[OperationScenario]: One entry per scenario, by name.
+            list[OperationScenario]: The scenarios, sorted by registered name.
         """
         registry_name, _, _ = self._get_scenario_history_plan_expressions()
         completed = ScenarioResultEntry.scenario_run_state == ScenarioRunState.COMPLETED.value
         # Azure SQL can't group by an expression that has bound values, so a subquery names the runs first.
         runs = (
             select(
-                func.coalesce(registry_name, ScenarioResultEntry.scenario_name).label("name"),
+                ScenarioResultEntry.scenario_name,
+                registry_name.label("registry_name"),
                 case((completed, 1), else_=0).label("completed"),
             )
             .where(ScenarioResultEntry.operation_id == operation_id)
             .subquery()
         )
-        statement = (
-            select(runs.c.name, func.count().label("runs"), func.sum(runs.c.completed).label("completed_runs"))
-            .group_by(runs.c.name)
-            .order_by(runs.c.name)
-        )
+        names = (runs.c.scenario_name, runs.c.registry_name)
+        statement = select(
+            *names, func.count().label("runs"), func.sum(runs.c.completed).label("completed_runs")
+        ).group_by(*names)
         async with await self.get_session_async() as session:
-            return [OperationScenario.model_validate(dict(row._mapping)) for row in await session.execute(statement)]
+            rows = (await session.execute(statement)).all()
+        partly_registered = {row.scenario_name for row in rows if row.registry_name is None}
+        rows_by_name: dict[str, list[Any]] = {}
+        for row in rows:
+            name = row.scenario_name if row.scenario_name in partly_registered else row.registry_name
+            rows_by_name.setdefault(name, []).append(row)
+        scenarios = [
+            OperationScenario(
+                name=name,
+                registry_names=sorted({row.registry_name for row in named if row.registry_name is not None}),
+                runs=sum(row.runs for row in named),
+                completed_runs=sum(row.completed_runs for row in named),
+            )
+            for name, named in rows_by_name.items()
+        ]
+        return sorted(scenarios, key=lambda scenario: scenario.registry_names or [scenario.name])
 
     async def get_operation_activity_async(self) -> dict[uuid.UUID, OperationActivity]:
         """
@@ -14765,9 +14784,9 @@ class MemoryInterface(abc.ABC):
             self._execute_get_scenario_result_header, scenario_result_id=scenario_result_id
         )
 
-    async def get_scenario_run_names_async(self, *, scenario_result_ids: Sequence[str]) -> dict[str, str]:
+    async def get_scenario_names_async(self, *, scenario_result_ids: Sequence[str]) -> dict[str, str]:
         """
-        Read each run's registered scenario name, or its scenario's own name when it has none.
+        Read the registered name of each run's scenario, or its own name when it has none.
 
         Args:
             scenario_result_ids (Sequence[str]): The runs to name.
