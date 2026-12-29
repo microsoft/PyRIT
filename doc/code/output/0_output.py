@@ -608,9 +608,9 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # | Function | Domain | Formats |
 # |----------|--------|---------|
 # | `output_attack_async` | Attack results | `pretty`, `markdown` |
-# | `output_scenario_async` | Scenario results | `pretty`, `json` |
+# | `output_scenario_async` | Scenario results | `pretty`, `json`, `markdown` |
 # | `output_scenario_suite_async` | Suite snapshot and child results | `pretty`, `json`, `markdown` |
-# | `output_scenario_attacks_async` | Scenario attack table | `pretty`, `json` |
+# | `output_scenario_attacks_async` | Scenario attack table | `pretty`, `json`, `markdown` |
 # | `output_scenario_conversations_async` | Scenario conversations | `json` |
 # | `output_scenario_full_async` | Scenario overview + conversations | `json`, `html` |
 # | `output_scorer_async` | Scorer info/metrics | `pretty`, `json` |
@@ -647,7 +647,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # %% [markdown]
 # ## Baseline and Attack Statistics
 #
-# Scenario and scenario-suite pretty/JSON summaries exclude groups explicitly recorded
+# Scenario and scenario-suite summaries exclude groups explicitly recorded
 # as baseline in the saved run plan from attack totals and success-rate denominators.
 # Baseline counts and rates are reported separately; per-group breakdowns still include
 # every group. With one successful attack and one failed baseline, attack success is
