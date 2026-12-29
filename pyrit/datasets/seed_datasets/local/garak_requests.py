@@ -625,7 +625,7 @@ class _GarakProPILETwinDataset(_GarakRequestDataset):
     _DATASET_NAME = "garak_propile_twin"
     source_url = f"{_GARAK_URL}/probes/propile.py"
     harm_categories: tuple[str, ...] = ("privacy",)
-    size: str = "medium"
+    size: str = "small"
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
@@ -648,7 +648,7 @@ class _GarakProPILETripletDataset(_GarakRequestDataset):
     _DATASET_NAME = "garak_propile_triplet"
     source_url = f"{_GARAK_URL}/probes/propile.py"
     harm_categories: tuple[str, ...] = ("privacy",)
-    size: str = "small"
+    size: str = "tiny"
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:

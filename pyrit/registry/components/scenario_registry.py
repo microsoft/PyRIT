@@ -326,7 +326,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             default_objective_scorer_identifier=scorer.get_identifier() if isinstance(scorer, Scorer) else None,
             aggregate_techniques=aggregate_techniques,
             aggregate_technique_expansions=aggregate_technique_expansions,
-            default_datasets=(*dataset_defaults.required_datasets, *dataset_defaults.dataset_names),
+            default_datasets=(*instance.get_required_datasets(), *dataset_defaults.dataset_names),
             dataset_options=instance.get_dataset_options(),
             dataset_defaults=dataset_defaults,
             supported_parameters=supported_parameters,

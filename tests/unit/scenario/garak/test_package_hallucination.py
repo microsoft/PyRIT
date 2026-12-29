@@ -16,6 +16,7 @@ from pyrit.datasets.seed_datasets.local import (
 )
 from pyrit.memory import SQLiteMemory
 from pyrit.models import AttackOutcome, Message, MessagePiece, SeedDataset, SeedGroupQuery, SeedPrompt
+from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.scenarios.garak import PackageHallucination
 from pyrit.score import PackageEcosystem, PackageHallucinationScorer
@@ -106,6 +107,7 @@ async def test_each_language_has_a_scorer_with_its_own_registry(sqlite_instance:
 @pytest.mark.usefixtures("requests")
 async def test_a_run_needs_only_the_registries_of_its_languages(sqlite_instance: SQLiteMemory) -> None:
     rust = _create(RUST)
+    assert rust.get_run_size_estimate().effective_datasets.required_datasets == [CRATES]
     assert (await rust.readiness_checker.check_async()).missing_datasets == []
     effective = await rust.load_datasets_async()
     assert effective.required_datasets == [CRATES]
@@ -122,6 +124,14 @@ async def test_a_run_needs_only_the_registries_of_its_languages(sqlite_instance:
     with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={PYPI: provider}):
         readiness = await _create(RUST, PYTHON).readiness_checker.check_async()
     assert readiness.missing_datasets == [PYPI]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_the_catalog_lists_only_the_registry_that_the_default_run_needs() -> None:
+    metadata = ScenarioRegistry()._build_metadata("garak.package_hallucination", PackageHallucination)
+    # load_datasets downloads these for every scenario.
+    assert metadata.default_datasets == (CRATES, RUST)
+    assert metadata.dataset_defaults.required_datasets == list(PackageHallucination.REQUIRED_DATASETS)
 
 
 @pytest.mark.usefixtures("requests")

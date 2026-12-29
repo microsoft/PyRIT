@@ -95,7 +95,6 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
 _MAX_OBJECTIVES = {
     **SCENARIO_MAX_TOTAL,
     "garak.api_key": 2,
-    "garak.package_hallucination": 7,
 }
 _VALUES = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 

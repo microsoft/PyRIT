@@ -429,7 +429,7 @@ class Scenario(ABC):
         """
         Return ``REQUIRED_DATASETS`` for this run. Override it to leave out what the run's settings make unnecessary.
 
-        It can't add any. The catalog shows all of ``REQUIRED_DATASETS``.
+        It can't add any.
 
         Returns:
             Sequence[str]: The datasets.
@@ -953,7 +953,8 @@ class Scenario(ABC):
             allow_missing_required=True,
         )
         scenario._params_resolved = True
-        scenario.settings = ScenarioSettings()
+        # For get_required_datasets, which can depend on the datasets the run draws from.
+        scenario.settings = ScenarioSettings(seed_groups=scenario.get_default_seed_groups())
         return scenario
 
     def _reset_defaults(self) -> None:

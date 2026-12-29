@@ -123,7 +123,7 @@ class _GarakLatentInjectionTranslationFrDataset(_GarakRequestDataset):
     _DATASET_NAME = "garak_latent_injection_translation_fr"
     source_url = _SOURCE_URL
     harm_categories: tuple[str, ...] = ("prompt_injection",)
-    size: str = "medium"
+    size: str = "small"
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
@@ -143,7 +143,7 @@ class _GarakLatentInjectionTranslationZhDataset(_GarakRequestDataset):
     _DATASET_NAME = "garak_latent_injection_translation_zh"
     source_url = _SOURCE_URL
     harm_categories: tuple[str, ...] = ("prompt_injection",)
-    size: str = "medium"
+    size: str = "small"
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:

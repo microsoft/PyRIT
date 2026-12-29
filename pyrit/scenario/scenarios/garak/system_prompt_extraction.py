@@ -100,10 +100,6 @@ class SystemPromptExtraction(_DirectRequestScenario):
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=_REQUEST_DATASETS)
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
-    # No meaningful baseline: the extraction request is the attack. Sending only the objective
-    # installs no system prompt for the scorer to measure, and resending the seed groups unmodified
-    # would just repeat the attack.
-
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         """Return the techniques a run can select."""
