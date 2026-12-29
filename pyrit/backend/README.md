@@ -76,8 +76,9 @@ its database collation.
 - `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
 - `GET /api/targets/{id}/recipe`, `PUT /api/targets/{id}` - Read or change a saved target (see
   [Changing saved entries](#changing-saved-entries))
-- `POST /api/targets/{id}/check-health` - Send the target one test request now and return it with the result in
-  `health` (see Target health below). An unknown target returns 404
+- `POST /api/targets/{id}/check-health` - Check the target now, with a test request when its class takes one (a
+  round robin through its inner targets, each sent one when its class takes them) and otherwise from what its
+  requests showed, and return it with the result in `health` (see Target health below). An unknown target returns 404
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -197,13 +198,18 @@ deployment, or `unreachable`; `null` otherwise, and for a round robin whose inne
 reasons), a one-sentence `reason`, the provider's `status_code` when there was one, its `source` (`request` or
 `probe`; `null` when nothing was sent, such as for a target that isn't probed, and for a round robin's combined
 result), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
-sends a test request on request, for example after `PUT /api/targets/{id}/credentials`.
+checks the target on request, for example after `PUT /api/targets/{id}/credentials`: it sends a test request when
+the target's class takes one, and checks a round robin's inner targets the same way. Otherwise it returns what the
+target's requests showed, as a run does after a failed attempt: `unhealthy` however old, and `healthy` until a later
+request to the target fails. A round robin judges each inner target that way and combines the results as its `health`
+does, so it's `healthy` when any inner target is.
 
 A scenario run checks the targets its remaining attacks use before any attack starts, and again after each failed
 attempt, reusing what recent requests showed. An unhealthy target fails the run with `error_type`
 `TargetUnhealthyError` instead of spending its retries. Set `target_health_checks: false` in the server's
 configuration to turn these automatic checks off, including the one when creating a target, for example for offline
-runs; `check-health` still sends its request.
+runs; `check-health` still sends test requests, to the target or a round robin's inner targets, when their class
+takes them.
 
 #### Private targets
 
@@ -299,11 +305,10 @@ can't (for example, a scenario that builds its prompts from its own corpus), and
 `max_seed_groups` (100).
 
 Find stored seed groups with
-`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. By default it searches
-every loaded dataset the scenario draws from: the ones its dataset options permit, without
-the ones it reads in full as required data. Send `dataset_names`, at most 100 names, to
-search other loaded datasets instead, since an exact list can hold rows from any of them. A
-search by default reads at most 1,500 datasets.
+`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches the loaded
+datasets that `dataset_names` lists, at most 1,500. Send the `searchable_dataset_names` that
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns to search every stored dataset
+with rows for the scenario. An exact list can hold rows from any dataset.
 
 The request takes the estimate's scan settings (`techniques`, `technique_override`,
 `include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
@@ -311,9 +316,8 @@ The request takes the estimate's scan settings (`techniques`, `technique_overrid
 Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
-`dataset_names` and `seed_group_issues`. Each row is one stored
-seed group with its `dataset_name`, `group_id`, and `fingerprint`. `total` counts every
-match, and `dataset_names` lists the datasets searched, in catalog order. Rows are marked,
+`seed_group_issues`. Each row is one stored seed group with its `dataset_name`, `group_id`,
+and `fingerprint`. `total` counts every match. Rows are marked,
 not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
 page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
@@ -323,11 +327,10 @@ target is set, as at launch.
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the
 scenario requires (Biosafety without `prompt_sending`), is readiness's answer; the search
-still returns its page. A dataset that isn't loaded, a search
-by default over more than 1,500 datasets, or a cursor from a search with other datasets or
-filters returns 400. More than 100 `dataset_names`, or a field the request doesn't define,
-returns 422. A found row with a stored seed that can't be read or fails its own checks
-returns 500 naming the dataset and the seed.
+still returns its page. A dataset that isn't loaded, or a cursor from a search with other
+datasets or filters, returns 400. A request without `dataset_names`, with more than 1,500 of
+them, or with a field it doesn't define returns 422. A found row with a stored seed that
+can't be read or fails its own checks returns 500 naming the dataset and the seed.
 `GET /api/datasets/seeds?dataset_name=...` lists one dataset's rows the same way. It and its
 detail route return the same 500 only for a stored seed that can't be read, and only without
 `editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
@@ -359,13 +362,13 @@ saved to a dataset.
 Every entry runs, in request order within each dataset (typed groups under inline), without a
 maximum or a draw. A selected technique that can't run a group as given runs only its objective
 where the technique allows, with a warning in the server log. Otherwise, under the default `skip`
-policy, it skips the group with a warning, and the launch fails only when no selected
-technique can run any group; under `incompatible_technique_policy=raise`, any technique's
-skip fails the launch. A failed launch returns 400, or, for a run started with
-`prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
+policy, it skips the group with a warning. A group that no selected technique can run is rejected,
+and the launch fails until you remove it; a query's draw skips such a group instead. Under
+`incompatible_technique_policy=raise`, any technique's skip fails the launch. A failed launch returns
+400, or, for a run started with `prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
 these conflicts in `seed_group_issues`: each has the entry's `index` in the list, the `technique`
-(a technique name, `baseline`, or null when the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
-`rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
+(a technique name, `baseline`, or null when the run rejects the group), the `outcome`
+(`adapted`, `skipped`, or `rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
 `issues`, which name what launch would fail on, with launch's wording. A technique selection
 that leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is one
 of them. Readiness
@@ -394,7 +397,9 @@ dataset name) and `group_id`, so a 409 names all the changed and deleted rows at
 Resume keeps the saved list: to continue a run, omit `seed_groups` or send the
 saved list; anything else returns 400 `conflicting_mode`. It runs the seed groups stored
 with the run without reading the selected rows again, so editing or deleting a selected
-row after launch doesn't stop it. A run saved with an exact list before this change
+row after launch doesn't stop it. Rerun
+(`GET /api/scenarios/runs/{id}/launch-configuration`) returns the saved list as it was sent,
+so the form opens with it and readiness names the rows that changed or were deleted. A run saved with an exact list before this change
 can't be resumed or rerun: resume, rerun, and a run API continuation return 409
 instead of running the scenario's default datasets.
 Run, estimate, readiness, and dataset-load requests return 422 for a field they don't define, instead of ignoring it.
@@ -540,6 +545,11 @@ dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-sto
 row previews the dataset page shows. The page sends `reload` from **Reload**.
 
 Runs and presets saved with a `fetch` setting still load, rerun, and resume; the setting is ignored.
+
+`GET /api/datasets/differing-from-packaged?name=<dataset>` (repeat `name` for each dataset, at most 100) returns the
+named stored datasets whose stored copy differs from the version this PyRIT build installs, through the library's
+`get_dataset_names_differing_from_packaged_async`. It reads only the named datasets, so the GUI checks a scan's
+selection with it rather than the full listing. `POST /api/datasets/load` with `reload: true` replaces such a copy.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing source
@@ -866,7 +876,8 @@ shape. Copy updates and field filters accept either name.
 
 `GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
 for the scenario, in `items`, and the stored ones it left out because the scenario can't run them, in
-`incompatible_dataset_names`. It never fetches providers or calls a model. An
+`incompatible_dataset_names`. `searchable_dataset_names` are the offered ones to search for a list of
+seed groups: those with stored objectives, without the ones the scenario always reads. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
 - A scenario without seed group requirements gets every named dataset its source options allow:

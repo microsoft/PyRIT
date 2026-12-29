@@ -47,6 +47,7 @@ function summary(groupId: string, preview: string): SeedGroupSummary {
     attached_prompts: 0,
     harm_categories: [],
     has_unlabeled_harm: false,
+    fingerprint: 'f'.repeat(64),
   }
 }
 

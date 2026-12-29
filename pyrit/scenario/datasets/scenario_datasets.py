@@ -9,7 +9,11 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from pyrit.datasets import find_missing_datasets_async, load_datasets_async
+from pyrit.datasets import (
+    find_missing_datasets_async,
+    get_dataset_names_differing_from_packaged_async,
+    load_datasets_async,
+)
 from pyrit.models import (
     DatasetSelectionMode,
     ScenarioDatasetOptions,
@@ -102,21 +106,24 @@ class ScenarioDatasets:
             if name in self._required or (name not in ruled_out if name in loaded_dataset_names else name in own)
         ]
 
-    def list_searchable(self, *, loaded_dataset_names: Sequence[str]) -> list[str]:
+    def list_searchable(self, *, seed_types_by_dataset: Mapping[str, Collection[str]]) -> list[str]:
         """
-        List the stored datasets to look for seed groups in, when the user picks them one by one.
+        List the datasets to look for seed groups in, when the user picks them one by one.
+
+        A search over a large database is fast only when it skips the datasets without objectives.
 
         Args:
-            loaded_dataset_names (Sequence[str]): The datasets that are stored.
+            seed_types_by_dataset (Mapping[str, Collection[str]]): The types of the stored seeds in each dataset that
+                ``list_compatible_async`` lists.
 
         Returns:
-            list[str]: The names, in the order given, without the ones the scenario always reads.
+            list[str]: The datasets that hold objectives, in the order given, without the ones the scenario always
+                reads.
         """
-        permitted = self._get_permitted_names()
         return [
             name
-            for name in loaded_dataset_names
-            if (permitted is None or name in permitted) and name not in self._required
+            for name, seed_types in seed_types_by_dataset.items()
+            if "objective" in seed_types and name not in self._required
         ]
 
     async def find_missing_async(self) -> list[str]:
@@ -157,12 +164,24 @@ class ScenarioDatasets:
         """
         Load the run's datasets that aren't stored. Stored ones stay as they are.
 
+        A warning names the stored ones that ship with PyRIT but differ from the version this PyRIT build installs.
+
         Raises:
             DatasetConstraintError: If nothing can load a missing dataset.
             DatasetFetchError: If a dataset can't be fetched.
         """
+        # Checked before loading, so only the copies the run keeps are read.
+        differing = await get_dataset_names_differing_from_packaged_async(
+            dataset_names=self._names, memory=self._memory
+        )
         with provider_errors_as_constraint_errors():
             await load_datasets_async(names=self._names, providers=self._get_providers())
+        if differing:
+            logger.warning(
+                f"The run uses the stored copies of {differing}, which differ from the versions this PyRIT build "
+                "installs. To use those versions, reload the datasets on the Datasets page or with "
+                "load_datasets_async(names=..., reload=True); that replaces the stored copies, including any edits."
+            )
 
     def _get_permitted_names(self) -> set[str] | None:
         # None means any dataset.

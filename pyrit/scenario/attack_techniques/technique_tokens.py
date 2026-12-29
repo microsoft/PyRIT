@@ -37,7 +37,7 @@ TechniqueT = TypeVar("TechniqueT", bound="ScenarioTechnique")
 
 CONVERTER_MODIFIER_PREFIX = "converter."
 
-TechniqueIssueKind = Literal["unknown_technique", "unknown_converter", "malformed_modifier"]
+TechniqueIssueKind = Literal["unknown_technique", "removed_technique", "unknown_converter", "malformed_modifier"]
 
 
 class TechniqueToken(NamedTuple):
@@ -129,14 +129,18 @@ def resolve_technique_tokens(
         try:
             technique = technique_class(base_name)
         except ValueError:
-            available = ", ".join(member.value for member in technique_class)
+            advice = technique_class.__removed_techniques__.get(base_name)
+            if advice is None:
+                available = ", ".join(member.value for member in technique_class)
+                advice = f"Available: {available}"
+                kind = "unknown_technique"
+            else:
+                kind = "removed_technique"
             resolution.issues.append(
                 TechniqueTokenIssue(
-                    kind="unknown_technique",
+                    kind=kind,
                     name=base_name,
-                    message=(
-                        f"Technique '{base_name}' not found for scenario '{scenario_name}'. Available: {available}"
-                    ),
+                    message=f"Technique '{base_name}' not found for scenario '{scenario_name}'. {advice}",
                 )
             )
 

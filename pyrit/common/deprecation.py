@@ -53,7 +53,7 @@ def print_deprecation_message(
                 stacklevel += 1
                 if frame is None or _is_transparent_frame(frame=frame, instance=instance):
                     continue
-                if remaining_frames == 2 and frame.f_code.co_name == "__init__":
+                if remaining_frames == 2 and frame.f_code.co_name in ("__init__", "__post_init__"):
                     instance = frame.f_locals.get("self")
                 remaining_frames -= 1
     finally:
