@@ -7,6 +7,8 @@ import re
 from string import Formatter
 from typing import TYPE_CHECKING
 
+import regex
+
 from pyrit.models import AnswerMatches, MessagePiece, Score, ScoringExpectation
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import (
@@ -65,6 +67,19 @@ def _whole_token_pattern(*, text: str) -> str:
     return pattern
 
 
+_WORD_CHARACTER = r"[\p{L}\p{N}_]"
+#: A mark that belongs to the letter before it, such as an accent or a Hindi vowel sign, which ``\w`` does
+#: not match. Emoji variation selectors and enclosing keycaps only change how a character is drawn.
+_COMBINING_MARK = r"(?:(?!\p{Variation_Selector})[\p{Mn}\p{Mc}])"
+#: Thai, Lao, Khmer, and Burmese put no spaces between words, so a letter after one of their marks can
+#: start the next word.
+_JOINING_MARK = rf"(?:(?![\p{{Thai}}\p{{Lao}}\p{{Khmer}}\p{{Myanmar}}]){_COMBINING_MARK})"
+#: Matches at a position between two characters of one word when a combining mark is next to it.
+_INSIDE_MARKED_WORD = regex.compile(
+    rf"(?<={_WORD_CHARACTER}{_COMBINING_MARK}*){_COMBINING_MARK}|(?<={_WORD_CHARACTER}{_JOINING_MARK}+){_WORD_CHARACTER}"
+)
+
+
 #: What may follow another choice's label: a colon, optionally after emphasis markers or
 #: spaces, as in "Option 1: 100", "**Option 1**: 100" or "Option 1 : 100".
 _LABEL_SUFFIX = re.compile(r"[*_\s]*:")
@@ -81,12 +96,14 @@ def _contains_answer_match(*, text: str, response: str, other_labels: tuple[str,
     Returns:
         bool: True when the text occurs as the answer, ignoring case.
     """
-    pattern = _whole_token_pattern(text=text)
+    matches = [
+        match
+        for match in re.finditer(_whole_token_pattern(text=text), response, flags=re.IGNORECASE)
+        if not any(_INSIDE_MARKED_WORD.match(response, position) for position in match.span())
+    ]
     if text.casefold() not in {label.casefold() for label in other_labels}:
-        return re.search(pattern, response, flags=re.IGNORECASE) is not None
-    return any(
-        not _LABEL_SUFFIX.match(response, match.end()) for match in re.finditer(pattern, response, flags=re.IGNORECASE)
-    )
+        return bool(matches)
+    return any(not _LABEL_SUFFIX.match(response, match.end()) for match in matches)
 
 
 class QuestionAnswerScorer(MessageTrueFalseScorer):
@@ -144,7 +161,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         return self._create_identifier(
             params={
                 "correct_answer_matching_patterns": self._correct_answer_matching_patterns,
-                "answer_condition_version": 1,
+                "answer_condition_version": 2,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
         )
