@@ -195,8 +195,9 @@
 #
 # ```
 #
-# `technique.sweep` needs a model to judge the replies, and some techniques need one to write prompts. Without
-# `OBJECTIVE_SCORER_CHAT_*` and `ADVERSARIAL_CHAT_*` settings, choose the targets for both yourself:
+# `technique.sweep` needs a model to judge the replies, and some techniques need one to write prompts. Set
+# `OBJECTIVE_SCORER_CHAT_*` and `ADVERSARIAL_CHAT_*` for them. If `OPENAI_CHAT_*` are your only target settings,
+# choose that target for both:
 #
 # ```shell
 # pyrit_scan run technique.sweep --target openai_chat --initializers target scorer --datasets airt_hate --scoring-target openai_chat --adversarial-target openai_chat
