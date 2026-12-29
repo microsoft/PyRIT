@@ -1,0 +1,70 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""The base and the seed group check of the garak ports whose datasets hold complete requests."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, ClassVar
+
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import SeedGroupCheck, SeedGroupRequirements
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
+from pyrit.scenario.core.scenario import Scenario
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+
+if TYPE_CHECKING:
+    from pyrit.models import AttackSeedGroup
+    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+    from pyrit.scenario.core.scenario_context import ScenarioContext
+
+
+def _refuse_simulated_conversation(group: AttackSeedGroup) -> None:
+    """
+    Refuse a conversation that an adversarial chat must write, because these scenarios run without one.
+
+    Raises:
+        ValueError: If the seed group has a simulated conversation.
+    """
+    if group.has_simulated_conversation:
+        raise ValueError("this scenario has no adversarial chat to generate a simulated conversation.")
+
+
+STORED_MESSAGES_CHECK = SeedGroupCheck(
+    name="stored_messages",
+    description="stored messages, without a simulated conversation",
+    validator=_refuse_simulated_conversation,
+)
+
+
+class _DirectRequestScenario(Scenario):
+    """A scenario that sends each stored request as written, with ``direct`` as its only technique."""
+
+    #: What the names of the scenario's datasets start with. Results are grouped by the rest of the name.
+    _DATASET_PREFIX: ClassVar[str]
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(checks=(STORED_MESSAGES_CHECK,))
+    )
+    _DIRECT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
+        name="direct",
+        attack_class=PromptSendingAttack,
+        technique_tags=["single_turn"],
+        supports_additional_request_converters=True,
+    )
+
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """Return the factory that sends each stored request."""
+        return {self._DIRECT_FACTORY.name: self._DIRECT_FACTORY}
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        """
+        Build one attack per dataset.
+
+        Returns:
+            list[AtomicAttack]: The attacks.
+        """
+        return await build_matrix_atomic_attacks_async(
+            context=context,
+            display_group_fn=lambda combo: combo.dataset_name.removeprefix(self._DATASET_PREFIX),
+        )

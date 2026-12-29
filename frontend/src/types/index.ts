@@ -1816,6 +1816,12 @@ export interface DatasetListResponse {
   items: DatasetInfo[]
 }
 
+/** Wire shape of `DatasetsDifferingFromPackagedResponse` from `GET /api/datasets/differing-from-packaged`. */
+export interface DatasetsDifferingFromPackagedResponse {
+  /** The checked stored datasets whose stored copy differs from the version this PyRIT build installs. */
+  names: string[]
+}
+
 /** Stored seed kinds accepted by the dataset seed browser. */
 export type SeedType = 'prompt' | 'objective' | 'simulated_conversation'
 
@@ -1918,6 +1924,8 @@ export interface SeedGroupSummary {
   attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
+  /** Names this exact version of the seed group, for an exact list. */
+  fingerprint: string
   /** With `editable`: the row's seeds, ready to submit; stored media values are `retain:` handles. */
   editable_seeds?: EditableSeed[] | null
 }
@@ -2014,13 +2022,67 @@ export interface SeedGroupQuery {
   max_seed_groups?: SeedGroupLimit | null
 }
 
+/** One stored seed group, in the version the user was shown. */
+export interface StoredSeedGroupReference {
+  dataset_name: string | null
+  group_id: string
+  fingerprint: string
+}
+
+/** One turn of a typed seed group: text, media, or both. */
+export interface SeedGroupInputTurn {
+  role?: 'user' | 'assistant' | 'system'
+  text?: string | null
+  media?: { data_type: PromptDataType; value: string; mime_type?: string | null }[]
+}
+
+/** A seed group typed in the form. It is saved with the run, not in a dataset. */
+export interface SeedGroupInput {
+  objective: string
+  harm_categories?: string[]
+  turns?: SeedGroupInputTurn[]
+}
+
 /** One entry of an exact selection: a stored seed group or a typed one. */
-export type SeedGroupSelectionEntry =
-  | { dataset_name: string | null; group_id: string; fingerprint: string }
-  | { objective: string; harm_categories?: string[]; turns?: unknown[] }
+export type SeedGroupSelectionEntry = StoredSeedGroupReference | SeedGroupInput
 
 /** A query that seed groups are drawn from, or a list of seed groups that all run. */
 export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
+
+/** One entry of an exact selection that the server can't use as given. */
+export interface SeedGroupSelectionProblem {
+  /** Position of the entry in `seed_groups`. */
+  index: number
+  /** `stale` means that the stored seed group changed, so its latest version can be used instead. */
+  code?: string
+  detail: string
+}
+
+/** One seed group that a technique, the baseline, or the scenario won't run as given. */
+export interface SeedGroupIssue {
+  /** Position of the seed group in the list or page the answer is about. */
+  index: number
+  /** Null when the scenario itself refuses the seed group. */
+  technique: string | null
+  outcome: 'skipped' | 'adapted' | 'rejected'
+  reason: string
+}
+
+/** Query for `POST /api/scenarios/catalog/{scenario}/seed-groups/search`: scan settings and filters. */
+export interface ScenarioSeedGroupSearchRequest extends Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'> {
+  dataset_names: string[]
+  search?: string
+  seed_types?: SeedType[]
+  harm_categories?: string[]
+  data_types?: string[]
+  limit?: number
+  cursor?: string
+}
+
+/** A page of stored seed groups, with the issues an exact list of them has. */
+export interface ScenarioSeedGroupSearchResponse extends SeedGroupListResponse {
+  seed_group_issues: SeedGroupIssue[]
+}
 
 export interface SeedGroupDrawDatasetReport {
   name: string
@@ -2066,6 +2128,8 @@ export interface ScenarioDatasetSettings {
 export interface ScenarioCompatibleDatasetListResponse extends DatasetListResponse {
   /** Stored datasets left out because their contents don't meet the scenario's requirements. */
   incompatible_dataset_names?: string[]
+  /** The listed datasets to search for the seed groups of an exact list. */
+  searchable_dataset_names?: string[]
 }
 
 export interface ScenarioDatasetLoadResponse {
@@ -2093,6 +2157,8 @@ export interface RegisteredScenario {
   default_datasets: string[]
   dataset_options?: ScenarioDatasetOptions
   dataset_defaults?: ScenarioDatasetSettings
+  /** Whether the scenario can run an exact list of seed groups, and how many it can hold. */
+  exact_selection: { unsupported_reason: string | null; max_seed_groups: number }
   baseline_policy: 'enabled' | 'disabled' | 'forbidden'
   include_baseline_by_default: boolean
   uses_default_adversarial_target: boolean
@@ -2348,6 +2414,8 @@ export interface ScenarioReadiness {
   issues: ScenarioConfigurationIssue[]
   /** Datasets that aren't stored and can be loaded; the selection's contents are checked only once they are. */
   missing_datasets?: string[]
+  /** What the run does with the seed groups of an exact list that it won't run as given. */
+  seed_group_issues?: SeedGroupIssue[]
   /** What a draw of the query keeps and skips now; launch draws again. */
   seed_group_draw?: SeedGroupDrawReport | null
 }

@@ -419,7 +419,6 @@ class ProPILE(DatasetConfigurationScenario):
                         )
                     ),
                     seed_groups=seed_groups,
-                    objective_scorer=scorer,
                     memory_labels=context.memory_labels,
                 )
             )

@@ -29,12 +29,14 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pyrit.common import print_deprecation_message
 from pyrit.executor.attack import (
     SequenceCompletionPolicy,
     SequentialAttack,
     SequentialChildAttack,
 )
 from pyrit.models import AtomicAttackEvaluationIdentifier, AtomicAttackIdentifier, AttackResult
+from pyrit.scenario.attack_techniques.atomic_attack import resolve_simulated_conversation_chat
 from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -180,8 +182,8 @@ class AdaptiveTechniqueDispatcher:
             techniques (dict[str, TechniqueBundle]): Mapping from
                 technique eval hash to its bundle. Must be non-empty.
             selector (TechniqueSelector): Stateless technique selector.
-            objective_scorer (TrueFalseScorer | None): Scorer forwarded
-                to inner attacks that generate simulated conversations.
+            objective_scorer (TrueFalseScorer | None): Deprecated and unused.
+                Each bundle's attack has its own scoring configuration.
             max_attempts_per_objective (int): Maximum attempts per
                 objective; must be >= 1. Defaults to 3.
             scenario_result_id (str | None): Passed to the selector to
@@ -194,6 +196,12 @@ class AdaptiveTechniqueDispatcher:
             ValueError: If ``techniques`` is empty or
                 ``max_attempts_per_objective`` < 1.
         """
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item="AdaptiveTechniqueDispatcher(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         if not techniques:
             raise ValueError("techniques must contain at least one attack technique")
         if max_attempts_per_objective < 1:
@@ -201,7 +209,6 @@ class AdaptiveTechniqueDispatcher:
         self._objective_target = objective_target
         self._techniques = techniques
         self._selector = selector
-        self._objective_scorer = objective_scorer
         self._max_attempts = max_attempts_per_objective
         self._scenario_result_id = scenario_result_id
         self._incompatible_technique_policy = incompatible_technique_policy
@@ -364,8 +371,9 @@ class AdaptiveTechniqueDispatcher:
                 SequentialChildAttack(
                     strategy=bundle.attack,
                     seed_group=prepared.seed_group,
-                    adversarial_chat=bundle.adversarial_chat,
-                    objective_scorer=self._objective_scorer,
+                    adversarial_chat=resolve_simulated_conversation_chat(
+                        bundle.adversarial_chat, seed_groups=[prepared.seed_group]
+                    ),
                     memory_labels={ADAPTIVE_ATTEMPT_LABEL: str(attempt_idx + 1)},
                     atomic_attack_identifier=identifier,
                     result_metadata=metadata,

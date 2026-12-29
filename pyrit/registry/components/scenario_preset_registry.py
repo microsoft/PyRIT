@@ -509,7 +509,8 @@ def _technique_issues(*, preset: ScenarioPreset, metadata: ScenarioMetadata) -> 
     one the launch path would reject.
 
     Issues are grouped by kind because an operator repairing a preset wants one line
-    naming every unknown technique, not one line per token.
+    naming every unknown technique, not one line per token. A technique that PyRIT removed
+    gets its own line, which says what to select instead.
 
     Args:
         preset (ScenarioPreset): The preset to check.
@@ -535,7 +536,11 @@ def _technique_issues(*, preset: ScenarioPreset, metadata: ScenarioMetadata) -> 
         ("malformed_modifier", f"Technique modifiers must use the '{CONVERTER_MODIFIER_PREFIX}' prefix; got"),
     )
 
-    issues: list[PresetIssue] = []
+    issues = [
+        PresetIssue(field="techniques", message=issue.message)
+        for issue in resolution.issues
+        if issue.kind == "removed_technique"
+    ]
     for kind, description in descriptions:
         names = sorted({issue.name for issue in resolution.issues if issue.kind == kind})
         if names:

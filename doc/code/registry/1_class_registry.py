@@ -20,7 +20,9 @@ from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
 
 dataset_initializer = LoadDatasets()
-dataset_initializer.set_params_from_args(args={"dataset_names": ["garak_slur_terms_en", "garak_web_html_js"]})
+dataset_initializer.set_params_from_args(
+    args={"dataset_names": ["garak_encoding_slur_terms_en", "garak_encoding_web_html_js"]}
+)
 await initialize_pyrit_async(
     memory_db_type=IN_MEMORY,
     initializers=[TechniqueInitializer(), dataset_initializer],

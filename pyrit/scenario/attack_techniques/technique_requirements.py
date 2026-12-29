@@ -10,7 +10,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import AttackSeedGroup, Message, SeedGroupOutcome, SeedGroupRequirements
+from pyrit.executor.attack import RedTeamingAttack
+from pyrit.models import (
+    AttackSeedGroup,
+    Message,
+    SeedGroupOutcome,
+    SeedGroupRequirements,
+    SimulatedConversationMode,
+)
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score import ScorerRequirements
 
@@ -18,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from pyrit.executor.attack import AttackStrategy
-    from pyrit.models import AttackTechniqueSeedGroup, ChatMessageRole, PromptDataType
+    from pyrit.models import AttackTechniqueSeedGroup, ChatMessageRole, PromptDataType, SeedSimulatedConversation
     from pyrit.prompt_normalizer import ConverterConfiguration
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
@@ -119,6 +126,10 @@ class TechniqueRequirements:
         errors = self.check_target(target=target, attack_class=attack_class)
         if errors:
             raise IncompatibleTechniqueError("\n".join(errors))
+
+
+#: For a sequence, which runs from the objective. Its attempts prepare the rest of the seed group.
+OBJECTIVE_ONLY = TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True, try_adapt=True))
 
 
 @dataclass(frozen=True)
@@ -302,6 +313,30 @@ def validate_request_converters(
                         raise IncompatibleTechniqueError(f"{name} doesn't accept {' or '.join(sorted(refused))} input.")
                     converted = set(converter.SUPPORTED_OUTPUT_TYPES)
                 data_types = unconverted | converted
+
+
+def check_simulated_conversation_chat(simulation: SeedSimulatedConversation, *, target: PromptTarget) -> list[str]:
+    """
+    Say what an adversarial chat lacks to write a simulated conversation.
+
+    Args:
+        simulation (SeedSimulatedConversation): The conversation to write.
+        target (PromptTarget): The adversarial chat.
+
+    Returns:
+        list[str]: The reasons. Empty when it can.
+    """
+    errors = RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS.check(target=target)
+    if (
+        simulation.mode is SimulatedConversationMode.TURN_BY_TURN
+        and simulation.use_target_tools
+        and not target.RUNS_TOOLS_LOCALLY
+    ):
+        errors.append(
+            "A simulated conversation with tools needs an adversarial chat that runs tool calls "
+            f"(RUNS_TOOLS_LOCALLY) to stand in for the target; {type(target).__name__} does not."
+        )
+    return errors
 
 
 def describe_target_incompatibility(*, technique_name: str, errors: Sequence[str]) -> str:

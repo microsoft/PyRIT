@@ -208,11 +208,13 @@ print(df.to_string(index=False))
 # Other wrappers do not replay.
 #
 # Deleting a score through `await memory.get_session_async()` and ORM `await session.delete()` removes its
-# observation only after the final score reference is gone. Removing an ORM observation link
+# ordinary score-owned observation only after the final score reference is gone. Removing an ORM observation link
 # also triggers this cleanup, including when a collection is cleared before its score is deleted.
 # Cleanup uses persisted links and removed relationship history, not just cached collections.
 # Cleanup and the reference removal share one transaction; shared observations remain available.
 # Bulk SQL deletes do not use this ORM cleanup path.
+# Explicitly saved or promoted observations retain evidence protection until they are unlinked
+# and explicitly deleted. See [Observations](../memory/3_memory_data_types.md#observations).
 #
 # Response helpers accept `expectation=`; their bare `objective=` input is deprecated until 2.0.
 # Each scorer tree must support every condition it receives. Typed leaves require exactly one

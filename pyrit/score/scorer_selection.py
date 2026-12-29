@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from typing import Self
 
+    from pyrit.models import ScorerCapabilities
     from pyrit.score.scorer import Scorer
     from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
@@ -134,6 +135,11 @@ def _sorted_condition_sets(condition_sets: Iterable[frozenset[type[Condition]]])
     """
     ordered = [sorted(options, key=lambda condition: condition.get_discriminator()) for options in condition_sets]
     return sorted(ordered, key=lambda options: [condition.get_discriminator() for condition in options])
+
+
+def _describe_unaccepted_evidence(capabilities: ScorerCapabilities, *, scorable_type: type[Scorable]) -> str:
+    accepted = ", ".join(sorted(t.__name__ for t in capabilities.scorable_types)) or "none"
+    return f"does not accept {scorable_type.__name__} evidence (accepts: {accepted})."
 
 
 def _describe_unmet_conditions(*, scorer_name: str, options: Sequence[type[Condition]]) -> str:
@@ -230,7 +236,7 @@ class ScorerRequirements:
             evaluation = item.evaluation
         return cls(required=frozenset(required), evaluation=evaluation, conditions=frozenset(conditions))
 
-    def check(self, *, scorer: Scorer) -> list[str]:
+    def check(self, *, scorer: Scorer, scorable_type: type[Scorable] | None = None) -> list[str]:
         """
         Report every required capability and condition set the scorer lacks, without scoring.
 
@@ -238,10 +244,13 @@ class ScorerRequirements:
 
         Args:
             scorer (Scorer): The configured scorer.
+            scorable_type (type[Scorable] | None): The evidence the scorer will be given, such as an attack's
+                ``OBJECTIVE_SCORABLE_TYPE``. Left unchecked when it's None or the scorer declares none.
 
         Returns:
             list[str]: One message per missing capability, then one per condition set the scorer
-                supports no type from, in a stable order; empty when all are met.
+                supports no type from, in a stable order, then one for evidence it doesn't accept;
+                empty when all are met.
         """
         capabilities = scorer.capabilities
         name = type(scorer).__name__
@@ -257,6 +266,9 @@ class ScorerRequirements:
                 _describe_unmet_conditions(scorer_name=name, options=options)
                 for options in _sorted_condition_sets(unmet)
             )
+        # A custom scorer that declares no evidence types may still accept this one.
+        if scorable_type and capabilities.scorable_types and not capabilities.accepts_scorable_type(scorable_type):
+            errors.append(f"{name} {_describe_unaccepted_evidence(capabilities, scorable_type=scorable_type)}")
         return errors
 
     def describe(self) -> list[RequirementSummary]:
@@ -283,17 +295,18 @@ class ScorerRequirements:
             )
         return summaries
 
-    def validate(self, *, scorer: Scorer) -> None:
+    def validate(self, *, scorer: Scorer, scorable_type: type[Scorable] | None = None) -> None:
         """
         Require the scorer to make every required capability and support every required condition set.
 
         Args:
             scorer (Scorer): The configured scorer.
+            scorable_type (type[Scorable] | None): As for ``check``.
 
         Raises:
-            ValueError: Naming every missing capability and condition set.
+            ValueError: Naming everything ``check`` reports.
         """
-        errors = self.check(scorer=scorer)
+        errors = self.check(scorer=scorer, scorable_type=scorable_type)
         if errors:
             raise ValueError("\n".join(errors))
 
@@ -627,7 +640,7 @@ class CompatibleScorers:
         self,
         *,
         requirements: ScorerRequirements,
-        scorable_type: type[Scorable],
+        scorable_type: type[Scorable] | tuple[type[Scorable], ...],
         expectations: Sequence[ScoringExpectation | None],
     ) -> ScorerSelection:
         """
@@ -641,7 +654,8 @@ class CompatibleScorers:
 
         Args:
             requirements (ScorerRequirements): The combined, effective requirements.
-            scorable_type (type[Scorable]): The evidence family the caller supplies.
+            scorable_type (type[Scorable] | tuple[type[Scorable], ...]): The evidence family the caller supplies. A
+                candidate must accept every one in a tuple.
             expectations (Sequence[ScoringExpectation | None]): The prepared population's
                 expectations. Empty populations accept any candidate that meets the requirements.
 
@@ -655,8 +669,9 @@ class CompatibleScorers:
         """
         if not isinstance(requirements, ScorerRequirements):
             raise TypeError("requirements must be ScorerRequirements.")
-        if not isinstance(scorable_type, type) or not issubclass(scorable_type, Scorable):
-            raise TypeError("scorable_type must be a Scorable subclass.")
+        scorable_types = scorable_type if isinstance(scorable_type, tuple) else (scorable_type,)
+        if not all(isinstance(item, type) and issubclass(item, Scorable) for item in scorable_types):
+            raise TypeError("scorable_type must be a Scorable subclass, or a tuple of them.")
         unique = _check_input_expectations(expectations)
         mismatches: list[ScorerMismatch] = []
         for index, candidate in enumerate(self._candidates):
@@ -664,7 +679,7 @@ class CompatibleScorers:
                 index=index,
                 candidate=candidate,
                 requirements=requirements,
-                scorable_type=scorable_type,
+                scorable_types=scorable_types,
                 expectations=tuple(unique.values()),
             )
             if mismatch is not None:
@@ -683,7 +698,7 @@ class CompatibleScorers:
         index: int,
         candidate: ScorerCandidate,
         requirements: ScorerRequirements,
-        scorable_type: type[Scorable],
+        scorable_types: tuple[type[Scorable], ...],
         expectations: tuple[ScoringExpectation | None, ...],
     ) -> ScorerMismatch | None:
         """
@@ -697,12 +712,12 @@ class CompatibleScorers:
             return ScorerMismatch(candidate_index=index, candidate_label=candidate.label, kind=kind, detail=detail)
 
         capabilities = candidate.scorer.capabilities
-        if not capabilities.accepts_scorable_type(scorable_type):
-            accepted = ", ".join(sorted(t.__name__ for t in capabilities.scorable_types)) or "none"
-            return mismatch(
-                kind=ScorerMismatchKind.EVIDENCE,
-                detail=f"does not accept {scorable_type.__name__} evidence (accepts: {accepted}).",
-            )
+        for scorable_type in scorable_types:
+            if not capabilities.accepts_scorable_type(scorable_type):
+                return mismatch(
+                    kind=ScorerMismatchKind.EVIDENCE,
+                    detail=_describe_unaccepted_evidence(capabilities, scorable_type=scorable_type),
+                )
         if candidate.evaluation != requirements.evaluation:
             bound = repr(candidate.evaluation) if candidate.evaluation is not None else "no evaluation"
             required = repr(requirements.evaluation) if requirements.evaluation is not None else "none"
