@@ -60,6 +60,21 @@ def _validate_category(category: object) -> None:
         )
 
 
+def _resolve_local_path(path: Path) -> Path:
+    """
+    Resolve a local path for containment checks.
+
+    Returns:
+        Path: The resolved path without the Windows extended-length prefix.
+    """
+    resolved = path.resolve()
+    # Concurrent directory creation can leave the extended prefix on only one of the two paths.
+    if not resolved.drive.startswith("\\\\?\\"):
+        return resolved
+    name = str(resolved).removeprefix("\\\\?\\")
+    return Path("\\\\" + name.removeprefix("UNC\\") if name.startswith("UNC\\") else name)
+
+
 def _validate_file_name(*, file_name: str | None, extension: str) -> None:
     """
     Require a single portable filename, regardless of the host or storage backend.
@@ -428,9 +443,9 @@ class DataTypeSerializer(abc.ABC):
         Raises:
             ValueError: If a file or directory link redirects the path outside that directory.
         """
-        root = Path(results_path).resolve()
+        root = _resolve_local_path(Path(results_path))
         directory = root / self.data_sub_directory.lstrip("/")
-        if not directory.is_relative_to(root) or path.resolve().parent != directory:
+        if not directory.is_relative_to(root) or _resolve_local_path(path).parent != directory:
             raise ValueError("The file must resolve inside its results storage directory.")
 
     @staticmethod

@@ -475,6 +475,21 @@ async def test_get_data_filename_validates_repeated_reservations_async() -> None
     assert await serializer.get_data_filename_async() == path
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended-length paths")
+async def test_get_data_filename_accepts_extended_windows_destination_async(sqlite_instance: MemoryInterface) -> None:
+    root = Path(sqlite_instance.results_path)
+    resolved_root = await asyncio.to_thread(root.resolve)
+    relative_path = Path("seed-prompt-entries", "images", "photo.png")
+    extended_path = Path("\\\\?\\" + str(resolved_root)) / relative_path
+    serializer = data_serializer_factory(category="seed-prompt-entries", data_type="image_path")
+
+    # Concurrent directory creation can make resolve() keep the prefix only on the missing file.
+    with patch.object(Path, "resolve", side_effect=[resolved_root, extended_path]):
+        path = await serializer.get_data_filename_async(file_name="photo.png")
+
+    assert path == root / relative_path
+
+
 async def test_get_data_filename_rejects_redirected_category_before_mkdir_async(
     *, sqlite_instance: MemoryInterface, tmp_path: Path
 ) -> None:
