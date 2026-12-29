@@ -67,7 +67,7 @@ router = APIRouter(prefix="/targets", tags=["targets"])
     },
 )
 async def start_capability_detection_async(
-    target_registry_name: IdentifierStr, body: DetectTargetCapabilitiesRequest
+    *, target_registry_name: IdentifierStr, body: DetectTargetCapabilitiesRequest
 ) -> TargetInstance:
     """
     Start live checks of a registered target, and apply the result when they finish.
