@@ -19,6 +19,7 @@ class DetectTargetCapabilities(PyRITInitializer):
     """
 
     background = True
+    runs_last = True
 
     async def initialize_async(self) -> None:
         """Detect the capabilities of every registered target, one at a time."""

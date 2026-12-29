@@ -85,9 +85,13 @@ class PyRITInitializer(ABC):
     then starts it once the other initializers finish and doesn't wait for it; if it fails, the error is logged.
     Set it to False on an instance, or in the configuration file, to wait for it instead. Calling
     ``initialize_async`` directly always waits.
+
+    Set ``runs_last = True`` on a subclass that works on everything registered, such as every target. Setup then
+    runs it after the other initializers wherever it's listed, and the backend also restores saved entries first.
     """
 
     background: bool = False
+    runs_last: bool = False
 
     def __init__(self) -> None:
         """Initialize the PyRIT initializer with no parameters."""

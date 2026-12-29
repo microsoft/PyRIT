@@ -26,11 +26,12 @@ let mockAnalyticsPending: Promise<void> | null = null;
 let mockAnalyticsFailure: Error | null = null;
 let mockFeedbackPending: Promise<void> | null = null;
 let mockScenarioPresetRegistryPending: Promise<void> | null = null;
+let mockRegisteredTargets: import("./types").TargetInstance[] = [];
 
 jest.mock("./hooks/useTargetRegistry", () => ({
   useTargetRegistry: () => {
     const { useState } = jest.requireActual<typeof import("react")>("react");
-    const [targets, setTargets] = useState<import("./types").TargetInstance[]>([]);
+    const [targets, setTargets] = useState(mockRegisteredTargets);
     return {
       targets,
       loading: false,
@@ -450,7 +451,7 @@ jest.mock("./components/Config/TargetConfig", () => {
           ]);
         }}>Detect capabilities</button>
         <button onClick={() => {
-          if (defaultAdversarialTarget) detection.follow([
+          if (defaultAdversarialTarget) onTargetsLoaded?.([
             { ...defaultAdversarialTarget, capability_detection_state: "checking" },
           ]);
         }}>Show startup detection</button>
@@ -796,6 +797,7 @@ describe("App", () => {
     mockAnalyticsFailure = null;
     mockFeedbackPending = null;
     mockScenarioPresetRegistryPending = null;
+    mockRegisteredTargets = [];
     mockGetActiveAccount.mockReturnValue(null);
     mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
     mockListTargets.mockResolvedValue({
@@ -866,6 +868,36 @@ describe("App", () => {
     expect(readUserPreferences("local").targets.adversarial).toEqual(saved);
     await user.click(screen.getByTestId("nav-chat"));
     expect(await screen.findByLabelText("Active target multi-turn")).toHaveTextContent("false");
+  });
+
+  it("uses what startup detected in a chat that was open before it finished", async () => {
+    const target = makeTarget({
+      target_registry_name: "test_target",
+      capabilities: {
+        supports_multi_turn: true, supports_system_prompt: true,
+        supports_json_schema: false, supports_json_output: false,
+        supported_input_modalities: ["text"], supported_output_modalities: ["text"],
+      },
+    });
+    mockRegisteredTargets = [{ ...target, capability_detection_state: "checking" }];
+    const listed = deferred<import("./types").TargetListResponse>();
+    mockListTargets.mockReturnValueOnce(listed.promise);
+    writeUserPreferences("local", {
+      ...DEFAULT_USER_PREFERENCES,
+      lastUsedTargets: {
+        objective: { registryName: "test_target", identifierHash: target.identifier.hash }, adversarial: null,
+      },
+    });
+    renderApp("/attack/chat");
+    expect(await screen.findByLabelText("Active target multi-turn")).toHaveTextContent("true");
+
+    await act(async () => listed.resolve({
+      items: [{ ...target, capabilities: { ...target.capabilities!, supports_multi_turn: false } }],
+      pagination: { limit: 200, has_more: false },
+    }));
+
+    expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false");
+    expect(targetsApi.detectCapabilities).not.toHaveBeenCalled();
   });
 
   it("shows the spinner and moves the current view as soon as a screen that is still loading is opened", async () => {

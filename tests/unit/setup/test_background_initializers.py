@@ -6,6 +6,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,7 +20,7 @@ from pyrit.setup import (
     get_initializer_jobs,
     initialize_pyrit_async,
 )
-from pyrit.setup.background_initializers import hold_background_initializers, stop_background_initializers_async
+from pyrit.setup.background_initializers import hold_last_initializers, stop_background_initializers_async
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 
@@ -40,6 +41,12 @@ class _RecordInBackground(_Record):
     """Record in the background."""
 
     background = True
+
+
+class _RecordLast(_Record):
+    """Record after the other initializers."""
+
+    runs_last = True
 
 
 class _FailInBackground(PyRITInitializer):
@@ -112,6 +119,41 @@ async def test_turning_background_off_makes_setup_wait_async() -> None:
     assert ran == ["waited_for"]
 
 
+async def test_an_initializer_that_runs_last_is_waited_for_after_the_others_async() -> None:
+    ran: list[str] = []
+
+    await _initialize_async(
+        _RecordInBackground(ran=ran, name="background"),
+        _RecordLast(ran=ran, name="last"),
+        _Record(ran=ran, name="normal"),
+    )
+
+    assert ran == ["normal", "last"]
+    await _finish_async()
+    assert ran == ["normal", "last", "background"]
+
+
+@pytest.mark.parametrize("raises", [True, False])
+async def test_an_initializer_that_runs_last_fails_setup_unless_errors_are_skipped_async(
+    raises: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    ran: list[str] = []
+    failing = _FailInBackground()
+    failing.background, failing.runs_last = False, True
+
+    with hold_last_initializers() as run_last_async:
+        await initialize_pyrit_async(
+            memory_db_type=IN_MEMORY,
+            initializers=[failing, _RecordLast(ran=ran, name="last")],
+            raise_on_initializer_error=raises,
+        )
+        with pytest.raises(PermissionError) if raises else nullcontext():
+            await run_last_async()
+
+    assert ran == ([] if raises else ["last"])
+    assert "Error executing initializer _FailInBackground" in caplog.text
+
+
 async def test_background_failure_is_logged_without_its_secrets_async(caplog: pytest.LogCaptureFixture) -> None:
     ran: list[str] = []
 
@@ -128,15 +170,16 @@ async def test_background_failure_is_logged_without_its_secrets_async(caplog: py
 async def test_held_initializers_run_only_when_started_async(starts: bool) -> None:
     ran: list[str] = []
 
-    with hold_background_initializers() as start:
-        await _initialize_async(_RecordInBackground(ran=ran, name="held"))
+    with hold_last_initializers() as run_last_async:
+        await _initialize_async(_RecordInBackground(ran=ran, name="held"), _RecordLast(ran=ran, name="last"))
         await asyncio.sleep(0)
         assert ran == []
         if starts:
-            start()
+            await run_last_async()
+            assert ran == ["last"]
     await _finish_async()
 
-    assert ran == (["held"] if starts else [])
+    assert ran == (["last", "held"] if starts else [])
 
 
 async def test_initializing_again_stops_what_still_runs_async(caplog: pytest.LogCaptureFixture) -> None:

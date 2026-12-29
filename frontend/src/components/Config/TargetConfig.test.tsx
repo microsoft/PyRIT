@@ -24,7 +24,8 @@ let mockRuntimeGeneration = "generation-1";
 
 function TargetConfig(props: Omit<React.ComponentProps<typeof TargetConfigView>, "detection">) {
   const detection = useTargetCapabilityDetection({ generation: mockRuntimeGeneration });
-  return <TargetConfigView {...props} detection={detection} />;
+  // App follows what the page loads.
+  return <TargetConfigView onTargetsLoaded={detection.follow} {...props} detection={detection} />;
 }
 
 jest.mock("@/hooks/useRuntime", () => ({

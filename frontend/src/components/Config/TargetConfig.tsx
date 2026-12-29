@@ -84,7 +84,6 @@ export default function TargetConfig({
         const currentDetection = detectionRef.current
         const items = mergeDetectedTargets(registered, currentDetection.detectedTargets, detectedBeforeFetch)
         setLoaded({ targets: items, detectedTargets: currentDetection.detectedTargets })
-        currentDetection.follow(items)
         if (items.length > 0) setHasShownTargets(true)
         setError(null)
         setLoading(false)

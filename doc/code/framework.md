@@ -342,6 +342,7 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 - **Ask whether a notebook user would want it.** If so, it belongs in the library, not the backend.
 - **Don't add domain models.** `pyrit/backend/models` holds backend-only envelopes, such as pagination and presentation views, built from `pyrit.models` types. If a backend model or a service's dataclass would describe a domain concept, put it in `pyrit.models` instead.
 - Keep each layer thin. Routes and middleware handle HTTP, services call the library for a request, and mappers translate library objects into API views. None of them make domain decisions.
+- **Run background jobs on `BackgroundJobs`** (`pyrit.common.background_jobs`), in the library too. A job is work that a caller starts and doesn't wait for, such as a dataset load or an agent turn. Don't give jobs their own queue or a bare `asyncio.create_task`. Each owner has its own instance, reserves a job's key before saving anything, and records how the job ended in `finish`. The backend shuts its jobs down before memory closes. Only scans keep their own queue, because their order and state are saved.
 - The auth middleware scopes each request, and the work it starts, to its caller. Work that starts outside its request, such as a queued run, carries the caller captured when it was admitted.
 
 ## [Frontend](../gui/0_gui)

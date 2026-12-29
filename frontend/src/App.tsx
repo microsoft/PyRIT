@@ -360,6 +360,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       }
     },
   })
+  const { follow: followDetections } = capabilityDetection
+  useEffect(() => { followDetections(registry.targets) }, [followDetections, registry.targets])
 
   // The URL is the source of truth for which attack/conversation is open.
   const conversationMatch = matchPath(

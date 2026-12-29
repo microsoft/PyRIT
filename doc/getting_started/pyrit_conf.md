@@ -118,7 +118,7 @@ whitespace replacement with underscores, the `jailbreak_1.yaml` text jailbreak t
 canvas for text-to-image conversion, and the packaged benign cake image for the transparency attack.
 
 ```{note}
-**Execution order follows listing order.** Initializers execute in the order they appear in the config. Ensure dependencies are satisfied — for example, list `target` before `scorer` since scorers need targets to be registered first.
+**Execution order follows listing order.** Initializers execute in the order they appear in the config, except those that run [in the background](#background-initializers). Ensure dependencies are satisfied — for example, list `target` before `scorer` since scorers need targets to be registered first.
 ```
 
 (background-initializers)=
@@ -133,6 +133,8 @@ initializers:
   - name: load_datasets
     background: false
 ```
+
+If the local backend then takes too long to start, increase `server.startup_timeout`.
 
 `background: true` is an error for the other built-in initializers, because PyRIT needs what they set up. A custom initializer can opt in by setting `background = True` on its class.
 
@@ -159,7 +161,7 @@ initializers:
 
 #### Target Capability Detection
 
-`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. It runs [in the background](#background-initializers), sending each target small test requests, one target at a time, and applies what the target supports. The Targets table shows which targets are waiting or being checked. On `pyrit_backend`, detection starts after saved targets are restored, so it checks those too.
+`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. It runs [in the background](#background-initializers), sending each target small test requests, one target at a time, and applies what the target supports. The Targets table shows which targets are waiting or being checked. Wherever you list it, and even with `background: false`, it runs after the other initializers and, on `pyrit_backend`, after saved targets are restored, so it checks those too.
 
 The requests can incur provider charges each time PyRIT starts. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets.
 
@@ -192,7 +194,7 @@ initializers:
 
 Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops the load with an error that names it. Each dataset is stored when it finishes loading, so the next start loads only what is still missing. A name with no registered dataset is an error before anything is fetched.
 
-`load_datasets` runs [in the background](#background-initializers), so the error is logged and PyRIT keeps running. Set `background: false` when the datasets must be there before PyRIT is ready, for example before a script that runs a scenario. If the local backend then takes too long to start, increase `server.startup_timeout`.
+`load_datasets` runs [in the background](#background-initializers), so the error is logged and PyRIT keeps running. Set `background: false` when the datasets must be there before PyRIT is ready, for example before a script that runs a scenario.
 
 `load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
 
@@ -496,7 +498,7 @@ The 3-layer model above determines **which config values are selected**. Once re
 1. Process values are retained, AKV or ordinary local sources fill gaps, and `.env.local` applies final overrides
 2. Default values are reset
 3. Memory database is configured (from `memory_db_type`)
-4. Initializers are executed in listed order
+4. Initializers are executed in listed order, then [background initializers](#background-initializers) start
 
 Because initializers run last, they can modify anything set up in earlier steps — including environment variables and the memory instance. In practice, built-in initializers like `target` and `scorer` only call `set_default_value` and `set_global_variable` and do not touch memory or environment variables. However, a custom initializer could override those if needed. When this happens, the initializer's changes take effect because it runs after the other settings have been applied.
 

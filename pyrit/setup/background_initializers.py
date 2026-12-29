@@ -1,10 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Run the initializers that PyRIT doesn't wait for, those with ``background`` set."""
+"""Run the initializers that PyRIT doesn't wait for, and hold the ones that run after the others."""
 
 import logging
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Awaitable, Callable, Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
@@ -22,7 +22,7 @@ def _create_jobs() -> BackgroundJobs[PyRITInitializer, None]:
 
 # Keyed by instance, so the same initializer can be configured twice, for example to load two sets of datasets.
 _jobs = _create_jobs()
-_held: ContextVar[list[PyRITInitializer] | None] = ContextVar("held_background_initializers", default=None)
+_held: ContextVar[list[Callable[[], Awaitable[None]]] | None] = ContextVar("held_last_initializers", default=None)
 
 
 def get_initializer_jobs() -> BackgroundJobs[PyRITInitializer, None]:
@@ -39,35 +39,42 @@ def get_initializer_jobs() -> BackgroundJobs[PyRITInitializer, None]:
 
 
 @contextmanager
-def hold_background_initializers() -> Generator[Callable[[], None], None, None]:
+def hold_last_initializers() -> Generator[Callable[[], Awaitable[None]], None, None]:
     """
-    Hold the background initializers of a setup inside this block until the yielded function is called.
+    Hold the initializers that a setup inside this block runs after the others, until the yielded function is called.
 
-    The backend uses this to restore its saved entries first, so background initializers see those too.
+    Those are the ones with ``runs_last`` or ``background`` set. The backend uses this to restore its saved entries
+    first, so they see those too.
 
     Yields:
-        Callable[[], None]: Starts the held initializers. If it's never called, they don't run.
+        Callable[[], Awaitable[None]]: Runs the held initializers, and waits for those that aren't in the
+            background. If it's never called, they don't run.
     """
-    held: list[PyRITInitializer] = []
+    held: list[Callable[[], Awaitable[None]]] = []
+
+    async def run_held_async() -> None:
+        for run_async in held:
+            await run_async()
+
     token = _held.set(held)
     try:
-        yield lambda: _start(held)
+        yield run_held_async
     finally:
         _held.reset(token)
 
 
-def start_background_initializers(initializers: Sequence[PyRITInitializer]) -> None:
+async def run_last_async(run_async: Callable[[], Awaitable[None]]) -> None:
     """
-    Start each initializer and return, or hold them for ``hold_background_initializers``.
+    Run what a setup does after its other initializers, or hold it for ``hold_last_initializers``.
 
     Args:
-        initializers (Sequence[PyRITInitializer]): The validated initializers to run.
+        run_async (Callable[[], Awaitable[None]]): Runs the setup's last initializers.
     """
     held = _held.get()
-    if held is not None:
-        held.extend(initializers)
-        return
-    _start(initializers)
+    if held is None:
+        await run_async()
+    else:
+        held.append(run_async)
 
 
 async def stop_background_initializers_async() -> None:
@@ -77,7 +84,13 @@ async def stop_background_initializers_async() -> None:
     await jobs.shutdown_async()
 
 
-def _start(initializers: Sequence[PyRITInitializer]) -> None:
+def start_background_initializers(initializers: Sequence[PyRITInitializer]) -> None:
+    """
+    Start each initializer and return.
+
+    Args:
+        initializers (Sequence[PyRITInitializer]): The validated initializers to run.
+    """
     for initializer in initializers:
         name = type(initializer).__name__
         logger.info(f"Executing initializer in the background: {name}")

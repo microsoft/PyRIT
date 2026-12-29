@@ -46,7 +46,7 @@ from pyrit.models.catalog import (
     SavedEntryRef,
     ServerCredential,
 )
-from pyrit.prompt_target import OpenAIChatTarget, TextTarget
+from pyrit.prompt_target import OpenAIChatTarget, TargetCapabilities, TextTarget
 from pyrit.registry import (
     AttackTechniqueRegistry,
     ConverterRegistry,
@@ -63,7 +63,7 @@ from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.scenario import AttackTechniqueFactory, ScenarioRunner
 from pyrit.score import SubStringScorer
 from pyrit.setup import ConfigurationLoader, background_initializers
-from pyrit.setup.initialization import reset_setup_registries
+from pyrit.setup.initialization import _execute_initializers_async, reset_setup_registries
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
@@ -1181,59 +1181,89 @@ async def test_closing_services_stops_background_initializers_async() -> None:
     assert not background_initializers.get_initializer_jobs().has_active_work()
 
 
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("restores", [True, False])
-async def test_startup_detects_capabilities_only_after_saved_targets_are_restored_async(
-    runtime: RuntimeLifecycle,
-    tmp_path: Path,
-    startup_chat: OpenAIChatTarget,
-    monkeypatch: pytest.MonkeyPatch,
-    restores: bool,
-) -> None:
+async def _detect_target_capabilities_async(*, background: bool) -> None:
+    """Run the detection initializer as setup does, listed first."""
+    # Setup gets initializers from the registry, which loads their files as separate modules.
+    initializer = InitializerRegistry.get_registry_singleton().create_instance("detect_target_capabilities")
+    initializer.background = background
+    await _execute_initializers_async(initializers=[initializer], raise_on_initializer_error=True)
+
+
+@pytest.fixture
+def contoso_credentials(monkeypatch: pytest.MonkeyPatch) -> list[ServerCredential]:
     monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
-    credentials = [ServerCredential(name="contoso", env_var="CONTOSO_TEST_KEY", endpoint="https://api.contoso.com/v1")]
-    recipes = tmp_path / "recipes"
-    saved_chat = {
+    return [ServerCredential(name="contoso", env_var="CONTOSO_TEST_KEY", endpoint="https://api.contoso.com/v1")]
+
+
+def _save_chat_target(recipes: Path) -> None:
+    document = {
         "class_module": OpenAIChatTarget.__module__,
         "class_name": "OpenAIChatTarget",
         "params": {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o", "headers": "{}"},
         "server_credential": "contoso",
     }
-    _save_recipe(recipes, kind="targets", name="saved_chat", document=saved_chat)
+    _save_recipe(recipes, kind="targets", name="saved_chat", document=document)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("background", [True, False])
+@pytest.mark.parametrize("restores", [True, False])
+async def test_startup_detects_capabilities_only_after_saved_targets_are_restored_async(
+    runtime: RuntimeLifecycle,
+    tmp_path: Path,
+    startup_chat: OpenAIChatTarget,
+    contoso_credentials: list[ServerCredential],
+    restores: bool,
+    background: bool,
+) -> None:
+    recipes = tmp_path / "recipes"
+    _save_chat_target(recipes)
     if not restores:
         _save_converter_using_startup_chat(recipes)
     targets = TargetRegistry.get_registry_singleton()
+    runtime.state = "starting"
+    states: list[str] = []
 
     async def initialize_async(**_: object) -> None:
+        await _detect_target_capabilities_async(background=background)
         if restores:
             targets.instances.register(startup_chat, name="startup_chat")
-        # Startup gets initializers from the registry, which loads their files as separate modules.
-        initializer = InitializerRegistry.get_registry_singleton().create_instance("detect_target_capabilities")
-        background_initializers.start_background_initializers([initializer])
 
-    discover = AsyncMock(return_value=startup_chat.capabilities)
+    async def discover_async(**_: object) -> TargetCapabilities:
+        states.append(runtime.state)
+        return startup_chat.capabilities
+
+    discover = AsyncMock(side_effect=discover_async)
     with patch("pyrit.prompt_target.discover_target_capabilities_async", discover):
         await _start_with_recipes_async(
-            runtime, recipes=recipes, initialize=initialize_async, server_credentials=credentials
+            runtime, recipes=recipes, initialize=initialize_async, server_credentials=contoso_credentials
         )
         assert runtime.state == ("ready" if restores else "failed"), runtime.message
         await _finish_background_initializers_async()
 
     checked = [call.kwargs["target"] for call in discover.await_args_list]
     assert checked == ([targets.instances.get("saved_chat"), startup_chat] if restores else [])
+    # Startup is ready before it detects in the background, and only after a detection it waits for.
+    assert set(states) == ({"ready" if background else "starting"} if restores else set())
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("background", [True, False])
 async def test_apply_detects_the_new_registrys_targets_async(
-    runtime: RuntimeLifecycle, tmp_path: Path, startup_chat: OpenAIChatTarget
+    runtime: RuntimeLifecycle,
+    tmp_path: Path,
+    startup_chat: OpenAIChatTarget,
+    contoso_credentials: list[ServerCredential],
+    background: bool,
 ) -> None:
     async def reinitialize_async(**_: object) -> None:
         reset_setup_registries()
+        await _detect_target_capabilities_async(background=background)
         TargetRegistry.get_registry_singleton().instances.register(startup_chat, name="startup_chat")
-        initializer = InitializerRegistry.get_registry_singleton().create_instance("detect_target_capabilities")
-        background_initializers.start_background_initializers([initializer])
 
-    await _start_with_recipes_async(runtime, recipes=tmp_path / "recipes")
+    recipes = tmp_path / "recipes"
+    await _start_with_recipes_async(runtime, recipes=recipes, server_credentials=contoso_credentials)
+    _save_chat_target(recipes)
     config = await runtime._load_async()
     config.apply_prepared_reinitialization_async.side_effect = reinitialize_async
     lifecycle_module.close_services_async.side_effect = _forget_registry_services_async
@@ -1241,10 +1271,11 @@ async def test_apply_detects_the_new_registrys_targets_async(
 
     with patch("pyrit.prompt_target.discover_target_capabilities_async", discover):
         await apply_async(runtime)
-        assert (runtime.state, runtime.outcome) == ("ready", "success")
+        assert (runtime.state, runtime.outcome) == ("ready", "success"), runtime.message
         await _finish_background_initializers_async()
 
-    assert [call.kwargs["target"] for call in discover.await_args_list] == [startup_chat]
+    saved_chat = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
+    assert [call.kwargs["target"] for call in discover.await_args_list] == [saved_chat, startup_chat]
 
 
 @pytest.mark.usefixtures("patch_central_database")

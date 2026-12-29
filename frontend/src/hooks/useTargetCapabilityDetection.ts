@@ -32,6 +32,8 @@ interface Lifetime {
   valid: boolean
   polling: boolean
   pending: Map<string, PendingDetection>
+  /** Loaded targets already followed. A list can keep one, with its old state, after its detection has finished. */
+  followed: WeakSet<TargetInstance>
 }
 
 export interface TargetCapabilityDetection {
@@ -52,6 +54,10 @@ function emptyState(generation: string): DetectionState {
   return { generation, results: {}, detectedTargets: {} }
 }
 
+function newLifetime(generation: string): Lifetime {
+  return { generation, valid: true, polling: false, pending: new Map(), followed: new WeakSet() }
+}
+
 /** Starts capability detections, which run on the server, and follows them until they finish. */
 export function useTargetCapabilityDetection({
   generation,
@@ -62,11 +68,11 @@ export function useTargetCapabilityDetection({
   onTargetDetected?: (updated: TargetInstance, previous: TargetInstance, requested: boolean) => void
 }): TargetCapabilityDetection {
   const [state, setState] = useState<DetectionState>(() => emptyState(generation))
-  const active = useRef<Lifetime>({ generation, valid: true, polling: false, pending: new Map() })
+  const active = useRef<Lifetime>(newLifetime(generation))
   const callback = useRef(onTargetDetected)
   useEffect(() => { callback.current = onTargetDetected }, [onTargetDetected])
   useEffect(() => {
-    const lifetime: Lifetime = { generation, valid: true, polling: false, pending: new Map() }
+    const lifetime = newLifetime(generation)
     active.current = lifetime
     return () => { lifetime.valid = false }
   }, [generation])
@@ -168,9 +174,9 @@ export function useTargetCapabilityDetection({
   const follow = useCallback((targets: TargetInstance[]): void => {
     const lifetime = active.current
     for (const target of targets) {
-      if (target.capability_detection_state && !lifetime.pending.has(target.target_registry_name)) {
-        report(lifetime, { target, requested: false }, target)
-      }
+      if (!target.capability_detection_state || lifetime.followed.has(target)) continue
+      lifetime.followed.add(target)
+      if (!lifetime.pending.has(target.target_registry_name)) report(lifetime, { target, requested: false }, target)
     }
     void poll(lifetime)
   }, [poll, report])

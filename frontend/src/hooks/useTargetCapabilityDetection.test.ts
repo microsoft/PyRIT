@@ -104,6 +104,23 @@ describe('useTargetCapabilityDetection', () => {
     expect(detectCapabilities).not.toHaveBeenCalled()
   })
 
+  it('should follow each loaded copy of a target once, since a list keeps its old state', async () => {
+    const { result, states } = renderDetection()
+    const loaded = checking(first)
+    serve({ ...first, capability_detection_error: 'Provider unavailable' })
+    await act(async () => { result.current.follow([loaded]) })
+    expect(states()).toEqual({ first: 'Failed' })
+    listTargets.mockClear()
+
+    await act(async () => { result.current.follow([loaded, second]) })
+    expect(states()).toEqual({ first: 'Failed' })
+    expect(listTargets).not.toHaveBeenCalled()
+
+    serve(checking(first))
+    await act(async () => { result.current.follow([checking(first)]) })
+    expect(states()).toEqual({ first: 'Checking...' })
+  })
+
   it('should not finish a detection from a list requested before it started', async () => {
     let answer!: () => void
     listTargets.mockImplementationOnce(() => new Promise((resolve) => {
