@@ -321,7 +321,7 @@ describe('ScenarioDatasetTable', () => {
     const user = userEvent.setup()
     render(<Harness />)
     expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' }))
-      .toHaveAccessibleDescription(expect.stringContaining('drawn at random from all the chosen datasets'))
+      .toHaveAccessibleDescription(expect.stringContaining('drawn at random from all that this scan can use'))
     await user.click(screen.getByRole('button', { name: /Maximum total seed groups/ }))
     expect(screen.getByRole('note')).toHaveTextContent('A seed group is one objective with any prompts that go with it.')
   })

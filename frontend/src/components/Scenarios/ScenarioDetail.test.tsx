@@ -360,7 +360,7 @@ describe('ScenarioDetail', () => {
     await screen.findByRole('row', { name: /harmbench/ })
     await waitFor(() => expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument())
     const dialog = await openRunPreview(user)
-    expect(within(dialog).getByText('No datasets declared')).toBeVisible()
+    expect(within(dialog).getByText('No named datasets')).toBeVisible()
     expect(within(dialog).queryByText('harmbench')).not.toBeInTheDocument()
   })
 

@@ -182,7 +182,7 @@ export default function ScenarioRunPreviewDialog({
                     <Text>
                       {datasets.names.length > 0
                         ? datasets.names.join(', ')
-                        : 'No datasets declared'}
+                        : 'No named datasets'}
                     </Text>
                     <Text size={200} className={styles.hint}>
                       {datasets.custom ? 'Custom override' : 'Scenario defaults'}

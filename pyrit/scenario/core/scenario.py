@@ -809,6 +809,8 @@ class Scenario(ABC):
         Raises:
             ValueError: If ``get_required_datasets`` returns one that isn't in ``REQUIRED_DATASETS`` or a parameter.
         """
+        from pyrit.registry import ScenarioRegistry
+
         settings = self._resolve_settings()
         requirements = self.get_requirements()
         required_datasets = self.get_required_datasets()
@@ -860,6 +862,7 @@ class Scenario(ABC):
             technique_checker=technique_checker,
             scorer_selector=scorer_selector,
             uses_default_build=self._uses_default_build,
+            takes_objective_scorer=ScenarioRegistry.supports_objective_scorer(type(self)),
             add_target_and_scorer_checks=self._check_own_targets_and_scorers,
             datasets=datasets,
             seed_group_selector=seed_group_selector,

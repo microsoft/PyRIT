@@ -59,6 +59,7 @@ class ScenarioReadinessChecker:
         technique_checker: _ScenarioTechniqueChecker,
         scorer_selector: ObjectiveScorerSelector,
         uses_default_build: bool,
+        takes_objective_scorer: bool,
         add_target_and_scorer_checks: _AddTargetAndScorerChecks,
         datasets: ScenarioDatasets,
         seed_group_selector: _AttackSeedGroupSelector,
@@ -75,6 +76,7 @@ class ScenarioReadinessChecker:
             scorer_selector (ObjectiveScorerSelector): Holds the run's scorer or pool, and says which datasets it
                 can judge.
             uses_default_build (bool): Whether ``Scenario`` builds the attacks. It needs a factory for each technique.
+            takes_objective_scorer (bool): Whether a run can choose its objective scorer.
             add_target_and_scorer_checks (_AddTargetAndScorerChecks): Checks the targets and scorers only this
                 scenario has, given the techniques the run is built with.
             datasets (ScenarioDatasets): Finds the datasets that aren't stored.
@@ -87,6 +89,7 @@ class ScenarioReadinessChecker:
         self._technique_checker = technique_checker
         self._scorer_selector = scorer_selector
         self._uses_default_build = uses_default_build
+        self._takes_objective_scorer = takes_objective_scorer
         self._add_target_and_scorer_checks = add_target_and_scorer_checks
         self._datasets = datasets
         self._seed_group_selector = seed_group_selector
@@ -206,7 +209,11 @@ class ScenarioReadinessChecker:
                 role="scoring_target" if isinstance(error, TargetRoleConfigurationError) else "objective_scorer",
                 component=self._scenario_name,
                 reason=str(error),
-                remediation="Select an objective scorer, or register a default one.",
+                remediation=(
+                    "Select an objective scorer, or register a default one."
+                    if self._takes_objective_scorer
+                    else "Select a scoring target, or register an 'objective_scorer_chat' target."
+                ),
             )
             return
         if isinstance(scorer, CompatibleScorers):
