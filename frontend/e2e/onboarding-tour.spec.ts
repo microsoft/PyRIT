@@ -26,7 +26,7 @@ const TOUR_SCENARIO: RegisteredScenario = {
   supported_parameters: [],
   supported_parameter_names: [
     "objective_target", "scenario_techniques", "seed_groups", "memory_labels",
-    "max_concurrency", "max_retries", "include_baseline",
+    "max_concurrency", "scenario_error_policy", "include_baseline",
   ],
   default_run_size: {
     status: "unavailable",

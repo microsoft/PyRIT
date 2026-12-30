@@ -82,6 +82,7 @@ from pyrit.models import (
     ScenarioAttackResultDelta,
     ScenarioDatasetPreparation,
     ScenarioDatasetSettings,
+    ScenarioErrorPolicy,
     ScenarioHierarchyNode,
     ScenarioHierarchyProjection,
     ScenarioIdentifier,
@@ -195,6 +196,7 @@ _LAUNCH_REQUEST_FIELDS = (
     "objective_scorer",
     "seed_groups",
     "max_concurrency",
+    "scenario_error_policy",
     "max_retries",
     "include_baseline",
 )
@@ -206,6 +208,7 @@ _OPTIONAL_LAUNCH_FIELDS = frozenset(
         "seed_groups",
         "technique_override",
         "objective_scorer",
+        "scenario_error_policy",
     }
 )
 
@@ -819,6 +822,7 @@ class ScenarioRunService:
                 ),
                 strict=True,
             )
+            saved_error_policy = ScenarioErrorPolicy.from_metadata(metadata=stored.metadata)
         except ValidationError as exc:
             raise ScenarioRunConflictError(
                 "The saved launch configuration is invalid; resume was not started."
@@ -833,7 +837,6 @@ class ScenarioRunService:
                 ("objective_target", "target_name"),
                 ("include_baseline", "include_baseline"),
                 ("max_concurrency", "max_concurrency"),
-                ("max_retries", "max_retries"),
             )
         ):
             raise ScenarioRunConflictError("The saved launch configuration is incomplete; resume was not started.")
@@ -868,6 +871,15 @@ class ScenarioRunService:
             # The identity sorts the names, but a run that stops on success depends on the order it tries them in.
             order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
             techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
+        # The run's own policy, which the request may have left to a default.
+        scenario_error_policy = saved_error_policy or request.scenario_error_policy
+        max_retries = request.max_retries if scenario_error_policy is None else None
+        if max_retries is not None and (plan := self._load_run_plan(scenario_result=stored)) is not None:
+            # Runs saved before there was a policy only have max_retries. A run that was never planned keeps it, because
+            # translating it takes the number of attacks.
+            attack_count = sum(len(group.seed_group_ids) for group in plan.atomic_groups)
+            scenario_error_policy = ScenarioErrorPolicy.from_max_retries(max_retries, attack_count=attack_count)
+            max_retries = None
         return request.model_copy(
             update={
                 "seed_groups": seed_groups,
@@ -878,6 +890,8 @@ class ScenarioRunService:
                 "techniques": techniques,
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
+                "scenario_error_policy": scenario_error_policy,
+                "max_retries": max_retries,
             },
             deep=True,
         )
@@ -1232,9 +1246,8 @@ class ScenarioRunService:
                     max_concurrency=request.max_concurrency
                     if "max_concurrency" in declared_names or "max_concurrency" in request.model_fields_set
                     else None,
-                    max_retries=request.max_retries
-                    if "max_retries" in declared_names or "max_retries" in request.model_fields_set
-                    else None,
+                    scenario_error_policy=request.scenario_error_policy,
+                    max_retries=request.max_retries,
                     memory_labels=request.labels,
                     scenario_params=request.scenario_params,
                     scenario_result_id=request.scenario_result_id,
@@ -2082,8 +2095,8 @@ class ScenarioRunService:
         ``ScenarioRegistry.create_and_prepare_runner_async`` so the registry owns
         scenario creation and preparation. The run-specific common parameters
         are resolved before this method and forwarded as ``init_kwargs``.
-        The saved launch record retains effective numeric values so resume does
-        not depend on current parameter defaults.
+        The saved launch record retains the effective concurrency so resume does
+        not depend on its current default.
 
         Args:
             request: The run request (for scenario_name, scenario_params, and
@@ -2121,20 +2134,15 @@ class ScenarioRunService:
             launch_request["incompatible_technique_policy"] = (
                 policy or scenario_class.INCOMPATIBLE_TECHNIQUE_POLICY
             ).value
-        numeric_parameters = [
-            parameter for parameter in declared if parameter.name in {"max_concurrency", "max_retries"}
-        ]
-        merged_args = {**(request.scenario_params or {}), **init_kwargs}
-        resolved_numeric = resolve_declared_params(
-            declared=numeric_parameters,
-            raw_args={parameter.name: merged_args.get(parameter.name) for parameter in numeric_parameters},
-            owner=f"Scenario '{request.scenario_name}'",
-        )
-        for name in ("max_concurrency", "max_retries"):
-            if name in declared_names:
-                launch_request[name] = resolved_numeric[name]
-            elif name not in request.model_fields_set:
-                launch_request[name] = None
+        if "max_concurrency" in declared_names:
+            merged_args = {**(request.scenario_params or {}), **init_kwargs}
+            launch_request["max_concurrency"] = resolve_declared_params(
+                declared=[parameter for parameter in declared if parameter.name == "max_concurrency"],
+                raw_args={"max_concurrency": merged_args.get("max_concurrency")},
+                owner=f"Scenario '{request.scenario_name}'",
+            )["max_concurrency"]
+        elif "max_concurrency" not in request.model_fields_set:
+            launch_request["max_concurrency"] = None
         if launch_request["include_baseline"] is None and "include_baseline" in declared_names:
             baseline_parameter = next(
                 (parameter for parameter in declared if parameter.name == "include_baseline"),

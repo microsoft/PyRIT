@@ -672,6 +672,12 @@ export interface TargetIdentifier {
 export type RegistryEntryOrigin = 'saved' | 'configuration' | 'temporary'
 
 export interface TargetInstance {
+  /** Whether the capabilities come from detection, instead of being the ones the target declares. */
+  capabilities_detected?: boolean
+  /** Why the latest capability detection failed, so the target kept the capabilities it had. */
+  capability_detection_error?: string | null
+  /** Whether the target waits for capability detection or is being checked now; empty when neither. */
+  capability_detection_state?: 'waiting' | 'checking' | null
   target_registry_name: string
   /** Saved, from the server's configuration, or Temporary. Absent for inner targets. */
   origin?: RegistryEntryOrigin | null
@@ -759,11 +765,14 @@ export interface RegisteredInitializer {
 export interface ConfiguredInitializerSetting {
   initializer_name: string
   parameters?: Record<string, unknown> | null
+  /** Whether it runs in the background: the configuration's setting, or else the initializer's own. */
+  background: boolean
+  /** Position in the configuration file. Background initializers start after the others. */
   order_index: number
 }
 
 export interface InitializerSettingsResponse {
-  /** Read-only initializers from the active `.pyrit_conf`, in run order. */
+  /** Read-only initializers from the active `.pyrit_conf`, in the order it lists them. */
   configured: ConfiguredInitializerSetting[]
 }
 
@@ -2398,7 +2407,7 @@ export interface LaunchScenarioSuiteRequest {
   initializers?: string[] | null
   initializer_args?: Record<string, Record<string, unknown>> | null
   max_concurrency?: number | null
-  max_retries?: number | null
+  scenario_error_policy?: ScenarioErrorPolicy | null
   operation_id?: string | null
   labels?: Record<string, string> | null
 }
@@ -2490,6 +2499,14 @@ export interface ScenarioSuiteExecutionSummary {
   entries: ScenarioSuiteExecutionEntrySummary[]
 }
 
+/** When a scenario run gives up because of errors. Omitted settings use the defaults. */
+export interface ScenarioErrorPolicy {
+  max_error_percent?: number
+  skip_technique_if_errors_over_percent?: number | null
+  /** null turns this check off. */
+  max_starting_errors?: number | null
+}
+
 export interface RunScenarioRequest {
   /** For a fresh run, save a preparing run first and load its datasets while it starts. */
   prepare_in_background?: boolean
@@ -2503,7 +2520,9 @@ export interface RunScenarioRequest {
   technique_override?: TechniqueOverride | null
   seed_groups?: ScenarioSeedGroups | null
   max_concurrency?: number
-  max_retries?: number
+  scenario_error_policy?: ScenarioErrorPolicy | null
+  /** Deprecated. Only a copy of a run that was saved with it, and never planned, still has it. */
+  max_retries?: number | null
   include_baseline?: boolean | null
   labels?: Record<string, string> | null
   operation_id?: string | null

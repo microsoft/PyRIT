@@ -215,6 +215,17 @@ describe('ScenarioDatasetFields', () => {
     expect(onChange).toHaveBeenLastCalledWith({ dataset_names: ['stored', 'other'], data_types: ['text'] })
   })
 
+  it('keeps the filter box while a search in it matches nothing', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    const box = screen.getByRole('combobox', { name: 'Add filter' })
+    await user.type(box, 'nothing like it')
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    await user.clear(box)
+    expect(screen.getByRole('combobox', { name: 'Add filter' })).toBe(box)
+    expect(screen.getByRole('option', { name: 'Text' })).toBeInTheDocument()
+  })
+
   it('keeps a filter the scenario sets and drops an emptied one from the request', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()

@@ -156,7 +156,9 @@ describe('Configuration', () => {
     mockedInitializersApi.register.mockResolvedValue()
     mockedInitializersApi.unregister.mockResolvedValue()
     mockedInitializersApi.getSettings.mockResolvedValue({
-      configured: [{ initializer_name: 'target', parameters: { tags: ['default'] }, order_index: 0 }],
+      configured: [
+        { initializer_name: 'target', parameters: { tags: ['default'] }, background: false, order_index: 0 },
+      ],
     })
     mockedInitializersApi.listRegistered.mockResolvedValue({
       items: [{

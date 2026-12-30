@@ -230,9 +230,12 @@ export default function ScenarioDatasetFields({
   const filterOptions = (['harm_categories', 'data_types'] as const).map((key) => ({
     key,
     label: key === 'harm_categories' ? 'Harm categories' : 'Data types',
-    values: availableMetadata[key]
-      .filter((value) => !chosenFilter(key).includes(value)
-        && filterLabel(key, value).toLowerCase().includes(filterSearch.toLowerCase())),
+    values: availableMetadata[key].filter((value) => !chosenFilter(key).includes(value)),
+  })).filter((group) => group.values.length > 0)
+  const foundFilters = filterOptions.map((group) => ({
+    ...group,
+    values: group.values.filter((value) =>
+      filterLabel(group.key, value).toLowerCase().includes(filterSearch.toLowerCase())),
   })).filter((group) => group.values.length > 0)
 
   return (
@@ -351,7 +354,7 @@ export default function ScenarioDatasetFields({
             changeFilter(key, [...chosenFilter(key), value])
             setFilterSearch('')
           }}>
-          {filterOptions.map((group) => (
+          {foundFilters.map((group) => (
             <OptionGroup key={group.key} label={group.label}>
               {group.values.map((value) => {
                 const label = filterLabel(group.key, value)

@@ -374,7 +374,8 @@ Before a target is created, the backend checks it. If the provider rejects its
 credentials, has no such model or deployment, or can't be reached, the target
 isn't created and the dialog says why. When a target stops working later, the
 Targets table shows it: a lock when its credentials are rejected, or an error
-icon with the reason when it can't be used for another reason. See
+icon with the reason when it can't be used for another reason. A warning icon
+means that detecting its capabilities failed, so it kept the ones it had. See
 [target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the
@@ -406,12 +407,16 @@ Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
-Use **Auto-detect capabilities** to select targets and run live checks. Results
+Use **Auto-detect capabilities** to select targets and run live checks. The backend
+checks one target at a time and continues if you leave the page; the table shows
+which targets are waiting or being checked, including those checked when the
+backend starts. Results
 apply automatically for the current backend session. Checks can incur provider
 charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
-capabilities.
+capabilities. To detect every shared target when the backend starts, use the
+[`detect_target_capabilities` initializer](../getting_started/pyrit_conf.md#target-capability-detection).
 See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 

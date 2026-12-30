@@ -736,6 +736,7 @@ class Psychosocial(Scenario):
                         atomic_attacks.append(
                             AtomicAttack(
                                 atomic_attack_name=name,
+                                technique_name=technique.value,
                                 attack_technique=attack_technique,
                                 seed_groups=population,
                                 adversarial_chat=adversarial_chat,

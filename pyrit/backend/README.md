@@ -79,20 +79,22 @@ its database collation.
 - `POST /api/targets/{id}/check-health` - Check the target now, with a test request when its class takes one (a
   round robin through its inner targets, each sent one when its class takes them) and otherwise from what its
   requests showed, and return it with the result in `health` (see Target health below). An unknown target returns 404
-- `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
-  apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
-  Detection probes the registered target with task-local probe settings, so
-  concurrent requests and the target's configuration are unaffected. It has a
-  four-minute operation deadline, releases its probe conversations afterward, and
-  returns the updated target. Changes last only for the current backend session.
-  An unsupported composite target returns 400, an unknown target 404, a changed or
-  busy target 409, an inconclusive check 502, and an operation timeout 504.
+- `POST /api/targets/{id}/detect-capabilities` - Start live capability checks of the
+  registered target. Send `{"expected_hash": "<identifier hash>"}`. Returns 202 with the
+  target at once; the checks continue without the client. Targets are checked one at a
+  time, and one that is already queued isn't queued again. Read the target to follow
+  `capability_detection_state` (`waiting`, `checking`, or null). When it's null again, the
+  result is applied and `capabilities_detected` is true, or `capability_detection_error`
+  says why the target kept its capabilities. Shutting down or applying configuration stops the checks and records neither. A target's checks can take up to four minutes and don't affect concurrent
+  requests. Changes last only for the current backend session. An unsupported composite
+  target returns 400, an unknown target 404, and a changed target 409.
   Checks send provider requests and can incur charges. Request acceptance does
   not verify full feature behavior; features without probes keep declared values.
   Shared target discovery first requires a successful control request with a
   declared input. A failed control request is inconclusive, not evidence that
   features are unsupported, and leaves the target unchanged.
-  For round-robin targets, each child is checked the same way. The parent
+  For round-robin targets, each child is checked the same way, except that one already
+  queued on its own is checked only then. The parent
   reports shared input combinations and feature support, and all possible outputs.
   Only the selected parent is updated, after every child check succeeds; child
   configuration and round-robin rotation stay unchanged. The four-minute deadline
