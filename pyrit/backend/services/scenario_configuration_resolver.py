@@ -23,7 +23,12 @@ if TYPE_CHECKING:
 
     from pyrit.converter import Converter
     from pyrit.memory import MemoryInterface
-    from pyrit.models import AttackSeedGroup, ScenarioRunSizeEstimateRequest, ScenarioSeedGroupsInput
+    from pyrit.models import (
+        AttackSeedGroup,
+        ScenarioErrorPolicy,
+        ScenarioRunSizeEstimateRequest,
+        ScenarioSeedGroupsInput,
+    )
     from pyrit.models.catalog import RunScenarioRequest
     from pyrit.models.component_spec import RegisteredComponentReference
     from pyrit.models.technique_edit import TechniqueOverride
@@ -327,6 +332,7 @@ class ScenarioConfigurationResolver:
         seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None = None,
         include_baseline: bool | None = None,
         max_concurrency: int | None = None,
+        scenario_error_policy: ScenarioErrorPolicy | None = None,
         max_retries: int | None = None,
         memory_labels: dict[str, str] | None = None,
         scenario_params: Mapping[str, Any] | None = None,
@@ -349,6 +355,8 @@ class ScenarioConfigurationResolver:
             resolved["objective_target"] = objective_target
         if max_concurrency is not None:
             resolved["max_concurrency"] = max_concurrency
+        if scenario_error_policy is not None:
+            resolved["scenario_error_policy"] = scenario_error_policy
         if max_retries is not None:
             resolved["max_retries"] = max_retries
         if include_baseline is not None:
@@ -484,6 +492,7 @@ class ScenarioConfigurationResolver:
         seed_groups: ScenarioSeedGroupsInput | None = None,
         include_baseline: bool | None = None,
         max_concurrency: int | None = None,
+        scenario_error_policy: ScenarioErrorPolicy | None = None,
         max_retries: int | None = None,
         memory_labels: dict[str, str] | None = None,
         memory: MemoryInterface | None = None,
@@ -522,6 +531,7 @@ class ScenarioConfigurationResolver:
             seed_groups=resolved_seed_groups,
             include_baseline=include_baseline,
             max_concurrency=max_concurrency,
+            scenario_error_policy=scenario_error_policy,
             max_retries=max_retries,
             memory_labels=memory_labels,
             scenario_params=scenario_params,

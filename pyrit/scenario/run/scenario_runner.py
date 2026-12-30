@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Run a scenario: prepare its attacks, save the run, run it with retries, and resume it."""
+"""Run a scenario: prepare its attacks, save the run, run it within its error policy, and resume it."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
     SEED_GROUP_DRAW_METADATA_KEY,
     ScenarioDatasetPreparation,
+    ScenarioErrorPolicy,
     ScenarioResult,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
@@ -32,8 +33,9 @@ from pyrit.scenario.attack_techniques.technique_requirements import Incompatible
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError, MissingDatasetError
+from pyrit.scenario.run._error_limits import _ErrorLimits, _LimitKey, count_planned_objectives
 from pyrit.scenario.run._scenario_run_operation import resolve_run_operation_async
-from pyrit.scenario.run._scenario_run_pass import _ScenarioRunPass
+from pyrit.scenario.run._scenario_run_pass import _AttackFailure, _ScenarioRunPass
 from pyrit.scenario.run._scenario_run_plan import (
     build_run_plan,
     format_dataset_resume_error,
@@ -49,7 +51,8 @@ from pyrit.scenario.run.scenario_identity import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping
+    from collections import Counter
+    from collections.abc import Generator, Mapping, Sequence
 
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.models import AttackSeedGroup
@@ -62,7 +65,8 @@ logger = logging.getLogger(__name__)
 @final
 class ScenarioRunner:
     """
-    One run of a configured scenario: it prepares and saves the run's attacks, runs them with retries, and resumes.
+    One run of a configured scenario: it prepares and saves the run's attacks, runs them within the scenario's
+    ``ScenarioErrorPolicy``, and resumes.
 
     The scenario only says what it needs and how to build its attacks. One scenario object is for one run: set its
     parameters before you create the runner, and create another scenario for another run.
@@ -114,10 +118,15 @@ class ScenarioRunner:
         self._preparing = asyncio.Lock()
         #: Set by the configuration check, which is the first thing every run does.
         self._components: _ScenarioComponents
+        #: Set when the run is prepared.
+        self._scenario_error_policy: ScenarioErrorPolicy
+        self._planned_objectives: Counter[_LimitKey]
         self._pending: ScenarioResult | None = None
         self._operation_id: uuid.UUID | None = None
         self._labels: dict[str, str] = {}
         self._pass: _ScenarioRunPass | None = None
+        #: What the error limits did, saved with the error of a run that failed.
+        self._limits: _ErrorLimits | None = None
         self._memory = CentralMemory.get_memory_instance()
 
     @property
@@ -226,6 +235,8 @@ class ScenarioRunner:
         result_id = self._pending.id if self._pending is not None else uuid.uuid4()
         context = self._create_context(seed_groups, scenario_result_id=str(result_id))
         self.atomic_attacks = await self._build_attacks_async(context)
+        await self._count_planned_objectives_async()
+        self._scenario_error_policy = self._get_requested_error_policy()
         await self._save_new_run_async(result_id=result_id, context=context)
         self.scenario_result_id = str(result_id)
         logger.info(f"Created new scenario result with ID: {self.scenario_result_id}")
@@ -260,6 +271,32 @@ class ScenarioRunner:
         self.atomic_attacks = match_attacks_to_plan(
             atomic_attacks=attacks, stored_plan=plan, scenario_result_id=result_id
         )
+        await self._count_planned_objectives_async()
+        self._scenario_error_policy = self._restore_scenario_error_policy(stored_result)
+
+    async def _count_planned_objectives_async(self) -> None:
+        # Percentages are of the whole plan, and running drops the finished objectives from the attacks.
+        self._planned_objectives = await asyncio.to_thread(count_planned_objectives, self.atomic_attacks)
+
+    def _get_requested_error_policy(self) -> ScenarioErrorPolicy:
+        if (max_retries := self.scenario.params.get("max_retries")) is None:
+            return self._components.settings.scenario_error_policy
+        return ScenarioErrorPolicy.from_max_retries(max_retries, attack_count=self._planned_objectives.total())
+
+    def _restore_scenario_error_policy(self, stored_result: ScenarioResult) -> ScenarioErrorPolicy:
+        # Runs saved before there was a policy use the scenario's.
+        requested_policy = self._get_requested_error_policy()
+        if (policy := ScenarioErrorPolicy.from_metadata(metadata=stored_result.metadata)) is None:
+            return requested_policy
+        requested = [
+            name for name in ("scenario_error_policy", "max_retries") if self.scenario.params.get(name) is not None
+        ]
+        if requested and requested_policy != policy:
+            raise ValueError(
+                f"This run was saved with another error policy ({policy!r}). Leave out {requested[0]} to resume it, "
+                "or start a new run."
+            )
+        return policy
 
     async def _get_stored_result_async(self) -> ScenarioResult:
         stored = await self._memory.get_scenario_results_async(scenario_result_ids=[str(self.scenario_result_id)])
@@ -376,6 +413,7 @@ class ScenarioRunner:
         metadata = {
             SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True),
             "incompatible_technique_policy": self._components.settings.incompatible_technique_policy.value,
+            **self._scenario_error_policy.to_metadata(),
         }
         if (draw_report := self._components.seed_group_selector.draw_report) is not None:
             metadata[SEED_GROUP_DRAW_METADATA_KEY] = draw_report.model_dump(mode="json")
@@ -388,15 +426,16 @@ class ScenarioRunner:
             metadata["seed_group_adaptations"] = adaptations
         return metadata
 
-    # ----- Run: passes over the unfinished attacks, within the failure budget -----
+    # ----- Run: one pass over the unfinished attacks, and one retry pass -----
 
     async def run_async(self) -> ScenarioResult:
         """
         Run the attacks and return the result. Call it again after a failure to continue the same run.
 
-        ``max_retries`` is the run's budget of unplanned failures. Each objective that ends incomplete uses one, and
-        so does a pass that stops because an attack raised. While the budget lasts, another pass reruns only the
-        unfinished objectives. Every target the attacks use is health checked first and after each failed pass.
+        The scenario's ``ScenarioErrorPolicy`` says how many errors the run may have. While it is within those limits,
+        the unfinished objectives are retried once, except those of skipped techniques. Each call counts errors from
+        zero.
+        Every target the attacks use is health checked first and after each pass that had errors.
 
         Returns:
             ScenarioResult: The saved run with every attack result.
@@ -404,7 +443,8 @@ class ScenarioRunner:
         Raises:
             CancelledError: If the run is cancelled. It is saved as cancelled first.
             ScenarioRunInProgressException: If this run is already in progress in this process.
-            ScenarioPartialFailureException: If objectives are still incomplete once the budget is spent.
+            ScenarioPartialFailureException: If an attack still has unfinished objectives. Several failed attacks are
+                raised as an ExceptionGroup.
             TargetUnhealthyError: If a target the run uses can't be used.
             ValueError: If the run can't start.
         """
@@ -451,7 +491,7 @@ class ScenarioRunner:
                 self._active_runs.discard(run_id)
 
     async def _run_passes_async(self) -> ScenarioResult:
-        max_retries = self._components.settings.max_retries
+        self._limits = None
         await copy_cached_results_async(
             memory=self._memory,
             scenario_result_id=str(self.scenario_result_id),
@@ -460,48 +500,69 @@ class ScenarioRunner:
             atomic_attacks=self.atomic_attacks,
         )
         await self._check_targets_async()
-        failures = 0
-        while True:
-            pass_start = health_checkpoint()
-            try:
-                await self._run_pass_async(allowed_failures=max_retries - failures)
-                return await self._complete_async()
-            except Exception as error:
-                # Every failed pass uses at least one retry, so the loop ends.
-                failures += max(self._pass.failure_count if self._pass is not None else 0, 1)
-                # A target that stopped working fails the run as unhealthy, instead of failing every retry. This reuses
-                # only what the failed pass showed about each target, and probes the others again.
-                await self._check_targets_async(observed_since=pass_start)
-                if failures > max_retries:
-                    raise
-                logger.error(
-                    f"Scenario '{self.scenario.name}' has unfinished work: {str(error)}. "
-                    f"Retrying it... ({max_retries - failures} retries remaining)",
-                    exc_info=True,
-                )
+        unfinished = await self._drop_finished_objectives_async()
+        self._limits = limits = _ErrorLimits(
+            policy=self._scenario_error_policy, planned=self._planned_objectives, unfinished=unfinished
+        )
+        failures = await self._run_pass_async(unfinished, limits=limits)
+        if failures and limits.stop_reason is None:
+            failures = await self._retry_async(failures, limits=limits)
+        if failures:
+            raise self._combine_errors(failures)
+        return await self._complete_async()
 
-    async def _run_pass_async(self, *, allowed_failures: int) -> None:
+    async def _retry_async(self, failures: Sequence[_AttackFailure], *, limits: _ErrorLimits) -> list[_AttackFailure]:
+        """
+        Run the unfinished objectives once more, except those of skipped techniques.
+
+        Args:
+            failures (Sequence[_AttackFailure]): What failed the first time.
+            limits (_ErrorLimits): Says which techniques are skipped.
+
+        Returns:
+            list[_AttackFailure]: What is still unfinished.
+        """
+        skipped = [failure for failure in failures if limits.is_skipped(failure.attack)]
+        if len(skipped) == len(failures):
+            return skipped
+        logger.error(f"Scenario '{self.scenario.name}' has unfinished work. Retrying it once...")
+        unfinished = await self._drop_finished_objectives_async()
+        return [*skipped, *await self._run_pass_async([one for one in unfinished if not limits.is_skipped(one)])]
+
+    async def _run_pass_async(
+        self, attacks: Sequence[AtomicAttack], *, limits: _ErrorLimits | None = None
+    ) -> list[_AttackFailure]:
         name, run_id = self.scenario.name, str(self.scenario_result_id)
         self._pass = None
         tries = await self._memory.increment_scenario_number_tries_async(scenario_result_id=run_id)
         await self._set_state_async(ScenarioRunState.IN_PROGRESS)
-        unfinished = await self._drop_finished_objectives_async()
         logger.info(
-            f"Scenario '{name}' attempt #{tries}: {len(unfinished)} of {len(self.atomic_attacks)} atomic attacks "
+            f"Scenario '{name}' attempt #{tries}: {len(attacks)} of {len(self.atomic_attacks)} atomic attacks "
             "have remaining objectives"
         )
-        if not unfinished:
-            return
+        if not attacks:
+            return []
         self._pass = _ScenarioRunPass(
             name=name,
-            attacks=unfinished,
+            attacks=attacks,
             planned_count=len(self.atomic_attacks),
             scenario_result_id=run_id,
             operation_id=self._operation_id,
             max_concurrency=self._components.settings.max_concurrency,
-            allowed_failures=allowed_failures,
+            limits=limits,
         )
-        await self._pass.run_async()
+        started = health_checkpoint()
+        if failures := await self._pass.run_async():
+            # A target that stopped working fails the run as unhealthy, instead of failing the retry too. This reuses
+            # only what the failed pass showed about each target, and probes the others again.
+            await self._check_targets_async(observed_since=started)
+        return failures
+
+    def _combine_errors(self, failures: Sequence[_AttackFailure]) -> Exception:
+        errors = [failure.error for failure in failures]
+        if len(errors) == 1:
+            return errors[0]
+        return ExceptionGroup(f"Multiple atomic attacks failed in scenario '{self.scenario.name}'", errors)
 
     async def _complete_async(self) -> ScenarioResult:
         await self._set_state_async(ScenarioRunState.COMPLETED)
@@ -548,7 +609,10 @@ class ScenarioRunner:
         )
 
     async def _mark_failed_async(self, error: Exception) -> None:
-        message = summarize_exception(error)
+        reasons = self._limits.reasons if self._limits is not None else []
+        for reason in reasons:
+            error.add_note(reason)
+        message = " ".join([*reasons, summarize_exception(error)])
         if error.__cause__ is not None:
             message = f"{message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
         await self._set_state_async(ScenarioRunState.FAILED, error_message=message, error_type=type(error).__name__)

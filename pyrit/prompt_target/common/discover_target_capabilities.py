@@ -51,6 +51,7 @@ import uuid
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import unquote
@@ -84,6 +85,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_PROBE_TIMEOUT_SECONDS: float = 30.0
 DEFAULT_PROBE_RETRY_BACKOFF_SECONDS: float = 0.1
 MAX_PROBE_RETRY_BACKOFF_SECONDS: float = 1.0
+# How long automatic detection may spend on one registered target, across all of its requests.
+DETECTION_TIMEOUT_SECONDS: float = 240.0
 
 # Longest error message a failed check reports, so a provider's full response body
 # does not flood the result.
@@ -560,7 +563,9 @@ async def _send_and_check_async(
     last_exc: Exception | None = None
     for attempt in range(attempts):
         try:
-            responses = await asyncio.wait_for(target.send_prompt_async(message=message), timeout=timeout_s)
+            # Not wait_for, which loses a cancel that arrives with the response on Python 3.11.
+            async with asyncio.timeout(timeout_s):
+                responses = await target.send_prompt_async(message=message)
         except TimeoutError:
             last_exc = TimeoutError(f"timed out after {timeout_s}s")
             logger.debug("%s timed out (attempt %d/%d)", label, attempt + 1, attempts)
@@ -1003,7 +1008,7 @@ _CAPABILITY_PROBES: dict[CapabilityName, _CapabilityProbe] = {
 }
 
 
-def _supports_chat_probes(target: PromptTarget) -> bool:
+def supports_capability_probes(target: PromptTarget) -> bool:
     """
     Check whether the adapter transmits the features exercised by chat probes.
 
@@ -1240,7 +1245,7 @@ async def _discover_input_modalities_async(
         if tool_modalities:
             for include_text in sorted({"text" in combo for combo in tool_modalities}):
                 combinations = {combo for combo in tool_modalities if ("text" in combo) == include_text}
-                can_probe = _supports_chat_probes(target)
+                can_probe = supports_capability_probes(target)
                 if can_probe and await _probe_tool_calls_async(
                     target=target, timeout_s=per_probe_timeout_s, retries=retries, include_text=include_text
                 ):
@@ -1302,14 +1307,21 @@ async def _check_control_request_async(
     Raises:
         CapabilityDiscoveryError: No declared input produced a successful control request.
     """
+    # An earlier detection can have removed a declared input that works now.
+    inputs = target.capabilities.input_modalities | target.capabilities_before_detection.input_modalities
     combinations = sorted(
-        target.capabilities.input_modalities,
+        # Tool history needs a whole conversation, so its own probe checks it.
+        inputs - TOOL_CALL_INPUT_MODALITIES,
         key=lambda combination: (combination != frozenset({"text"}), len(combination), sorted(combination)),
     )
     assets = test_assets if test_assets is not None else DEFAULT_TEST_ASSETS
-    failures: list[str] = []
-    with _permissive_configuration(target=target):
+    # Inputs that failed for the same reason are reported together, so a broken deployment gives one reason.
+    inputs_by_failure: dict[tuple[str, str], list[str]] = {}
+    with _permissive_configuration(target=target, extra_input_modalities=combinations):
         for combination in combinations:
+            input_name = str(sorted(combination))
+            label = f"Control request {input_name}"
+            failures: list[str] = []
             try:
                 message = await asyncio.to_thread(
                     _create_test_message,
@@ -1319,21 +1331,70 @@ async def _check_control_request_async(
                 )
             except (FileNotFoundError, ValueError) as exc:
                 logger.info("Cannot prepare control input %s: %s", sorted(combination), exc)
-                failures.append(f"Could not prepare {sorted(combination)}: {_describe_error(exc)}")
+                inputs_by_failure.setdefault(("Could not prepare", _describe_error(exc)), []).append(input_name)
                 continue
             if await _send_and_check_async(
                 target=target,
                 message=message,
                 timeout_s=timeout_s,
                 retries=retries,
-                label=f"Control request {sorted(combination)}",
+                label=label,
                 failures=failures,
             ):
                 return
-    reasons = "; ".join(failures) if failures else "the target declares no input types"
+            for failure in failures:
+                reason = failure.removeprefix(f"{label}: ")
+                inputs_by_failure.setdefault(("Control request", reason), []).append(input_name)
+    reasons = (
+        "; ".join(f"{step} {', '.join(inputs)}: {reason}" for (step, reason), inputs in inputs_by_failure.items())
+        or "the target declares no input types"
+    )
     raise CapabilityDiscoveryError(
         f"No declared input passed a control request ({reasons}); capabilities were not changed."
     )
+
+
+def get_credential_generations(target: PromptTarget) -> list[int]:
+    """
+    Identify the credentials a target's requests use, to tell whether they changed.
+
+    Returns:
+        list[int]: The credential generation of the target and of each inner target of a round robin.
+    """
+    return [owner._credential_generation for owner in [target, *getattr(target, "inner_targets", [])]]
+
+
+def describe_detection_failure(*, target: PromptTarget, error: Exception) -> str:
+    """
+    Say why detecting a target's capabilities failed, without its credentials.
+
+    Args:
+        target (PromptTarget): The target whose capabilities were being detected.
+        error (Exception): What stopped detection.
+
+    Returns:
+        str: The reason to show.
+    """
+    secrets = target._credential_values()
+    if isinstance(error, TimeoutError):
+        return "Detection timed out."
+    if isinstance(error, (CapabilityDiscoveryError, ValueError)):
+        return _redact_secrets(str(error), secrets=secrets)
+    return _describe_error(error, secrets=secrets)
+
+
+def get_detection_input_modalities() -> set[frozenset[PromptDataType]]:
+    """
+    Return every input combination that automatic detection checks, whether or not a target declares it.
+
+    Returns:
+        set[frozenset[PromptDataType]]: Text, each probe asset alone and with text, and tool history.
+    """
+    modalities: set[frozenset[PromptDataType]] = {frozenset({"text"})}
+    for modality in DEFAULT_TEST_ASSETS:
+        modalities.update({frozenset({modality}), frozenset({"text", modality})})
+    modalities.update(TOOL_CALL_INPUT_MODALITIES)
+    return modalities
 
 
 async def discover_target_capabilities_async(
@@ -1372,6 +1433,8 @@ async def discover_target_capabilities_async(
     file is refused. In best-effort mode a timeout or service error also counts as
     a rejection; strict mode stops on those instead.
 
+    A round robin supports what all of its inner targets support, so each of them is probed.
+
     Args:
         target (PromptTarget): Target to probe.
         per_probe_timeout_s (float): Timeout for each request attempt.
@@ -1380,12 +1443,58 @@ async def discover_target_capabilities_async(
         test_assets (dict[PromptDataType, str] | None): Probe media paths.
         capabilities (Iterable[CapabilityName] | None): Flags to check; defaults to all.
         retries (int): Additional attempts after a failed request.
-        apply (bool): Install the completed result on the target.
+        apply (bool): Install the completed result on the target, which keeps its ``declared_configuration`` so a
+            later discovery can restore what this one turned off. A result is an upper bound (the request was
+            accepted, not necessarily honored), so leave this False to inspect it first.
         raise_on_error (bool): Raise on inconclusive operational errors.
         test_file_assets (Sequence[str] | None): Files whose types are checked
             after the file of unknown type. Defaults to
             ``DEFAULT_FILE_TYPE_PROBE_ASSETS`` (PDF, Word, Excel, plain text,
             Markdown, CSV, JSON, and HTML).
+
+    Returns:
+        TargetCapabilities: Probed support, merged with untested declarations.
+
+    Raises:
+        CapabilityDiscoveryError: A check was inconclusive in strict mode, or the target's credentials changed
+            during checks that are strict or whose result would be applied.
+        ValueError: The inner targets of a round robin have no input combination in common.
+    """
+    generations = get_credential_generations(target)
+    discovered = await target.discover_capabilities_async(
+        check_async=partial(
+            _probe_target_async,
+            per_probe_timeout_s=per_probe_timeout_s,
+            test_modalities=test_modalities,
+            test_assets=test_assets,
+            capabilities=list(capabilities) if capabilities is not None else None,
+            retries=retries,
+            raise_on_error=raise_on_error,
+            test_file_assets=test_file_assets,
+        )
+    )
+    if (apply or raise_on_error) and get_credential_generations(target) != generations:
+        raise CapabilityDiscoveryError("The target's credentials changed during capability detection. Try again.")
+    if apply:
+        target.apply_detected_capabilities(capabilities=discovered)
+    return discovered
+
+
+async def _probe_target_async(
+    target: PromptTarget,
+    *,
+    per_probe_timeout_s: float,
+    test_modalities: set[frozenset[PromptDataType]] | None,
+    test_assets: dict[PromptDataType, str] | None,
+    capabilities: Sequence[CapabilityName] | None,
+    retries: int,
+    raise_on_error: bool,
+    test_file_assets: Sequence[str] | None,
+) -> TargetCapabilities:
+    """
+    Probe one target that isn't a composite, and release the conversations that the probes opened.
+
+    The arguments are those of ``discover_target_capabilities_async``.
 
     Returns:
         TargetCapabilities: Probed support, merged with untested declarations.
@@ -1408,7 +1517,6 @@ async def discover_target_capabilities_async(
             test_assets=test_assets,
             capabilities=capabilities,
             retries=retries,
-            apply=apply,
             test_file_assets=test_file_assets,
         )
     finally:
@@ -1427,7 +1535,6 @@ async def _discover_target_capabilities_async(
     test_assets: dict[PromptDataType, str] | None = None,
     capabilities: Iterable[CapabilityName] | None = None,
     retries: int = 1,
-    apply: bool = False,
     test_file_assets: Sequence[str] | None = None,
 ) -> TargetCapabilities:
     """
@@ -1436,9 +1543,9 @@ async def _discover_target_capabilities_async(
     and return a merged best-effort ``TargetCapabilities``.
 
     Boolean capabilities with a registered probe are checked with live
-    requests; capabilities without a probe fall back to the target's
-    declared native support. Each input modality combination is checked
-    with a minimal request built from the supplied test assets.
+    requests; capabilities without a probe keep the target's current
+    support. Each input modality combination is checked with a minimal
+    request built from the supplied test assets.
     "Supported" means the request was accepted — a target that silently
     ignores a feature is still reported as supporting it.
 
@@ -1448,43 +1555,45 @@ async def _discover_target_capabilities_async(
             each probe request.
         test_modalities (set[frozenset[PromptDataType]] | None): Specific
             modality combinations to probe. Defaults to the target's declared
-            ``input_modalities``. Combinations not listed here fall back to
-            the target's declared support.
+            ``input_modalities``. Combinations not listed here keep the
+            target's current support.
         test_assets (dict[PromptDataType, str] | None): Mapping from non-text
             modality to a file path used as the probe payload. Defaults to
             ``DEFAULT_TEST_ASSETS``. Combinations whose non-text assets
             are missing on disk are skipped.
         capabilities (Iterable[CapabilityName] | None): Capabilities to probe.
             Defaults to every member of ``CapabilityName``. Capabilities
-            not listed here fall back to the target's declared support.
+            not listed here keep the target's current support.
         retries (int): Number of additional attempts after the first failure
             for each probe. Only exceptions/timeouts are retried; an explicit
             error response is final. Set to ``0`` to disable retries.
             Defaults to 1.
-        apply (bool): If True, install the discovered capabilities on ``target``
-            via ``PromptTarget.apply_capabilities`` before returning.
-             Probe results are an upper bound (the request was accepted, not
-            necessarily honored), so leave this False when you want to inspect
-            or diff the result before committing to it. Defaults to False.
         test_file_assets (Sequence[str] | None): Files whose types are checked
             after the file of unknown type. Defaults to
             ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
 
     Returns:
         TargetCapabilities: A merged capability view: probed where possible,
-        declared where probing is unavailable or out of scope.
+        current where probing is unavailable or out of scope.
     """
     capabilities_to_probe = list(capabilities) if capabilities is not None else None
-    if _RAISE_ON_PROBE_ERROR.get() and not _supports_chat_probes(target):
+    if _RAISE_ON_PROBE_ERROR.get() and not supports_capability_probes(target):
         logger.info("Retaining declared capabilities for %s: no verified chat probes.", type(target).__name__)
         capabilities_to_probe = []
         test_modalities = set()
 
-    declared = target.capabilities
-    checked_modalities = declared.input_modalities if test_modalities is None else frozenset(test_modalities)
+    current = target.capabilities
+    # An earlier detection can have turned off support that the target declares, so what is checked starts from the
+    # declaration again. What isn't checked keeps its current value.
+    declared = target.capabilities_before_detection
+    checked_modalities = (
+        current.input_modalities | declared.input_modalities if test_modalities is None else frozenset(test_modalities)
+    )
+    known_file_types = current.input_file_types
     accepted_file_types: frozenset[str] = frozenset()
     rejected_file_types: frozenset[str] = frozenset()
     if any("binary_path" in combination for combination in checked_modalities):
+        known_file_types |= declared.input_file_types
         # Send probe files the way the target takes files: alone when it is checked for file-only input
         # but not for a file with text, e.g. HTTPXAPITarget, which sends only the first piece.
         file_only = _FILE_ONLY_MODALITY in checked_modalities and _TEXT_AND_FILE_MODALITY not in checked_modalities
@@ -1510,14 +1619,14 @@ async def _discover_target_capabilities_async(
     )
     queried_modalities = await _discover_input_modalities_async(
         target=target,
-        test_modalities=test_modalities,
+        test_modalities=set(checked_modalities),
         test_assets=test_assets,
         per_probe_timeout_s=per_probe_timeout_s,
         retries=retries,
     )
 
     # If the caller narrows the capability set, leave the rest at their
-    # declared values instead of silently forcing them to False.
+    # current values instead of silently forcing them to False.
     probed: set[CapabilityName] = (
         set(capabilities_to_probe) if capabilities_to_probe is not None else set(CapabilityName)
     )
@@ -1525,7 +1634,7 @@ async def _discover_target_capabilities_async(
     def _resolve(name: CapabilityName) -> bool:
         if name in probed:
             return name in queried_caps
-        return declared.includes(capability=name)
+        return current.includes(capability=name)
 
     resolved_multi_turn = _resolve(CapabilityName.MULTI_TURN)
     # Editable history is only meaningful if multi-turn probing/declaration
@@ -1533,21 +1642,20 @@ async def _discover_target_capabilities_async(
     resolved_editable_history = declared.supports_editable_history and resolved_multi_turn
     if test_modalities is None and not _RAISE_ON_PROBE_ERROR.get():
         # Mirror the boolean fallback: combinations the probe could not confirm
-        # fall back to the target's declared support rather than being silently
+        # fall back to the target's current support rather than being silently
         # dropped (e.g. on transient network failure).
-        resolved_input_modalities = frozenset(queried_modalities | declared.input_modalities)
+        resolved_input_modalities = frozenset(queried_modalities | current.input_modalities)
     else:
-        probed_modalities = declared.input_modalities if test_modalities is None else frozenset(test_modalities)
-        resolved_input_modalities = frozenset(queried_modalities | (declared.input_modalities - probed_modalities))
+        resolved_input_modalities = frozenset(queried_modalities | (current.input_modalities - checked_modalities))
     # In every mode, a rejected file is taken as evidence the target refuses its type, so a declared type
     # that covers it is dropped, e.g. "*/*" or "text/*" after a rejected text file.
     resolved_file_types = accepted_file_types | frozenset(
         declared_type
-        for declared_type in declared.input_file_types
+        for declared_type in known_file_types
         if not any(_file_type_covers(accepted=declared_type, file_type=rejected) for rejected in rejected_file_types)
     )
 
-    resolved = declared.model_copy(
+    return current.model_copy(
         update={
             **{capability.value: _resolve(capability) for capability in CapabilityName},
             "supports_editable_history": resolved_editable_history,
@@ -1556,10 +1664,6 @@ async def _discover_target_capabilities_async(
             "input_file_types": TargetCapabilities(input_file_types=resolved_file_types).input_file_types,
         }
     )
-    if apply:
-        target.apply_capabilities(capabilities=resolved)
-
-    return resolved
 
 
 def _create_test_message(

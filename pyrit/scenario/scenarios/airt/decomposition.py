@@ -604,6 +604,7 @@ class Decomposition(Scenario):
                 atomic_attack_name=attack_name,
                 # An attack shares one display group across its datasets and repeated objectives.
                 display_group=name if attack_name != name else None,
+                technique_name=name,
                 attack_technique=technique,
                 seed_groups=population,
                 memory_labels=context.memory_labels,

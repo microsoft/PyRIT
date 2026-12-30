@@ -28,6 +28,7 @@ from pyrit.executor.attack import (
     SequentialAttack,
     SequentialChildAttack,
 )
+from pyrit.executor.attack.core.attack_executor import _gate_objectives
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AnswerMatches,
@@ -121,6 +122,28 @@ class TestAttackTargetHealth:
         assert all(isinstance(error, TargetUnhealthyError) for error in result.exceptions)
         assert len(result.exceptions) == 2
         assert (target.probes, target.attack_requests) == (1, 0)
+
+    async def test_max_concurrency_limits_how_many_objectives_fail_a_check_before_the_gate_closes(self) -> None:
+        class _ClosesAfterAnError:
+            errors = 0
+
+            def should_start(self) -> bool:
+                return self.errors == 0
+
+            def record(self, outcome: object) -> None:
+                self.errors += isinstance(outcome, Exception)
+
+        gate = _ClosesAfterAnError()
+        seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"objective {number}")]) for number in range(10)]
+
+        with _gate_objectives(gate):
+            await AttackExecutor(max_concurrency=2).execute_attack_from_seed_groups_async(
+                attack=PromptSendingAttack(objective_target=_unhealthy_target()),
+                seed_groups=seed_groups,
+                return_partial_on_failure=True,
+            )
+
+        assert 1 <= gate.errors <= 2
 
     async def test_unhealthy_simulation_chat_fails_the_seed_group_before_it_simulates(self) -> None:
         target, adversarial_chat = HealthCheckedTarget(), _unhealthy_target()

@@ -30,7 +30,7 @@ export default function ConfiguredInitializers({
           Configured initializers
         </Text>
         <Text size={300} className={styles.metadataText}>
-          Read-only startup sequence from the active .pyrit_conf.
+          Read-only list from the active .pyrit_conf.
         </Text>
       </div>
       {items.length === 0 ? (
@@ -62,6 +62,9 @@ export default function ConfiguredInitializers({
                     </Text>
                   )}
                   <Text size={200} className={styles.metadataText}>Order: {item.order_index}</Text>
+                  <Text size={200} className={styles.metadataText}>
+                    Runs in the background: {item.background ? 'Yes' : 'No'}
+                  </Text>
                 </div>
                 <div>
                   <Text weight="semibold" size={300}>Parameters</Text>

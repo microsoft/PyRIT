@@ -37,6 +37,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     Message,
+    ScenarioErrorPolicy,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
     SeedObjective,
@@ -62,6 +63,7 @@ TEST_MODULE = "test"
 CONV_ID_PREFIX = "conv-"
 OBJECTIVE_PREFIX = "objective"
 ATTACK_NAME_PREFIX = "attack_"
+_ALLOW_ERRORS = ScenarioErrorPolicy(max_error_percent=100, skip_technique_if_errors_over_percent=None)
 
 
 def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -353,45 +355,6 @@ class TestScenarioRetry:
         assert isinstance(result, ScenarioResult)
         assert len(result.attack_results) == 2
 
-    async def test_retry_on_failure(self, mock_atomic_attacks, sample_attack_results, mock_objective_target):
-        """Test that scenario retries on failure up to max_retries."""
-        # Configure first run to fail, second to succeed
-        call_count = [0]
-
-        async def mock_run_with_retry(*args, **kwargs):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                raise Exception("Test failure")
-            # Retry succeeds
-            results = [sample_attack_results[0]]
-            (await save_attack_results_to_memory_async(results, atomic_attack=mock_atomic_attacks[0]))
-            return AttackExecutorResult(completed_results=results, incomplete_objectives=[])
-
-        mock_atomic_attacks[0].run_async = mock_run_with_retry
-        mock_atomic_attacks[1].run_async = create_mock_run_async(
-            [sample_attack_results[1]], atomic_attack=mock_atomic_attacks[1]
-        )
-
-        scenario = ConcreteScenario(
-            name="Test Scenario",
-            atomic_attacks_to_return=mock_atomic_attacks,
-        )
-        scenario.set_params_from_args(
-            args={
-                "objective_target": mock_objective_target,
-                "max_concurrency": 1,
-                "max_retries": 2,
-            }
-        )
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-
-        result = await runner.run_async()
-
-        # Verify scenario succeeded on retry
-        assert isinstance(result, ScenarioResult)
-        assert call_count[0] == 2  # Initial attempt + 1 retry
-
     async def test_retries_a_returned_error_without_repeating_completed_attacks_async(
         self,
         *,
@@ -438,8 +401,8 @@ class TestScenarioRetry:
         }
         assert successes == {"attack_run_1": ["objective1"], "attack_run_2": ["objective2"]}
 
-    @pytest.mark.parametrize("max_retries", [0, 2])
-    async def test_persistent_returned_error_exhausts_budget_async(
+    @pytest.mark.parametrize("max_retries", [0, 1])
+    async def test_persistent_returned_error_fails_the_run_async(
         self, *, mock_objective_target: MagicMock, max_retries: int
     ) -> None:
         """Persistent returned errors fail the run without repeating completed objectives."""
@@ -486,10 +449,10 @@ class TestScenarioRetry:
         assert stored.scenario_run_state == ScenarioRunState.FAILED
         assert stored.number_tries == max_retries + 1
 
-    async def test_preparation_failure_does_not_consume_failure_budget_async(
+    async def test_preparation_failure_is_not_an_error_async(
         self, *, mock_atomic_attacks: list[MagicMock], mock_objective_target: MagicMock
     ) -> None:
-        """Preparation-marked UNDETERMINED results retain main's no-budget policy."""
+        """The run completes, even though it stops at the first error."""
         pending = create_attack_result(1, outcome=AttackOutcome.UNDETERMINED)
         pending.metadata = AttackPreparationFailure(
             kind=AttackPreparationFailureKind.ADVERSARIAL_CHAT_BLOCKED,
@@ -512,11 +475,11 @@ class TestScenarioRetry:
             attack.run_async.assert_called_once()
         assert result.attack_results["attack_run_1"][0].outcome == AttackOutcome.UNDETERMINED
 
-    async def test_exhausts_retries_and_fails(self, mock_atomic_attacks, mock_objective_target):
-        """Test that scenario fails after exhausting all retries."""
-        # Configure all attempts to fail
+    async def test_retries_once_and_fails(self, mock_atomic_attacks, sample_attack_results, mock_objective_target):
         mock_atomic_attacks[0].run_async = AsyncMock(side_effect=Exception("Persistent failure"))
-        mock_atomic_attacks[1].run_async = AsyncMock(side_effect=Exception("Should not be called"))
+        mock_atomic_attacks[1].run_async = create_mock_run_async(
+            [sample_attack_results[2]], atomic_attack=mock_atomic_attacks[1]
+        )
 
         scenario = ConcreteScenario(
             name="Test Scenario",
@@ -525,18 +488,17 @@ class TestScenarioRetry:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "max_retries": 2,  # Allow 2 retries (3 total attempts)
+                "max_retries": 2,  # Any number but 0 means one retry
             }
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        # Verify that scenario raises exception after exhausting retries
         with pytest.raises(Exception, match="Persistent failure"):
             await runner.run_async()
 
-        # Verify it attempted max_retries + 1 times (initial + retries)
-        assert mock_atomic_attacks[0].run_async.call_count == 3
+        assert mock_atomic_attacks[0].run_async.call_count == 2
+        mock_atomic_attacks[1].run_async.assert_called_once()
 
     async def test_no_retry_when_max_retries_zero(self, mock_atomic_attacks, mock_objective_target):
         """Test that scenario doesn't retry when max_retries is 0 (default)."""
@@ -563,50 +525,9 @@ class TestScenarioRetry:
         # Verify it was only called once (no retries)
         mock_atomic_attacks[0].run_async.assert_called_once()
 
-    async def test_number_tries_increments_on_retry(
-        self, mock_atomic_attacks, sample_attack_results, mock_objective_target
-    ):
-        """Test that number_tries field increments with each retry attempt."""
-        call_count = [0]
-
-        async def mock_run_with_multiple_retries(*args, **kwargs):
-            call_count[0] += 1
-            if call_count[0] <= 2:
-                raise Exception("Test failure")
-            # Third attempt succeeds
-            results = [sample_attack_results[0]]
-            (await save_attack_results_to_memory_async(results, atomic_attack=mock_atomic_attacks[0]))
-            return AttackExecutorResult(completed_results=results, incomplete_objectives=[])
-
-        mock_atomic_attacks[0].run_async = mock_run_with_multiple_retries
-        mock_atomic_attacks[1].run_async = create_mock_run_async(
-            [sample_attack_results[1]], atomic_attack=mock_atomic_attacks[1]
-        )
-
-        scenario = ConcreteScenario(
-            name="Test Scenario",
-            atomic_attacks_to_return=mock_atomic_attacks,
-        )
-        scenario.set_params_from_args(
-            args={
-                "objective_target": mock_objective_target,
-                "max_concurrency": 1,
-                "max_retries": 3,
-            }
-        )
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-
-        result = await runner.run_async()
-
-        # Verify scenario succeeded after retries
-        assert isinstance(result, ScenarioResult)
-        assert result.number_tries == 3  # Failed twice, succeeded on third
-
-    async def test_retry_logs_error_with_exception(
+    async def test_retries_an_attack_that_raised_and_logs_why(
         self, mock_atomic_attacks, sample_attack_results, mock_objective_target, caplog
     ):
-        """Test that retry failures are logged with exception details."""
         call_count = [0]
 
         async def mock_run_with_logged_failure(*args, **kwargs):
@@ -614,13 +535,13 @@ class TestScenarioRetry:
             if call_count[0] == 1:
                 raise ValueError("First failure")
             # Retry succeeds
-            results = [sample_attack_results[0]]
+            results = [sample_attack_results[1]]
             (await save_attack_results_to_memory_async(results, atomic_attack=mock_atomic_attacks[0]))
             return AttackExecutorResult(completed_results=results, incomplete_objectives=[])
 
         mock_atomic_attacks[0].run_async = mock_run_with_logged_failure
         mock_atomic_attacks[1].run_async = create_mock_run_async(
-            [sample_attack_results[1]], atomic_attack=mock_atomic_attacks[1]
+            [sample_attack_results[2]], atomic_attack=mock_atomic_attacks[1]
         )
 
         scenario = ConcreteScenario(
@@ -645,8 +566,8 @@ class TestScenarioRetry:
         assert "First failure" in caplog.text or "ValueError" in caplog.text
         assert "retrying" in caplog.text.lower()
 
-        # Verify scenario eventually succeeded
-        assert isinstance(result, ScenarioResult)
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
+        assert call_count[0] == 2
 
 
 def _incomplete_then_complete_run_async(
@@ -671,10 +592,10 @@ def _incomplete_then_complete_run_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-class TestScenarioFailureBudget:
-    """max_retries is the run's budget of unplanned failures: one per incomplete objective."""
+class TestScenarioRetryPass:
+    """A run within its error limits reruns its unfinished work once."""
 
-    async def test_zero_budget_stops_new_atomic_attacks_at_the_first_failure(self, mock_objective_target):
+    async def test_no_errors_allowed_stops_new_atomic_attacks_at_the_first_failure(self, mock_objective_target):
         call_order: list[str] = []
         first = create_mock_atomic_attack("attack_1", ["objective1"])
         second = create_mock_atomic_attack("attack_2", ["objective2"])
@@ -682,7 +603,7 @@ class TestScenarioFailureBudget:
             first, objective="objective1", incomplete_calls=1, call_order=call_order
         )
         second.run_async = create_mock_run_async([create_attack_result(2)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Zero Budget", atomic_attacks_to_return=[first, second])
+        scenario = ConcreteScenario(name="No Errors", atomic_attacks_to_return=[first, second])
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 0}
         )
@@ -699,7 +620,7 @@ class TestScenarioFailureBudget:
         )
         assert stored.scenario_run_state == ScenarioRunState.FAILED
 
-    async def test_budget_keeps_starting_atomic_attacks_and_reruns_only_unfinished_work(self, mock_objective_target):
+    async def test_allowed_errors_keep_attacks_starting_and_rerun_only_unfinished_work(self, mock_objective_target):
         call_order: list[str] = []
         attacks = [create_mock_atomic_attack(f"attack_{i}", [f"objective{i}"]) for i in (1, 2, 3)]
         for attack, incomplete_calls in zip(attacks, (1, 0, 1), strict=True):
@@ -711,7 +632,11 @@ class TestScenarioFailureBudget:
             )
         scenario = ConcreteScenario(name="Keep Going", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 2}
+            args={
+                "objective_target": mock_objective_target,
+                "max_concurrency": 1,
+                "scenario_error_policy": _ALLOW_ERRORS,
+            }
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -724,48 +649,14 @@ class TestScenarioFailureBudget:
         assert result.number_tries == 2
         assert len(result.attack_results) == 3
 
-    async def test_failures_beyond_the_budget_stop_new_work_and_fail(self, mock_objective_target):
-        call_order: list[str] = []
-        first = create_mock_atomic_attack("attack_1", ["objective1", "objective2"])
-
-        async def two_incomplete_async(*args, **kwargs):
-            call_order.append("attack_1")
-            return AttackExecutorResult(
-                completed_results=[],
-                incomplete_objectives=[(o, RuntimeError(f"{o} failed")) for o in ("objective1", "objective2")],
-            )
-
-        first.run_async = AsyncMock(side_effect=two_incomplete_async)
-        second = create_mock_atomic_attack("attack_2", ["objective3"])
-        second.run_async = create_mock_run_async([create_attack_result(3)], atomic_attack=second)
-        scenario = ConcreteScenario(name="Over Budget", atomic_attacks_to_return=[first, second])
-        scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "max_concurrency": 1, "max_retries": 1}
-        )
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-
-        with pytest.raises(ScenarioPartialFailureException) as raised:
-            await runner.run_async()
-
-        # Two unplanned failures exceed max_retries=1: no new atomic attack starts and no pass is retried.
-        assert call_order == ["attack_1"]
-        second.run_async.assert_not_called()
-        assert raised.value.incomplete_count == 2
-        [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[runner.scenario_result_id]
-        )
-        assert stored.scenario_run_state == ScenarioRunState.FAILED
-        assert stored.number_tries == 1
-
-    async def test_each_run_async_call_starts_with_a_fresh_budget(self, mock_objective_target):
+    async def test_each_run_async_call_retries_again(self, mock_objective_target):
         call_order: list[str] = []
         attack = create_mock_atomic_attack("attack_1", ["objective1"])
         # The first call's two passes and the second call's first pass leave the objective incomplete.
         attack.run_async = _incomplete_then_complete_run_async(
             attack, objective="objective1", incomplete_calls=3, call_order=call_order
         )
-        scenario = ConcreteScenario(name="Fresh Budget", atomic_attacks_to_return=[attack])
+        scenario = ConcreteScenario(name="Run Twice", atomic_attacks_to_return=[attack])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_retries": 1})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -774,15 +665,13 @@ class TestScenarioFailureBudget:
             await runner.run_async()
         assert call_order == ["attack_1"] * 2
 
-        # The second call gets the full budget again, so its one failure still leaves a retry.
+        # The second call counts its errors from zero, so it retries too.
         result = await runner.run_async()
 
         assert call_order == ["attack_1"] * 4
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
 
-    async def test_a_raising_atomic_attack_uses_a_retry_after_counted_incomplete_objectives(
-        self, mock_objective_target
-    ):
+    async def test_a_raising_atomic_attack_counts_with_the_incomplete_objectives(self, mock_objective_target):
         call_order: list[str] = []
         first = create_mock_atomic_attack("attack_1", ["objective1"])
         first.run_async = _incomplete_then_complete_run_async(
@@ -800,7 +689,7 @@ class TestScenarioFailureBudget:
         with pytest.raises(ExceptionGroup) as raised:
             await runner.run_async()
 
-        # One incomplete objective plus one raising atomic attack are two failures, over max_retries=1.
+        # One incomplete objective plus one raising atomic attack are two errors. The limit is one.
         assert raised.group_contains(ScenarioPartialFailureException)
         assert raised.group_contains(RuntimeError, match="attack crashed")
         assert call_order == ["attack_1"]
@@ -958,10 +847,7 @@ class TestScenarioRetriesOnlyUnfinishedAttempts:
 class TestScenarioResumption:
     """Tests for Scenario resumption after partial failure."""
 
-    @pytest.mark.parametrize("persistent_failure", [False, True], ids=["transient-read", "persistent-read"])
-    async def test_resume_read_failure_never_reexecutes_completed_objectives(
-        self, mock_objective_target, persistent_failure
-    ):
+    async def test_resume_read_failure_never_reexecutes_completed_objectives(self, mock_objective_target):
         completed = create_mock_atomic_attack("completed", ["objective1"])
         pending = create_mock_atomic_attack("pending", ["objective2"])
         completed.run_async = create_mock_run_async([create_attack_result(1)], atomic_attack=completed)
@@ -974,36 +860,24 @@ class TestScenarioResumption:
         (await save_attack_results_to_memory_async([create_attack_result(1)], atomic_attack=completed))
 
         memory = CentralMemory.get_memory_instance()
-        original_get_results = memory.get_attack_results_async
-        reads = 0
-
-        async def read_results_async(**kwargs):
-            nonlocal reads
-            reads += 1
-            if persistent_failure or reads == 1:
-                raise RuntimeError("resume storage unavailable")
-            return await original_get_results(**kwargs)
-
-        with patch.object(memory, "get_attack_results_async", side_effect=read_results_async):
-            if persistent_failure:
-                with pytest.raises(RuntimeError, match="resume storage unavailable"):
-                    await runner.run_async()
-            else:
-                await runner.run_async()
+        read_failure = RuntimeError("resume storage unavailable")
+        with (
+            patch.object(memory, "get_attack_results_async", side_effect=read_failure),
+            pytest.raises(RuntimeError, match="resume storage unavailable"),
+        ):
+            await runner.run_async()
 
         completed.run_async.assert_not_called()
-        assert pending.run_async.call_count == (0 if persistent_failure else 1)
-        assert reads == 2
+        pending.run_async.assert_not_called()
         [stored] = await memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
-        assert stored.number_tries == 2
-        assert stored.scenario_run_state == (
-            ScenarioRunState.FAILED if persistent_failure else ScenarioRunState.COMPLETED
-        )
+        assert stored.scenario_run_state == ScenarioRunState.FAILED
+        assert stored.error_message == "resume storage unavailable"
         assert len(stored.attack_results["completed"]) == 1
-        if persistent_failure:
-            assert completed.objectives == ["objective1"]
-            assert pending.objectives == ["objective2"]
-            assert stored.error_message == "resume storage unavailable"
+
+        await runner.run_async()
+
+        completed.run_async.assert_not_called()
+        pending.run_async.assert_called_once()
 
     async def test_resume_loads_one_result_snapshot_for_all_atomic_attacks(self, mock_objective_target):
         attacks = [create_mock_atomic_attack(f"attack_{i}", [f"objective{i}"]) for i in range(10)]
@@ -1122,7 +996,7 @@ class TestScenarioResumption:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "max_retries": 1,
+                "scenario_error_policy": _ALLOW_ERRORS,
             }
         )
         runner = ScenarioRunner(scenario)
