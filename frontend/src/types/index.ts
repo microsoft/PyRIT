@@ -672,6 +672,12 @@ export interface TargetIdentifier {
 export type RegistryEntryOrigin = 'saved' | 'configuration' | 'temporary'
 
 export interface TargetInstance {
+  /** Whether the capabilities come from detection, instead of being the ones the target declares. */
+  capabilities_detected?: boolean
+  /** Why the latest capability detection failed, so the target kept the capabilities it had. */
+  capability_detection_error?: string | null
+  /** Whether the target waits for capability detection or is being checked now; empty when neither. */
+  capability_detection_state?: 'waiting' | 'checking' | null
   target_registry_name: string
   /** Saved, from the server's configuration, or Temporary. Absent for inner targets. */
   origin?: RegistryEntryOrigin | null
@@ -759,11 +765,14 @@ export interface RegisteredInitializer {
 export interface ConfiguredInitializerSetting {
   initializer_name: string
   parameters?: Record<string, unknown> | null
+  /** Whether it runs in the background: the configuration's setting, or else the initializer's own. */
+  background: boolean
+  /** Position in the configuration file. Background initializers start after the others. */
   order_index: number
 }
 
 export interface InitializerSettingsResponse {
-  /** Read-only initializers from the active `.pyrit_conf`, in run order. */
+  /** Read-only initializers from the active `.pyrit_conf`, in the order it lists them. */
   configured: ConfiguredInitializerSetting[]
 }
 

@@ -72,6 +72,7 @@ def target_mock_factory() -> Callable[[type[PromptTarget]], MagicMock]:
         target = MagicMock(spec=target_type)
         target.generation_ranges = {}
         target.health = None
+        target.capability_detection_error = None
         return target
 
     return _create_target
