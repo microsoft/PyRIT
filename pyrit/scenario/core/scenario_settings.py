@@ -13,6 +13,7 @@ from pyrit.models import (
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
+    ScenarioErrorPolicy,
     SeedGroupQuery,
 )
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from pyrit.converter import Converter
+    from pyrit.models.dataset_limit import ResolvedDatasetLimit
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 
@@ -39,25 +41,28 @@ class ScenarioSettings:
         techniques (Sequence[ScenarioTechnique]): The selected techniques, with groups such as ``default`` expanded.
         technique_converters (Mapping[str, Sequence[Converter]]): The converters the user added to each technique.
         seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): The query to draw seed groups with, or a list
-            that all runs.
+            that all runs. The list is empty when the scenario builds its seed groups from a dataset it reads.
+        max_built_seed_groups (int | None): The most seed groups to keep when the scenario builds them itself. None
+            keeps them all. A query has its own maximum.
         include_baseline (bool): Whether the run also sends each seed group without a technique.
         stop_on_success (bool): Whether each objective stops at the first technique that succeeds.
         incompatible_technique_policy (IncompatibleTechniquePolicy): Whether a technique that can't run is skipped.
         trials_per_objective (int): How many times each technique sends each objective.
         max_concurrency (int): The most objectives to run at once.
-        max_retries (int): How many objectives may fail before the run does.
+        scenario_error_policy (ScenarioErrorPolicy): When the run gives up because of errors.
     """
 
     objective_target: PromptTarget | None = None
     techniques: Sequence[ScenarioTechnique] = ()
     technique_converters: Mapping[str, Sequence[Converter]] = field(default_factory=dict)
     seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup] = field(default_factory=SeedGroupQuery)
+    max_built_seed_groups: int | None = None
     include_baseline: bool = False
     stop_on_success: bool = False
     incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
     trials_per_objective: int = 1
     max_concurrency: int = 4
-    max_retries: int = 0
+    scenario_error_policy: ScenarioErrorPolicy = field(default_factory=ScenarioErrorPolicy)
 
     def __post_init__(self) -> None:
         """
@@ -74,6 +79,14 @@ class ScenarioSettings:
     def technique_names(self) -> list[str]:
         """The selected techniques' names."""
         return list(dict.fromkeys(technique.value for technique in self.techniques))
+
+    @property
+    def max_seed_groups(self) -> ResolvedDatasetLimit:
+        """The most seed groups the run keeps, or ``all`` when it has no limit."""
+        if isinstance(self.seed_groups, SeedGroupQuery):
+            return self.seed_groups.max_seed_groups or "all"
+        limits = [limit for limit in (len(self.seed_groups), self.max_built_seed_groups) if limit]
+        return min(limits, default="all")
 
     @property
     def dataset_names(self) -> list[str]:
@@ -127,6 +140,15 @@ def _resolve_seed_groups(
     default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
     query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
     _require_allowed_options(query, options=options)
+    if not isinstance(default, SeedGroupQuery):
+        if query == SeedGroupQuery(max_seed_groups=query.max_seed_groups):
+            return default
+        # In the ANY mode, the chosen datasets replace the scenario's own seed groups.
+        if options.mode is not DatasetSelectionMode.ANY:
+            raise DatasetConstraintError(
+                "This run builds its seed groups from the scenario's own setting, so it takes only a maximum. Remove "
+                "the chosen datasets and filters, or clear that setting."
+            )
     query = query.with_defaults(default_query)
     _require_allowed_datasets(
         query.dataset_names or [], default_names=default_query.dataset_names or [], options=options
@@ -135,7 +157,10 @@ def _resolve_seed_groups(
 
 
 def _get_selection_problem(
-    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, options: ScenarioDatasetOptions
+    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup],
+    *,
+    options: ScenarioDatasetOptions,
+    required_datasets: Sequence[str],
 ) -> str | None:
     """
     Say what the user still has to choose before a new run has anything to attack.
@@ -143,12 +168,14 @@ def _get_selection_problem(
     Args:
         seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): What the run uses.
         options (ScenarioDatasetOptions): What the scenario lets a run choose.
+        required_datasets (Sequence[str]): The datasets the run reads in full. A scenario can build its seed groups
+            from one, so with any, the list can be empty.
 
     Returns:
         str | None: What is missing, or None.
     """
     if not isinstance(seed_groups, SeedGroupQuery):
-        return None if seed_groups else "seed_groups needs at least one seed group."
+        return None if seed_groups or required_datasets else "seed_groups needs at least one seed group."
     names = seed_groups.dataset_names or []
     if len(names) >= (options.min_selected or 1):
         return None
@@ -160,17 +187,25 @@ def _get_selection_problem(
 
 
 def _describe_seed_groups(
-    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup], *, required_datasets: Sequence[str] = ()
+    seed_groups: SeedGroupQuery | Sequence[AttackSeedGroup],
+    *,
+    required_datasets: Sequence[str] = (),
+    maximum: ResolvedDatasetLimit | None = None,
 ) -> ScenarioDatasetSettings:
     """
     Describe a query or a list for the launch form.
+
+    Args:
+        seed_groups (SeedGroupQuery | Sequence[AttackSeedGroup]): The query or list.
+        required_datasets (Sequence[str]): The datasets to read in full.
+        maximum (ResolvedDatasetLimit | None): The most of a list that the run keeps. None for all of it.
 
     Returns:
         ScenarioDatasetSettings: The description. A list has no datasets, and its length is its maximum.
     """
     if not isinstance(seed_groups, SeedGroupQuery):
         return ScenarioDatasetSettings(
-            required_datasets=list(required_datasets), max_seed_groups=len(seed_groups) or "all"
+            required_datasets=list(required_datasets), max_seed_groups=maximum or len(seed_groups) or "all"
         )
     return ScenarioDatasetSettings(
         required_datasets=list(required_datasets),

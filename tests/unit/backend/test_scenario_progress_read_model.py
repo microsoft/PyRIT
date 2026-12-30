@@ -45,6 +45,7 @@ from pyrit.models import (
     ComponentIdentifier,
     Message,
     ScenarioAttackResultDelta,
+    ScenarioErrorPolicy,
     ScenarioObjectiveScorerMetrics,
     ScenarioProgressResult,
     ScenarioRunPlan,
@@ -1142,8 +1143,8 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
             ScenarioRunPlanAtomicGroup(
                 id=f"trial-{index}",
                 atomic_attack_name=f"trial-{index}",
-                display_group="expected: REFUSE",
-                technique_name="direct",
+                display_group="prompt_sending",
+                technique_name="prompt_sending",
                 technique_eval_hash="eval",
                 seed_group_ids=seed_ids,
             )
@@ -1153,8 +1154,8 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
             ScenarioRunPlanAtomicGroup(
                 id="allow",
                 atomic_attack_name="allow",
-                display_group="expected: ALLOW",
-                technique_name="direct",
+                display_group="over-refusal",
+                technique_name="prompt_sending",
                 technique_eval_hash="eval",
                 seed_group_ids=["allow-seed"],
             )
@@ -1203,7 +1204,7 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
         objective_scorer_identifier=None,
         technique_details_by_group={},
     )
-    refuse = next(group for group in summary.display_groups if group.display_group == "expected: REFUSE")
+    refuse = next(group for group in summary.display_groups if group.display_group == "prompt_sending")
     assert refuse.objectives is not None
     assert refuse.objectives.outcomes.successes == 6
     assert refuse.objectives.outcomes.total_decided == 14
@@ -1215,7 +1216,7 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
     assert refuse.outcomes.errors == 0
     assert refuse.errors == refuse.retries == 17
     assert refuse.objectives.planned == refuse.objectives.completed == 14
-    allow = next(group for group in summary.display_groups if group.display_group == "expected: ALLOW")
+    allow = next(group for group in summary.display_groups if group.display_group == "over-refusal")
     assert allow.objectives is not None
     assert allow.objectives.outcomes.successes == allow.objectives.outcomes.total_decided == 1
     assert allow.objectives.planned == allow.objectives.completed == 1
@@ -1597,7 +1598,9 @@ async def _run_and_read_progress_async(
 ) -> tuple[ScenarioProgressSnapshot, ScenarioRunPlan, str]:
     """Initialize and run a real scenario, then read its persisted plan and rows through the read model."""
     scenario = _RoleScenario(build_atomic_attacks=build_atomic_attacks)
-    scenario.set_params_from_args(args={"objective_target": target})
+    scenario.set_params_from_args(
+        args={"objective_target": target, "scenario_error_policy": ScenarioErrorPolicy(max_error_percent=0)}
+    )
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     if expect_partial_failure:

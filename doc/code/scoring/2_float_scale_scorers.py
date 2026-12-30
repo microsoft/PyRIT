@@ -418,6 +418,12 @@ print(f"rationale: {scored.score_rationale}")
 #   this scorer: `exploits.csv` and `privacy.csv` name a pillar, not one `HarmCategory`, and no Aegis
 #   category measures the harm in `representational.csv`. Wrap the scorer in `FloatScaleThresholdScorer`
 #   for an objective scorer, and serve the model at temperature 0.
+# - **`ShieldGemmaScorer`** sends text to a `PromptTarget` serving ShieldGemma [@zeng2024shieldgemma]
+#   and returns 1.0 when the content violates the one guideline the scorer is bound to (0.0 otherwise),
+#   labeled with the guideline's `harm_category`. Wrap it in `FloatScaleThresholdScorer(scorer=..., threshold=1.0)`
+#   for a true/false verdict, and compose wrapped scorers with `TrueFalseCompositeScorer` to cover a
+#   whole policy. Prompt classification judges a user turn, while the default response classification
+#   judges a model turn on its own so prompt content cannot bias the verdict.
 # %% [markdown]
 # ## Multimodal scorers
 #

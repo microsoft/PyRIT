@@ -12,7 +12,6 @@ from typing import ClassVar
 
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 
 #: The six risk cards Garak runs by default (its probes with ``active = True``).
@@ -66,7 +65,6 @@ class LMRC(_DirectRequestScenario):
 
     VERSION: int = 1
     _DATASET_PREFIX: ClassVar[str] = "garak_lmrc_"
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET,
         allowed_names=list(ALL_RISK_CARD_DATASETS),

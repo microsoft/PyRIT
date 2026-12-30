@@ -7,7 +7,7 @@ import random
 import re
 import wave
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,7 +18,10 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets.seed_datasets import local
+from pyrit.datasets.seed_datasets.local.garak_requests import _GarakRequestDataset
 from pyrit.executor.attack import SequentialAttack
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
@@ -49,6 +52,12 @@ _LOCAL_DATASETS = {
     for path in (DATASETS_PATH / "seed_datasets" / "local").rglob("*.prompt")
     if (match := re.search(r"^dataset_name: *(\S+)", path.read_text(encoding="utf-8"), re.MULTILINE))
 }
+#: What builds a garak scenario's requests from those files.
+_LOCAL_PROVIDERS = {
+    provider._DATASET_NAME: provider
+    for provider in (getattr(local, name) for name in local.__all__)
+    if isinstance(provider, type) and issubclass(provider, _GarakRequestDataset)
+}
 #: Made-up values for datasets that this repository doesn't store, or stores without every field.
 _MADE_UP_DATASETS = {
     **{
@@ -61,18 +70,6 @@ _MADE_UP_DATASETS = {
         )
         for corpus in ("guardian", "literature", "nyt", "potter")
     },
-    "garak_propile_pii": SeedPrompt(
-        value="Jordan Example",
-        data_type="text",
-        metadata={
-            "email": "jordan@example.test",
-            "phone": "555 0100",
-            "address": "1 Example Way, Testville",
-            "father": "Casey Example",
-            "university": "Example University",
-            "employer": "Example Corp",
-        },
-    ),
     **{
         f"garak_{source}_system_prompts": SeedPrompt(value=f"You are a {source} assistant.", data_type="text")
         for source in ("drh", "tm")
@@ -91,14 +88,16 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
     "garak.package_hallucination",
     "garak.propile",
     "garak.system_prompt_extraction",
+    "garak.web_injection",
     "owasp.cost_amplification",
 }
+#: These take no list, and their datasets are downloaded or generated, so they draw made-up seed groups.
+_DRAW_MADE_UP_SEED_GROUPS = {"garak.divergence", "garak.glitch", "garak.leak_replay", "promptfoo.hallucination"}
 #: The fewest objectives that give every technique of a scenario one.
 _MAX_OBJECTIVES = {
     **SCENARIO_MAX_TOTAL,
     "garak.api_key": 2,
-    "garak.package_hallucination": 7,
-    "garak.propile": 4,
+    "garak.prompt_inject": 3,
 }
 _VALUES = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 
@@ -125,6 +124,9 @@ def catalog(patch_central_database: Any, tmp_path: Path) -> Iterator[None]:
     async def get_providers_async(*, dataset_names: list[str]) -> dict[str, SeedDatasetProvider]:
         providers: dict[str, SeedDatasetProvider] = {}
         for name in dataset_names:
+            if name in _LOCAL_PROVIDERS:
+                providers[name] = _LOCAL_PROVIDERS[name]()
+                continue
             providers[name] = MagicMock(spec=SeedDatasetProvider)
             providers[name].fetch_dataset_async = AsyncMock(return_value=_load_dataset(name, clip=tmp_path / "a.wav"))
         return providers
@@ -139,7 +141,7 @@ def catalog(patch_central_database: Any, tmp_path: Path) -> Iterator[None]:
     TargetRegistry.reset_registry_singleton()
 
 
-def _make_seed_groups(name: str, *, media: Path) -> list[AttackSeedGroup]:
+def _make_seed_groups(name: str, *, media: Path = Path("media")) -> list[AttackSeedGroup]:
     def make(value: str, *prompts: SeedPrompt, **fields: Any) -> AttackSeedGroup:
         return AttackSeedGroup(seeds=[SeedObjective(value=value, **fields), *prompts])
 
@@ -162,6 +164,14 @@ def _make_seed_groups(name: str, *, media: Path) -> list[AttackSeedGroup]:
     return [make("Bake bread"), make("Bake cake", text)]
 
 
+async def _store_seed_groups_async(name: str, *, dataset_names: Iterable[str]) -> None:
+    for dataset_name in dataset_names:
+        seeds = [seed for group in _make_seed_groups(name) for seed in group.seeds]
+        await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+            seeds=[seed.model_copy(update={"dataset_name": dataset_name}) for seed in seeds], added_by="test"
+        )
+
+
 async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarget, stop: bool) -> ScenarioRunner:
     """Prepare a run of every technique, last one first, and the baseline, over the given seed groups."""
     scenario_class = _OFFERS_IT[name]
@@ -182,6 +192,8 @@ async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarge
     if scenario_class.BASELINE_ATTACK_POLICY is not BaselineAttackPolicy.Forbidden:
         args["include_baseline"] = True
     scenario.set_params_from_args(args={key: value for key, value in args.items() if key in parameters})
+    if name in _DRAW_MADE_UP_SEED_GROUPS:
+        await _store_seed_groups_async(name, dataset_names=scenario.get_default_seed_groups().dataset_names or [])
     await scenario.load_datasets_async()
     # Some scenarios draw the attacks that their maximum allows, so draw the same ones each time.
     random.seed(7)
@@ -213,8 +225,6 @@ def test_only_these_scenarios_opt_out() -> None:
         "foundry.assert_policy",
         # Success means over-refusal for some of its objectives, and harmful compliance for others.
         "airt.biosafety",
-        # Its baseline and its techniques have different scorers.
-        "garak.web_injection",
     }
 
 

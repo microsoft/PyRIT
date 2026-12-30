@@ -79,11 +79,14 @@ class Execute(Scenario):
 
     Optionally continue from a stored conversation without changing the source.
     Retry on Objective Failure repeats the technique with fresh execution state and
-    stops on success. Max Retries handles execution errors separately.
+    stops on success. The scenario error policy handles execution errors separately.
     """
 
     VERSION: int = 2
-    EXACT_SELECTION_UNSUPPORTED_REASON = "Execute runs one free-text objective, not a list of seed groups."
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Execute runs one objective from its own parameters; to run a list of seed groups with one technique, use "
+        "technique.sweep."
+    )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.FIXED, total_limit=False, supports_overrides=False

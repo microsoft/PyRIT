@@ -326,7 +326,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             default_objective_scorer_identifier=scorer.get_identifier() if isinstance(scorer, Scorer) else None,
             aggregate_techniques=aggregate_techniques,
             aggregate_technique_expansions=aggregate_technique_expansions,
-            default_datasets=(*dataset_defaults.required_datasets, *dataset_defaults.dataset_names),
+            default_datasets=(*instance.get_required_datasets(), *dataset_defaults.dataset_names),
             dataset_options=instance.get_dataset_options(),
             dataset_defaults=dataset_defaults,
             supported_parameters=supported_parameters,
@@ -410,7 +410,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         2. **set parameters** — the scenario-specific declared parameters
            (``scenario_params``) and the common run-resolved parameters
            (``initialize_kwargs`` — ``objective_target``, ``scenario_techniques``,
-           ``seed_groups``, ``max_concurrency``, ``max_retries``,
+           ``seed_groups``, ``max_concurrency``, ``scenario_error_policy``,
            ``memory_labels``, ``include_baseline``) are merged into a single
            ``Scenario.set_params_from_args`` call, so every value flows through the
            one coerce/validate/inject-defaults path,

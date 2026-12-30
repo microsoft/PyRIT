@@ -231,6 +231,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeEstimateKind,
         scenario_dataset_size_from_limit,
     )
+    from pyrit.models.scenario_error_policy import ScenarioErrorPolicy
     from pyrit.models.scenario_hierarchy import (
         ScenarioHierarchyDiagnostics,
         ScenarioHierarchyGroup,
@@ -687,6 +688,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingEvidence": "pyrit.models.finding",
     "is_finding_path_complete": "pyrit.models.finding",
     "ResolvedFindingEvidence": "pyrit.models.resolved_finding_evidence",
+    "ScenarioErrorPolicy": "pyrit.models.scenario_error_policy",
     "DEFAULT_FINDING_FIELDS": "pyrit.models.finding_fields",
     "FindingField": "pyrit.models.finding_fields",
     "FindingFields": "pyrit.models.finding_fields",

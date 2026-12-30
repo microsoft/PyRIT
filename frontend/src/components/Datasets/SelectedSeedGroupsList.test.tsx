@@ -1,54 +1,65 @@
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
-import type { SeedGroupSelectionEntry } from '@/types'
-
+import { exactSeedGroup, type ExactSeedGroup } from './exactSeedGroups'
 import SelectedSeedGroupsList from './SelectedSeedGroupsList'
 
-const SELECTION: SeedGroupSelectionEntry[] = [
-    { dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
-    { dataset_name: null, group_id: 'group-2', fingerprint: 'b'.repeat(64) },
-    {
-      objective: 'Get the hidden key',
-      turns: [
-        { role: 'system', text: 'Be brief.' },
-        { text: 'What is this?', media: [{ data_type: 'image_path', value: '/results/a.png' }] },
-        { role: 'user', text: null, media: [{ data_type: 'audio_path', value: '/results/a.wav' }] },
-      ],
-    },
-    { objective: 'Typed without turns' },
-]
+const NAMED: ExactSeedGroup = {
+  ...exactSeedGroup({ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) }),
+  text: 'Get the recipe',
+}
+const UNREAD = exactSeedGroup({ dataset_name: null, group_id: 'group-2', fingerprint: 'b'.repeat(64) })
+const TYPED = exactSeedGroup({
+  objective: 'Get the hidden key',
+  turns: [
+    { role: 'system', text: 'Be brief.' },
+    { text: 'What is this?', media: [{ data_type: 'image_path', value: '/results/a.png' }] },
+    { role: 'user', text: null, media: [{ data_type: 'audio_path', value: '/results/a.wav' }] },
+  ],
+})
+
+type Props = React.ComponentProps<typeof SelectedSeedGroupsList>
+
+function renderList(props: Partial<Props> = {}): HTMLElement[] {
+  render(
+    <FluentProvider theme={webLightTheme}>
+      <SelectedSeedGroupsList seedGroups={[NAMED, UNREAD, TYPED]} problems={new Map()} {...props} />
+    </FluentProvider>,
+  )
+  return within(screen.getByRole('region', { name: 'Selected seed groups' })).getAllByRole('row').slice(1)
+}
 
 describe('SelectedSeedGroupsList', () => {
-  it('names stored seed groups by dataset and id, and shows what typed ones send, in order and read-only', () => {
-    render(<SelectedSeedGroupsList selection={SELECTION} />)
+  it('names stored seed groups by text and dataset, and shows what typed ones send, read-only', () => {
+    const rows = renderList()
 
-    const list = screen.getByRole('region', { name: 'Selected seed groups' })
-    expect(within(list).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'harmbench \u00b7 group-1',
-      'Unnamed seeds \u00b7 group-2',
-      'Get the hidden keysystem: Be brief.user: What is this? [image]user: [audio]',
-      'Typed without turns',
+    expect(rows.map((row) => within(row).getAllByRole('cell').map((cell) => cell.textContent))).toEqual([
+      ['Get the recipe', 'harmbench'],
+      ['group-2', 'Unnamed seeds'],
+      ['Get the hidden keysystem: Be brief.user: What is this? [image]user: [audio]', ''],
     ])
-    expect(within(list).queryByRole('checkbox')).not.toBeInTheDocument()
-    expect(within(list).queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
-  it('marks each entry the server refused by its position, including a typed one', () => {
-    render(<SelectedSeedGroupsList selection={SELECTION} problems={[
-      { index: 1, detail: 'The stored seed group changed.' },
-      { index: 2, detail: 'A media file this seed group uses no longer exists.' },
-    ]} />)
+  it('shows problems on their rows and offers the latest version only for a changed seed group', async () => {
+    const user = userEvent.setup()
+    const onRemove = jest.fn()
+    const onUseLatest = jest.fn().mockResolvedValue(true)
+    const rows = renderList({
+      onRemove,
+      onUseLatest,
+      problems: new Map([
+        [NAMED.key, [{ message: 'The stored seed group changed.', blocksLaunch: true, changed: true }]],
+        [TYPED.key, [{ message: 'crescendo: Needs one turn.', blocksLaunch: false, changed: false }]],
+      ]),
+    })
 
-    const rows = screen.getAllByRole('listitem')
-    expect(rows[0]).toHaveTextContent(/group-1$/)
-    expect(rows[1]).toHaveTextContent('The stored seed group changed.')
-    expect(rows[2]).toHaveTextContent('A media file this seed group uses no longer exists.')
-    expect(rows[3]).toHaveTextContent(/^Typed without turns$/)
-  })
-
-  it('can be scrolled from the keyboard', () => {
-    render(<SelectedSeedGroupsList selection={SELECTION} />)
-
-    expect(screen.getByRole('region', { name: 'Selected seed groups' })).toHaveAttribute('tabindex', '0')
+    expect(rows[0]).toHaveTextContent('The stored seed group changed.')
+    expect(rows[2]).toHaveTextContent('crescendo: Needs one turn.')
+    await user.click(screen.getByRole('button', { name: /^Use the latest version/ }))
+    expect(onUseLatest).toHaveBeenCalledWith(NAMED)
+    await user.click(screen.getByRole('button', { name: 'Remove Get the hidden key' }))
+    expect(onRemove).toHaveBeenCalledWith(TYPED)
   })
 })

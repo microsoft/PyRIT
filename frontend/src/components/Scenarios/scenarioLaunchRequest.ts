@@ -13,14 +13,15 @@ import type {
 } from '@/types'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
+import { errorSettingFields, type ScenarioErrorSetting } from './scenarioErrorSetting'
 
 /**
  * Common/opaque parameters the base scenario declares via
  * `scenario_parameters.get_common_parameters` (plus Execute's `local_technique_factory`),
  * hidden from the dynamic scenario-specific parameter list. The launch form exposes a
  * purpose-built control for most (target, techniques, datasets, labels, operation,
- * concurrency, retries, baseline); `technique_converters` and the configured
- * `scoring_target` have none.
+ * concurrency, error policy, baseline); `technique_converters`, the configured
+ * `scoring_target`, and the deprecated `max_retries` have none.
  *
  * `incompatible_technique_policy`, `trials_per_objective`, and `stop_on_success` are deliberately absent:
  * they have no purpose-built controls, so their dynamic fields are the only way to set them.
@@ -35,16 +36,14 @@ const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
   'memory_labels',
   'operation_id',
   'max_concurrency',
+  'scenario_error_policy',
   'max_retries',
   'include_baseline',
 ])
 
 export const MIN_MAX_CONCURRENCY = 1
 export const MAX_MAX_CONCURRENCY = 100
-export const MIN_MAX_RETRIES = 0
-export const MAX_MAX_RETRIES = 20
 export const DEFAULT_MAX_CONCURRENCY = 10
-export const DEFAULT_MAX_RETRIES = 0
 export const CONVERSATION_PARAMETER_NAMES = new Set(['prepended_conversation_id', 'apply_converters_to_prepended_history'])
 export const OBJECTIVE_PARAMETER_NAMES = new Set(['objective', 'harm_categories'])
 
@@ -100,13 +99,6 @@ export function omittedLinkedDatasetsMessage(names: readonly string[]): string {
     : `The linked datasets ${labels} aren't stored datasets this scenario can use, so they weren't selected.`
 }
 
-/** What the form shows instead of the dataset table while exact seed groups replace the datasets. */
-export function exactSelectionSummary(count: number): string {
-  const seedGroups = count === 1 ? 'the 1 seed group' : `the ${count} seed groups`
-  return `This scan runs ${seedGroups} selected for the saved run. `
-    + "Dataset sources, limits, and filters don't apply."
-}
-
 /**
  * The scenario-specific parameters the launch form and the preset editor render, without the
  * common ones. Both forms share this one filter so a field hidden from one stays hidden from the other.
@@ -145,7 +137,7 @@ export interface ScenarioLaunchInput {
    */
   presetScenarioParams?: Record<string, unknown>
   seedGroupEdits: SeedGroupQuery
-  /** A saved run's exact list, sent as is in place of the query; null otherwise. */
+  /** The exact list, sent in place of the query; null while the form draws from datasets. */
   seedGroupList?: SeedGroupSelectionEntry[] | null
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
@@ -167,7 +159,7 @@ export interface ScenarioLaunchInput {
   scorerError?: string | undefined
   operationId: string | null
   maxConcurrency: number
-  maxRetries: number
+  scenarioErrorPolicy: ScenarioErrorSetting | null
   labels: Record<string, string>
 }
 
@@ -246,6 +238,7 @@ export function buildEstimateRequest({
   if (supportsSeedGroups && seedGroupList === null) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
+  if (seedGroupList?.length === 0) addProblem('datasets', 'Add at least one seed group.')
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
   addProblem('scorer', scorerError)
@@ -332,18 +325,6 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
       message: `Max concurrency must be an integer from ${MIN_MAX_CONCURRENCY} to ${MAX_MAX_CONCURRENCY}.`,
     })
   }
-  if (
-    supportsParameter(input.scenario, 'max_retries') && (
-      !Number.isInteger(input.maxRetries)
-      || input.maxRetries < MIN_MAX_RETRIES
-      || input.maxRetries > MAX_MAX_RETRIES
-    )
-  ) {
-    problems.push({
-      field: null,
-      message: `Max retries must be an integer from ${MIN_MAX_RETRIES} to ${MAX_MAX_RETRIES}.`,
-    })
-  }
   if (!estimateResult.ok || problems.length > 0) return { ok: false, problems: orderedProblems(problems) }
 
   const request: RunScenarioRequest = {
@@ -355,8 +336,8 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
   if (supportsParameter(input.scenario, 'max_concurrency')) {
     request.max_concurrency = input.maxConcurrency
   }
-  if (supportsParameter(input.scenario, 'max_retries')) {
-    request.max_retries = input.maxRetries
+  if (supportsParameter(input.scenario, 'scenario_error_policy')) {
+    Object.assign(request, errorSettingFields(input.scenarioErrorPolicy))
   }
   if (supportsParameter(input.scenario, 'memory_labels')) {
     request.labels = input.labels

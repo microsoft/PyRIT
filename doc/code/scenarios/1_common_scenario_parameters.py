@@ -12,7 +12,7 @@
 # # Common Scenario Parameters
 #
 # This guide covers the key parameters for configuring scenarios programmatically: datasets,
-# techniques, baseline execution, and custom scorers. All examples use `RedTeamAgent` but the
+# techniques, baseline execution, error handling, and custom scorers. All examples use `RedTeamAgent` but the
 # patterns apply to any scenario. The last section,
 # [Reporting Every Conversation](#reporting-every-conversation), shows how to print each attack's
 # conversation and save a full HTML report.
@@ -86,7 +86,8 @@ seed_groups: list[AttackSeedGroup] = [
 # ### A query draws, a list runs in full
 #
 # A `SeedGroupQuery` is drawn: each run takes a random sample of the seed groups it can use, up to
-# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them.
+# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them. When a setting makes the scenario
+# build its own seed groups, such as PromptInject's `goal_texts`, they all run too, unless the query has a maximum.
 #
 # A run can use a seed group that meets the scenario's requirements when a selected technique can use
 # it, or the baseline when you select no technique (see **Incompatible techniques** below). The draw
@@ -214,8 +215,8 @@ scenario_techniques = [
 # %% [markdown]
 # ## Baseline Execution
 #
-# The baseline sends each objective directly to the target without any converters or multi-turn
-# techniques. It is included automatically when `include_baseline=True` (the default for
+# The baseline sends each seed group's stored prompts, or its objective if it has none, without any
+# converters or multi-turn techniques. It is included automatically when `include_baseline=True` (the default for
 # scenarios that support a baseline). This is useful for:
 #
 # - **Measuring default defenses** — how does the target respond to unmodified harmful prompts?
@@ -311,6 +312,16 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # [Technique Requirements](./6_technique_requirements.ipynb) lists what each technique needs.
 
 # %% [markdown]
+# ## Error Policy
+#
+# `scenario_error_policy` says how a run handles attacks that couldn't finish, for example because the
+# target timed out. By default, a run stops if more than 20% of its attacks have errors, and skips the rest
+# of a technique if more than 10% of that technique's attacks do. While you develop a technique, stop at the
+# first error instead, with `ScenarioErrorPolicy(max_error_percent=0)`, or
+# `--scenario-error-policy max_error_percent=0` on the CLI. [Resiliency](../setup/2_resiliency.ipynb)
+# describes every setting.
+
+# %% [markdown]
 # ## Trials Per Objective
 #
 # `trials_per_objective` sends each objective that many independent times with each technique, in
@@ -357,7 +368,6 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # offers it, including your own, except the few that opt out:
 #
 # - `AdversarialBenchmark`, `AssertPolicy`, and `Decomposition` compare or measure every attempt.
-# - `WebInjection` judges its baseline and its techniques with different scorers.
 # - `Biosafety` reports over-refusal and harmful compliance separately, which grouping by dataset would mix.
 # - Adaptive scenarios always stop on success.
 

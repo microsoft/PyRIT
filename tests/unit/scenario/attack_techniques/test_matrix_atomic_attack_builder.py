@@ -384,6 +384,17 @@ class TestMatrixBaseline:
         assert result[0].atomic_attack_name == "baseline"
         assert [a.atomic_attack_name for a in result] == ["baseline", "tech_ds"]
 
+    def test_auxiliary_scorers_go_only_to_the_attacks_of_their_dataset(self):
+        factory = _mock_factory(name="tech")
+        extra = SubStringScorer(substring="extra")
+        _builder().build(
+            technique_factories={"tech": factory},
+            dataset_groups={"ds1": [_seed_group(objective="o1")], "ds2": [_seed_group(objective="o2")]},
+            auxiliary_scorers_by_dataset={"ds1": [extra]},
+        )
+        configs = [call.kwargs["attack_scoring_config"] for call in factory.create.call_args_list]
+        assert [config.auxiliary_scorers for config in configs] == [[extra], []]
+
     def test_baseline_omitted_by_default(self):
         builder = _builder()
         result = builder.build(

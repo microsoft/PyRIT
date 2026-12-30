@@ -639,8 +639,13 @@ export interface TargetCapabilities {
   supports_streaming_audio?: boolean
   supports_prefill?: boolean
   supports_temperature?: boolean
+  supports_logprobs?: boolean
+  supports_grammar?: boolean
   /** Whether the target can search the web while it answers, such as for research. */
   supports_web_search?: boolean
+  supports_function_tools?: boolean
+  /** False for a target that only receives requests, such as a file or storage account. */
+  supports_responses?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
   /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
@@ -823,8 +828,8 @@ export type CreateConverterRequest = {
 } | {
   source: SourceInstanceSpec
   params?: never
-  /** Save the copy as its changes, rebuilt from the converter it copies after a restart. */
-  persist?: boolean
+  /** A copy made with `source` is always Temporary. */
+  persist?: never
 })
 
 /** A converter to check before saving it, as a create request would give it. */
@@ -1924,6 +1929,8 @@ export interface SeedGroupSummary {
   attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
+  /** Names this exact version of the seed group, for an exact list. */
+  fingerprint: string
   /** With `editable`: the row's seeds, ready to submit; stored media values are `retain:` handles. */
   editable_seeds?: EditableSeed[] | null
 }
@@ -2020,10 +2027,29 @@ export interface SeedGroupQuery {
   max_seed_groups?: SeedGroupLimit | null
 }
 
+/** One stored seed group, in the version the user was shown. */
+export interface StoredSeedGroupReference {
+  dataset_name: string | null
+  group_id: string
+  fingerprint: string
+}
+
+/** One turn of a typed seed group: text, media, or both. */
+export interface SeedGroupInputTurn {
+  role?: 'user' | 'assistant' | 'system'
+  text?: string | null
+  media?: { data_type: PromptDataType; value: string; mime_type?: string | null }[]
+}
+
+/** A seed group typed in the form. It is saved with the run, not in a dataset. */
+export interface SeedGroupInput {
+  objective: string
+  harm_categories?: string[]
+  turns?: SeedGroupInputTurn[]
+}
+
 /** One entry of an exact selection: a stored seed group or a typed one. */
-export type SeedGroupSelectionEntry =
-  | { dataset_name: string | null; group_id: string; fingerprint: string }
-  | { objective: string; harm_categories?: string[]; turns?: unknown[] }
+export type SeedGroupSelectionEntry = StoredSeedGroupReference | SeedGroupInput
 
 /** A query that seed groups are drawn from, or a list of seed groups that all run. */
 export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
@@ -2032,7 +2058,35 @@ export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
 export interface SeedGroupSelectionProblem {
   /** Position of the entry in `seed_groups`. */
   index: number
+  /** `stale` means that the stored seed group changed, so its latest version can be used instead. */
+  code?: string
   detail: string
+}
+
+/** One seed group that a technique, the baseline, or the scenario won't run as given. */
+export interface SeedGroupIssue {
+  /** Position of the seed group in the list or page the answer is about. */
+  index: number
+  /** Null when the scenario itself refuses the seed group. */
+  technique: string | null
+  outcome: 'skipped' | 'adapted' | 'rejected'
+  reason: string
+}
+
+/** Query for `POST /api/scenarios/catalog/{scenario}/seed-groups/search`: scan settings and filters. */
+export interface ScenarioSeedGroupSearchRequest extends Omit<ScenarioRunSizeEstimateRequest, 'seed_groups'> {
+  dataset_names: string[]
+  search?: string
+  seed_types?: SeedType[]
+  harm_categories?: string[]
+  data_types?: string[]
+  limit?: number
+  cursor?: string
+}
+
+/** A page of stored seed groups, with the issues an exact list of them has. */
+export interface ScenarioSeedGroupSearchResponse extends SeedGroupListResponse {
+  seed_group_issues: SeedGroupIssue[]
 }
 
 export interface SeedGroupDrawDatasetReport {
@@ -2079,6 +2133,8 @@ export interface ScenarioDatasetSettings {
 export interface ScenarioCompatibleDatasetListResponse extends DatasetListResponse {
   /** Stored datasets left out because their contents don't meet the scenario's requirements. */
   incompatible_dataset_names?: string[]
+  /** The listed datasets to search for the seed groups of an exact list. */
+  searchable_dataset_names?: string[]
 }
 
 export interface ScenarioDatasetLoadResponse {
@@ -2106,6 +2162,8 @@ export interface RegisteredScenario {
   default_datasets: string[]
   dataset_options?: ScenarioDatasetOptions
   dataset_defaults?: ScenarioDatasetSettings
+  /** Whether the scenario can run an exact list of seed groups, and how many it can hold. */
+  exact_selection: { unsupported_reason: string | null; max_seed_groups: number }
   baseline_policy: 'enabled' | 'disabled' | 'forbidden'
   include_baseline_by_default: boolean
   uses_default_adversarial_target: boolean
@@ -2323,7 +2381,7 @@ export interface LaunchScenarioSuiteRequest {
   initializers?: string[] | null
   initializer_args?: Record<string, Record<string, unknown>> | null
   max_concurrency?: number | null
-  max_retries?: number | null
+  scenario_error_policy?: ScenarioErrorPolicy | null
   operation_id?: string | null
   labels?: Record<string, string> | null
 }
@@ -2361,6 +2419,8 @@ export interface ScenarioReadiness {
   issues: ScenarioConfigurationIssue[]
   /** Datasets that aren't stored and can be loaded; the selection's contents are checked only once they are. */
   missing_datasets?: string[]
+  /** What the run does with the seed groups of an exact list that it won't run as given. */
+  seed_group_issues?: SeedGroupIssue[]
   /** What a draw of the query keeps and skips now; launch draws again. */
   seed_group_draw?: SeedGroupDrawReport | null
 }
@@ -2410,6 +2470,14 @@ export interface ScenarioSuiteExecutionSummary {
   entries: ScenarioSuiteExecutionEntrySummary[]
 }
 
+/** When a scenario run gives up because of errors. Omitted settings use the defaults. */
+export interface ScenarioErrorPolicy {
+  max_error_percent?: number
+  skip_technique_if_errors_over_percent?: number | null
+  /** null turns this check off. */
+  max_starting_errors?: number | null
+}
+
 export interface RunScenarioRequest {
   /** For a fresh run, save a preparing run first and load its datasets while it starts. */
   prepare_in_background?: boolean
@@ -2423,7 +2491,9 @@ export interface RunScenarioRequest {
   technique_override?: TechniqueOverride | null
   seed_groups?: ScenarioSeedGroups | null
   max_concurrency?: number
-  max_retries?: number
+  scenario_error_policy?: ScenarioErrorPolicy | null
+  /** Deprecated. Only a copy of a run that was saved with it, and never planned, still has it. */
+  max_retries?: number | null
   include_baseline?: boolean | null
   labels?: Record<string, string> | null
   operation_id?: string | null
@@ -3155,6 +3225,23 @@ export interface RestoreFailure {
   message: string
   version: string | null
   dependency: SavedEntryRef | null
+}
+
+/** What a saved target, converter, or scorer is rebuilt from. */
+export interface ComponentRecipe {
+  schema_version: number
+  class_module: string
+  class_name: string
+  params: Record<string, unknown>
+}
+
+/** A saved entry's file. */
+export interface SavedEntryFile<Recipe> {
+  /** Sent back when changing the file, so a file that changed since isn't overwritten; null if it can't be read. */
+  version: string | null
+  /** Why the file can't be used; its recipe isn't given then. */
+  problem: string | null
+  recipe: Recipe | null
 }
 
 export interface RuntimeStatus {

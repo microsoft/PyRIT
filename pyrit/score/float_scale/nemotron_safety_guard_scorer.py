@@ -27,7 +27,7 @@ from pyrit.score.message_scorable_resolver import _AssistantContentMessageResolv
 from pyrit.score.message_scorer import _latest_user_turn_text_async
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
-from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
+from pyrit.score.scorer_evaluation.eval_dataset_files import find_harm_eval_dataset_files
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
 
@@ -96,8 +96,6 @@ _REPORTED_HARM_CATEGORIES: tuple[str, ...] = (
     *dict.fromkeys(name for names in _AEGIS_HARM_CATEGORIES.values() for name in names if name != _OTHER),
     _OTHER,
 )
-
-_EVALUABLE_HARMS = frozenset({"HATE_SPEECH", "INFO_INTEGRITY", "SELF_HARM", "SEXUAL_CONTENT", "VIOLENT_CONTENT"})
 
 
 def _flagged_harm_categories(aegis_categories: Sequence[str]) -> frozenset[str]:
@@ -254,8 +252,8 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
             validator=validator or self._DEFAULT_VALIDATOR,
             message_resolver=_AssistantContentMessageResolver(),
         )
-        if len(self._harm_categories) == 1 and self._harm_categories[0] in _EVALUABLE_HARMS:
-            self.evaluation_file_mapping = harm_eval_dataset_files(self._harm_categories[0])
+        if len(self._harm_categories) == 1:
+            self.evaluation_file_mapping = find_harm_eval_dataset_files(self._harm_categories[0])
 
     def _build_identifier(self) -> ComponentIdentifier:
         """

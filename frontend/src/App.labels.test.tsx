@@ -95,6 +95,7 @@ const SCENARIO: RegisteredScenario = {
   all_techniques: ['test_technique'],
   technique_summaries: [{ name: 'test_technique', description: 'Test technique.', tags: [] }],
   default_datasets: [],
+  exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
   baseline_policy: 'forbidden',
   include_baseline_by_default: false,
   supported_parameters: [],

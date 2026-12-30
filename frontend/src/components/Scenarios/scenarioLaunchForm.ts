@@ -5,14 +5,15 @@ import type {
   RunScenarioRequest,
   ScenarioPresetResponse,
   ScenarioTechniqueSummary,
-  SeedGroupSelectionEntry,
   SeedGroupQuery,
   TargetInstance,
 } from '@/types'
+import { exactSeedGroup, type ExactSeedGroup } from '@/components/Datasets/exactSeedGroups'
 import { sameTarget } from '@/utils/targetIdentity'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
-import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
+import { copiedErrorSetting, type ScenarioErrorSetting } from './scenarioErrorSetting'
+import { DEFAULT_MAX_CONCURRENCY } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
   techniques: ScenarioTechniqueSummary[]
@@ -45,18 +46,22 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
   disabled: boolean
 }
 
+/** Where a scan gets its seed groups: drawn from datasets, or a list that all runs. Only the open tab's are sent. */
+export type SeedGroupTab = 'random' | 'exact'
+
 /** The related launch-form fields that change together through explicit actions. */
 export interface ScenarioLaunchFormState {
   targetName: string
   adversarialTargetName: string
   selectedTechniques: string[]
   baselineChecked: boolean
+  seedGroupTab: SeedGroupTab
   seedGroupEdits: SeedGroupQuery
-  /** A saved run's exact list, sent as is; editing the query drops it. */
-  seedGroupList: SeedGroupSelectionEntry[] | null
+  exactSeedGroups: readonly ExactSeedGroup[]
   datasetProblems: DatasetSettingProblem[]
   maxConcurrency: number
-  maxRetries: number
+  /** Null leaves it to the server, whose initializers may set one. */
+  scenarioErrorPolicy: ScenarioErrorSetting | null
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -80,10 +85,11 @@ export type ScenarioLaunchFormAction =
   | { type: 'toggleTag', memberNames: string[], includesBaseline: boolean, select: boolean }
   | { type: 'clearTechniques', includesBaseline: boolean }
   | { type: 'setSeedGroupEdits', edits: SeedGroupQuery }
+  | { type: 'setSeedGroupTab', tab: SeedGroupTab }
+  | { type: 'changeExactSeedGroups', change: (seedGroups: readonly ExactSeedGroup[]) => readonly ExactSeedGroup[] }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
-  | { type: 'useDatasets' }
   | { type: 'setMaxConcurrency', value: number }
-  | { type: 'setMaxRetries', value: number }
+  | { type: 'setScenarioErrorPolicy', policy: ScenarioErrorSetting | null }
   | { type: 'setParam', name: string, value: ParameterFormValue }
   | { type: 'clearPrependedConversation' }
 
@@ -103,8 +109,8 @@ interface InitialFormInput {
   /** A saved run to start from. Its values win over the preset's. Seeds initial state only. */
   initialRun?: RunScenarioRequest | undefined
   /**
-   * Dataset names a link preselected. When given, they replace the datasets or the exact list from the saved
-   * run or preset; the query's other settings, such as the maximum, still apply.
+   * Dataset names a link preselected. When given, they replace the datasets from the saved run or preset, and the
+   * form opens on them; the query's other settings, such as the maximum, still apply.
    */
   datasetNames?: readonly string[]
 }
@@ -116,11 +122,13 @@ function defaultTargetName(target: TargetInstance | null, available: TargetInsta
 function initialSeedGroups(
   saved: RunScenarioRequest['seed_groups'],
   datasetNames: readonly string[] | undefined,
-): Pick<ScenarioLaunchFormState, 'seedGroupEdits' | 'seedGroupList'> {
-  const list = Array.isArray(saved) ? saved : null
+): Pick<ScenarioLaunchFormState, 'seedGroupTab' | 'seedGroupEdits' | 'exactSeedGroups'> {
   const query = saved && !Array.isArray(saved) ? saved : {}
-  if (datasetNames === undefined) return { seedGroupEdits: query, seedGroupList: list }
-  return { seedGroupEdits: { ...query, dataset_names: [...datasetNames] }, seedGroupList: null }
+  return {
+    seedGroupTab: Array.isArray(saved) && datasetNames === undefined ? 'exact' : 'random',
+    seedGroupEdits: datasetNames === undefined ? query : { ...query, dataset_names: [...datasetNames] },
+    exactSeedGroups: Array.isArray(saved) ? saved.map(exactSeedGroup) : [],
+  }
 }
 
 export function initialScenarioLaunchForm({
@@ -148,7 +156,7 @@ export function initialScenarioLaunchForm({
     ...initialSeedGroups(initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames),
     datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
-    maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,
+    scenarioErrorPolicy: copiedErrorSetting(initialRun),
     scenarioParamValues: getInitialFormValues(dynamicParameters, {
       ...(preset?.preset.scenario_params ?? {}),
       ...(initialRun?.scenario_params ?? {}),
@@ -226,15 +234,17 @@ export function reduceScenarioLaunchForm(
         baselineChecked: action.includesBaseline ? false : state.baselineChecked,
       }
     case 'setSeedGroupEdits':
-      return { ...state, seedGroupEdits: action.edits, seedGroupList: null }
+      return { ...state, seedGroupEdits: action.edits }
+    case 'setSeedGroupTab':
+      return { ...state, seedGroupTab: action.tab }
+    case 'changeExactSeedGroups':
+      return { ...state, exactSeedGroups: action.change(state.exactSeedGroups) }
     case 'setDatasetProblems':
       return { ...state, datasetProblems: action.problems }
-    case 'useDatasets':
-      return { ...state, seedGroupEdits: {}, seedGroupList: null }
     case 'setMaxConcurrency':
       return { ...state, maxConcurrency: action.value }
-    case 'setMaxRetries':
-      return { ...state, maxRetries: action.value }
+    case 'setScenarioErrorPolicy':
+      return { ...state, scenarioErrorPolicy: action.policy }
     case 'setParam':
       return { ...state, scenarioParamValues: { ...state.scenarioParamValues, [action.name]: action.value } }
     case 'clearPrependedConversation':

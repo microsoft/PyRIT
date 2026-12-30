@@ -292,7 +292,7 @@ describe('Configuration', () => {
     await user.click(await screen.findByRole('button', { name: 'Discard and reload' }))
     expect(await screen.findByText('Recovery read failed.')).toBeInTheDocument()
     expect(editor).toHaveValue('operator: alice\n# draft')
-    expect(screen.getByRole('button', { name: 'Reload from disk' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Reload from disk' })).toBeEnabled()
     mockedConfigurationApi.updateContent.mockResolvedValueOnce({
       content: 'operator: alice\n# draft', source: 'review.yaml', version: 'saved-v2',
       live_reinitialization_enabled: false,
