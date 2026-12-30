@@ -1802,7 +1802,7 @@ class TestTargetRoutes:
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_list_targets_includes_target_specific_params(self, client: TestClient) -> None:
-        """Test that target_specific_params (e.g. reasoning_effort) are included in list response."""
+        """Test that target_specific_params (e.g. reasoning_summary) are included in list response."""
         with patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service:
             mock_service = MagicMock()
             mock_service.list_targets_async = AsyncMock(
@@ -1815,10 +1815,10 @@ class TestTargetRoutes:
                                 endpoint="https://api.openai.com",
                                 model_name="o3",
                                 temperature=1.0,
+                                reasoning_effort="high",
                             ),
                             capabilities=TargetCapabilities(supports_multi_turn=True),
                             target_specific_params={
-                                "reasoning_effort": "high",
                                 "reasoning_summary": "auto",
                                 "max_output_tokens": 4096,
                             },
@@ -1834,7 +1834,7 @@ class TestTargetRoutes:
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
             target = data["items"][0]
-            assert target["target_specific_params"]["reasoning_effort"] == "high"
+            assert target["identifier"]["reasoning_effort"] == "high"
             assert target["target_specific_params"]["reasoning_summary"] == "auto"
             assert target["target_specific_params"]["max_output_tokens"] == 4096
 

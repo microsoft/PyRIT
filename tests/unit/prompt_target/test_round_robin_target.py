@@ -11,7 +11,13 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
 from pyrit.models import CapabilityName, Message, PromptDataType
-from pyrit.prompt_target import OpenAIChatTarget, RoundRobinTarget, TargetCapabilities, TargetConfiguration
+from pyrit.prompt_target import (
+    OpenAIChatTarget,
+    OpenAIResponseTarget,
+    RoundRobinTarget,
+    TargetCapabilities,
+    TargetConfiguration,
+)
 
 # ── Construction validation ──────────────────────────────────────────────────
 
@@ -719,6 +725,18 @@ def test_init_rejects_mismatched_temperature():
 
     with pytest.raises(ValueError, match="temperature"):
         _validate_behavioral_consistency([t1, t2])
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("other", [None, "low"])
+def test_init_rejects_mismatched_reasoning_effort(other: str | None) -> None:
+    def target(name: str, effort: str | None) -> OpenAIResponseTarget:
+        return OpenAIResponseTarget(
+            endpoint=f"https://{name}.test/v1", api_key="key", model_name="gpt-5", reasoning_effort=effort
+        )
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        RoundRobinTarget(targets=[target("east", "high"), target("west", other)])
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -551,8 +551,8 @@ def _validate_behavioral_consistency(targets: list[PromptTarget]) -> None:
     Validate that all inner targets have the same behavioral parameters for
     scorer and attack evaluation purposes.
 
-    Checks the params that affect model output quality (underlying_model_name,
-    temperature, top_p). These must be identical across targets because the
+    Checks the params that count toward evaluation (``TARGET_EVAL_PARAMS``).
+    These must be identical across targets because the
     round-robin distributes requests arbitrarily — inconsistent behavioral
     params would make scorers non-comparable. This validation allows users
     to evaluate round-robin targets for scoring and attack evaluation with confidence

@@ -662,7 +662,9 @@ export interface TargetIdentifier {
   underlying_model_name?: string | null
   temperature?: number | null
   top_p?: number | null
+  reasoning_effort?: string | null
   max_requests_per_minute?: number | null
+  http_request_fingerprint?: string | null
   // Promoted + target-specific constructor params are inlined at the top level;
   // inner target identifiers live under `__children__`.
   [key: string]: unknown
