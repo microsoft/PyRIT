@@ -201,7 +201,9 @@ A [`ComponentIdentifier`](../../../pyrit/models/identifiers/component_identifier
 
 The same configuration always gives the same hash, and a changed setting gives a different one.
 
-Target identifiers never record credentials, including credentials passed through `extra_body_parameters` (for example an `Authorization` entry in `extra_headers`). Earlier versions recorded those, so after upgrading, a target that passes credentials this way gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain those credentials, so rotate them.
+Target identifiers leave out credential headers, whether set in an `HTTPTarget` request, passed as `headers`, or passed through `extra_body_parameters` (for example an `Authorization` or `X-Auth-Token` entry in `extra_headers`). A header is treated as a credential when its name is a well-known credential header or contains a credential term such as `key`, `token`, `secret`, or `auth` as a word, at the end of one, or in a common compound such as `accessTokenValue`. Two targets that differ only in such headers, including non-secret ones such as `X-Max-Tokens`, share a hash.
+
+Earlier versions included some of these headers, so after upgrading, a target that uses them gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain credentials passed through `extra_body_parameters` or `LiteLLMDecisionTarget` `headers`, so rotate them. `HTTPTarget` identifiers record request headers only as part of a hash, so they never contained these values.
 
 ### Composite Identifiers
 
