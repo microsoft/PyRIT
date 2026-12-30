@@ -4,7 +4,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar
 
@@ -139,8 +139,10 @@ CREDENTIAL_NAME_TOKENS: frozenset[str] = frozenset(
         "password",
         "passwords",
         "passwd",
+        "passphrase",
         "pwd",
         "auth",
+        "authentication",
         "authorization",
         "credential",
         "credentials",
@@ -156,15 +158,28 @@ CREDENTIAL_NAME_TOKENS: frozenset[str] = frozenset(
     }
 )
 
+#: Lower-case credential terms matched anywhere in a header word, for names such as ``accesstokenvalue``
+#: whose camelCase boundaries were lost. Single terms such as ``token`` would also match ``tokenizer``.
+_CREDENTIAL_HEADER_COMPOUNDS: frozenset[str] = frozenset(
+    {
+        "accesskey",
+        "accesstoken",
+        "apikey",
+        "authtoken",
+        "clientsecret",
+        "refreshtoken",
+        "secretkey",
+        "securitytoken",
+        "sessiontoken",
+        "subscriptionkey",
+    }
+)
+
 _SENSITIVE_QUERY_TOKEN_SPLIT = re.compile(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _CREDENTIAL_HEADER_WORD_SPLIT = re.compile(r"[^a-z0-9]+")
 
 
-def is_sensitive_query_param(
-    *,
-    key: str,
-    credential_tokens: Collection[str] = CREDENTIAL_NAME_TOKENS,
-) -> bool:
+def is_sensitive_query_param(*, key: str) -> bool:
     """
     Return whether a query parameter name likely carries a credential.
 
@@ -174,46 +189,38 @@ def is_sensitive_query_param(
 
     Args:
         key (str): The query parameter name.
-        credential_tokens (Collection[str]): Word tokens treated as credential indicators.
 
     Returns:
         bool: True if the parameter name denotes a credential.
     """
     tokens = {token.lower() for token in _SENSITIVE_QUERY_TOKEN_SPLIT.split(key) if token}
-    if any(token in credential_tokens for token in tokens):
+    if not tokens.isdisjoint(CREDENTIAL_NAME_TOKENS):
         return True
     return key.lower() in {"code", "pass"}
 
 
-def is_credential_header(
-    *,
-    name: str,
-    credential_headers: Collection[str] = CREDENTIAL_HEADERS,
-    credential_tokens: Collection[str] = CREDENTIAL_NAME_TOKENS,
-) -> bool:
+def is_credential_header(*, name: str) -> bool:
     """
     Return whether an HTTP header name likely carries a credential.
 
-    Header names are often lower-cased (for example by HTTP/2 or ``httpx.Headers``),
-    removing camelCase boundaries in compound names such as ``accesstoken`` or
-    ``clientsecret``, so words ending in a credential token are also matched.
+    Every name that is sensitive as a query parameter is also a credential header. Header names are
+    often lower-cased (for example by HTTP/2 or ``httpx.Headers``), removing camelCase boundaries in
+    names such as ``clientsecret`` or ``accesstokenvalue``, so words that end in a credential token or
+    contain a known compound are also matched.
 
     Args:
         name (str): The HTTP header name.
-        credential_headers (Collection[str]): Exact lower-case header names treated as credentials.
-        credential_tokens (Collection[str]): Word suffixes treated as credential indicators.
 
     Returns:
         bool: True if the header name denotes a credential.
     """
     normalized = name.lower()
-    if normalized in credential_headers:
+    if normalized in CREDENTIAL_HEADERS or is_sensitive_query_param(key=name):
         return True
-    camel_tokens = {token.lower() for token in _SENSITIVE_QUERY_TOKEN_SPLIT.split(name) if token}
-    if any(token in credential_tokens for token in camel_tokens):
-        return True
-    words = (word for word in _CREDENTIAL_HEADER_WORD_SPLIT.split(normalized) if word)
-    return any(word.endswith(term) for word in words for term in credential_tokens)
+    return any(
+        word.endswith(tuple(CREDENTIAL_NAME_TOKENS)) or any(term in word for term in _CREDENTIAL_HEADER_COMPOUNDS)
+        for word in _CREDENTIAL_HEADER_WORD_SPLIT.split(normalized)
+    )
 
 
 #: Credential-bearing passthrough key names, lowercased with ``-`` normalized to ``_``.
@@ -265,11 +272,7 @@ def without_credentials(value: Any) -> Any:
         if isinstance(key, str) and key.lower().replace("-", "_") in PASSTHROUGH_CREDENTIAL_KEYS:
             continue
         if key in ("extra_headers", "headers") and isinstance(item, Mapping):
-            item = {
-                name: v
-                for name, v in item.items()
-                if not is_credential_header(name=str(name)) and not is_sensitive_query_param(key=str(name))
-            }
+            item = {name: v for name, v in item.items() if not is_credential_header(name=str(name))}
         elif key == "extra_query" and isinstance(item, Mapping):
             item = {name: v for name, v in item.items() if not is_sensitive_query_param(key=str(name))}
         if key == "properties" and isinstance(item, Mapping):

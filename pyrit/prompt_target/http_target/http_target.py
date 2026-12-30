@@ -23,8 +23,6 @@ from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, request_trace_headers
 from pyrit.prompt_target.common.utils import (
-    CREDENTIAL_HEADERS,
-    CREDENTIAL_NAME_TOKENS,
     is_credential_header,
     is_sensitive_query_param,
     limit_requests_per_minute,
@@ -75,20 +73,13 @@ class HTTPTarget(PromptTarget):
 
     not_saveable_reason: ClassVar[str | None] = "Its raw HTTP request can carry credentials."
 
-    _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = CREDENTIAL_HEADERS
-    _CREDENTIAL_QUERY_NAME_TOKENS: ClassVar[frozenset[str]] = CREDENTIAL_NAME_TOKENS
-
     @classmethod
     def _is_sensitive_query_param(cls, key: str) -> bool:
-        return is_sensitive_query_param(key=key, credential_tokens=cls._CREDENTIAL_QUERY_NAME_TOKENS)
+        return is_sensitive_query_param(key=key)
 
     @classmethod
     def _is_credential_header(cls, name: str) -> bool:
-        return is_credential_header(
-            name=name,
-            credential_headers=cls._CREDENTIAL_HEADERS,
-            credential_tokens=cls._CREDENTIAL_QUERY_NAME_TOKENS,
-        )
+        return is_credential_header(name=name)
 
     def __init__(
         self,

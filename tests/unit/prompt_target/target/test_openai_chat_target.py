@@ -1395,7 +1395,7 @@ def test_get_identifier_excludes_passthrough_credentials() -> None:
             "X-Route": "eu",
             "X-Author": "alice",
         },
-        "headers": {"sessiontoken": "FAKE-SESSION", "apiKeyHeader": "FAKE-CAMEL-KEY", "X-Design": "v1"},
+        "headers": {"sessiontoken": "FAKE-SESSION", "apiKeyHeader": "FAKE-CAMEL-KEY", "X-Tokenizer": "v1"},
         "extra_query": {"token": "FAKE-QUERY", "subscription-key": "FAKE-SUB", "api-version": "2025-01-01"},
         "extra_body": {
             "api_key": "FAKE-BODY",
@@ -1416,7 +1416,7 @@ def test_get_identifier_excludes_passthrough_credentials() -> None:
     assert identifier.params["extra_body_parameters"] == {
         "reasoning_effort": "low",
         "extra_headers": {"X-Route": "eu", "X-Author": "alice"},
-        "headers": {"X-Design": "v1"},
+        "headers": {"X-Tokenizer": "v1"},
         "extra_query": {"api-version": "2025-01-01"},
         "extra_body": {"metadata": [{"tag": "t"}]},
     }

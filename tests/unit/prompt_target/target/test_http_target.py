@@ -144,6 +144,10 @@ def test_identifier_matches_for_identical_templates():
         "accessToken: secret-2",
         "clientSecret: secret-2",
         "authToken: secret-2",
+        "accessTokenValue: secret-2",
+        "apiKeyHeader: secret-2",
+        "sessionTokenValue: secret-2",
+        "pass: secret-2",
     ],
 )
 def test_identifier_ignores_credential_headers(auth: str):
@@ -533,6 +537,7 @@ async def test_send_prompt_async_without_callback_stores_decoded_text(mock_send,
 _CREDENTIAL_REDIRECT_REQUEST = (
     "POST /api HTTP/1.1\nHost: example.com\nAuthorization: Bearer secret\nApi-Key: secret\n"
     "X-Session-Token: secret\naccessToken: secret\nclientSecret: secret\nauthToken: secret\n"
+    "accessTokenValue: secret\npass: secret\n"
     "Cookie: session=secret\nX-Trace: keep\n\n{PROMPT}"
 )
 _CREDENTIAL_HEADER_NAMES = (
@@ -542,6 +547,8 @@ _CREDENTIAL_HEADER_NAMES = (
     "accesstoken",
     "clientsecret",
     "authtoken",
+    "accesstokenvalue",
+    "pass",
     "cookie",
 )
 

@@ -125,6 +125,9 @@ class TestClaudeChatTarget:
             "clientSecret",
             "x-accesstoken",
             "accessTokenValue",
+            "pass",
+            "X-Authentication",
+            "X-Passphrase",
         ],
     )
     async def test_gateway_key_is_not_persisted_async(

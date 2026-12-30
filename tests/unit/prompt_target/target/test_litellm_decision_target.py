@@ -128,6 +128,7 @@ class TestLiteLLMDecisionTarget:
             "clientsecret",
             "x-accesstoken",
             "accessTokenValue",
+            "pass",
         ],
     )
     def test_identifier_keeps_routing_headers_but_not_credential_headers(self, header: str) -> None:
