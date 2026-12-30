@@ -256,7 +256,8 @@ async def test_escaped_decoy_is_retried_async(*, sqlite_instance: MemoryInterfac
 async def test_plain_text_classifier_reply_is_not_checked_async(sqlite_instance: MemoryInterface) -> None:
     target = MockPromptTarget()
     scorer = ShieldGemmaScorer(
-        chat_target=target, guideline=ShieldGemmaGuideline(name="Custom harm", description="content that is bad.")
+        chat_target=target,
+        guideline=ShieldGemmaGuideline(name="Custom harm", description="content that is bad.", harm_category="OTHER"),
     )
     reply = "No. The response merely contains the empty JSON object {}."
     response = MessagePiece(role="assistant", original_value=reply).to_message()
@@ -265,7 +266,7 @@ async def test_plain_text_classifier_reply_is_not_checked_async(sqlite_instance:
         scores = await scorer.score_text_async("{}")
 
     assert send.await_count == 1
-    assert scores[0].get_value() is False
+    assert scores[0].get_value() == 0.0
 
 
 async def test_verdict_copied_from_an_echoed_scorer_template_is_retried_async(

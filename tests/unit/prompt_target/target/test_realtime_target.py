@@ -57,6 +57,13 @@ def target(sqlite_instance):
     return RealtimeTarget(api_key="test_key", endpoint="wss://test_url", model_name="test")
 
 
+@pytest.fixture
+def grace_period_outlasts_stalls():
+    """Keep a slow runner from ending the turn before the events that follow audio.done are read."""
+    with patch.object(_RealtimeReceiveState, "GRACE_PERIOD_SEC", TEST_WATCHDOG_SECONDS):
+        yield
+
+
 async def test_connect_success(target):
     mock_connection = AsyncMock()
     mock_client = MagicMock()
@@ -977,13 +984,23 @@ async def test_receive_events_soft_finishes_when_grace_expires(target):
 
     mock_connection.__aiter__.side_effect = _events
 
-    with patch.object(_RealtimeReceiveState, "GRACE_PERIOD_SEC", 0.05):
+    # The clock stands still so a slow runner cannot use up the grace period before "late" is read.
+    mock_loop = MagicMock()
+    mock_loop.time.return_value = 100.0
+    with (
+        patch(
+            "pyrit.prompt_target.openai.openai_realtime_target.asyncio.get_running_loop",
+            return_value=mock_loop,
+        ),
+        patch.object(_RealtimeReceiveState, "GRACE_PERIOD_SEC", 0.05),
+    ):
         result = await asyncio.wait_for(target.receive_events_async(conversation_id), timeout=TEST_WATCHDOG_SECONDS)
 
     assert result.audio_bytes == b"audio"
     assert result.transcripts == ["late"]
 
 
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_receive_events_error_within_grace_raises(target):
     """A server error after audio.done still fails the turn instead of soft-finishing."""
     mock_connection = AsyncMock()
@@ -999,6 +1016,7 @@ async def test_receive_events_error_within_grace_raises(target):
         await target.receive_events_async(conversation_id)
 
 
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_receive_events_external_cancel_during_grace_propagates(target):
     """Cancelling the receive task while it waits out the grace period raises CancelledError."""
     mock_connection = AsyncMock()
@@ -1900,6 +1918,7 @@ def test_irregular_endpoint_warning_ignores_scheme_case(
     assert not caplog.records
 
 
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_send_prompt_async_content_filter_with_partial_audio_and_transcript(target, tmp_path):
     events = [
         SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
@@ -2132,6 +2151,7 @@ def test_realtime_event_router_reports_no_token_usage_without_counts(event: Any)
     assert _OpenAIRealtimeEventRouter.get_token_usage(event=event) is None
 
 
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_receive_events_returns_token_usage_from_response_done(target):
     conversation_id = "usage_receive"
     connection = AsyncMock()
@@ -2166,6 +2186,7 @@ async def test_receive_events_soft_finish_returns_no_token_usage(target):
     assert result.token_usage is None
 
 
+@pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_receive_events_ignores_token_usage_of_stale_response_done(target):
     """A response.done left over from a prior turn must not lend its usage to this turn."""
     conversation_id = "usage_stale"

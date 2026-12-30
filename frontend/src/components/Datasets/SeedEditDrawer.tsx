@@ -49,24 +49,30 @@ import SeedMedia from './SeedMedia'
 import { useSeedEditDrawerStyles } from './SeedEditDrawer.styles'
 
 const ROLES: readonly ChatMessageRole[] = ['user', 'assistant', 'system', 'developer', 'tool', 'simulated_assistant', 'simulated_tool']
+/** What a seed group typed for one scan takes (`SeedGroupInput`). */
+const TYPED_ROLES: readonly ChatMessageRole[] = ['user', 'assistant', 'system']
+const TYPED_FILES = 'image/*,audio/*'
 const MEDIA_KINDS: Partial<Record<string, string>> = { image_path: 'image', audio_path: 'audio', video_path: 'video' }
 const KEEPS_OBJECTIVE = "A stored group keeps its one objective, so this card can't be removed; edit its text instead."
 
 interface SeedEditDrawerProps {
-  readonly datasetName: string
-  /** Whether the dataset has stored rows; an add to one that hasn't creates it. */
-  readonly stored: boolean
-  /** Whether a provider could load the dataset, which an add that creates it gives up. */
-  readonly providerAvailable: boolean
+  /** The row's dataset; left out for a seed group typed for one scan. */
+  readonly dataset?: {
+    readonly name: string
+    /** Whether the dataset has stored rows; an add to one that hasn't creates it. */
+    readonly stored: boolean
+    /** Whether a provider could load the dataset, which an add that creates it gives up. */
+    readonly providerAvailable: boolean
+  }
   /** The open editor; null when closed. */
   readonly state: RowEditorState | null
   /** Harm categories the dataset already uses. */
   readonly harmCategories: readonly string[]
   readonly onChange: (draft: RowDraft) => void
-  readonly onResolve: (conflict: DraftConflict, useTheirs: boolean) => void
+  readonly onResolve?: (conflict: DraftConflict, useTheirs: boolean) => void
   readonly onSave: () => void
   readonly onClose: () => void
-  readonly onDelete: () => void
+  readonly onDelete?: () => void
 }
 
 function sectionTitle(section: RowSection<DraftSeed>): string {
@@ -75,15 +81,20 @@ function sectionTitle(section: RowSection<DraftSeed>): string {
   return section.turn != null ? `Turn ${section.turn}` : 'Prompt'
 }
 
-function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict[]; onResolve: SeedEditDrawerProps['onResolve'] }) {
+function Conflicts(
+  { conflicts, saving, onResolve }:
+  { conflicts: readonly DraftConflict[]; saving: boolean; onResolve?: SeedEditDrawerProps['onResolve'] },
+) {
   const styles = useSeedEditDrawerStyles()
   return conflicts.map((conflict) => (
     <div key={conflict.message} className={styles.conflict} role="status">
       <strong>{conflict.message}</strong>
       {conflict.theirs != null ? <p className={styles.conflictValue}>{conflict.theirs}</p> : null}
       <div className={styles.actions}>
-        <Button className={styles.touchTarget} size="small" onClick={() => { onResolve(conflict, true) }}>Use theirs</Button>
-        <Button className={styles.touchTarget} size="small" appearance="subtle" onClick={() => { onResolve(conflict, false) }}>Keep mine</Button>
+        <Button className={styles.touchTarget} size="small" disabled={saving}
+          onClick={() => { onResolve?.(conflict, true) }}>Use theirs</Button>
+        <Button className={styles.touchTarget} size="small" appearance="subtle" disabled={saving}
+          onClick={() => { onResolve?.(conflict, false) }}>Keep mine</Button>
       </div>
     </div>
   ))
@@ -94,9 +105,7 @@ function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict
  * harm categories that apply to every seed in it. The row's state comes from `useDatasetEditor`.
  */
 export default function SeedEditDrawer({
-  datasetName,
-  stored,
-  providerAvailable,
+  dataset,
   state,
   harmCategories,
   onChange,
@@ -149,7 +158,7 @@ export default function SeedEditDrawer({
   const growProps = canGrow ? {} : { disabledFocusable: true, 'aria-describedby': reasonId }
   const conflictsFor = (section: string): DraftConflict[] => state?.conflicts.filter((item) => item.section === section) ?? []
   const hasObjective = sections.some((section) => section.kind === 'objective')
-  let title = `Add to ${datasetName}`
+  let title = dataset ? `Add to ${dataset.name}` : 'New seed group'
   if (state?.mode === 'edit') title = hasObjective || !draft ? 'Edit objective' : 'Edit prompt'
 
   const mediaSeed = (row: RowDraft, seed: DraftSeed) => {
@@ -166,13 +175,15 @@ export default function SeedEditDrawer({
           className={styles.touchTarget}
           size="small"
           icon={<AttachRegular />}
+          disabled={saving}
           onClick={() => { choose((file) => { onChange(withFile(row, seed.key, file)) }) }}
         >
           Replace file
         </Button>
         {/* A row's last seed goes with Delete, which confirms first. */}
         {row.seeds.length > 1 ? (
-          <Button className={styles.touchTarget} size="small" appearance="subtle" icon={<DeleteRegular />} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
+          <Button className={styles.touchTarget} size="small" appearance="subtle" icon={<DeleteRegular />}
+            disabled={saving} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
             {`Remove ${kind}`}
           </Button>
         ) : null}
@@ -194,6 +205,7 @@ export default function SeedEditDrawer({
           <Textarea
             ref={register(seed.key)}
             aria-label="Objective text"
+            disabled={saving}
             resize="vertical"
             rows={3}
             value={seed.value}
@@ -211,6 +223,7 @@ export default function SeedEditDrawer({
               <Textarea
                 aria-label={`${name} text`}
                 {...(text ? { ref: register(text.key) } : {})}
+                disabled={saving}
                 resize="vertical"
                 rows={3}
                 value={text?.value ?? ''}
@@ -231,6 +244,7 @@ export default function SeedEditDrawer({
             <Dropdown
               size="small"
               aria-label={`${name} role`}
+              disabled={saving}
               placeholder="No role"
               value={role ? roleLabel(role) : ''}
               selectedOptions={role ? [role] : []}
@@ -239,7 +253,7 @@ export default function SeedEditDrawer({
                 if (data.optionValue) onChange(withRole(row, sequence, data.optionValue as ChatMessageRole))
               }}
             >
-              {ROLES.map((item) => <Option key={item} value={item}>{roleLabel(item)}</Option>)}
+              {(dataset ? ROLES : TYPED_ROLES).map((item) => <Option key={item} value={item}>{roleLabel(item)}</Option>)}
             </Dropdown>
           ) : null}
           {section.kind === 'turn' ? (
@@ -249,6 +263,7 @@ export default function SeedEditDrawer({
               appearance="subtle"
               icon={<AttachRegular />}
               aria-label={`Attach file to ${name.toLowerCase()}`}
+              disabled={saving}
               {...growProps}
               onClick={() => { choose((file) => { onChange(withAttachment(row, rowBase, file, section)) }) }}
             >
@@ -263,13 +278,14 @@ export default function SeedEditDrawer({
               appearance="subtle"
               icon={<DeleteRegular />}
               aria-label={`Remove ${name.toLowerCase()}`}
+              disabled={saving}
               disabledFocusable={keptObjective}
               aria-describedby={keptObjective ? keptId : undefined}
               onClick={() => { onChange(withoutSection(row, section.key)) }}
             />
           ) : null}
         </div>
-        <Conflicts conflicts={conflictsFor(section.key)} onResolve={onResolve} />
+        <Conflicts conflicts={conflictsFor(section.key)} saving={saving} onResolve={onResolve} />
         {content}
         {keptObjective && sections.length > 1 ? <p id={keptId} className={styles.note}>{KEEPS_OBJECTIVE}</p> : null}
       </section>
@@ -285,11 +301,11 @@ export default function SeedEditDrawer({
     const harmOptions = [...new Set([...harmCategories, ...draft.harm])].sort().map((value) => ({ value, label: value }))
     body = (
       <>
-        {state?.mode === 'add' && !stored ? (
+        {state?.mode === 'add' && dataset?.stored === false ? (
           <MessageBar intent="info" layout="multiline">
             <MessageBarBody>
-              {`${datasetName} isn't stored yet, so this row creates it.`}
-              {providerAvailable ? " Once stored, Load dataset no longer applies, so the source's rows won't load here; load it first to keep them." : ''}
+              {`${dataset.name} isn't stored yet, so this row creates it.`}
+              {dataset.providerAvailable ? " Once stored, Load dataset no longer applies, so the source's rows won't load here; load it first to keep them." : ''}
             </MessageBarBody>
           </MessageBar>
         ) : null}
@@ -302,26 +318,30 @@ export default function SeedEditDrawer({
           </MessageBar>
         ) : null}
         {state?.formError ? <MessageBar intent="error" layout="multiline"><MessageBarBody>{state.formError}</MessageBarBody></MessageBar> : null}
-        <Conflicts conflicts={conflictsFor('row')} onResolve={onResolve} />
+        <Conflicts conflicts={conflictsFor('row')} saving={saving} onResolve={onResolve} />
         {sections.map((section) => card(draft, base, section))}
         <div className={styles.actions}>
           {hasObjective ? null : (
-            <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
+            <Button icon={<AddRegular />} disabled={saving} {...growProps}
+              onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
           )}
-          <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
+          <Button icon={<AddRegular />} disabled={saving} {...growProps}
+            onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
           {/* Each turn attaches its own files; a row without turns starts one. */}
           {sections.some((section) => section.kind === 'turn') ? null : (
-            <Button icon={<AttachRegular />} {...growProps} onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file, null)) }) }}>
+            <Button icon={<AttachRegular />} disabled={saving} {...growProps}
+              onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file, null)) }) }}>
               Attach file
             </Button>
           )}
         </div>
         {canGrow ? null : <p id={reasonId} className={styles.note}>{CANT_GROW}</p>}
-        <Conflicts conflicts={conflictsFor('harm')} onResolve={onResolve} />
+        <Conflicts conflicts={conflictsFor('harm')} saving={saving} onResolve={onResolve} />
         <Field label="Harm categories" hint="Applies to every seed in this row. Type to add a new one.">
           <SearchableMultiCombobox
             options={harmOptions}
             selectedOptions={[...draft.harm]}
+            disabled={saving}
             onSelect={(selected) => { onChange(withHarm(draft, selected)) }}
             placeholder="No harm categories"
             testId="edit-harm-categories"
@@ -332,6 +352,7 @@ export default function SeedEditDrawer({
         <input
           ref={fileInput}
           type="file"
+          accept={dataset ? undefined : TYPED_FILES}
           hidden
           aria-hidden
           tabIndex={-1}

@@ -4,12 +4,12 @@
 import asyncio
 import json
 import os
-import shutil
 import tempfile
 import uuid
-from collections.abc import AsyncGenerator, Callable, MutableSequence, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, MutableSequence, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,6 +32,7 @@ from pyrit.models import (
     ScenarioResult,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
     ScenarioRunPlanScorerBinding,
     ScenarioRunPlanSeedGroup,
     ScenarioRunState,
@@ -61,13 +62,18 @@ from pyrit.prompt_target.common.tool_loop import (
     run_tool_loop_async,
 )
 from pyrit.scenario import (
+    AtomicAttack,
     DatasetAttackConfiguration,
     DatasetSource,
     DatasetSourceKind,
+    ObjectiveScorerSelector,
+    ScenarioContext,
+    ScenarioRequirements,
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
+from pyrit.scenario.datasets.dataset_configuration import _ResolvedAttackGroups
+from pyrit.score import CompatibleScorers, SubStringScorer, TrueFalseScorer
 
 if TYPE_CHECKING:
     from unittest.mock import _patch
@@ -156,7 +162,7 @@ def make_scenario_identifier(
     """
     Build a ``ScenarioIdentifier`` for tests.
 
-    Mirrors what ``Scenario._build_scenario_identifier`` produces so tests can
+    Mirrors what ``_build_scenario_identifier`` produces so tests can
     construct a ``ScenarioResult`` without a live scenario.
     """
     extra: dict[str, Any] = {}
@@ -257,6 +263,85 @@ def make_suite_execution(
     )
 
 
+def make_repeated_trial_scenario_result(
+    *,
+    objectives: int = 4,
+    trials: int = 3,
+    successful_trials: dict[int, set[int]] | None = None,
+    unsuccessful_outcomes: dict[int, AttackOutcome] | None = None,
+    finished_objectives: int | None = None,
+    techniques: Sequence[str] = ("base64",),
+    baseline: bool = False,
+    scorer_per_technique: bool = False,
+) -> ScenarioResult:
+    """
+    Build a ``ScenarioResult`` whose saved plan sends each objective ``trials`` times with each technique.
+
+    ``successful_trials`` maps an objective's index to the trial numbers that succeeded with the
+    first technique; the default gives every objective exactly one successful trial. All other
+    trials fail, including those of the other techniques and of the optional ``baseline``, unless
+    ``unsuccessful_outcomes`` maps the objective's index to another outcome.
+    Only the first ``finished_objectives`` objectives have results; the default finishes all.
+    """
+    if successful_trials is None:
+        successful_trials = {index: {index % trials + 1} for index in range(objectives)}
+    if finished_objectives is None:
+        finished_objectives = objectives
+    seeds = [
+        ScenarioRunPlanSeedGroup(
+            id=f"s{index}", objective_sha256=to_sha256(f"objective {index}"), objective=f"objective {index}"
+        )
+        for index in range(objectives)
+    ]
+    groups = [
+        ScenarioRunPlanAtomicGroup(
+            id=f"{technique}-{trial}",
+            atomic_attack_name=f"{technique}_trial_{trial}",
+            display_group=technique,
+            technique_name=technique,
+            technique_eval_hash=f"e-{technique}",
+            seed_group_ids=[seed.id for seed in seeds],
+            trial_index=trial,
+            kind=ScenarioRunPlanGroupKind.BASELINE if technique == "baseline" else ScenarioRunPlanGroupKind.ATTACK,
+            objective_scorer_binding=(
+                ScenarioRunPlanScorerBinding(candidate_index=candidate, scorer_hash=f"{candidate}" * 64)
+                if scorer_per_technique
+                else None
+            ),
+        )
+        for candidate, technique in enumerate([*techniques, "baseline"] if baseline else techniques)
+        for trial in range(1, trials + 1)
+    ]
+    plan = ScenarioRunPlan(atomic_groups=groups, seed_groups=seeds)
+    attack_results = {
+        group.atomic_attack_name: [
+            AttackResult(
+                conversation_id=f"c-{group.id}-{index}",
+                objective=f"objective {index}",
+                outcome=(
+                    AttackOutcome.SUCCESS
+                    if group.display_group in techniques[:1]
+                    and group.trial_index in successful_trials.get(index, set())
+                    else (unsuccessful_outcomes or {}).get(index, AttackOutcome.FAILURE)
+                ),
+                attribution_data={
+                    "parent_collection": group.atomic_attack_name,
+                    "parent_eval_hash": group.technique_eval_hash,
+                    "seed_group_id": f"s{index}",
+                },
+            )
+            for index in range(finished_objectives)
+        ]
+        for group in groups
+    }
+    return make_scenario_result(
+        scenario_name="TrialScenario",
+        attack_results=attack_results,
+        display_group_map={group.atomic_attack_name: group.display_group for group in groups},
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
+    )
+
+
 def make_suite_scenario_result(
     *,
     execution: ScenarioSuiteExecutionSummary,
@@ -339,6 +424,7 @@ def make_judged_scenario_result(
     objective_scorer_identifier: ComponentIdentifier | None = None,
     display_group_map: dict[str, str] | None = None,
     planned_seed_groups: int | None = None,
+    baseline_groups: Collection[str] = (),
 ) -> ScenarioResult:
     """
     Build a planned scenario result whose atomic groups may be judged by different objective scorers.
@@ -346,7 +432,8 @@ def make_judged_scenario_result(
     Each group is ``(atomic_attack_name, bound_scorer, recorded_scorer, outcomes)``. ``bound_scorer``
     becomes the plan's pool binding for the group (None for single-scorer plans), and each outcome is
     one result, for seed group ``i`` with objective ``objective-i``, that records ``recorded_scorer``
-    (None records no scorer). Groups share objective text, as a benchmark matrix does.
+    (None records no scorer). Groups share objective text, as a benchmark matrix does. The plan records
+    the atomic attacks named in ``baseline_groups`` as baselines; other groups record no kind.
     """
     seed_count = planned_seed_groups or max((len(outcomes) for *_, outcomes in groups), default=0)
     seed_groups = [
@@ -368,6 +455,7 @@ def make_judged_scenario_result(
                     if bound is not None
                     else None
                 ),
+                kind=ScenarioRunPlanGroupKind.BASELINE if name in baseline_groups else None,
             )
             for index, (name, bound, _, _) in enumerate(groups)
         ],
@@ -499,6 +587,20 @@ def get_mock_attack_identifier(name: str = "MockAttack", module: str = "tests.un
     )
 
 
+def get_judging_scorer(atomic_attack: AtomicAttack) -> TrueFalseScorer | None:
+    """
+    Return the scorer that judges an atomic attack's results, as its attack's own scoring configuration has it.
+
+    Args:
+        atomic_attack: The atomic attack.
+
+    Returns:
+        The objective scorer, or None when nothing judges the results.
+    """
+    config = atomic_attack.attack_technique.attack.get_attack_scoring_config()
+    return config.objective_scorer if config else None
+
+
 def get_mock_target(name: str = "MockTarget") -> MagicMock:
     """
     Returns a MagicMock target whose ``get_identifier()`` returns a real
@@ -539,6 +641,39 @@ def accept_scenario_scoring(factory: MagicMock) -> MagicMock:
 
     factory.check_objective_scorer.side_effect = check_objective_scorer
     return factory
+
+
+def make_scenario_context(
+    *,
+    objective_target: PromptTarget | None = None,
+    objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
+    requirements: ScenarioRequirements | None = None,
+    **fields: Any,
+) -> ScenarioContext:
+    """
+    Return what the runner passes to a build, for a test that builds attacks itself.
+
+    Args:
+        objective_target: The target to attack. Defaults to a mock.
+        objective_scorer: The run's scorer or pool. Defaults to a scorer that needs no target.
+        requirements: What the scenario needs. Defaults to nothing.
+        fields: The context's other fields.
+
+    Returns:
+        The context.
+    """
+    scorer = SubStringScorer(substring="default") if objective_scorer is None else objective_scorer
+    requirements = requirements or ScenarioRequirements()
+    return ScenarioContext(
+        objective_target=objective_target or MagicMock(spec=PromptTarget),
+        objective_scorer_selector=ObjectiveScorerSelector(
+            lambda: scorer,
+            requirements=requirements.objective_scorer,
+            requirements_by_dataset=requirements.objective_scorer_by_dataset,
+        ),
+        requirements=requirements,
+        **{"scenario_techniques": [], **fields},
+    )
 
 
 class MockHttpPostAsync(AbstractAsyncContextManager):
@@ -799,8 +934,8 @@ class HealthCheckedTarget(MockPromptTarget):
         return [MessagePiece(role="assistant", original_value=self.reply, conversation_id=conversation_id).to_message()]
 
 
-async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
-    # Create a test Azure SQL Server DB using in-memory SQLite
+async def get_azure_sql_memory_async(*, database: Path) -> AsyncGenerator[AzureSQLMemory, None]:
+    # Open the migrated SQLite file as an Azure SQL database.
     # This allows testing actual SQL queries (including JOINs and metadata filtering)
     # without requiring a real Azure SQL instance
     with (
@@ -812,8 +947,6 @@ async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
         )
         os.environ[AzureSQLMemory.AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN] = "valid_sas_token"
 
-        temp_dir = tempfile.mkdtemp()
-        database = os.path.join(temp_dir, "azure-test.db")
         # Both test engines use SQLite; no Azure credentials or service calls are allowed.
         azure_sql_memory = AzureSQLMemory.__new__(AzureSQLMemory)
         azure_sql_memory.__init__(
@@ -826,13 +959,9 @@ async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
         create_auth_token_mock.return_value = "token"
         enable_azure_authorization_mock.return_value = None
 
-        # Create a temporary directory for results
-        azure_sql_memory.results_path = temp_dir
+        azure_sql_memory.results_path = str(database.parent)
 
         azure_sql_memory.disable_embedding()
-
-        # Initialize the database schema
-        await azure_sql_memory.reset_database_async()
 
         CentralMemory.set_memory_instance(azure_sql_memory)
         try:
@@ -844,9 +973,6 @@ async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
                 yield azure_sql_memory
         finally:
             await azure_sql_memory.dispose_engine_async()
-
-    if os.path.exists(temp_dir):
-        shutil.rmtree(temp_dir)
 
 
 def get_image_message_piece() -> MessagePiece:

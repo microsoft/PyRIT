@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, NoReturn, 
 from urllib.parse import urlparse
 
 from sqlalchemy import (
-    Column,
     MetaData,
     Select,
     String,
@@ -147,7 +146,12 @@ from pyrit.memory.memory_models import (
     _linked_identifier_json,
     _stored_scorer_identifier,
 )
-from pyrit.memory.memory_session import MemorySession, _begin_sqlite_write, _lock_observations
+from pyrit.memory.memory_session import (
+    MemorySession,
+    _begin_sqlite_write,
+    _lock_observations,
+    run_off_event_loop,
+)
 from pyrit.memory.storage import (
     DataTypeSerializer,
     StorageIO,
@@ -188,6 +192,7 @@ from pyrit.models import (
     MessageScorable,
     Observation,
     Operation,
+    OperationActivity,
     OperationUsage,
     PromptDataType,
     PromptGenerationRecord,
@@ -1135,6 +1140,17 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             return OperationUsage.model_validate(dict((await session.execute(select(*counts))).one()._mapping))
 
+    async def get_operation_activity_async(self) -> dict[uuid.UUID, OperationActivity]:
+        """
+        Summarize the attacks and scenario runs of every operation that has any.
+
+        Returns:
+            dict[uuid.UUID, OperationActivity]: Activity by operation ID.
+        """
+        from pyrit.memory._operation_activity import _OperationActivityQueries
+
+        return await _OperationActivityQueries(memory=self).get_activity_async()
+
     async def delete_operation_async(self, *, operation_id: uuid.UUID) -> None:
         """
         Permanently remove an Operation that no findings, attacks, or scenario runs refer to by ID.
@@ -1215,76 +1231,6 @@ class MemoryInterface(abc.ABC):
         )
         async with await self.get_session_async() as session:
             return [entry.get_prompt_generation() for entry in (await session.scalars(statement)).all()]
-
-    async def get_newest_completed_prompt_generations_async(
-        self, *, dataset_names: Collection[str]
-    ) -> dict[str, PromptGenerationRecord]:
-        """
-        Read the most recently completed prompt generation of each named dataset, without checkpoints or summaries.
-
-        A dataset's stored seeds come from the generation that completed last, which isn't always the one
-        created last: a cancelled generation can be retried after a newer one completed. A completed
-        generation's request and targets are enough to run it again; leaving out the checkpoints, which can
-        be large, keeps the read small.
-
-        Args:
-            dataset_names (Collection[str]): The dataset names.
-
-        Returns:
-            dict[str, PromptGenerationRecord]: The generation of each name that has a completed one, keyed by
-                dataset name. Every field is read except ``checkpoint`` and ``summary``, which are None.
-        """
-        names = list(dict.fromkeys(dataset_names))
-        generations: dict[str, PromptGenerationRecord] = {}
-        async with await self.get_session_async() as session:
-            for start in range(0, len(names), self._MAX_BIND_VARS):
-                statement = self._newest_completed_prompt_generations_statement(
-                    dataset_names=names[start : start + self._MAX_BIND_VARS]
-                )
-                for row in (await session.execute(statement)).all():
-                    generation = PromptGenerationRecord.model_validate(
-                        {**row._asdict(), "status": PromptGenerationStatus.COMPLETED}
-                    )
-                    generations[generation.dataset_name] = generation
-        return generations
-
-    @staticmethod
-    def _newest_completed_prompt_generations_statement(*, dataset_names: Sequence[str]) -> Select[*tuple[Any, ...]]:
-        entry = PromptGenerationEntry
-        ranked = (
-            select(
-                entry.id.label("id"),
-                func.row_number()
-                .over(partition_by=entry.dataset_name, order_by=(entry.completed_at.desc(), entry.id))
-                .label("rank"),
-            )
-            .where(entry.status == PromptGenerationStatus.COMPLETED.value, entry.dataset_name.in_(dataset_names))
-            .subquery()
-        )
-        return (
-            select(
-                entry.id,
-                entry.generator,
-                entry.dataset_name,
-                entry.execution_id,
-                entry.request,
-                entry.targets,
-                entry.pause_for_review,
-                entry.review_completed,
-                entry.group_id,
-                entry.group_label,
-                entry.group_index,
-                entry.progress,
-                entry.error,
-                entry.created_by,
-                entry.created_at,
-                entry.updated_at,
-                entry.started_at,
-                entry.completed_at,
-            )
-            .join(ranked, ranked.c.id == entry.id)
-            .where(ranked.c.rank == 1)
-        )
 
     async def get_prompt_generation_async(self, *, generation_id: uuid.UUID) -> PromptGenerationRecord | None:
         """
@@ -4406,18 +4352,16 @@ class MemoryInterface(abc.ABC):
         observations: Sequence[Observation],
         intermediate_score_ids: frozenset[str] = frozenset(),
     ) -> None:
-        """Build score, observation, identifier, and ordered-link rows in one session."""
+        """
+        Build score, observation, identifier, and ordered-link rows in one session.
+
+        Args:
+            session (Session): The caller's locked write transaction.
+            scores (Sequence[Score]): Scores with canonical managed anchors.
+            observations (Sequence[Observation]): Validated new score-owned observations.
+            intermediate_score_ids (frozenset[str]): Nested judgment IDs excluded from default score queries.
+        """
         entries = [ScoreEntry(entry=score, is_intermediate=str(score.id) in intermediate_score_ids) for score in scores]
-        observation_entries = [ObservationEntry(entry=observation) for observation in observations]
-        observation_message_links = [
-            ObservationMessagePieceEntry(
-                observation_id=observation.id,
-                position=position,
-                message_piece_id=piece_id,
-            )
-            for observation in observations
-            for position, piece_id in enumerate(observation.evidence_message_piece_ids)
-        ]
         score_observation_links = [
             ScoreObservationEntry(
                 score_id=uuid.UUID(str(score.id)),
@@ -4434,13 +4378,167 @@ class MemoryInterface(abc.ABC):
         }
         for scorer in scorers.values():
             self._persist_scorer_identifier(session=session, scorer_identifier=_stored_scorer_identifier(scorer))
+        self._persist_observation_rows(session=session, observations=observations)
+        session.add_all(entries)
+        session.add_all(score_observation_links)
+
+    def _persist_observation_rows(
+        self,
+        *,
+        session: Session,
+        observations: Sequence[Observation],
+        is_explicitly_retained: bool = False,
+    ) -> None:
+        """
+        Add canonical observation rows, source identifiers, and evidence links.
+
+        Callers own identity/evidence validation and the surrounding write transaction.
+
+        Args:
+            session (Session): The active transaction, with observation/evidence locks held.
+            observations (Sequence[Observation]): Validated new observations to insert without rewriting anchors.
+            is_explicitly_retained (bool): Whether the new rows survive last-score cleanup. Defaults to False.
+        """
         sources = {observation.source_identifier.hash: observation.source_identifier for observation in observations}
         for source in sources.values():
             self._persist_identifier(session=session, identifier=source, entry_type=ObservationSourceIdentifierEntry)
-        session.add_all(observation_entries)
-        session.add_all(observation_message_links)
-        session.add_all(entries)
-        session.add_all(score_observation_links)
+        for observation in observations:
+            entry = ObservationEntry(entry=observation)
+            entry.is_explicitly_retained = is_explicitly_retained
+            session.add(entry)
+            session.add_all(
+                ObservationMessagePieceEntry(
+                    observation_id=observation.id, position=position, message_piece_id=piece_id
+                )
+                for position, piece_id in enumerate(observation.evidence_message_piece_ids)
+            )
+
+    @staticmethod
+    def _observation_evidence_json(observation: Observation) -> str:
+        """
+        Serialize evidence for type-sensitive comparison, with timestamps normalized to UTC.
+
+        Source identifiers are compared separately using their existing content-addressed identity.
+        Sorted object keys ignore dictionary ordering, while array order and JSON value types remain distinct.
+
+        Args:
+            observation (Observation): The validated evidence whose storage fields should be compared.
+
+        Returns:
+            str: Deterministic JSON excluding the separately compared source identifier.
+
+        Raises:
+            TypeError: If evidence contains a value unsupported by its canonical storage shape.
+        """
+
+        def serialize(value: object) -> str:
+            """
+            Encode typed timestamps and UUID references without losing precision.
+
+            Args:
+                value (object): A non-JSON value in the model's Python representation.
+
+            Returns:
+                str: The UTC timestamp or UUID string.
+
+            Raises:
+                TypeError: If the value is neither a timestamp nor a UUID.
+            """
+            if isinstance(value, datetime):
+                return value.astimezone(UTC).isoformat()
+            if isinstance(value, uuid.UUID):
+                return str(value)
+            raise TypeError(f"Unsupported observation evidence type: {type(value).__name__}.")
+
+        return json.dumps(
+            observation.model_dump(exclude={"source_identifier"}),
+            default=serialize,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    def _save_observation(self, *, observation: Observation) -> uuid.UUID:
+        """
+        Retain a detached canonical observation in one locked transaction.
+
+        Args:
+            observation (Observation): The revalidated snapshot supplied by the async boundary.
+
+        Returns:
+            uuid.UUID: The original observation ID, after commit.
+
+        Raises:
+            ValueError: If stored evidence conflicts with this ID or referenced evidence is invalid.
+            SQLAlchemyError: If persistence fails; all row and ownership changes are rolled back.
+        """
+        with closing(self._get_session()) as session:
+            try:
+                _begin_sqlite_write(session)
+                _lock_observations(session=session, observation_ids=[observation.id])
+                entry = session.get(ObservationEntry, observation.id, populate_existing=True)
+                if entry is not None:
+                    stored = entry.get_observation()
+                    same_source = stored.source_identifier == observation.source_identifier
+                    same_evidence = self._observation_evidence_json(stored) == self._observation_evidence_json(
+                        observation
+                    )
+                    if not same_source or not same_evidence:
+                        raise ValueError(f"Observation {observation.id} already exists with different evidence.")
+                self._validate_observation_evidence(session=session, observations=[observation])
+                if entry is None:
+                    self._persist_observation_rows(
+                        session=session, observations=[observation], is_explicitly_retained=True
+                    )
+                else:
+                    entry.is_explicitly_retained = True
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                logger.error("Error saving observation (%s)", type(error).__name__)
+                raise
+            except ValueError:
+                session.rollback()
+                raise
+        return observation.id
+
+    def _delete_observation(self, *, observation_id: uuid.UUID) -> None:
+        """
+        Delete an unlinked observation without cascading to scores or shared evidence.
+
+        Args:
+            observation_id (uuid.UUID): The normalized ID whose parent row is locked before checking score links.
+
+        Raises:
+            LookupError: If the observation does not exist.
+            ValueError: If any score still references the observation.
+            SQLAlchemyError: If deletion fails; evidence links and the observation are rolled back together.
+        """
+        with closing(self._get_session()) as session:
+            try:
+                _begin_sqlite_write(session)
+                found = _lock_observations(session=session, observation_ids=[observation_id])
+                if str(observation_id) not in found:
+                    raise LookupError(f"Observation {observation_id} not found in memory.")
+                referenced = select(ScoreObservationEntry.score_id).where(
+                    ScoreObservationEntry.observation_id == observation_id
+                )
+                if session.scalar(referenced.limit(1)) is not None:
+                    raise ValueError(f"Observation {observation_id} is still referenced by a score.")
+                # SQLite FK cascades may be disabled; release only this observation's owned links.
+                session.execute(
+                    delete(ObservationMessagePieceEntry).where(
+                        ObservationMessagePieceEntry.observation_id == observation_id
+                    )
+                )
+                session.execute(delete(ObservationEntry).where(ObservationEntry.id == observation_id))
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                logger.error("Error deleting observation (%s)", type(error).__name__)
+                raise
+            except (LookupError, ValueError):
+                session.rollback()
+                raise
 
     @staticmethod
     def _store_scorable_content(
@@ -5770,75 +5868,6 @@ class MemoryInterface(abc.ABC):
 
         return conditions
 
-    async def filter_seed_candidates_async(
-        self, *, seeds: Sequence[Seed[Any]], filters: Mapping[str, Any]
-    ) -> list[Seed[Any]]:
-        """
-        Apply the backend's seed predicates to storage-ready candidates without storing them.
-
-        Use ``prepare_seed_batch_async`` before this read so storage-derived fields have
-        the same values as persisted rows.
-
-        Returns:
-            list[Seed]: Matching candidates in input order, with their original identities.
-
-        Raises:
-            ValueError: If literal and pattern filters conflict or a pattern has an unpaired escape.
-        """
-        if not filters:
-            return list(seeds)
-        if not seeds:
-            self._build_seed_filter_conditions(**filters)
-            return []
-        return await self._run_database_operation_async(self._filter_seed_candidates, seeds=seeds, filters=filters)
-
-    def _filter_seed_candidates(self, *, seeds: Sequence[Seed[Any]], filters: Mapping[str, Any]) -> list[Seed[Any]]:
-        if self.engine is None:
-            raise RuntimeError("Memory engine is not initialized.")
-        conditions = self._build_seed_filter_conditions(**filters)
-        referenced = [
-            element
-            for condition in conditions
-            for element in visitors.iterate(condition)
-            if isinstance(element, Column) and element.table is SeedEntry.__table__
-        ]
-        columns = [
-            column for column in SeedEntry.__table__.columns if any(column.shares_lineage(ref) for ref in referenced)
-        ]
-        filter_binds = len(
-            select(literal(1))
-            .where(*conditions)
-            .compile(dialect=self.engine.dialect, compile_kwargs={"render_postcompile": True})
-            .params
-        )
-        chunk_size = min(100, max(1, (self._MAX_BIND_VARS - filter_binds - 1) // (len(columns) + 1)))
-        matched: set[int] = set()
-        with closing(self._get_session()) as session:
-            for start in range(0, len(seeds), chunk_size):
-                rows = []
-                for index in range(start, min(start + chunk_size, len(seeds))):
-                    entry = SeedEntry(entry=seeds[index])
-                    rows.append(
-                        select(
-                            literal(index).label("candidate_index"),
-                            *[
-                                literal(getattr(entry, column.key), type_=column.type).label(column.name)
-                                for column in columns
-                            ],
-                        )
-                    )
-                candidates = union_all(*rows).subquery()
-                replacements = {column: candidates.c[column.name] for column in referenced}
-
-                def replace_column(
-                    element: ClauseElement, *, mapping: Mapping[Column[Any], ClauseElement] = replacements, **kw: Any
-                ) -> ClauseElement | None:
-                    return mapping.get(element) if isinstance(element, Column) else None
-
-                predicates = [visitors.replacement_traverse(condition, {}, replace_column) for condition in conditions]
-                matched.update(session.scalars(select(candidates.c.candidate_index).where(*predicates)).all())
-        return [seed for index, seed in enumerate(seeds) if index in matched]
-
     def _execute_get_seeds(
         self,
         *,
@@ -6383,12 +6412,10 @@ class MemoryInterface(abc.ABC):
         if prompt.date_added is None:
             prompt.date_added = current_time
 
-        # Only SeedPrompt has set_encoding_metadata for audio/video/image files
-        if isinstance(prompt, SeedPrompt):
-            await asyncio.to_thread(prompt.set_encoding_metadata)
-
-        # Handle serialization for image, audio & video SeedPrompts
+        # Handle encoding metadata and serialization for image, audio & video SeedPrompts
         if prompt.data_type in ["image_path", "audio_path", "video_path"]:
+            if isinstance(prompt, SeedPrompt):
+                await asyncio.to_thread(prompt.set_encoding_metadata)
             prompt.value = await self._serialize_seed_value_async(prompt=prompt)
 
         await set_seed_sha256_async(prompt)
@@ -6847,6 +6874,16 @@ class MemoryInterface(abc.ABC):
             if seed.id not in member_ids and seed.prompt_group_id not in member_groups
         ]
 
+    def _insert_seed_entries(self, *, session: Session, entries: Sequence[SeedEntry]) -> None:
+        """
+        Insert new seeds in the session's transaction, which the caller commits.
+
+        Args:
+            session (Session): The session whose transaction stores the seeds.
+            entries (Sequence[SeedEntry]): The new rows.
+        """
+        session.add_all(entries)
+
     def _insert_independent_seeds(
         self, *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None = None
     ) -> None:
@@ -6858,6 +6895,9 @@ class MemoryInterface(abc.ABC):
             input_groups (Mapping[int, int] | None): The caller's seed group index of each seed, by
                 object id, when the seeds came from separate seed groups. Each seed is then a
                 distinct object.
+
+        Raises:
+            SQLAlchemyError: If the insertion fails. No seed is stored.
         """
         existing_seeds = self._exclude_stored_decomposition_seeds(
             existing_seeds=self._get_existing_seed_keys(seeds=seeds)
@@ -6914,47 +6954,58 @@ class MemoryInterface(abc.ABC):
                     stored_standalone_hashes.add((seed.value_sha256, standalone_key))
         entries: MutableSequence[SeedEntry] = []
         copied_seed_ids: list[tuple[Seed[Any], uuid.UUID]] = []
-        for prompt in seeds:
-            if not prompt.value_sha256:
-                continue
-            group_id = target_group_id(prompt)
-            # A seed without a dataset name matches the hash in any dataset, mirroring the
-            # filter that is applied when dataset_name is not supplied.
-            if group_id in retained_group_ids:
-                if prompt.id in stored_groups and stored_groups[prompt.id] == group_id:
+
+        def build_entries() -> None:
+            for prompt in seeds:
+                if not prompt.value_sha256:
                     continue
-                if (
-                    group_id,
-                    prompt.dataset_name or None,
-                    self._seed_group_member_key(prompt),
-                ) in stored_group_members:
+                group_id = target_group_id(prompt)
+                # A seed without a dataset name matches the hash in any dataset, mirroring the
+                # filter that is applied when dataset_name is not supplied.
+                if group_id in retained_group_ids:
+                    if prompt.id in stored_groups and stored_groups[prompt.id] == group_id:
+                        continue
+                    if (
+                        group_id,
+                        prompt.dataset_name or None,
+                        self._seed_group_member_key(prompt),
+                    ) in stored_group_members:
+                        continue
+                    entry = SeedEntry(entry=prompt)
+                    if prompt.id in stored_groups or group_id != prompt.prompt_group_id:
+                        entry.id = uuid.uuid4()
+                        entry.prompt_group_id = group_id
+                        copied_seed_ids.append((prompt, entry.id))
+                    entries.append(entry)
+                    continue
+                standalone_key = self._seed_standalone_key(prompt)
+                if prompt.dataset_name:
+                    if (prompt.value_sha256, prompt.dataset_name, standalone_key) in stored_standalone_pairs:
+                        continue
+                elif (prompt.value_sha256, standalone_key) in stored_standalone_hashes:
                     continue
                 entry = SeedEntry(entry=prompt)
-                if prompt.id in stored_groups or group_id != prompt.prompt_group_id:
+                if prompt.id in stored_groups:
                     entry.id = uuid.uuid4()
-                    entry.prompt_group_id = group_id
+                    # A caller that wraps a stored seed in a new group keeps the stored group ID.
+                    # Move the independent copy to its own group so editing it cannot alter the
+                    # original group's membership.
+                    if prompt.prompt_group_id is not None and stored_groups[prompt.id] == prompt.prompt_group_id:
+                        entry.prompt_group_id = uuid.uuid4()
                     copied_seed_ids.append((prompt, entry.id))
                 entries.append(entry)
-                continue
-            standalone_key = self._seed_standalone_key(prompt)
-            if prompt.dataset_name:
-                if (prompt.value_sha256, prompt.dataset_name, standalone_key) in stored_standalone_pairs:
-                    continue
-            elif (prompt.value_sha256, standalone_key) in stored_standalone_hashes:
-                continue
-            entry = SeedEntry(entry=prompt)
-            if prompt.id in stored_groups:
-                entry.id = uuid.uuid4()
-                # A caller that wraps a stored seed in a new group keeps the stored group ID.
-                # Move the independent copy to its own group so editing it cannot alter the
-                # original group's membership.
-                if prompt.prompt_group_id is not None and stored_groups[prompt.id] == prompt.prompt_group_id:
-                    entry.prompt_group_id = uuid.uuid4()
-                copied_seed_ids.append((prompt, entry.id))
-            entries.append(entry)
 
-        group_ids_by_entry = {entry.id: entry.prompt_group_id for entry in entries}
-        self._insert_entries(entries=entries)
+        with closing(self._get_session()) as session:
+            try:
+                run_off_event_loop(session=session, compute=build_entries)
+                # Read the IDs before the commit, which can expire the entries.
+                group_ids_by_entry = {entry.id: entry.prompt_group_id for entry in entries}
+                self._insert_seed_entries(session=session, entries=entries)
+                session.commit()
+            except SQLAlchemyError as e:
+                session.rollback()
+                logger.exception(f"Error inserting seeds: {e}")
+                raise
         for prompt, new_id in copied_seed_ids:
             prompt.id = new_id
             prompt.prompt_group_id = group_ids_by_entry[new_id]
@@ -7109,13 +7160,13 @@ class MemoryInterface(abc.ABC):
         Returns:
             set[uuid.UUID]: Group IDs whose complete input membership must be retained.
         """
+        group_sizes = Counter(target_group_id(seed) for seed in seeds)
         members_by_group: dict[uuid.UUID, Counter[tuple[str | None, str]]] = {}
         for seed in seeds:
             group_id = target_group_id(seed)
-            if group_id is not None:
+            if group_id is not None and group_sizes[group_id] > 1:
                 dataset = seed.dataset_name or None
                 members_by_group.setdefault(group_id, Counter())[(dataset, self._seed_group_member_key(seed))] += 1
-        members_by_group = {group_id: members for group_id, members in members_by_group.items() if members.total() > 1}
         if not members_by_group:
             return set()
 
@@ -7881,16 +7932,27 @@ class MemoryInterface(abc.ABC):
             seeds[entry.prompt_group_id or entry.id].append(MemoryInterface._read_seed_record(entry))
         return {group_id: members for group_id, members in seeds.items() if members}
 
-    @staticmethod
+    def _get_seed_group_ids_condition(self, *, group_ids: Sequence[uuid.UUID]) -> "ColumnElement[bool]":
+        """
+        Return the condition that a stored seed belongs to one of these seed groups.
+
+        Args:
+            group_ids (Sequence[uuid.UUID]): Each a ``prompt_group_id``, or the seed ID of a seed without a group.
+
+        Returns:
+            ColumnElement[bool]: The condition.
+        """
+        return func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).in_(group_ids)
+
     def _get_seed_group_members(
-        *, session: Session, keys: Sequence[tuple[str | None, uuid.UUID]]
+        self, *, session: Session, keys: Sequence[tuple[str | None, uuid.UUID]]
     ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
         """
         Read all stored members of seed groups in several datasets without reconstructing seeds or resolving paths.
 
         Each key is a stored dataset name, or None for the seeds without one, and a group ID: the
-        ``prompt_group_id``, or the seed ID of a seed without a group. One select binds each name and each ID
-        once, and the pairs are matched here by exact name, since SQL Server has no tuple IN.
+        ``prompt_group_id``, or the seed ID of a seed without a group. One select reads every name and ID, and
+        the pairs are matched here by exact name, since SQL Server has no tuple IN.
 
         Returns:
             dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the
@@ -7902,12 +7964,11 @@ class MemoryInterface(abc.ABC):
         """
         if not keys:
             return {}
-        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        entries = MemoryInterface._get_ordered_seed_members(
+        entries = self._get_ordered_seed_members(
             session=session,
             conditions=[
-                MemoryInterface._seed_group_scope(dataset_names=list(dict.fromkeys(name for name, _ in keys))),
-                logical_id.in_(sorted({group_id for _, group_id in keys})),
+                self._seed_group_scope(dataset_names=list(dict.fromkeys(name for name, _ in keys))),
+                self._get_seed_group_ids_condition(group_ids=sorted({group_id for _, group_id in keys})),
             ],
         )
         seeds: dict[tuple[str | None, uuid.UUID], list[SeedRecord]] = {key: [] for key in keys}
@@ -7915,8 +7976,41 @@ class MemoryInterface(abc.ABC):
             key = (entry.dataset_name or None, entry.prompt_group_id or entry.id)
             # The name and ID lists also match pairs that weren't asked for.
             if key in seeds:
-                seeds[key].append(MemoryInterface._read_seed_record(entry))
+                seeds[key].append(self._read_seed_record(entry))
         return {key: members for key, members in seeds.items() if members}
+
+    def _execute_draw_seed_group_keys(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        limit: int | None,
+    ) -> list[tuple[str, uuid.UUID]]:
+        """
+        Read the keys of seed groups with an objective in random order.
+
+        Returns:
+            list[tuple[str, uuid.UUID]]: Each seed group's stored dataset name and group ID.
+        """
+        grouped = self._matching_seed_groups(
+            dataset_names=dataset_names,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=["objective"],
+            value_search=None,
+            value_pattern=None,
+        )
+        with closing(self._get_session()) as session:
+            shuffled = func.newid() if session.get_bind().dialect.name == "mssql" else func.random()
+            query = select(grouped.c.dataset_name, grouped.c.group_id).order_by(shuffled).limit(limit)
+            return [(row.dataset_name, row.group_id) for row in session.execute(query)]
+
+    def _execute_get_seed_group_members_by_keys(
+        self, *, keys: Sequence[tuple[str, uuid.UUID]]
+    ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
+        with closing(self._get_session()) as session:
+            return self._get_seed_group_members(session=session, keys=keys)
 
     def _execute_get_seed_group_page(
         self,
@@ -8142,8 +8236,7 @@ class MemoryInterface(abc.ABC):
         backends, where each session has its own connection. The in-memory SQLite backend shares a
         single connection across all sessions, so it does not isolate concurrent sessions from one
         another; callers that need to read a dataset while it is being replaced should use a
-        file-backed or Azure SQL backend. ``RefreshDatasets`` replaces datasets sequentially, so it
-        does not rely on cross-session isolation.
+        file-backed or Azure SQL backend.
 
         ``SeedPromptEntries`` has no dependent foreign keys, so no related rows are removed first.
         Deleting media-backed seeds (``image_path``, ``audio_path``, ``video_path``) removes only the
@@ -8170,22 +8263,50 @@ class MemoryInterface(abc.ABC):
             dataset_name=dataset_name, batch=PreparedSeedBatch(_seeds=tuple(seeds))
         )
 
-    async def replace_prepared_seed_batch_async(self, *, dataset_name: str, batch: PreparedSeedBatch) -> int:
+    async def get_dataset_version_async(self, *, dataset_name: str) -> str:
+        """
+        Read a version of a dataset's stored seeds that changes with any edit, add, or delete.
+
+        Args:
+            dataset_name (str): The dataset. One that isn't stored has a version too.
+
+        Returns:
+            str: The version, for ``replace_prepared_seed_batch_async``.
+        """
+        return await self._run_database_operation_async(self._get_dataset_version, dataset_name=dataset_name)
+
+    def _get_dataset_version(self, *, dataset_name: str) -> str:
+        from pyrit.memory.dataset_mutation import stored_dataset_version
+
+        with closing(self._get_session()) as session:
+            return stored_dataset_version(session=session, dataset_name=dataset_name, storage=self.results_storage_io)
+
+    async def replace_prepared_seed_batch_async(
+        self, *, dataset_name: str, batch: PreparedSeedBatch, expected_version: str | None = None
+    ) -> int:
         """
         Atomically replace a dataset with the prepared snapshot, without reprocessing media or hashes.
 
         Args:
             dataset_name (str): Dataset whose rows are replaced.
             batch (PreparedSeedBatch): The snapshot returned by ``prepare_seed_batch_async``.
+            expected_version (str | None): Replace the dataset only if it still has this version from
+                ``get_dataset_version_async``. Checked in the replacing transaction. None replaces any version.
 
         Returns:
             int: The number of replaced seed rows.
+
+        Raises:
+            DatasetVersionConflictError: If the dataset no longer has ``expected_version``. Nothing is replaced.
         """
         seeds = batch.seeds
         self._validate_seed_replacement(dataset_name=dataset_name, seeds=seeds)
-        entries = [SeedEntry(entry=seed) for seed in seeds]
+        entries = await asyncio.to_thread(lambda: [SeedEntry(entry=seed) for seed in seeds])
         return await self._run_database_operation_async(
-            self._replace_prepared_seeds, dataset_name=dataset_name, entries=entries
+            self._replace_prepared_seeds,
+            dataset_name=dataset_name,
+            entries=entries,
+            expected_version=expected_version,
         )
 
     @staticmethod
@@ -8208,7 +8329,9 @@ class MemoryInterface(abc.ABC):
         SeedDataset.group_seed_prompts_by_prompt_group_id(seeds)
         split_decomposition_units(seeds)
 
-    def _replace_prepared_seeds(self, *, dataset_name: str, entries: Sequence[SeedEntry]) -> int:
+    def _replace_prepared_seeds(
+        self, *, dataset_name: str, entries: Sequence[SeedEntry], expected_version: str | None
+    ) -> int:
         """
         Replace one dataset in a single transaction.
 
@@ -8216,10 +8339,21 @@ class MemoryInterface(abc.ABC):
             int: The number of deleted seed entries.
 
         Raises:
+            DatasetVersionConflictError: If the dataset no longer has ``expected_version``.
             SQLAlchemyError: If the replacement cannot be committed.
         """
+        from pyrit.memory.dataset_mutation import (
+            CHANGED_DURING_RELOAD,
+            DatasetVersionConflictError,
+            stored_dataset_version,
+        )
+
         with closing(self._get_session()) as session:
             try:
+                if expected_version is not None and expected_version != stored_dataset_version(
+                    session=session, dataset_name=dataset_name, storage=self.results_storage_io
+                ):
+                    raise DatasetVersionConflictError(CHANGED_DURING_RELOAD.format(dataset_name))
                 self._validate_decomposition_deletion(
                     session=session, seed_ids=select(SeedEntry.id).where(SeedEntry.dataset_name == dataset_name)
                 )
@@ -8228,7 +8362,7 @@ class MemoryInterface(abc.ABC):
                     .filter(SeedEntry.dataset_name == dataset_name)
                     .delete(synchronize_session=False)
                 )
-                session.add_all(entries)
+                self._insert_seed_entries(session=session, entries=entries)
                 session.commit()
                 return deleted
             except SQLAlchemyError as e:
@@ -12077,6 +12211,50 @@ class MemoryInterface(abc.ABC):
             self._execute_get_scorable_content_hashes, content_ids=content_ids
         )
 
+    async def save_observation_async(self, *, observation: Observation) -> uuid.UUID:
+        """
+        Retain already acquired evidence independently of scores.
+
+        Snapshot and revalidate the input's persisted JSON shape before asynchronous work.
+        Canonical fields and anchors are stored unchanged; this operation does not acquire evidence,
+        copy files, or create scores.
+        An identical save is idempotent and promotes score-owned evidence to explicit retention.
+        Evidence comparison preserves JSON value types and treats equivalent timestamp offsets as the same instant.
+        Retained observations survive removal of every score until explicitly deleted.
+
+        Args:
+            observation (Observation): The canonical evidence to retain, including existing managed references.
+
+        Returns:
+            uuid.UUID: The original observation ID, only after the transaction commits.
+
+        Raises:
+            ValueError: If the input is invalid, an existing ID holds different evidence, or referenced
+                managed evidence is missing or modified. Existing evidence and ownership are unchanged.
+            SQLAlchemyError: If persistence fails; the transaction is rolled back.
+        """
+        snapshot = Observation.model_validate(observation.model_dump(mode="json"))
+        return await self._run_database_operation_async(self._save_observation, observation=snapshot)
+
+    async def delete_observation_async(self, *, observation_id: uuid.UUID | str) -> None:
+        """
+        Explicitly remove an observation after all its score links have been removed.
+
+        Delete the observation and its owned evidence-message links atomically, retaining shared
+        source identifiers, messages, and content. Serialize with score-link changes and retention
+        promotion using the same parent lock as last-score cleanup.
+
+        Args:
+            observation_id (uuid.UUID | str): The ID of the unlinked observation to remove.
+
+        Raises:
+            LookupError: If the observation does not exist.
+            ValueError: If the ID is malformed or any score still references the observation.
+            SQLAlchemyError: If deletion fails; the transaction is rolled back.
+        """
+        normalized_id = uuid.UUID(str(observation_id))
+        await self._run_database_operation_async(self._delete_observation, observation_id=normalized_id)
+
     def get_observations(self, *, observation_ids: Sequence[uuid.UUID | str]) -> list[Observation]:
         """
         Use ``get_observations_async``.
@@ -13539,6 +13717,56 @@ class MemoryInterface(abc.ABC):
         return await self._run_database_operation_async(
             self._execute_get_newest_objective_seed_group_members, dataset_names=names
         )
+
+    async def draw_seed_group_keys_async(
+        self,
+        *,
+        dataset_names: Sequence[str],
+        data_types: Sequence[PromptDataType] | None = None,
+        harm_categories: Sequence[str] | None = None,
+        limit: int | None = None,
+    ) -> list[tuple[str, uuid.UUID]]:
+        """
+        Pick stored seed groups with an objective at random, without reading their seeds.
+
+        Filters match as they do in ``get_seed_group_page_async``: a seed group matches a filter when any of its
+        seeds has any of the listed values, whole and ignoring case.
+
+        Args:
+            dataset_names (Sequence[str]): Distinct dataset names.
+            data_types (Sequence[PromptDataType] | None): Data types to match. Defaults to all.
+            harm_categories (Sequence[str] | None): Harm categories to match. Defaults to all.
+            limit (int | None): The most keys to return. Defaults to every match.
+
+        Returns:
+            list[tuple[str, uuid.UUID]]: Each seed group's stored dataset name and group ID, in random order. Read
+            the seeds with ``get_seed_group_members_by_keys_async``.
+        """
+        return await self._run_database_operation_async(
+            self._execute_draw_seed_group_keys,
+            dataset_names=dataset_names,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            limit=limit,
+        )
+
+    async def get_seed_group_members_by_keys_async(
+        self, *, keys: Sequence[tuple[str, uuid.UUID]]
+    ) -> dict[tuple[str | None, uuid.UUID], list[SeedRecord]]:
+        """
+        Read specific complete stored seed groups from several datasets in one query.
+
+        Args:
+            keys (Sequence[tuple[str, uuid.UUID]]): At most 1,000 keys from ``draw_seed_group_keys_async``.
+
+        Returns:
+            dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the order
+            of ``keys``. Seed groups deleted since are left out.
+
+        Raises:
+            MemoryDataException: If a stored member can't be read.
+        """
+        return await self._run_database_operation_async(self._execute_get_seed_group_members_by_keys, keys=keys)
 
     async def get_seed_group_members_async(self, *, dataset_name: str | None, group_id: uuid.UUID) -> list[SeedRecord]:
         """

@@ -166,7 +166,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
     from pyrit.models.messages.conversation_retry import ConversationRetry, ConversationRetryReason
-    from pyrit.models.operation import Operation, OperationCreate, OperationUsage
+    from pyrit.models.operation import Operation, OperationActivity, OperationCreate, OperationUsage
     from pyrit.models.parameter import (
         ComponentType,
         Parameter,
@@ -200,18 +200,20 @@ if TYPE_CHECKING:
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
+        SEED_GROUP_DRAW_METADATA_KEY,
         STAGED_UPLOAD_PREFIX,
-        DatasetFetchPolicy,
         DatasetSelectionMode,
-        DatasetSourceInput,
         ScenarioDatasetOptions,
-        ScenarioDatasetRequest,
         ScenarioDatasetSettings,
-        ScenarioDatasetSourceSettings,
+        ScenarioSeedGroupsInput,
+        SeedGroupDrawDatasetReport,
+        SeedGroupDrawReport,
+        SeedGroupDrawSkipReason,
         SeedGroupInput,
         SeedGroupInputMedia,
         SeedGroupInputTurn,
-        SeedGroupSelection,
+        SeedGroupLimit,
+        SeedGroupQuery,
         SeedGroupSelectionEntry,
         SeedGroupSelectionError,
         SeedGroupSelectionErrorCode,
@@ -580,18 +582,20 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
-    "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
-    "DatasetSourceInput": "pyrit.models.scenario_dataset",
+    "SEED_GROUP_DRAW_METADATA_KEY": "pyrit.models.scenario_dataset",
     "STAGED_UPLOAD_PREFIX": "pyrit.models.scenario_dataset",
     "ScenarioDatasetOptions": "pyrit.models.scenario_dataset",
-    "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
-    "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
+    "ScenarioSeedGroupsInput": "pyrit.models.scenario_dataset",
+    "SeedGroupDrawDatasetReport": "pyrit.models.scenario_dataset",
+    "SeedGroupDrawReport": "pyrit.models.scenario_dataset",
+    "SeedGroupDrawSkipReason": "pyrit.models.scenario_dataset",
+    "SeedGroupLimit": "pyrit.models.scenario_dataset",
+    "SeedGroupQuery": "pyrit.models.scenario_dataset",
     "SeedGroupInput": "pyrit.models.scenario_dataset",
     "SeedGroupInputMedia": "pyrit.models.scenario_dataset",
     "SeedGroupInputTurn": "pyrit.models.scenario_dataset",
-    "SeedGroupSelection": "pyrit.models.scenario_dataset",
     "SeedGroupSelectionEntry": "pyrit.models.scenario_dataset",
     "SeedGroupSelectionError": "pyrit.models.scenario_dataset",
     "SeedGroupSelectionErrorCode": "pyrit.models.scenario_dataset",
@@ -761,6 +765,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "CanaryLeakageMetadata": "pyrit.models.score",
     "ObjectiveTargetEvaluationIdentifier": "pyrit.models.identifiers",
     "Operation": "pyrit.models.operation",
+    "OperationActivity": "pyrit.models.operation",
     "OperationCreate": "pyrit.models.operation",
     "OperationUsage": "pyrit.models.operation",
     "Parameter": "pyrit.models.parameter",

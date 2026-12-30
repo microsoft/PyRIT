@@ -38,7 +38,7 @@ import type { ImportDestinationType, SeedGroupSummary, SeedPreviewMedia, SeedRec
 import { buildSeedImport } from '@/utils/seedImport'
 
 import { SEED_TYPE_DESCRIPTIONS, SEED_TYPE_LABELS } from './seedGroupQuery'
-import { attachedGroups, rowMainMember } from './seedRows'
+import { attachedGroups, attachedLabel, rowMainMember } from './seedRows'
 import { highlightParts } from './searchHighlight'
 import SeedMedia from './SeedMedia'
 import { useSeedTableStyles } from './SeedTable.styles'
@@ -76,6 +76,8 @@ export interface SeedTableProps {
   readonly onEdit?: (groupId: string, label: string) => void
   /** Offers Delete in each row's menu, named for the row. */
   readonly onDelete?: (groupId: string, label: string) => void
+  /** Turns off Edit and Delete on every row. */
+  readonly editingDisabled?: boolean
   /** A row just added, marked until the page changes. */
   readonly highlightedGroupId?: string | null
   /** A count per saved row, so its loaded details are read again. */
@@ -109,10 +111,6 @@ const GROUP_HELP = 'Each row is one seed group, showing its objective, or else i
 
 /** A row's details 404 when the dataset was deleted or its rows replaced since the page loaded. */
 const ROW_GONE = 'This row is no longer in the dataset.'
-
-function attachedLabel(count: number): string {
-  return count === 1 ? '1 attached prompt' : `${count.toLocaleString('en-US')} attached prompts`
-}
 
 function Highlighted({ text, search }: { text: string; search: string }) {
   const styles = useSeedTableStyles()
@@ -159,10 +157,12 @@ interface RowMenuProps {
   readonly onDetails: SeedTableProps['onDetails']
   readonly registerMenuButton?: SeedTableProps['registerMenuButton']
   readonly onDelete?: SeedTableProps['onDelete']
+  readonly editingDisabled: boolean
 }
 
 function RowMenu({
   item, label, detail, hasActiveAttack, hasActiveConversation, onOpen, onUse, onDetails, registerMenuButton, onDelete,
+  editingDisabled,
 }: RowMenuProps) {
   const styles = useSeedTableStyles()
   const toast = useAppToast()
@@ -218,7 +218,9 @@ function RowMenu({
           <MenuItem icon={<CopyRegular />} disabled={copyable == null} onClick={copy}>Copy text</MenuItem>
           <MenuItem icon={<TextBulletListSquareRegular />} onClick={() => { onDetails(item.group_id) }}>Details</MenuItem>
           {onDelete ? (
-            <MenuItem icon={<DeleteRegular />} onClick={() => { onDelete(item.group_id, label) }}>Delete…</MenuItem>
+            <MenuItem icon={<DeleteRegular />} disabled={editingDisabled} onClick={() => { onDelete(item.group_id, label) }}>
+              Delete…
+            </MenuItem>
           ) : null}
         </MenuList>
       </MenuPopover>
@@ -328,6 +330,7 @@ function SeedRow({
   registerMenuButton,
   onEdit,
   onDelete,
+  editingDisabled = false,
 }: SeedRowProps) {
   const styles = useSeedTableStyles()
   const panelId = useId()
@@ -459,6 +462,7 @@ function SeedRow({
                 appearance="subtle"
                 icon={<EditRegular />}
                 aria-label={`Edit ${rowLabel}`}
+                disabledFocusable={editingDisabled}
                 onClick={() => { onEdit(item.group_id, rowLabel) }}
               />
             ) : null}
@@ -471,6 +475,7 @@ function SeedRow({
               onOpen={() => { setWantDetail(true) }}
               onUse={onUse}
               onDetails={onDetails}
+              editingDisabled={editingDisabled}
               {...(onDelete ? { onDelete } : {})}
               {...(registerMenuButton ? { registerMenuButton } : {})}
             />

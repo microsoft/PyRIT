@@ -186,7 +186,7 @@ describe('ScenarioModuleCard', () => {
     const row = renderRow(garakScenario('selected', {
       default_datasets: [],
       dataset_options: {
-        mode: 'any', allowed_names: [], min_selected: 1, max_selected: null, per_dataset_limit: true, total_limit: true,
+        mode: 'any', allowed_names: [], min_selected: 1, max_selected: null, total_limit: true,
         supports_overrides: true, filters: false,
       },
       ...withRunSize({ status: 'unavailable' }),

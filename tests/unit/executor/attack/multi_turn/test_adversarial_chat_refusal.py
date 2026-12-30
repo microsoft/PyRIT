@@ -239,7 +239,6 @@ async def test_in_json_refusal_ends_simulated_conversation_as_refusal_async() ->
         result = await generate_simulated_conversation_async(
             objective=_OBJECTIVE,
             adversarial_chat=adversarial_chat,
-            objective_scorer=SubStringScorer(substring="secret"),
             adversarial_chat_system_prompt=SeedPrompt.from_yaml_file(RTASystemPromptPaths.TEXT_GENERATION.value),
         )
 
