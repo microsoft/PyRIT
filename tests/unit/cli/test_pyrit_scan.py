@@ -1754,6 +1754,44 @@ class TestScenarioResults:
         assert rc == 1
         assert "requires --output" in capsys.readouterr().out
 
+    def test_handle_results_markdown_overview_prints_stdout(self, capsys):
+        import asyncio
+
+        client = AsyncMock()
+        client.get_scenario_run_results_async.return_value = _make_scenario_result()
+        parsed = pyrit_scan.parse_args(["scenario-results", "SID", "--format", "markdown"])
+        rc = asyncio.run(pyrit_scan._handle_results_async(client=client, parsed_args=parsed))
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "# Scenario Report:" in out
+        assert "test\\_scenario" in out
+
+    def test_handle_results_markdown_attacks_writes_file(self, tmp_path):
+        import asyncio
+
+        out = tmp_path / "attacks.md"
+        client = AsyncMock()
+        client.get_scenario_run_results_async.return_value = _make_scenario_result()
+        parsed = pyrit_scan.parse_args(
+            ["scenario-results", "SID", "--view", "attacks", "--format", "markdown", "-o", str(out)]
+        )
+        rc = asyncio.run(pyrit_scan._handle_results_async(client=client, parsed_args=parsed))
+        assert rc == 0
+        text = out.read_text(encoding="utf-8")
+        assert "# Scenario Attacks (" in text
+        assert "extract data" in text
+
+    @pytest.mark.parametrize("view", ["conversations", "full"])
+    def test_handle_results_markdown_rejects_unsupported_views(self, view, capsys):
+        import asyncio
+
+        client = AsyncMock()
+        parsed = pyrit_scan.parse_args(["scenario-results", "SID", "--view", view, "--format", "markdown"])
+        rc = asyncio.run(pyrit_scan._handle_results_async(client=client, parsed_args=parsed))
+        assert rc == 1
+        assert "--format markdown is supported only" in capsys.readouterr().out
+        client.get_scenario_run_results_async.assert_not_called()
+
     def test_handle_results_attacks_prints_table(self, capsys):
         import asyncio
 

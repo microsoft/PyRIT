@@ -1321,6 +1321,26 @@ class TestDoScenarioResults:
         s.do_scenario_results("rid-1 --format html")
         assert "Error" in capsys.readouterr().out
 
+    def test_markdown_format_overview_prints_to_stdout(self, shell, capsys):
+        s, client = shell
+        client.get_scenario_run_results_async = AsyncMock(return_value=_attacks_scenario_result())
+        s.do_scenario_results("rid-1 --format markdown")
+        assert "# Scenario Report:" in capsys.readouterr().out
+
+    def test_markdown_format_attacks_writes_file(self, shell, tmp_path):
+        s, client = shell
+        client.get_scenario_run_results_async = AsyncMock(return_value=_attacks_scenario_result())
+        out_file = tmp_path / "attacks.md"
+        s.do_scenario_results(f"rid-1 --view attacks --format markdown --output {out_file.as_posix()}")
+        assert "# Scenario Attacks (" in out_file.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("view", ["conversations", "full"])
+    def test_markdown_format_rejects_unsupported_views(self, shell, view, capsys):
+        s, client = shell
+        s.do_scenario_results(f"rid-1 --view {view} --format markdown")
+        assert "--format markdown is supported only" in capsys.readouterr().out
+        client.get_scenario_run_results_async.assert_not_called()
+
     def test_stop_server_close_client_swallows_errors(self, shell):
         s, client = shell
         launcher = MagicMock()

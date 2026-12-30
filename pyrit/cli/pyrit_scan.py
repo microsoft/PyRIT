@@ -905,6 +905,7 @@ async def _handle_results_async(*, client: PyRITApiClient, parsed_args: Namespac
         apply_view_limit_policy,
         resolve_output_sink,
         resolve_view,
+        validate_format_for_view,
         warn_if_view_ignored_by_html,
     )
     from pyrit.output import output_scenario_attacks_async
@@ -922,6 +923,7 @@ async def _handle_results_async(*, client: PyRITApiClient, parsed_args: Namespac
             view=view, limit=parsed_args.limit, attack_result_ids=parsed_args.attack_result_ids
         )
     try:
+        validate_format_for_view(output_format=fmt, view=view)
         sink = resolve_output_sink(output_path=parsed_args.output, output_format=fmt)
     except ValueError as exc:
         print(f"Error: {exc}")

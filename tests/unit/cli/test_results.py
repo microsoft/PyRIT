@@ -17,6 +17,7 @@ from pyrit.cli._results import (
     apply_view_limit_policy,
     resolve_output_sink,
     resolve_view,
+    validate_format_for_view,
     warn_if_view_ignored_by_html,
 )
 
@@ -219,6 +220,51 @@ def test_resolve_output_sink_html_returns_file_sink(tmp_path):
 
     sink = resolve_output_sink(output_path=str(tmp_path / "report.html"), output_format="html")
     assert isinstance(sink, FileSink)
+
+
+def test_resolve_output_sink_markdown_returns_file_sink(tmp_path):
+    from pyrit.output import FileSink
+
+    assert resolve_output_sink(output_path=None, output_format="markdown") is None
+    sink = resolve_output_sink(output_path=str(tmp_path / "report.md"), output_format="markdown")
+    assert isinstance(sink, FileSink)
+
+
+@pytest.mark.parametrize("view", [ScenarioResultView.OVERVIEW, ScenarioResultView.ATTACKS])
+def test_validate_format_for_view_allows_markdown_for_overview_and_attacks(view):
+    validate_format_for_view(output_format="markdown", view=view)
+
+
+@pytest.mark.parametrize("view", [ScenarioResultView.CONVERSATIONS, ScenarioResultView.FULL])
+def test_validate_format_for_view_rejects_markdown_for_heavy_views(view):
+    with pytest.raises(ValueError, match="--format markdown is supported only"):
+        validate_format_for_view(output_format="markdown", view=view)
+
+
+def test_output_helpers_reject_markdown_for_conversations_and_full():
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from pyrit.cli._output import print_conversations_async, print_full_async
+
+    with pytest.raises(ValueError, match="--format markdown is supported only"):
+        asyncio.run(
+            print_conversations_async(
+                result=MagicMock(),
+                client=MagicMock(),
+                scenario_result_id="rid",
+                format="markdown",
+            )
+        )
+    with pytest.raises(ValueError, match="--format markdown is supported only"):
+        asyncio.run(
+            print_full_async(
+                result=MagicMock(),
+                client=MagicMock(),
+                scenario_result_id="rid",
+                format="markdown",
+            )
+        )
 
 
 def test_output_flag_parses_via_short_and_long(tmp_path):

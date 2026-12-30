@@ -114,7 +114,27 @@ def warn_if_view_ignored_by_html(*, view: ScenarioResultView | None) -> None:
 
 #: Formats that ``--output`` can write to a file. Pretty is terminal-oriented
 #: (redirect with ``> file`` instead).
-_FILE_OUTPUT_FORMATS = frozenset({"json", "html"})
+_FILE_OUTPUT_FORMATS = frozenset({"json", "markdown", "html"})
+
+_MARKDOWN_SUPPORTED_VIEWS = frozenset({ScenarioResultView.OVERVIEW, ScenarioResultView.ATTACKS})
+
+
+def validate_format_for_view(*, output_format: str, view: ScenarioResultView) -> None:
+    """
+    Validate that *output_format* supports the requested *view*.
+
+    Args:
+        output_format (str): The resolved ``--format`` value.
+        view (ScenarioResultView): The resolved ``--view`` value.
+
+    Raises:
+        ValueError: If *output_format* is ``"markdown"`` and *view* is not
+            ``overview`` or ``attacks``.
+    """
+    if output_format == "markdown" and view not in _MARKDOWN_SUPPORTED_VIEWS:
+        raise ValueError(
+            f"--format markdown is supported only for --view overview and --view attacks, not --view {view.value}."
+        )
 
 
 def resolve_output_sink(*, output_path: str | None, output_format: str) -> Sink | None:
@@ -138,7 +158,7 @@ def resolve_output_sink(*, output_path: str | None, output_format: str) -> Sink 
         return None
     if output_format not in _FILE_OUTPUT_FORMATS:
         raise ValueError(
-            f"--output writes a document file and requires --format json or html, not {output_format!r}. "
+            f"--output writes a document file and requires --format json, markdown, or html, not {output_format!r}. "
             "For pretty output, redirect with '> file' instead."
         )
     from pathlib import Path
