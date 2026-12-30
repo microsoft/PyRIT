@@ -57,7 +57,7 @@ Check all of these before you tag the release:
 
 ### Run the notebooks
 
-Run the notebooks against an installed package and outside the repository. Otherwise Python can pick up files from your checkout and hide that the package lacks them. Building the package needs Node.js 22.18 or later. If it hangs, your network probably blocks the public npm registry, so set `npm_config_registry` to a mirror.
+Run the notebooks against an installed package and outside the repository. Clear `PYTHONPATH` first if it is set, as it is in the dev container. Otherwise Python can pick up files from your checkout and hide that the package lacks them. Building the package needs Node.js 22.18 or later. If it hangs, your network probably blocks the public npm registry, so set `npm_config_registry` to a mirror.
 
 ```bash
 mkdir ../pyrit-X.Y.Z
