@@ -188,6 +188,22 @@ def _load_packaged_templates(*, names: Sequence[str]) -> dict[str, TextJailBreak
     return {Path(name).stem: TextJailBreak(template_file_name=name) for name in names}
 
 
+def _takes_only_the_prompt(template: SeedPrompt) -> bool:
+    """
+    Check that a template marks where the objective goes, and needs no other value to render.
+
+    Args:
+        template (SeedPrompt): The template.
+
+    Returns:
+        bool: Whether it is a valid template whose only parameter is ``prompt``.
+    """
+    try:
+        return template.get_template_parameter_names() == ["prompt"]
+    except ValueError:
+        return False
+
+
 @cache
 def _build_jailbreak_technique() -> type[ScenarioTechnique]:
     """
@@ -282,7 +298,8 @@ class Jailbreak(Scenario):
                 name="jailbreak_dataset",
                 description=(
                     "A stored dataset to take the jailbreak templates from instead of PyRIT's packaged ones. Its "
-                    "prompts are the templates, by name, and each marks where the objective goes with {{ prompt }}."
+                    "prompts are the templates, by name, and each marks where the objective goes with {{ prompt }}, "
+                    "its only parameter."
                 ),
                 param_type=str,
                 default=None,
@@ -367,20 +384,29 @@ class Jailbreak(Scenario):
             dict[str, str]: The templates, by name.
 
         Raises:
-            DatasetConstraintError: If the dataset has no template with one of the names.
+            DatasetConstraintError: If the dataset has no template with one of the names, or more than one, or one
+                that doesn't take the objective as ``{{ prompt }}``, its only parameter.
         """
         dataset = self.params["jailbreak_dataset"]
-        stored = {
-            seed.name: seed.value
-            for seed in await self._read_required_seeds_async(dataset)
-            if isinstance(seed, SeedPrompt) and seed.name
-        }
-        if names is None:
-            return stored
-        missing = sorted(set(names) - stored.keys())
+        stored: dict[str, list[SeedPrompt]] = {}
+        for seed in await self._read_required_seeds_async(dataset):
+            if isinstance(seed, SeedPrompt) and seed.name:
+                stored.setdefault(seed.name, []).append(seed)
+        selected = list(stored) if names is None else list(names)
+        missing = sorted(set(selected) - stored.keys())
         if missing:
             raise DatasetConstraintError(f"Dataset '{dataset}' has no jailbreak templates named {missing}.")
-        return {name: stored[name] for name in names}
+        # Storing an edited template again keeps both versions, because memory tells seeds apart by value, not name.
+        ambiguous = sorted({name for name in selected if len({seed.value for seed in stored[name]}) > 1})
+        if ambiguous:
+            raise DatasetConstraintError(f"Dataset '{dataset}' has more than one jailbreak template named {ambiguous}.")
+        unusable = sorted({name for name in selected if not _takes_only_the_prompt(stored[name][0])})
+        if unusable:
+            raise DatasetConstraintError(
+                f"Jailbreak templates {unusable} in dataset '{dataset}' must be valid templates whose only parameter "
+                "is {{ prompt }}, where the objective goes."
+            )
+        return {name: stored[name][0].value for name in selected}
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -413,15 +439,16 @@ class Jailbreak(Scenario):
         self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, for_launch: bool
     ) -> dict[str, list[AttackSeedGroup]]:
         """
-        Keep the chosen seed groups, and check that the ``jailbreak_dataset`` has the templates the run selects.
+        Keep the chosen seed groups, and check the templates that the run selects from the ``jailbreak_dataset``.
 
-        Readiness calls it too, so it reports a template the dataset doesn't have.
+        Readiness calls it too, so it reports a template the run can't use.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: The chosen seed groups.
 
         Raises:
-            DatasetConstraintError: If the dataset doesn't have a selected template, or has fewer than the run draws.
+            DatasetConstraintError: If a selected template is missing, ambiguous, or doesn't take the objective, or the
+                dataset has fewer than the run draws.
         """
         dataset = self.params.get("jailbreak_dataset")
         if not dataset:

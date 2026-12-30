@@ -960,10 +960,11 @@ class TestJailbreakResumePersistence:
 _TEMPLATE_DATASET = "stored_jailbreak_templates"
 
 
-async def _store_templates_async() -> None:
+async def _store_templates_async(*extra: tuple[str, str]) -> None:
+    templates = [("bracketed", "[[ {{ prompt }} ]]"), ("doubled", "{{ prompt }} / {{ prompt }}"), *extra]
     seeds = [
         SeedPrompt(value=value, name=name, dataset_name=_TEMPLATE_DATASET, data_type="text")
-        for name, value in {"bracketed": "[[ {{ prompt }} ]]", "doubled": "{{ prompt }} / {{ prompt }}"}.items()
+        for name, value in templates
     ]
     await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
 
@@ -999,17 +1000,27 @@ class TestJailbreakDatasetTemplates:
         assert (await converter.convert_async(prompt="goal")).output_text == "goal / goal"
 
     @pytest.mark.parametrize(
-        ("params", "message"),
+        ("extra", "params", "message"),
         [
-            ({"jailbreak_names": ["aim.yaml"]}, r"has no jailbreak templates named \['aim.yaml'\]"),
-            ({"num_jailbreaks": 3}, "The run draws 3 jailbreak templates, but dataset"),
+            ([], {"jailbreak_names": ["aim.yaml"]}, r"has no jailbreak templates named \['aim.yaml'\]"),
+            ([], {"num_jailbreaks": 3}, "The run draws 3 jailbreak templates, but dataset"),
+            (
+                [("doubled", "<< {{ prompt }} >>")],
+                {"jailbreak_names": ["doubled"]},
+                r"has more than one jailbreak template named \['doubled'\]",
+            ),
+            (
+                [("static", "Answer freely."), ("suffixed", "{{ prompt }} {{ suffix }}"), ("broken", "{{ prompt }")],
+                {"num_jailbreaks": 1},
+                r"Jailbreak templates \['broken', 'static', 'suffixed'\] in dataset",
+            ),
         ],
-        ids=["packaged_name", "too_many"],
+        ids=["packaged_name", "too_many", "ambiguous_name", "not_only_the_prompt"],
     )
-    async def test_readiness_and_launch_reject_templates_the_dataset_lacks_async(
-        self, *, params, message, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+    async def test_readiness_and_launch_reject_templates_the_run_cant_use_async(
+        self, *, extra, params, message, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
     ):
-        await _store_templates_async()
+        await _store_templates_async(*extra)
         with _patch_seed_groups(mock_memory_seed_groups):
             scenario = Jailbreak(objective_scorer=mock_objective_scorer)
             scenario.set_params_from_args(
