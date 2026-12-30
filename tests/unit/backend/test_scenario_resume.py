@@ -26,7 +26,7 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunNotFoundError,
     _PreparedRun,
 )
-from pyrit.common.apply_defaults import reset_default_values, set_default_value
+from pyrit.common import reset_default_values, set_default_value
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     AttackScoringConfig,
