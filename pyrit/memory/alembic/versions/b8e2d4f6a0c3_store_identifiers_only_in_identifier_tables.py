@@ -881,8 +881,9 @@ def _store_converter(
             bind=bind, table="ConverterIdentifiers", raw_value=raw_value, value=value, stored_hashes=stored_hashes
         )
     if identifier["hash"] in stored_hashes:
-        return identifier["hash"]
-    identifier_hash = inserter.insert_converter(identifier)
+        identifier_hash = identifier["hash"]
+    else:
+        identifier_hash = inserter.insert_converter(identifier)
     if not isinstance(identifier_hash, str):
         raise RuntimeError(f"Converter identifier {identifier['hash']} could not be stored in ConverterIdentifiers.")
     stored_hashes.add(identifier_hash)
