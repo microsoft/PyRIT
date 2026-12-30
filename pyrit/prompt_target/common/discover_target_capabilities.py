@@ -90,6 +90,9 @@ _MAX_ERROR_DETAIL_LENGTH: int = 500
 # token, such as a number, so it's left alone. A period after a value ends a sentence, so it doesn't count there.
 _TOKEN_BEFORE: str = r"[\w\-.+/]"
 _TOKEN_AFTER: str = r"[\w\-+/=]"
+# A JSON or percent escape, such as the ``\u0027`` that can stand for a quote, ends in a letter or digit that isn't part
+# of the token after it.
+_AFTER_ESCAPE: str = r"(?<=\\[bfnrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=%[0-9a-fA-F]{2})"
 
 # Exceptions that are deterministic on the probe payload and will not become
 # valid on a retry (malformed Message, type errors, missing attributes, etc.).
@@ -180,8 +183,8 @@ def _mask_secrets(text: str, *, secrets: Sequence[str]) -> str:
 
     Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
     quoted value may be escaped (a key ending in a newline appears as ``key\\n``), so each value is also
-    matched without surrounding whitespace. A value is replaced only where it stands as a whole token, so a short
-    header value such as ``1`` leaves a number such as ``128000`` alone.
+    matched without surrounding whitespace and with its punctuation JSON-escaped. A value is replaced only where it
+    stands as a whole token, so a short header value such as ``1`` leaves a number such as ``128000`` alone.
 
     Args:
         text (str): The text to mask.
@@ -193,7 +196,8 @@ def _mask_secrets(text: str, *, secrets: Sequence[str]) -> str:
     variants = {form for secret in secrets for form in (secret, secret.strip()) if form.strip()}
     variants |= {form.encode("unicode_escape").decode("ascii") for form in variants}
     for variant in sorted(variants, key=len, reverse=True):
-        text = re.sub(rf"(?<!{_TOKEN_BEFORE}){re.escape(variant)}(?!{_TOKEN_AFTER})", "[REDACTED]", text)
+        value = "".join(c if c.isalnum() else rf"(?:\\?{re.escape(c)}|\\u(?i:{ord(c):04x}))" for c in variant)
+        text = re.sub(rf"(?:(?<!{_TOKEN_BEFORE})|{_AFTER_ESCAPE}){value}(?!{_TOKEN_AFTER})", "[REDACTED]", text)
     return text
 
 

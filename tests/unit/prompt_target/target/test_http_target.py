@@ -788,6 +788,10 @@ async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patc
         ("/v1/chat", "Authorization: Bearer sk-secret\n", "Bad key: sk-secret.", "Bad key: [REDACTED]."),
         ("/v1/chat", "Cookie: theme=dark; sid=sk-secret\n", "No session sk-secret", "No session [REDACTED]"),
         ("https://user:sk-secret@example.com/v1/chat", "", "Bad login sk-secret", "Bad login [REDACTED]"),
+        ("/v1/chat", "X-API-Key: sk-secret\n", r"Bad key \u0027sk-secret\u0027", r"Bad key \u0027[REDACTED]\u0027"),
+        ("/v1/chat", "X-API-Key: sk-secret\n", r"Bad key:\nsk-secret", r"Bad key:\n[REDACTED]"),
+        ("/v1/chat", "X-API-Key: sk+secret/1==\n", r"Bad key: sk\u002Bsecret\/1==", "Bad key: [REDACTED]"),
+        ("/v1/chat?api_key=sk-secret", "", "return=%3Fapi_key%3Dsk-secret", "return=%3Fapi_key%3D[REDACTED]"),
     ],
 )
 async def test_send_prompt_async_error_masks_only_its_own_credentials_async(
