@@ -5,6 +5,7 @@ import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import type { ScenarioErrorPolicy } from '@/types'
 
 import type { ScenarioErrorSetting } from './scenarioErrorSetting'
+import { useScenarioErrorPolicySelectStyles } from './ScenarioErrorPolicySelect.styles'
 
 const STOP_AT_FIRST_ERROR: ScenarioErrorPolicy = { max_error_percent: 0 }
 const KEEP_RUNNING: ScenarioErrorPolicy = { max_error_percent: 100, max_starting_errors: null }
@@ -20,12 +21,12 @@ function choiceFor(value: ScenarioErrorSetting | null, savedPolicy: ScenarioErro
 }
 
 function describeLimits(setting: ScenarioErrorSetting): string {
-  if ('max_retries' in setting) return `up to ${setting.max_retries} errors`
+  if ('max_retries' in setting) return `${setting.max_retries} errors`
   const { max_error_percent: run, skip_technique_if_errors_over_percent: technique, max_starting_errors: start } = setting
   return [
-    run === 100 ? 'no run limit' : run !== undefined && `run limit ${run}%`,
-    technique === null ? 'no technique limit' : technique !== undefined && `technique limit ${technique}%`,
-    start === null ? 'no start limit' : start !== undefined && `start limit ${start}`,
+    run === 100 ? 'none for the run' : run !== undefined && `${run}% of the run's attacks`,
+    technique === null ? 'none for a technique' : technique !== undefined && `${technique}% of a technique's`,
+    start === null ? 'none at the start' : start !== undefined && `${start} errors at the start`,
   ].filter(Boolean).join(', ')
 }
 
@@ -43,18 +44,25 @@ interface ScenarioErrorPolicySelectProps {
 export default function ScenarioErrorPolicySelect({
   label = 'When attacks have errors', value, savedPolicy = null, disabled, onChange,
 }: ScenarioErrorPolicySelectProps) {
+  const styles = useScenarioErrorPolicySelectStyles()
   const policies: Record<Choice, ScenarioErrorSetting | null> = {
     default: null, stop: STOP_AT_FIRST_ERROR, continue: KEEP_RUNNING, saved: savedPolicy,
   }
+  const choice = choiceFor(value, savedPolicy)
   return (
-    <HelpField label={label} help={HELP_DEFINITIONS.scenarioErrorPolicy}>
+    <HelpField
+      label={label}
+      help={HELP_DEFINITIONS.scenarioErrorPolicy}
+      hint={choice === 'saved' && savedPolicy ? `Its error limits: ${describeLimits(savedPolicy)}.` : undefined}
+    >
       <Select
-        value={choiceFor(value, savedPolicy)}
+        className={styles.select}
+        value={choice}
         disabled={disabled}
         onChange={(_, data) => onChange(policies[data.value as Choice])}
       >
         {savedPolicy && choiceFor(savedPolicy, savedPolicy) === 'saved'
-          && <option value="saved">Same as the original run ({describeLimits(savedPolicy)})</option>}
+          && <option value="saved">Same as the original run</option>}
         <option value="default">Use the default limits</option>
         <option value="stop">Stop at the first error</option>
         <option value="continue">Keep running, but skip broken techniques</option>

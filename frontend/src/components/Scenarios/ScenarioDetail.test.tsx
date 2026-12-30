@@ -677,7 +677,7 @@ describe('ScenarioDetail', () => {
   it('prefills a rerun without replacing its saved server-default adversarial target', async () => {
     const user = userEvent.setup()
     const preferred = makeAdversarialTarget('preferred-adversarial')
-    const savedPolicy = { max_error_percent: 20, skip_technique_if_errors_over_percent: null }
+    const savedPolicy = { max_error_percent: 20, skip_technique_if_errors_over_percent: null, max_starting_errors: 5 }
     renderDetail('/scanner/launch/foundry.red_team_agent', {
       targets: [makeTarget('target-a'), makeTarget('target-b'), preferred],
       defaultAdversarialTarget: preferred,
@@ -694,8 +694,9 @@ describe('ScenarioDetail', () => {
     expect(screen.getByRole('checkbox', { name: 'default_technique', exact: true })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'baseline', exact: true })).not.toBeChecked()
     expect(screen.getByRole('spinbutton', { name: 'Max concurrency' })).toHaveValue('3')
-    expect(screen.getByRole('combobox', { name: 'When attacks have errors' }))
-      .toHaveDisplayValue('Same as the original run (run limit 20%, no technique limit)')
+    expect(screen.getByRole('combobox', { name: 'When attacks have errors' })).toHaveDisplayValue('Same as the original run')
+    expect(screen.getByText("Its error limits: 20% of the run's attacks, none for a technique, 5 errors at the start."))
+      .toBeInTheDocument()
     await confirmRunPreview(user)
     expect(mockStartRun.mock.calls[0][0]).toEqual(expect.objectContaining({
       target_name: 'target-b', techniques: ['crescendo'], include_baseline: false, max_concurrency: 3, scenario_error_policy: savedPolicy,
@@ -704,12 +705,12 @@ describe('ScenarioDetail', () => {
   })
 
   it.each([
-    ['sends it back', 3, null, 'Same as the original run (up to 3 errors)', { max_retries: 3 }],
-    ['shows none allowed as stopping', 0, null, 'Stop at the first error', { max_retries: 0 }],
-    ['drops it for a chosen policy', 3, 'Stop at the first error', 'Stop at the first error', {
+    ['sends it back', 3, null, 'Same as the original run', 'Its error limits: 3 errors.', { max_retries: 3 }],
+    ['shows none allowed as stopping', 0, null, 'Stop at the first error', null, { max_retries: 0 }],
+    ['drops it for a chosen policy', 3, 'Stop at the first error', 'Stop at the first error', null, {
       scenario_error_policy: { max_error_percent: 0 },
     }],
-  ])('keeps the max_retries of a copied run that was never planned: %s', async (_, maxRetries, choice, shown, sent) => {
+  ])('keeps the max_retries of a copied run that was never planned: %s', async (_, maxRetries, choice, shown, hint, sent) => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent', {
       sourceRunId: '123e4567-e89b-12d3-a456-426614174000',
@@ -721,6 +722,7 @@ describe('ScenarioDetail', () => {
     const select = await screen.findByRole('combobox', { name: 'When attacks have errors' })
     if (choice) await user.selectOptions(select, choice)
     expect(select).toHaveDisplayValue(shown)
+    expect(screen.queryAllByText(hint ?? /^Its error limits/)).toHaveLength(hint ? 1 : 0)
     await confirmRunPreview(user)
     const { scenario_error_policy, max_retries } = mockStartRun.mock.calls[0][0]
     expect({ scenario_error_policy, max_retries }).toEqual({ scenario_error_policy: undefined, max_retries: undefined, ...sent })
