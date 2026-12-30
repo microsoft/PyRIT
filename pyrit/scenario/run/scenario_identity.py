@@ -56,7 +56,7 @@ def _build_scenario_identifier(scenario: Scenario) -> ScenarioIdentifier:
         params=params,
         version=scenario.version,
         techniques=sorted(settings.technique_names),
-        datasets=[*scenario.REQUIRED_DATASETS, *settings.dataset_names],
+        datasets=[*scenario.get_required_datasets(), *settings.dataset_names],
         objective_target=settings.objective_target.get_identifier() if settings.objective_target is not None else None,
         objective_scorer=None if isinstance(scorer, CompatibleScorers) else scorer.get_identifier(),
         children={"objective_scorer_pool": scorer.get_identifier()} if isinstance(scorer, CompatibleScorers) else None,

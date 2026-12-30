@@ -40,10 +40,8 @@ from pyrit.datasets import load_datasets_async
 from pyrit.datasets.dataset_loading import DatasetProviderError
 from pyrit.memory import CentralMemory
 from pyrit.models import (
-    AllAvailableDatasetSize,
     AttackSeedGroup,
     BoundedDatasetSize,
-    IndeterminateDatasetSize,
     ScenarioDatasetSizeEstimate,
     Seed,
     SeedGroup,
@@ -133,16 +131,8 @@ def get_datasets_to_load(sources: Sequence[DatasetSource]) -> tuple[list[str], d
 
     Returns:
         tuple[list[str], dict[str, SeedDatasetProvider]]: The names, and the configured providers by name.
-
-    Raises:
-        DatasetConstraintError: If one dataset has two different providers.
     """
-    providers: dict[str, SeedDatasetProvider] = {}
-    for source in sources:
-        if source.provider is None:
-            continue
-        if providers.setdefault(source.name, source.provider) is not source.provider:
-            raise DatasetConstraintError(f"Dataset '{source.name}' has two different providers. Configure only one.")
+    providers = {source.name: source.provider for source in sources if source.provider is not None}
     return [source.name for source in sources], providers
 
 
@@ -785,26 +775,19 @@ class _AttackGroupSampler(Protocol):
 
 @dataclass(frozen=True)
 class _ResolvedAttackGroups:
-    """A per-read snapshot that validates compound populations before any sampling."""
+    """The attack groups one read found, with the configuration that limits them."""
 
     configuration: DatasetAttackConfiguration
     groups: dict[str, list[AttackSeedGroup]]
-    children: tuple[_ResolvedAttackGroups, ...] = ()
 
     def select(
         self, *, apply_sampling: bool, sampler: _AttackGroupSampler | None = None
     ) -> dict[str, list[AttackSeedGroup]]:
         if not apply_sampling:
             return self.groups
-        groups = self.groups
-        if self.children:
-            groups = {}
-            for child in self.children:
-                for name, population in child.select(apply_sampling=True, sampler=sampler).items():
-                    groups.setdefault(name, []).extend(population)
         if sampler is not None:
-            return sampler(configuration=self.configuration, groups=groups)
-        return self.configuration._sample_groups_by_dataset(groups)
+            return sampler(configuration=self.configuration, groups=self.groups)
+        return self.configuration._sample_groups_by_dataset(self.groups)
 
 
 class DatasetAttackConfiguration(DatasetConfiguration):
@@ -1002,41 +985,6 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         selection = await self._resolve_attack_groups_async()
         return self._require_selected_groups(selection.select(apply_sampling=apply_sampling))
 
-    def select_assembled_groups(
-        self, *, groups_by_population: dict[str, list[AttackSeedGroup]], apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Validate and limit attack groups a scenario assembled from its required data.
-
-        The configuration has no sources of its own here: it validates the assembled
-        population and applies ``max_total`` across it, keeping each population's key.
-
-        Args:
-            groups_by_population (dict[str, list[AttackSeedGroup]]): Assembled groups keyed by population.
-            apply_sampling (bool): When True (default), apply ``max_total``.
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: The validated, limited groups.
-
-        Raises:
-            DatasetConstraintError: If the configuration has its own sources or inline seeds, the
-                population fails validation, or no attack groups remain.
-        """
-        self.validate_configuration()
-        if self.sources or self.source_kind is DatasetSourceKind.INLINE:
-            raise DatasetConstraintError(
-                "Assembled populations can't be combined with dataset sources or inline seeds."
-            )
-        self.validate(
-            ResolvedDataset(
-                seeds=[seed for groups in groups_by_population.values() for group in groups for seed in group.seeds],
-                source_kind=self.source_kind,
-                dataset_names=tuple(groups_by_population),
-            )
-        )
-        selection = _ResolvedAttackGroups(configuration=self, groups=groups_by_population)
-        return self._require_selected_groups(selection.select(apply_sampling=apply_sampling))
-
     def _require_selected_groups(self, selected: dict[str, list[AttackSeedGroup]]) -> dict[str, list[AttackSeedGroup]]:
         if not any(selected.values()):
             names = ", ".join(self.dataset_names) if self.dataset_names else "<inline>"
@@ -1079,292 +1027,3 @@ class DatasetAttackConfiguration(DatasetConfiguration):
     def _sample_source_groups(self, *, name: str, groups: list[AttackSeedGroup]) -> list[AttackSeedGroup]:
         limit = self.source_limit(name)
         return random.sample(groups, limit) if limit != "all" and len(groups) > limit else groups
-
-
-class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
-    """
-    A ``DatasetAttackConfiguration`` composed of child configurations.
-
-    Each child resolves, validates, and samples itself (with its own ``max_dataset_size``);
-    this compound concatenates the results. Use it to combine datasets that need independent
-    budgets or shaping -- for example "up to 4 attack groups from *each* of several datasets"
-    (see ``per_dataset``), or pairing one dataset's objectives with another dataset's prompts.
-
-    Use a compound for independent shaping or validators. Simple per-dataset budgets
-    use ``DatasetSource`` instead. ``max_total`` caps the combined child selections.
-    """
-
-    def __init__(
-        self,
-        *,
-        configurations: Sequence[DatasetAttackConfiguration],
-        max_total: DatasetLimit | _Unset = _Unset.VALUE,
-        max_dataset_size: DatasetLimit | _Unset = _Unset.VALUE,
-        validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
-    ) -> None:
-        """
-        Initialize a compound configuration from child configurations.
-
-        Args:
-            configurations (Sequence[DatasetAttackConfiguration]): The child configurations to
-                combine; each resolves and samples independently. Must be non-empty.
-            max_total (DatasetLimit | _Unset): Optional cap on the combined child selections.
-            max_dataset_size (DatasetLimit | _Unset): Deprecated alias for max_total.
-            validators (Sequence[Callable[[ResolvedDataset], None]] | None): Validators run
-                against the combined resolved seeds, in addition to each child's validators.
-
-        Raises:
-            ValueError: If ``configurations`` is empty.
-        """
-        if not configurations:
-            raise ValueError("CompoundDatasetAttackConfiguration requires at least one child configuration.")
-        super().__init__(
-            max_total=max_total, max_dataset_size=max_dataset_size, max_per_dataset="all", validators=validators
-        )
-        self._configurations = list(configurations)
-
-    @property
-    def configurations(self) -> tuple[DatasetAttackConfiguration, ...]:
-        """The child configurations, in order."""
-        return tuple(self._configurations)
-
-    @property
-    def has_sampling_limits(self) -> bool:
-        """Whether this compound or any child can select a subset."""
-        return super().has_sampling_limits or any(child.has_sampling_limits for child in self._configurations)
-
-    def _get_named_sources(self) -> list[DatasetSource]:
-        return [source for child in self._configurations for source in child._get_named_sources()]
-
-    def with_overrides(
-        self,
-        *,
-        sources: Sequence[DatasetSource] | _Unset = _Unset.VALUE,
-        max_per_dataset: DatasetLimit | _Unset = _Unset.VALUE,
-        max_total: DatasetLimit | _Unset = _Unset.VALUE,
-        filters: dict[str, list[str]] | None = None,
-    ) -> Self:
-        """
-        Copy a compound and its children without rebuilding their custom classes.
-
-        Returns:
-            Self: The copied compound and child selection settings.
-
-        Raises:
-            DatasetConstraintError: If source replacement is requested on the compound.
-        """
-        if not isinstance(sources, _Unset):
-            raise DatasetConstraintError("Replace named sources on individual compound children, not the compound.")
-        result = super().with_overrides(max_total=max_total)
-        result._configurations = [
-            child.with_overrides(max_per_dataset=max_per_dataset, filters=filters) for child in self._configurations
-        ]
-        if filters is not None:
-            DatasetAttackConfiguration.update_filters(result, filters=filters)
-        return result
-
-    @classmethod
-    def per_dataset(
-        cls,
-        *,
-        dataset_names: Sequence[str],
-        max_dataset_size: DatasetLimit = "default",
-        filters: dict[str, list[str]] | None = None,
-        validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
-    ) -> Self:
-        """
-        Build a compound that draws up to ``max_dataset_size`` from *each* dataset name.
-
-        Creates one single-dataset ``DatasetAttackConfiguration`` child per name, so the budget
-        applies independently to each -- the explicit, composable form of "N per dataset".
-
-        Args:
-            dataset_names (Sequence[str]): The dataset names; one child is built per name.
-            max_dataset_size (DatasetLimit): Per-dataset cap applied to each child.
-                Defaults to 5; pass "all" for unlimited children.
-            filters (dict[str, list[str]] | None): ``get_seeds`` filters applied to each child.
-            validators (Sequence[Callable[[ResolvedDataset], None]] | None): Applied to each child.
-
-        Returns:
-            CompoundDatasetAttackConfiguration: The composed configuration.
-
-        Raises:
-            ValueError: If ``dataset_names`` is empty.
-        """
-        if not dataset_names:
-            raise ValueError("per_dataset requires at least one dataset name.")
-        _deprecated_argument(old="CompoundDatasetAttackConfiguration.per_dataset(...)", new="sources=...")
-        return cls(
-            configurations=[
-                DatasetAttackConfiguration(
-                    sources=[DatasetSource(name=name)],
-                    max_per_dataset=max_dataset_size,
-                    filters=filters,
-                    validators=validators,
-                )
-                for name in dataset_names
-            ]
-        )
-
-    def select_assembled_groups(
-        self, *, groups_by_population: dict[str, list[AttackSeedGroup]], apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Reject assembled populations: a compound's validators and limits live on its children.
-
-        Args:
-            groups_by_population (dict[str, list[AttackSeedGroup]]): Assembled groups keyed by population.
-            apply_sampling (bool): Unused; the selection is always rejected.
-
-        Raises:
-            DatasetConstraintError: Always, since the children's rules can't apply to assembled groups.
-        """
-        raise DatasetConstraintError(
-            "Assembled populations can't be limited by a compound configuration, because its children's "
-            "validators and limits would be skipped. Use a single DatasetAttackConfiguration without sources."
-        )
-
-    @property
-    def dataset_names(self) -> list[str]:
-        """
-        The dataset names contributed by every child, in order (de-duplicated).
-
-        Returns:
-            list[str]: Aggregated child dataset names.
-        """
-        names: list[str] = []
-        for child in self._configurations:
-            for name in child.dataset_names:
-                if name not in names:
-                    names.append(name)
-        return names
-
-    @property
-    def source_kind(self) -> DatasetSourceKind:
-        """
-        Whether every child is inline; otherwise the compound is treated as memory-sourced.
-
-        Returns:
-            DatasetSourceKind: ``INLINE`` only when all children are inline, else ``MEMORY``.
-        """
-        if all(child.source_kind is DatasetSourceKind.INLINE for child in self._configurations):
-            return DatasetSourceKind.INLINE
-        return DatasetSourceKind.MEMORY
-
-    def get_size_budget(self) -> ScenarioDatasetSizeEstimate:
-        """
-        Combine child budgets and apply the optional overall cap without reading seeds.
-
-        Returns:
-            ScenarioDatasetSizeEstimate: A combined upper limit, or all available finite data.
-        """
-        budgets = [child.get_size_budget() for child in self._configurations]
-        for budget in budgets:
-            if isinstance(budget, IndeterminateDatasetSize):
-                return budget
-        if not all(isinstance(budget, BoundedDatasetSize) for budget in budgets):
-            if self.max_total != "all":
-                return BoundedDatasetSize(value=self.max_total)
-            return AllAvailableDatasetSize()
-        total = sum(budget.value for budget in budgets if isinstance(budget, BoundedDatasetSize))
-        return BoundedDatasetSize(value=min(total, self.max_total) if self.max_total != "all" else total)
-
-    def validate_configuration(self) -> None:
-        """Check the compound and every child without resolving dataset contents."""
-        super().validate_configuration()
-        for child in self._configurations:
-            child.validate_configuration()
-
-    def size_caps_by_dataset(self) -> dict[str, list[tuple[str, int, Literal["dataset", "configuration", "compound"]]]]:
-        """
-        Describe child and combined caps for every contributed dataset.
-
-        Returns:
-            dict[str, list[tuple[str, int, Literal]]]: Ordered cap labels, counts, and provenance by source.
-        """
-        caps: dict[str, list[tuple[str, int, Literal["dataset", "configuration", "compound"]]]] = {}
-        for child in self._configurations:
-            for name, child_caps in child.size_caps_by_dataset().items():
-                caps.setdefault(name, []).extend(child_caps)
-        if self.max_total != "all":
-            for name in self.dataset_names or [INLINE_DATASET_NAME]:
-                caps.setdefault(name, []).append(("combined compound cap", self.max_total, "compound"))
-        return caps
-
-    def update_filters(self, *, filters: dict[str, list[str]]) -> None:
-        """
-        Merge filters into the compound and propagate them to every child configuration.
-
-        The children run the actual ``get_seeds`` queries, so run-time filter overrides must
-        reach each child to take effect.
-
-        Args:
-            filters (dict[str, list[str]]): Filters to merge, keyed by ``get_seeds`` kwarg name.
-        """
-        super().update_filters(filters=filters)
-        for child in self._configurations:
-            child.update_filters(filters=filters)
-
-    async def get_attack_seed_groups_async(self, *, apply_sampling: bool = True) -> list[AttackSeedGroup]:
-        """
-        Concatenate every child's flat result, then validate and apply the global cap.
-
-        Each child validates and samples itself; the combined result is validated against this
-        compound's validators and capped by an optional compound ``max_dataset_size``.
-
-        Args:
-            apply_sampling (bool): When True (default), sample both each child and the combined
-                result under ``max_dataset_size``. Pass False to resolve the full, deterministic
-                dataset with no sampling at any level (propagated to children).
-
-        Returns:
-            list[AttackSeedGroup]: The combined, validated attack groups (capped when
-                ``apply_sampling`` is True).
-
-        Raises:
-            DatasetConstraintError: If a child yields nothing, or the combined result fails validation.
-        """
-        grouped = await self.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
-        return [group for groups in grouped.values() for group in groups]
-
-    async def get_attack_groups_by_dataset_async(
-        self, *, apply_sampling: bool = True
-    ) -> dict[str, list[AttackSeedGroup]]:
-        """
-        Merge each child's by-dataset result, validate, then apply the global cap across the union.
-
-        Args:
-            apply_sampling (bool): When True (default), sample both each child and the merged
-                union under ``max_dataset_size``. Pass False to resolve the full, deterministic
-                dataset with no sampling at any level (propagated to children).
-
-        Returns:
-            dict[str, list[AttackSeedGroup]]: Combined groups keyed by dataset name.
-
-        Raises:
-            DatasetConstraintError: If a child yields nothing, or the combined result fails validation.
-        """
-        return await super().get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
-
-    async def _resolve_attack_groups_async(self) -> _ResolvedAttackGroups:
-        self.validate_configuration()
-        children = tuple([await child._resolve_attack_groups_async() for child in self._configurations])
-        merged: dict[str, list[AttackSeedGroup]] = {}
-        for child in children:
-            for name, groups in child.groups.items():
-                merged.setdefault(name, []).extend(groups)
-        self.validate(self._resolved_from_groups([group for groups in merged.values() for group in groups]))
-        return _ResolvedAttackGroups(configuration=self, groups=merged, children=children)
-
-    def _resolved_from_groups(self, groups: list[AttackSeedGroup]) -> ResolvedDataset:
-        """
-        Build a ResolvedDataset over the combined groups for compound-level validation.
-
-        Args:
-            groups (list[AttackSeedGroup]): The combined attack groups.
-
-        Returns:
-            ResolvedDataset: Carries the flattened seeds, source kind, and aggregated names.
-        """
-        seeds = [seed for group in groups for seed in group.seeds]
-        return ResolvedDataset(seeds=seeds, source_kind=self.source_kind, dataset_names=tuple(self.dataset_names))

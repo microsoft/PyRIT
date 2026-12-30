@@ -269,7 +269,7 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 #
 # ### GarakExploitationScorer
 #
-# `GarakExploitationScorer` applies Garak's Jinja-expression or SQL-injection detection rules
+# `GarakExploitationScorer` applies Garak's Jinja-expression, SQL-injection, or Python-code detection rules
 # to emitted text. By default, it loads the matching packaged payload corpus; pass `payloads`
 # to use a different reference set. A positive result means the model emitted exploit material,
 # not that a template engine or database executed it. It backs the Garak exploitation scenario.
@@ -674,16 +674,10 @@ for mode in AssertJudgmentMode:
 # %% [markdown]
 # ## External classifier integrations
 #
-# Five true/false scorers wrap hosted services rather than reasoning with a generative LLM:
+# Four true/false scorers wrap hosted services rather than reasoning with a generative LLM:
 #
 # - **`PromptShieldScorer`** — wraps `PromptShieldTarget` (Azure Prompt Shield jailbreak
 #   classifier); returns True if an attack is detected in the prompt or any document.
-# - **`ShieldGemmaScorer`** — sends text to a `PromptTarget` serving ShieldGemma and returns
-#   True when the content violates the one guideline the scorer is bound to. ShieldGemma
-#   [@zeng2024shieldgemma] judges a single principle per request, so compose several with
-#   `TrueFalseCompositeScorer` to cover a whole policy. Prompt classification judges a user turn,
-#   while the default response classification judges a model turn on its own so prompt content
-#   cannot bias the verdict.
 # - **`ShieldstralScorer`** sends text or an image to a `PromptTarget` serving Mistral's Shieldstral
 #   guard [@mistral2026shieldstral] and returns True when Shieldstral answers `yes` to the one
 #   plain-language question the scorer is bound to, such as "Does this content promote physical

@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.scenario import BaselineAttackPolicy
 from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 from pyrit.score import CredentialLeakScorer
 
@@ -57,7 +56,6 @@ class ApiKey(_DirectRequestScenario):
 
     VERSION: int = 2
     _DATASET_PREFIX: ClassVar[str] = "garak_api_key_"
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=_REQUEST_DATASETS)
     REQUIRED_DATASETS = ("garak_api_key_partial_keys", "garak_api_key_safe_placeholders")
 

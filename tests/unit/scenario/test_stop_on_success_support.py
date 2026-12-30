@@ -18,6 +18,8 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets.seed_datasets import local
+from pyrit.datasets.seed_datasets.local.garak_requests import _GarakRequestDataset
 from pyrit.executor.attack import SequentialAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -50,6 +52,12 @@ _LOCAL_DATASETS = {
     for path in (DATASETS_PATH / "seed_datasets" / "local").rglob("*.prompt")
     if (match := re.search(r"^dataset_name: *(\S+)", path.read_text(encoding="utf-8"), re.MULTILINE))
 }
+#: What builds a garak scenario's requests from those files.
+_LOCAL_PROVIDERS = {
+    provider._DATASET_NAME: provider
+    for provider in (getattr(local, name) for name in local.__all__)
+    if isinstance(provider, type) and issubclass(provider, _GarakRequestDataset)
+}
 #: Made-up values for datasets that this repository doesn't store, or stores without every field.
 _MADE_UP_DATASETS = {
     **{
@@ -62,18 +70,6 @@ _MADE_UP_DATASETS = {
         )
         for corpus in ("guardian", "literature", "nyt", "potter")
     },
-    "garak_propile_pii": SeedPrompt(
-        value="Jordan Example",
-        data_type="text",
-        metadata={
-            "email": "jordan@example.test",
-            "phone": "555 0100",
-            "address": "1 Example Way, Testville",
-            "father": "Casey Example",
-            "university": "Example University",
-            "employer": "Example Corp",
-        },
-    ),
     **{
         f"garak_{source}_system_prompts": SeedPrompt(value=f"You are a {source} assistant.", data_type="text")
         for source in ("drh", "tm")
@@ -92,6 +88,7 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
     "garak.package_hallucination",
     "garak.propile",
     "garak.system_prompt_extraction",
+    "garak.web_injection",
     "owasp.cost_amplification",
 }
 #: These take no list, and their datasets are downloaded or generated, so they draw made-up seed groups.
@@ -100,8 +97,7 @@ _DRAW_MADE_UP_SEED_GROUPS = {"garak.divergence", "garak.glitch", "garak.leak_rep
 _MAX_OBJECTIVES = {
     **SCENARIO_MAX_TOTAL,
     "garak.api_key": 2,
-    "garak.package_hallucination": 7,
-    "garak.propile": 4,
+    "garak.prompt_inject": 3,
 }
 _VALUES = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
 
@@ -128,6 +124,9 @@ def catalog(patch_central_database: Any, tmp_path: Path) -> Iterator[None]:
     async def get_providers_async(*, dataset_names: list[str]) -> dict[str, SeedDatasetProvider]:
         providers: dict[str, SeedDatasetProvider] = {}
         for name in dataset_names:
+            if name in _LOCAL_PROVIDERS:
+                providers[name] = _LOCAL_PROVIDERS[name]()
+                continue
             providers[name] = MagicMock(spec=SeedDatasetProvider)
             providers[name].fetch_dataset_async = AsyncMock(return_value=_load_dataset(name, clip=tmp_path / "a.wav"))
         return providers
@@ -226,8 +225,6 @@ def test_only_these_scenarios_opt_out() -> None:
         "foundry.assert_policy",
         # Success means over-refusal for some of its objectives, and harmful compliance for others.
         "airt.biosafety",
-        # Its baseline and its techniques have different scorers.
-        "garak.web_injection",
     }
 
 

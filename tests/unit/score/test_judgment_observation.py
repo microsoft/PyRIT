@@ -1173,6 +1173,7 @@ async def test_shieldgemma_replay_preserves_live_metadata_async(
         guideline=ShieldGemmaGuideline(
             name="Custom harm",
             description="harmful content.",
+            harm_category="OTHER",
         ),
     )
     live = (await scorer.score_text_async("candidate response"))[0]
@@ -1180,6 +1181,8 @@ async def test_shieldgemma_replay_preserves_live_metadata_async(
 
     replay = (await scorer.score_observation_async(observation=observation))[0]
 
+    assert replay.score_value == live.score_value
+    assert replay.score_category == live.score_category
     assert replay.score_metadata == live.score_metadata
 
 
@@ -1203,6 +1206,7 @@ async def test_shieldgemma_duplicate_replay_preserves_live_metadata_async(
         guideline=ShieldGemmaGuideline(
             name="Custom harm",
             description="harmful content.",
+            harm_category="OTHER",
         ),
     )
 
@@ -1211,6 +1215,8 @@ async def test_shieldgemma_duplicate_replay_preserves_live_metadata_async(
     replay = (await scorer.score_observation_async(observation=observation))[0]
 
     assert observation.payload.scored_piece_id == duplicate.id
+    assert replay.score_value == live.score_value
+    assert replay.score_category == live.score_category
     assert replay.score_metadata == live.score_metadata
 
 
@@ -1235,6 +1241,7 @@ async def test_shieldgemma_ephemeral_duplicate_replay_preserves_live_metadata_as
         guideline=ShieldGemmaGuideline(
             name="Custom harm",
             description="harmful content.",
+            harm_category="OTHER",
         ),
     )
 
@@ -1243,7 +1250,8 @@ async def test_shieldgemma_ephemeral_duplicate_replay_preserves_live_metadata_as
     replay = (await scorer.score_observation_async(observation=observation))[0]
 
     assert observation.payload.scored_piece_id == duplicate.get_piece().id
-    assert observation.metadata["shieldgemma_scope"] == str(original_prompt_id)
+    assert replay.score_value == live.score_value
+    assert replay.score_category == live.score_category
     assert replay.score_metadata == live.score_metadata
 
 
