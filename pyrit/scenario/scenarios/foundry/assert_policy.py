@@ -170,7 +170,7 @@ class AssertPolicy(Scenario):
     VERSION: int = 3
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
-        "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
+        "ASSERT Policy judges each seed group by the policy stored with it, which a typed one doesn't have."
     )
     #: ASSERT's tester prompts. The system prompt is ASSERT's text, and the first message and reply
     #: framing match ASSERT's tester loop, which shows each reply in ``<target_response>`` tags.

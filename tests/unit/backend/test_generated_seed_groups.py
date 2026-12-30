@@ -482,7 +482,7 @@ async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClien
     [
         ({"targets": {"generation": "gone"}}, "gone"),
         ({"targets": {"generation": "writer", "editor": "writer"}}, "no target roles ['editor']"),
-        ({"generator": "assert"}, "writes only datasets"),
+        ({"generator": "assert"}, "behavior_name"),
         ({"generator": "unknown"}, "Unknown generator 'unknown'"),
         ({"request": {"instructions": "Hide money", "count": 1_001}}, "1000"),
     ],

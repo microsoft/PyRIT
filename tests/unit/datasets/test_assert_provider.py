@@ -228,8 +228,8 @@ class TestAssertProvider:
         assert generated.AssertProvider is AssertProvider
         assert generated.TargetObjectiveProvider is TargetObjectiveProvider
 
-    @pytest.mark.parametrize("name", ["", " ", None, 1])
-    def test_provider_rejects_invalid_names(self, name: str | None | int) -> None:
+    @pytest.mark.parametrize("name", ["", " ", 1])
+    def test_provider_rejects_invalid_names(self, name: str | int) -> None:
         with pytest.raises(ValueError, match="dataset_name"):
             AssertProvider(dataset_name=name, result=make_assert_result())
 

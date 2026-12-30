@@ -374,6 +374,27 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
         config = AssertProvider.read_recorded_request(seeds)
         return config.model_dump(mode="json") if config is not None else None
 
+    def build_seed_group_placeholder(self) -> AttackSeedGroup:
+        """
+        Build a seed group with a user prompt and a policy to judge by.
+
+        Returns:
+            AttackSeedGroup: The seed group.
+        """
+        config = AssertGenerationConfig(behavior_name="behavior", behavior_description="policy", group_count=1)
+        return AssertProvider(config=config, targets={}).build_placeholder()
+
+    def create_seed_group_generator(
+        self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
+    ) -> SeedGroupGenerator:
+        """
+        Build the provider that writes a scan's ASSERT seed groups.
+
+        Returns:
+            SeedGroupGenerator: The provider.
+        """
+        return AssertProvider(config=AssertGenerationConfig.model_validate(dict(request)), targets=targets)
+
     def _create_generator(self, targets: Mapping[str, PromptTarget]) -> AssertGenerator:
         return AssertGenerator(
             target=targets[AssertGenerator.GENERATION_ROLE], research_target=targets.get(AssertGenerator.RESEARCH_ROLE)
@@ -558,9 +579,10 @@ def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:
     Create the adapters for every generator the backend can run.
 
     Returns:
-        dict[str, PromptGenerationAdapter]: Adapters keyed by generator name.
+        dict[str, PromptGenerationAdapter]: Adapters keyed by generator name. A scan's form starts with the first one
+            that its scenario can use.
     """
-    adapters: list[PromptGenerationAdapter] = [AssertGenerationAdapter(), TargetObjectiveGenerationAdapter()]
+    adapters: list[PromptGenerationAdapter] = [TargetObjectiveGenerationAdapter(), AssertGenerationAdapter()]
     return {adapter.descriptor.name: adapter for adapter in adapters}
 
 

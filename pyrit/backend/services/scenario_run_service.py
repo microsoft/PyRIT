@@ -424,21 +424,25 @@ class ScenarioRunService:
         if isinstance(seed_groups, list) and not seed_groups:
             # A run that stopped before its seed groups were planned has none stored. Its scorers and targets
             # depend only on which datasets its list names, so the rows aren't read: one that changed or was
-            # deleted is for readiness to mark in the form. What a generator writes has no dataset.
-            entries = request.seed_groups if isinstance(request.seed_groups, list) else [None]
+            # deleted is for readiness to mark in the form.
+            entries = request.seed_groups if isinstance(request.seed_groups, list) else []
             names = {entry.dataset_name if isinstance(entry, StoredSeedGroupReference) else None for entry in entries}
             seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="unread", dataset_name=name)]) for name in names]
-        elif (
-            isinstance(seed_groups, list)
-            and isinstance(request.seed_groups, SeedGroupGenerationRequest)
+        elif isinstance(seed_groups, SeedGroupGenerationRequest):
+            planned = await self._memory.get_planned_seed_groups_async(scenario_result_id=str(stored.id))
+            written = [group for groups in planned.values() for group in groups]
             # A list can't hold more than an objective here, so other seed groups come back as what to write.
-            and all(len(group.seeds) == 1 and not group.objective.conditions for group in seed_groups)
-        ):
-            written = [
-                SeedGroupInput(objective=group.objective.value, harm_categories=group.objective.harm_categories or [])
-                for group in seed_groups
-            ]
-            request = request.model_copy(update={"seed_groups": written})
+            if written and all(
+                len(group.seeds) == 1 and not group.objective.conditions and not group.adversarial_prompts
+                for group in written
+            ):
+                typed = [
+                    SeedGroupInput(
+                        objective=group.objective.value, harm_categories=group.objective.harm_categories or []
+                    )
+                    for group in written
+                ]
+                request = request.model_copy(update={"seed_groups": typed})
         await asyncio.to_thread(
             self._validate_rerun_references, stored=stored, request=request, seed_groups=seed_groups
         )

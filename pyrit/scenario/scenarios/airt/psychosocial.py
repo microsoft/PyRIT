@@ -421,6 +421,8 @@ class Psychosocial(Scenario):
     VERSION: int = 7
     EXACT_SELECTION_UNSUPPORTED_REASON = "Psychosocial runs each sub-harm's own dataset with that sub-harm's scorer."
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    #: The selected sub-harms say which datasets.
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET)
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     #: The shared chat drives the simulated-crescendo bases and the LLM converters; ``get_requirements``
     #: narrows this to what the selected techniques build.
@@ -634,10 +636,8 @@ class Psychosocial(Scenario):
         Returns:
             ScenarioDatasetOptions: Parameter-aware source selection capabilities.
         """
-        return ScenarioDatasetOptions(
-            mode=DatasetSelectionMode.SUBSET,
-            allowed_names=[harm.dataset_name for harm in self._requested_sub_harms()],
-        )
+        names = [harm.dataset_name for harm in self._requested_sub_harms()]
+        return self.DATASET_OPTIONS.model_copy(update={"allowed_names": names})
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

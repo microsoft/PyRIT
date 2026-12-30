@@ -104,6 +104,8 @@ class ScenarioMetadata(RegistryMetadata):
 
     # Why the scenario can't run an exact list of seed groups, or None when it can.
     exact_selection_unsupported_reason: str | None = field(kw_only=True, default=None)
+    # Why the scenario can't have a generator write its seed groups, or None when it can.
+    generator_unsupported_reason: str | None = field(kw_only=True, default=None)
 
     # What every seed group of a run needs, which says whether the scenario can use what a generator writes.
     seed_group_requirements: SeedGroupRequirements = field(kw_only=True, default_factory=SeedGroupRequirements)
@@ -345,6 +347,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             uses_default_adversarial_target=instance.uses_default_adversarial_target,
             max_concrete_techniques=instance.MAX_CONCRETE_TECHNIQUES,
             exact_selection_unsupported_reason=exact_selection_unsupported_reason,
+            generator_unsupported_reason=cls.get_generator_unsupported_reason(),
             seed_group_requirements=requirements.seed_group,
             generates_default_seed_groups=isinstance(instance.get_default_seed_groups(), SeedGroupGenerator),
             requirements=requirements.describe(),

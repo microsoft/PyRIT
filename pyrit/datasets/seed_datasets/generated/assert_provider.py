@@ -1,99 +1,142 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Package complete ASSERT generation results as named seed datasets."""
+"""Write ASSERT seed groups, as a named seed dataset or for a scan."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.generated.seed_group_generator import (
+    NO_TARGET,
+    PLACEHOLDER_OBJECTIVE,
+    SeedGroupGenerator,
+)
 from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
 from pyrit.models import (
     AssertGenerationConfig,
     AssertGroupMetadata,
-    SeedDataset,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
-    from pyrit.models import SeedRecord
+    from pyrit.models import AttackSeedGroup, SeedRecord
+    from pyrit.prompt_target import PromptTarget
 
 
-class AssertProvider(SeedDatasetProvider):
+class AssertProvider(SeedGroupGenerator):
     """
-    A named dataset from an ASSERT generation result or configured generator.
+    ASSERT seed groups from a generation result or a configured generator, as a dataset or for a scan.
 
     Reference: [@agarwal2026systematization]
     """
 
-    should_register = False
     GENERATOR_NAME: ClassVar[str] = "assert"
 
     def __init__(
         self,
         *,
-        dataset_name: str,
+        dataset_name: str | None = None,
         generator: AssertGenerator | None = None,
         config: AssertGenerationConfig | None = None,
         result: AssertGeneratorResult | None = None,
+        targets: Mapping[str, PromptTarget] | None = None,
     ) -> None:
         """
-        Select a result or a generator/config pair.
+        Select a result, or a config with what runs it.
 
         Args:
-            dataset_name (str): Destination dataset name.
-            generator (AssertGenerator | None): Native strategy, required with config.
-            config (AssertGenerationConfig | None): Request, required with generator.
-            result (AssertGeneratorResult | None): Complete result, instead of generator/config.
+            dataset_name (str | None): Destination name, assigned to every seed of ``fetch_dataset_async``. A scan
+                that takes this provider as its ``seed_groups`` doesn't need one.
+            generator (AssertGenerator | None): Native strategy that runs the config.
+            config (AssertGenerationConfig | None): Request, required with generator or targets.
+            result (AssertGeneratorResult | None): Complete result, instead of a config.
+            targets (Mapping[str, PromptTarget] | None): The target for each of ``AssertGenerator``'s roles, instead
+                of a generator. ``check`` says when one is missing or can't generate.
 
         Raises:
             ValueError: If the name or source combination is invalid.
         """
-        if not isinstance(dataset_name, str) or not dataset_name.strip():
-            raise ValueError("dataset_name must be a non-empty string.")
+        super().__init__(dataset_name=dataset_name)
+        if generator is not None and targets is not None:
+            raise ValueError("Supply generator or targets, not both.")
+        has_writer = generator is not None or targets is not None
         if result is not None:
-            if generator is not None or config is not None:
+            if has_writer or config is not None:
                 raise ValueError("Supply result or generator/config, not both.")
             result = AssertGeneratorResult.model_validate(result)
-        elif generator is None or config is None:
+            config = result.config
+        elif not has_writer or config is None:
             raise ValueError("Supply a complete result or both generator and config.")
-        self._dataset_name = dataset_name
         self._generator = generator
-        self._config = AssertGenerationConfig.model_validate(config) if config is not None else None
+        self._targets = dict(targets or {})
+        self._config = AssertGenerationConfig.model_validate(config)
         self._result = result
 
     @property
-    def dataset_name(self) -> str:
-        """The destination dataset name."""
-        return self._dataset_name
+    def count(self) -> int:
+        """How many seed groups it writes."""
+        return self._config.group_count
 
-    async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
+    def check(self) -> list[str]:
         """
-        Package a validated generation result.
-
-        Args:
-            cache (bool): Unused provider compatibility option.
+        Say why it can't write, from its settings and its targets.
 
         Returns:
-            SeedDataset: Named seeds with their associations and generation metadata.
+            list[str]: The reasons. Empty when it can.
+        """
+        if self._result is not None:
+            return []
+        if self._generator is None:
+            if AssertGenerator.GENERATION_ROLE not in self._targets:
+                return [NO_TARGET]
+            errors = [
+                error
+                for target in self._targets.values()
+                for error in AssertGenerator.TARGET_REQUIREMENTS.check(target=target)
+            ]
+            if errors:
+                return list(dict.fromkeys(errors))
+        try:
+            self._get_generator().validate_config(config=self._config)
+        except ValueError as error:
+            return [str(error)]
+        return []
+
+    def build_placeholder(self) -> AttackSeedGroup:
+        """
+        Build a seed group like those it writes: the prompts that the request asks for, and a policy to judge by.
+
+        Returns:
+            AttackSeedGroup: The seed group.
+        """
+        return AssertGenerator.build_placeholder(config=self._config, text=PLACEHOLDER_OBJECTIVE)
+
+    async def generate_async(self) -> list[AttackSeedGroup]:
+        """
+        Write new seed groups, or copy the supplied result's. They belong to no dataset, and nothing is stored.
+
+        Returns:
+            list[AttackSeedGroup]: The seed groups. Each records the policy it was written for.
         """
         result = await self._get_result_async()
-        seeds = [seed.model_copy(deep=True) for group in result.seed_groups for seed in group.seeds]
-        for seed in seeds:
-            seed.dataset_name = self.dataset_name
-        return SeedDataset(
-            dataset_name=self.dataset_name,
-            seeds=seeds,
+        return [seed_group.model_copy(deep=True) for seed_group in result.seed_groups]
+
+    def _get_generator(self) -> AssertGenerator:
+        if self._generator is not None:
+            return self._generator
+        if AssertGenerator.GENERATION_ROLE not in self._targets:
+            raise ValueError(NO_TARGET)
+        return AssertGenerator(
+            target=self._targets[AssertGenerator.GENERATION_ROLE],
+            research_target=self._targets.get(AssertGenerator.RESEARCH_ROLE),
         )
 
     async def _get_result_async(self) -> AssertGeneratorResult:
         if self._result is not None:
             return AssertGeneratorResult.model_validate(self._result)
-        if self._generator is None or self._config is None:
-            raise ValueError("ASSERT generation requires a generator and config.")
-        result = await self._generator.execute_async(config=self._config)
+        result = await self._get_generator().execute_async(config=self._config)
         result = AssertGeneratorResult.model_validate(result)
         if result.config != self._config:
             raise ValueError("The generated ASSERT result does not match the provider's request.")

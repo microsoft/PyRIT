@@ -423,6 +423,23 @@ class ScenarioConfigurationResolver:
             resolved["local_technique_factory"] = TechniqueEditService.resolve(technique_override)
         return resolved
 
+    @staticmethod
+    def _check_scenario_can_use(*, scenario_class: type[Scenario], generator: str) -> None:
+        """
+        Refuse a generator whose seed groups no run of the scenario can use, before a run is saved.
+
+        Raises:
+            SeedGroupSelectionError: If the scenario takes no generator, or not this one.
+        """
+        reason = scenario_class.get_generator_unsupported_reason()
+        adapter = create_prompt_generation_adapters().get(generator)
+        placeholder = adapter.build_seed_group_placeholder() if adapter is not None else None
+        if reason is None and placeholder is not None:
+            errors = scenario_class.REQUIREMENTS.seed_group.check(seed_group=placeholder)
+            reason = (scenario_class.get_exact_selection_unsupported_reason() or errors[0]) if errors else None
+        if reason is not None:
+            raise SeedGroupSelectionError(code="unsupported", detail=reason)
+
     @classmethod
     def _create_generator(cls, generation: SeedGroupGenerationRequest) -> SeedGroupGenerator:
         adapter = create_prompt_generation_adapters().get(generation.generator)
@@ -493,9 +510,8 @@ class ScenarioConfigurationResolver:
             scenario_class: The scenario that runs them.
             seed_groups: The request's query, generator, or list.
             memory: Memory to read. Defaults to the central memory instance.
-            scenario_result_id: The run to resume or rerun. Its planned seed groups replace a list or a
-                generator, so an edited or deleted row doesn't stop it, nothing is generated again, and the
-                run is configured with what it sends.
+            scenario_result_id: The run to resume or rerun. Its planned seed groups replace a list, so an edited or
+                deleted row doesn't stop it. Its generator comes back without targets, because it doesn't write again.
             inspect_only: Build simulated conversations from stored inspection data, so no
                 prompt template is loaded. Estimates and readiness set it.
 
@@ -509,6 +525,10 @@ class ScenarioConfigurationResolver:
         """
         if seed_groups is None or isinstance(seed_groups, SeedGroupQuery):
             return seed_groups
+        if isinstance(seed_groups, SeedGroupGenerationRequest):
+            cls._check_scenario_can_use(scenario_class=scenario_class, generator=seed_groups.generator)
+            # A saved run has what its generator wrote, so the target that wrote it needn't exist any more.
+            return seed_groups if scenario_result_id is None else seed_groups.model_copy(update={"targets": {}})
         unsupported_reason = scenario_class.get_exact_selection_unsupported_reason()
         if unsupported_reason is not None:
             raise SeedGroupSelectionError(code="unsupported", detail=unsupported_reason)
@@ -516,8 +536,6 @@ class ScenarioConfigurationResolver:
             memory = memory or CentralMemory.get_memory_instance()
             stored = await memory.get_planned_seed_groups_async(scenario_result_id=scenario_result_id)
             return [seed_group for groups in stored.values() for seed_group in groups]
-        if isinstance(seed_groups, SeedGroupGenerationRequest):
-            return seed_groups
         entries = await resolve_seed_group_list_async(entries=seed_groups, memory=memory)
         return await asyncio.to_thread(build_listed_seed_groups, entries, inspect_only=inspect_only)
 
