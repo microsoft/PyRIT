@@ -130,13 +130,10 @@ class HTTPTarget(PromptTarget):
         # identifier. Splitting on non-alphanumeric separators and on camelCase
         # word boundaries keeps compound credential names (`api_key`,
         # `client_secret`, `access_token`, `accessToken`, `clientSecret`)
-        # sensitive while leaving unrelated names intact.
-        tokens = {
-            token.lower()
-            for token in re.split(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", key)
-            if token
-        }
-        if tokens & cls._CREDENTIAL_QUERY_NAME_TOKENS:
+        # sensitive while leaving unrelated names intact. A word that ends in a
+        # credential term counts too, since names such as `authtoken` have no boundary.
+        words = re.split(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", key)
+        if any(word.lower().endswith(tuple(cls._CREDENTIAL_QUERY_NAME_TOKENS)) for word in words):
             return True
         return key.lower() in {"code", "pass"}
 
@@ -183,7 +180,7 @@ class HTTPTarget(PromptTarget):
         header_values: list[str] = []
         for name, value in request.headers.multi_items():
             if name == "cookie":
-                header_values += [cookie.partition("=")[2] for cookie in value.split(";")]
+                header_values += [cookie.partition("=")[2].strip(' "') for cookie in value.split(";")]
             elif cls._is_credential_header(name):
                 # `Bearer <token>` can be echoed without its scheme.
                 header_values += [value, *value.split()[-1:]]
@@ -238,10 +235,13 @@ class HTTPTarget(PromptTarget):
             elif (
                 isinstance(value, str)
                 and cls._is_sensitive_query_param(name)
+                # In a body, `code` is usually source code, not an OAuth code.
+                and name.lower() != "code"
                 # In a form, a limit such as `max_tokens=1024` is text too.
                 and not (value.isdecimal() and "tokens" in name.lower())
             ):
-                values += [value, value.removeprefix("Bearer ")]
+                # As in a header, the value can be echoed without its scheme.
+                values += [value, *value.split()[-1:]]
         return values
 
     def __init__(

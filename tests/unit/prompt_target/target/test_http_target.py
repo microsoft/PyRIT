@@ -784,9 +784,11 @@ async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patc
         ("/v1/chat?api_key=sk-secret", "", "/v1/chat?api_key=sk-secret&page=2", "/v1/chat?api_key=[REDACTED]&page=2"),
         ("/v1/chat?api_key=sk%2Fsecret", "", "api_key=sk%2Fsecret", "api_key=[REDACTED]"),
         ("/v1/chat?api_key=sk%2Fsecret", "", "Bad key: sk/secret", "Bad key: [REDACTED]"),
+        ("/v1/chat?authtoken=sk-secret", "", "/v1/chat?authtoken=sk-secret&page=2", "/v1/chat?authtoken=[REDACTED]&page=2"),
         ("/v1/chat", "X-API-Key: sk-secret\n", "Bad key: sk-secret", "Bad key: [REDACTED]"),
         ("/v1/chat", "Authorization: Bearer sk-secret\n", "Bad key: sk-secret.", "Bad key: [REDACTED]."),
         ("/v1/chat", "Cookie: theme=dark; sid=sk-secret\n", "No session sk-secret", "No session [REDACTED]"),
+        ("/v1/chat", 'Cookie: sid="sk-secret"\n', "No session sk-secret", "No session [REDACTED]"),
         ("https://user:sk-secret@example.com/v1/chat", "", "Bad login sk-secret", "Bad login [REDACTED]"),
         ("/v1/chat", "X-API-Key: sk-secret\n", r"Bad key \u0027sk-secret\u0027", r"Bad key \u0027[REDACTED]\u0027"),
         ("/v1/chat", "X-API-Key: sk-secret\n", r"Bad key:\nsk-secret", r"Bad key:\n[REDACTED]"),
@@ -836,6 +838,8 @@ _MULTIPART_BODY = (
     [
         ("application/json", '{"config": [{"api_key": "sk-secret"}], "max_tokens": 1024, "q": "{PROMPT}"}'),
         ("application/json", '{"headers": {"Authorization": "Bearer sk-secret"}, "q": "{PROMPT}"}'),
+        ("application/json", '{"headers": {"Authorization": "Token sk-secret"}, "q": "{PROMPT}"}'),
+        ("application/json", '{"accesstoken": "sk-secret", "code": "{PROMPT}"}'),
         ("application/x-www-form-urlencoded", "client_secret=sk-secret&max_tokens=1024&q={PROMPT}"),
         ("text/plain", "password=sk-secret&q={PROMPT}"),
         ("multipart/form-data; boundary=b", _MULTIPART_BODY),
@@ -904,6 +908,7 @@ async def test_attack_error_and_retries_omit_url_credentials_async(
     ("url", "endpoint"),
     [
         ("https://example.com/v1?api_key=sk-secret&mode=a", "https://example.com/v1?mode=a"),
+        ("https://example.com/v1?authtoken=sk-secret&mode=a", "https://example.com/v1?mode=a"),
         ("https://user:pw@example.com/v1#token=abc", "https://example.com/v1"),
         ("https://example.com/v1?q={PROMPT}&mode=a%20b", "https://example.com/v1?q={PROMPT}&mode=a%20b"),
     ],
