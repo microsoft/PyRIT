@@ -596,6 +596,7 @@ async def _list_profiled_async(requirements: SeedGroupRequirements, profile: See
     memory.get_seed_dataset_group_profiles_async = AsyncMock(return_value=[profile])
     datasets = ScenarioDatasets(
         settings=ScenarioSettings(),
+        required_datasets=[],
         defaults=ScenarioDatasetSettings(),
         options=ScenarioDatasetOptions(),
         requirements=requirements,

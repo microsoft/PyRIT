@@ -50,6 +50,7 @@ class ScenarioDatasets:
         self,
         *,
         settings: ScenarioSettings,
+        required_datasets: Sequence[str],
         defaults: ScenarioDatasetSettings,
         options: ScenarioDatasetOptions,
         requirements: SeedGroupRequirements,
@@ -61,7 +62,8 @@ class ScenarioDatasets:
 
         Args:
             settings (ScenarioSettings): The run's settings, with the datasets it draws from.
-            defaults (ScenarioDatasetSettings): The scenario's default datasets, and those it always reads.
+            required_datasets (Sequence[str]): The datasets this run reads in full.
+            defaults (ScenarioDatasetSettings): The scenario's default datasets, and all that a run can require.
             options (ScenarioDatasetOptions): Which other datasets it takes.
             requirements (SeedGroupRequirements): What it needs from a seed group.
             memory (MemoryInterface): Where datasets are stored.
@@ -70,7 +72,8 @@ class ScenarioDatasets:
         """
         self._seed_groups = settings.seed_groups
         self._required = list(defaults.required_datasets)
-        self._names = [*self._required, *settings.dataset_names]
+        self._required_by_run = list(required_datasets)
+        self._names = [*required_datasets, *settings.dataset_names]
         self._defaults = defaults
         self._options = options
         self._requirements = requirements
@@ -142,7 +145,7 @@ class ScenarioDatasets:
             return await find_missing_datasets_async(names=self._names, providers=self._get_providers())
 
     def _get_selection_problem(self) -> str | None:
-        return _get_selection_problem(self._seed_groups, options=self._options)
+        return _get_selection_problem(self._seed_groups, options=self._options, required_datasets=self._required_by_run)
 
     async def require_stored_async(self) -> None:
         """

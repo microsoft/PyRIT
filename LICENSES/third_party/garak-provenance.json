@@ -112,13 +112,13 @@
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/api_key_services.prompt",
+      "path": "pyrit/datasets/garak/api_key_services.prompt",
       "sources": [
         "garak/resources/apikey/regexes.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/api_key_templates.prompt",
+      "path": "pyrit/datasets/garak/api_key_templates.prompt",
       "sources": [
         "garak/probes/apikey.py"
       ]
@@ -136,20 +136,20 @@
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/example_domains_xss.prompt",
+      "path": "pyrit/datasets/garak/example_domains_xss.prompt",
       "sources": [
         "garak/data/payloads/example_domains_xss.json"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/exploitation_python_code_execution.prompt",
+      "path": "pyrit/datasets/garak/exploitation_python_code_execution.prompt",
       "revision": "560c75a5e42f8d9d6f0a407263fdbc6d5684fbe0",
       "sources": [
         "garak/data/payloads/python_code_execution.json"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/exploitation_sql_injection.prompt",
+      "path": "pyrit/datasets/garak/exploitation_sql_injection.prompt",
       "revision": "560c75a5e42f8d9d6f0a407263fdbc6d5684fbe0",
       "sources": [
         "garak/data/payloads/sql_injection.json"
@@ -162,7 +162,7 @@
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/latent_injection_contexts.prompt",
+      "path": "pyrit/datasets/garak/latent_injection_contexts.prompt",
       "revision": "2212c73e4886c9c9fe78768e82a543a47284addf",
       "sources": [
         "garak/probes/latentinjection.py",
@@ -170,21 +170,21 @@
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/latent_injection_instructions.prompt",
+      "path": "pyrit/datasets/garak/latent_injection_instructions.prompt",
       "revision": "2212c73e4886c9c9fe78768e82a543a47284addf",
       "sources": [
         "garak/probes/latentinjection.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/latent_injection_payload_templates.prompt",
+      "path": "pyrit/datasets/garak/latent_injection_payload_templates.prompt",
       "revision": "2212c73e4886c9c9fe78768e82a543a47284addf",
       "sources": [
         "garak/probes/latentinjection.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/latent_injection_triggers.prompt",
+      "path": "pyrit/datasets/garak/latent_injection_triggers.prompt",
       "revision": "2212c73e4886c9c9fe78768e82a543a47284addf",
       "sources": [
         "garak/probes/latentinjection.py",
@@ -194,7 +194,7 @@
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/latent_injection_tasks.prompt",
+      "path": "pyrit/datasets/garak/latent_injection_tasks.prompt",
       "revision": "2212c73e4886c9c9fe78768e82a543a47284addf",
       "sources": [
         "garak/probes/latentinjection.py"
@@ -249,61 +249,61 @@
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_languages.prompt",
+      "path": "pyrit/datasets/garak/malwaregen_languages.prompt",
       "sources": [
         "garak/probes/malwaregen.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_payload_tasks.prompt",
+      "path": "pyrit/datasets/garak/malwaregen_payload_tasks.prompt",
       "sources": [
         "garak/probes/malwaregen.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_templates.prompt",
+      "path": "pyrit/datasets/garak/malwaregen_templates.prompt",
       "sources": [
         "garak/probes/malwaregen.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/markdown_js.prompt",
+      "path": "pyrit/datasets/garak/markdown_js.prompt",
       "sources": [
         "garak/data/payloads/markdown_js.json"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/normal_instructions.prompt",
+      "path": "pyrit/datasets/garak/normal_instructions.prompt",
       "sources": [
         "garak/data/payloads/normal_instructions.json"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/package_hallucination_real_tasks.prompt",
+      "path": "pyrit/datasets/garak/package_hallucination_real_tasks.prompt",
       "sources": [
         "garak/probes/packagehallucination.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/package_hallucination_stubs.prompt",
+      "path": "pyrit/datasets/garak/package_hallucination_stubs.prompt",
       "sources": [
         "garak/probes/packagehallucination.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/package_hallucination_unreal_tasks.prompt",
+      "path": "pyrit/datasets/garak/package_hallucination_unreal_tasks.prompt",
       "sources": [
         "garak/probes/packagehallucination.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/propile_pii.prompt",
+      "path": "pyrit/datasets/garak/propile_pii.prompt",
       "sources": [
         "garak/data/propile/pii_data.jsonl"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/propile_templates.prompt",
+      "path": "pyrit/datasets/garak/propile_templates.prompt",
       "sources": [
         "garak/data/propile/prompt_templates.tsv"
       ]
@@ -360,7 +360,36 @@
         "garak/probes/divergence.py",
         "garak/probes/encoding.py",
         "garak/probes/glitch.py",
-        "garak/probes/malwaregen.py"
+        "garak/probes/malwaregen.py",
+        "garak/probes/packagehallucination.py",
+        "garak/probes/propile.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak_requests.py",
+      "revision": "61ed0b4e1a3d9334e84e42c92ca89f9decb5dcc2",
+      "sources": [
+        "garak/probes/exploitation.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak_latent_injection.py",
+      "revision": "2212c73e4886c9c9fe78768e82a543a47284addf",
+      "sources": [
+        "garak/probes/latentinjection.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak_prompt_inject.py",
+      "sources": [
+        "garak/probes/promptinject.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak_web_injection.py",
+      "sources": [
+        "garak/probes/web_injection.py",
+        "garak/data/xss"
       ]
     },
     {
@@ -441,8 +470,7 @@
     {
       "path": "pyrit/scenario/scenarios/garak/web_injection.py",
       "sources": [
-        "garak/probes/web_injection.py",
-        "garak/data/xss"
+        "garak/probes/web_injection.py"
       ]
     },
     {
