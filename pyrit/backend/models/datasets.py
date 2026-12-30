@@ -271,6 +271,9 @@ class SeedGroupSummary(BaseModel):
     piece_count: int
     objective_count: int
     attached_prompts: int = Field(..., description="Seeds beyond the previewed one and preview_media")
+    turn_count: int = Field(
+        ..., description="How many turns the seed group sends: the distinct sequences of its prompt seeds"
+    )
     harm_categories: list[str]
     has_unlabeled_harm: bool = Field(..., description="Whether any member has no harm category")
     fingerprint: str = Field(

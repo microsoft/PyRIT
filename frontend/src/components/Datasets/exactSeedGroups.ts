@@ -1,5 +1,8 @@
 import type { SeedGroupIssue, SeedGroupSelectionEntry, SeedGroupSelectionProblem, SeedGroupSummary } from '@/types'
 
+/** A longer list says how many seed groups it holds, can be collapsed, and scrolls in a box of its own. */
+export const SHORT_LIST_LENGTH = 10
+
 /** One row of an exact list: the entry the scan sends, and what names it in the form. */
 export interface ExactSeedGroup {
   /** Stays the same when the row takes its seed group's latest version. */

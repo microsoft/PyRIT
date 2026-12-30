@@ -1927,6 +1927,8 @@ export interface SeedGroupSummary {
   objective_count: number
   /** Seeds beyond the previewed one and preview_media. */
   attached_prompts: number
+  /** How many turns the seed group sends: the distinct sequences of its prompt seeds. */
+  turn_count: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
   /** Names this exact version of the seed group, for an exact list. */

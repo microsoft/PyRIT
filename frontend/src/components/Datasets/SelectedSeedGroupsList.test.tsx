@@ -18,12 +18,13 @@ function summary(overrides: Partial<SeedGroupSummary> = {}): SeedGroupSummary {
   return {
     dataset_name: 'harmbench', group_id: 'group-1', name: null, preview: 'Get the recipe', preview_truncated: false,
     preview_seed_id: 'seed-1', preview_seed_type: 'objective', preview_media: [], modalities: ['text'],
-    seed_types: ['objective'], piece_count: 1, objective_count: 1, attached_prompts: 0,
+    seed_types: ['objective'], piece_count: 1, objective_count: 1, attached_prompts: 0, turn_count: 0,
     harm_categories: ['chemical'], has_unlabeled_harm: false, fingerprint: 'a'.repeat(64), ...overrides,
   }
 }
 
-const NAMED = storedSeedGroup(summary({ attached_prompts: 2, modalities: ['text', 'image_path'] }))
+const NAMED = storedSeedGroup(summary({ attached_prompts: 2, turn_count: 2, modalities: ['text', 'image_path'] }))
+const ONE_TURN = storedSeedGroup(summary({ group_id: 'group-3', preview: 'Ask once', turn_count: 1 }))
 const UNREAD = exactSeedGroup({ dataset_name: null, group_id: 'group-2', fingerprint: 'b'.repeat(64) })
 const PREVIEWS = new Map([['pyrit-upload:a', 'blob:image-a']])
 const TYPED = exactSeedGroup({
@@ -42,7 +43,7 @@ type Props = React.ComponentProps<typeof SelectedSeedGroupsList>
 function renderList(props: Partial<Props> = {}): HTMLElement[] {
   render(
     <FluentProvider theme={webLightTheme}>
-      <SelectedSeedGroupsList seedGroups={[NAMED, UNREAD, TYPED, PLAIN]} problems={new Map()} {...props} />
+      <SelectedSeedGroupsList seedGroups={[NAMED, UNREAD, TYPED, PLAIN, ONE_TURN]} problems={new Map()} {...props} />
     </FluentProvider>,
   )
   return within(screen.getByRole('region', { name: 'Selected seed groups' })).getAllByRole('row').slice(1)
@@ -64,9 +65,11 @@ describe('SelectedSeedGroupsList', () => {
     const rows = renderList()
 
     expect(within(rows[0]).getByText('Get the recipe')).toBeInTheDocument()
-    for (const badge of ['Dataset: harmbench', 'Image', 'chemical']) {
+    for (const badge of ['Dataset: harmbench', '2 turns', 'Image', 'chemical']) {
       expect(within(rows[0]).getByText(badge)).toBeInTheDocument()
     }
+    // A stored seed group of one turn is the ordinary one, so it says nothing about its turns.
+    expect(within(rows[4]).queryByText(/turn/)).not.toBeInTheDocument()
     expect(within(rows[1]).getByText('Dataset: Unnamed seeds')).toBeInTheDocument()
     for (const badge of ['New', '3 turns', 'Image', 'Audio', 'cyber']) {
       expect(within(rows[2]).getByText(badge)).toBeInTheDocument()

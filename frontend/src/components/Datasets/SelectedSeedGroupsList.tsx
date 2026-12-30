@@ -12,7 +12,7 @@ import type { SeedGroupInput, SeedGroupInputTurn } from '@/types'
 
 import { AttachedPrompts } from './AttachedPrompts'
 import {
-  exactSeedGroupName, skippedTechniquesNote, type ExactSeedGroup, type ExactSeedGroupProblem,
+  exactSeedGroupName, SHORT_LIST_LENGTH, skippedTechniquesNote, type ExactSeedGroup, type ExactSeedGroupProblem,
 } from './exactSeedGroups'
 import SeedMedia from './SeedMedia'
 import { roleLabel } from './seedRows'
@@ -66,9 +66,13 @@ export function SeedGroupProblems({ problems }: SeedGroupProblemsProps) {
 /** Why each technique leaves the seed group out, in the words the scenario used. */
 function SkipReasons({ problems }: SeedGroupProblemsProps) {
   const styles = useSelectedSeedGroupsListStyles()
-  return problems.filter((problem) => problem.skippedBy.length > 0).map(({ message }) => (
-    <Text key={message} block size={200} className={styles.problem}>{message}</Text>
-  ))
+  const reasons = problems.filter((problem) => problem.skippedBy.length > 0)
+  if (reasons.length === 0) return null
+  return (
+    <div className={styles.panelReasons}>
+      {reasons.map(({ message }) => <Text key={message} block size={200} className={styles.problem}>{message}</Text>)}
+    </div>
+  )
 }
 
 /** What a closed row says about itself: where it came from, its turns, its media, and its harm categories. */
@@ -83,6 +87,7 @@ function RowBadges({ seedGroup, showDataset }: { seedGroup: ExactSeedGroup, show
   const fileCount = (dataType: string): number =>
     turns.reduce((sum, turn) => sum + (turn.media?.filter((file) => file.data_type === dataType).length ?? 0), 0)
   const harmCategories = typed ? typed.harm_categories ?? [] : seedGroup.stored?.harm_categories ?? []
+  const turnCount = typed ? turns.length : seedGroup.stored?.turn_count ?? 0
   return (
     <div className={styles.badges}>
       {typed
@@ -92,7 +97,8 @@ function RowBadges({ seedGroup, showDataset }: { seedGroup: ExactSeedGroup, show
         : showDataset && <Badge appearance="tint" color="informative">
           {`Dataset: ${datasetName(seedGroup) ?? 'Unnamed seeds'}`}
         </Badge>}
-      {turns.length > 0 && <Badge appearance="outline" color="informative">{plural(turns.length, 'turn')}</Badge>}
+      {/* A stored seed group of one turn is the ordinary one, so only a conversation says how many it sends. */}
+      {turnCount > (typed ? 0 : 1) && <Badge appearance="outline" color="informative">{plural(turnCount, 'turn')}</Badge>}
       {media.map((dataType) => {
         const label = MODALITY_LABELS[dataType] ?? dataType
         const count = typed ? fileCount(dataType) : 1
@@ -166,6 +172,8 @@ function SeedGroupRow({
     ? (typed.turns?.length ?? 0) > 0
     : (stored?.attached_prompts ?? 0) > 0 || (stored?.preview_media.length ?? 0) > 0
   const skipped = problems.some((problem) => problem.skippedBy.length > 0)
+  // A technique that adapts the seed group reads as an ordinary row; the tint marks what won't run.
+  const marked = skipped || problems.some((problem) => problem.blocksLaunch)
   const expandLabel = hasTurns ? `Turns for ${name}` : `Why ${name} can't run`
   // A stored row reads its seeds the first time it opens, as the Datasets page does.
   const detail = useSeedGroupDetail(
@@ -174,7 +182,7 @@ function SeedGroupRow({
   const firstTurn = typed?.turns?.find((turn) => turn.text)
   return (
     <>
-      <TableRow className={problems.length > 0 ? styles.problemRow : undefined}>
+      <TableRow className={marked ? styles.problemRow : undefined}>
         <TableCell className={mergeClasses(styles.cell, seedStyles.expanderColumn)}>
           {(hasTurns || skipped) && <Button appearance="subtle" className={styles.button}
             icon={open ? <ChevronDownRegular /> : <ChevronRightRegular />}
@@ -245,7 +253,8 @@ export default function SelectedSeedGroupsList({
   }
   const columns = onRemove ? 3 : 2
   return (
-    <div className={styles.scroll} role="region" aria-label="Selected seed groups" tabIndex={0}>
+    <div className={mergeClasses(styles.scroll, seedGroups.length > SHORT_LIST_LENGTH && styles.longList)}
+      role="region" aria-label="Selected seed groups" tabIndex={0}>
       <Table className={styles.table}>
         <TableHeader><TableRow>
           <TableHeaderCell className={seedStyles.expanderColumn} aria-label="Turns" />

@@ -5,12 +5,14 @@ import { mobileTouchTarget } from '@/styles/touchTargets'
 import { lineClamp } from './SeedTable.styles'
 
 export const useSelectedSeedGroupsListStyles = makeStyles({
-  // An exact list can hold 1,000 seed groups, so it scrolls instead of pushing the actions around it out of view.
+  // A short list grows with the page, so an opened row is read whole.
   scroll: {
-    maxHeight: '24rem',
     minWidth: 0,
     overflow: 'auto',
   },
+  // An exact list can hold 1,000 seed groups, so a long one scrolls in a box instead of pushing the
+  // actions around it out of view. The box still shows an opened row with an image whole.
+  longList: { maxHeight: '70vh' },
   table: { width: '100%' },
   cell: {
     paddingTop: tokens.spacingVerticalS,
@@ -41,5 +43,14 @@ export const useSelectedSeedGroupsListStyles = makeStyles({
   },
   // A row something won't run stands out from the rest of the list.
   problemRow: { backgroundColor: tokens.colorPaletteYellowBackground1 },
+  // The reasons line up with the turns under them, which the blue line insets.
+  panelReasons: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXXS,
+    paddingLeft: tokens.spacingHorizontalM,
+    paddingBottom: tokens.spacingVerticalM,
+    borderLeft: '2px solid transparent',
+  },
   button: { ...mobileTouchTarget },
 })

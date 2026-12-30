@@ -4,7 +4,8 @@ import { Button, Link, MessageBar, MessageBarActions, MessageBarBody, Text } fro
 import { AddRegular, ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
 import {
-  exactSeedGroup, releaseSeedGroupPreviews, storedSeedGroup, type ExactSeedGroup, type ExactSeedGroupProblem,
+  exactSeedGroup, releaseSeedGroupPreviews, storedSeedGroup, SHORT_LIST_LENGTH,
+  type ExactSeedGroup, type ExactSeedGroupProblem,
 } from '@/components/Datasets/exactSeedGroups'
 import SeedEditDrawer from '@/components/Datasets/SeedEditDrawer'
 import SeedGroupPickerDialog from '@/components/Datasets/SeedGroupPickerDialog'
@@ -19,9 +20,6 @@ import type { DatasetInfo, ScenarioRunSizeEstimateRequest } from '@/types'
 import { fluentRef } from '@/utils/fluentRef'
 
 import { useScenarioDatasetFieldsStyles } from './ScenarioDatasetFields.styles'
-
-/** A longer list says how many seed groups it holds, and can be collapsed. */
-const SHORT_LIST_LENGTH = 10
 
 interface ExactSeedGroupListProps {
   scenarioName: string

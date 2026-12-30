@@ -35,7 +35,7 @@ function summary(id: string, overrides: Partial<SeedGroupSummary> = {}): SeedGro
   return {
     dataset_name: 'ds_a', group_id: id, name: null, preview: `Objective ${id}`, preview_truncated: false,
     preview_seed_id: null, preview_seed_type: 'objective', preview_media: [], modalities: ['text'], seed_types: ['objective'],
-    piece_count: 1, objective_count: 1, attached_prompts: 0, harm_categories: [], has_unlabeled_harm: false,
+    piece_count: 1, objective_count: 1, attached_prompts: 0, turn_count: 0, harm_categories: [], has_unlabeled_harm: false,
     fingerprint: id.repeat(64).slice(0, 64), ...overrides,
   }
 }
