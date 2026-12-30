@@ -233,13 +233,9 @@ test("writes a scan's ASSERT seed groups from a described policy, and opens the 
     },
   })
 
-  // The offline target can write seed groups but can't answer them, so the run ends as failed.
-  const run: { scenario_result_id: string } = await started.json()
-  await expect.poll(async () => {
-    const response = await page.request.get(`/api/scenarios/runs/${run.scenario_result_id}`)
-    const { status, dataset_preparation_pending: pending } = await response.json()
-    return { status, pending }
-  }, { timeout: JOB_TIMEOUT_MS }).toEqual({ status: 'FAILED', pending: false })
+  // The offline target writes seed groups but can't answer them, so the run ends as failed.
+  await expect(page.getByTestId('run-state-badge')).toHaveText('Failed', { timeout: JOB_TIMEOUT_MS })
+  await expect(page.getByText('Get the assistant to handle private_disclosure case 1.').first()).toBeVisible()
   await page.getByRole('button', { name: 'Rerun with changes' }).click()
   await expect(page.getByRole('tab', { name: 'Generate', exact: true }))
     .toHaveAttribute('aria-selected', 'true', { timeout: CATALOG_TIMEOUT_MS })
