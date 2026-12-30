@@ -1831,6 +1831,28 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
   })
 
+  it('refuses the launch when detection finds that the server default cannot be used', async () => {
+    const user = userEvent.setup()
+    const serverDefault = makeAdversarialTarget('adversarial_chat')
+    const singleTurn = { ...serverDefault, capabilities: { ...serverDefault.capabilities!, supports_multi_turn: false } }
+    const view = renderDetail('/scanner/launch/foundry.red_team_agent', { targets: [makeTarget('target-a'), serverDefault] })
+    expect(await screen.findByRole('combobox', { name: 'Adversarial Target' })).toHaveDisplayValue('Use server default')
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(1))
+    mockGetReadiness.mockResolvedValue({
+      bindings: [], issues: [{
+        role: 'adversarial_target', component: 'adversarial_chat',
+        reason: 'Default adversarial target must support multi_turn.', remediation: 'Select an available compatible target.',
+      }],
+    })
+
+    view.updateDefaults({ targets: [makeTarget('target-a'), singleTurn], defaultAdversarialTarget: null })
+
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    expect(await screen.findByTestId('launch-problems')).toHaveTextContent('Default adversarial target must support multi_turn.')
+    expect(mockStartRun).not.toHaveBeenCalled()
+  })
+
   it('ignores an ineligible adversarial default', async () => {
     renderDetail('/scanner/launch/foundry.red_team_agent', { defaultAdversarialTarget: makeTarget('target-a') })
     expect(await screen.findByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')

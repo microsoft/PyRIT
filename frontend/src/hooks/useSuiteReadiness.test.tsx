@@ -38,20 +38,24 @@ describe('useSuiteReadiness', () => {
     expect(getReadiness).toHaveBeenLastCalledWith('nightly', SECOND, expect.any(AbortSignal))
   })
 
-  it('checks again when what a requested target supports changes, but not for other targets', async () => {
+  it.each([
+    ['the objective target', 'objective-target', SECOND],
+    ['the server default adversarial target', 'adversarial_chat', SECOND],
+    ['the selected adversarial target', 'adversary', { ...SECOND, adversarial_target_name: 'adversary' }],
+  ])('checks again when what %s supports changes, but not for other targets', async (_role, used, request) => {
     getReadiness.mockResolvedValue(READY)
     const target = (name: string, multiTurn: boolean) => makeTarget({
       target_registry_name: name, capabilities: capabilities({ supports_multi_turn: multiTurn }),
     })
     const { rerender } = renderHook(
-      ({ targets }: { targets: TargetInstance[] }) => useSuiteReadiness('nightly', SECOND, targets, true),
-      { initialProps: { targets: [target('objective-target', true), target('other', true)] } },
+      ({ targets }: { targets: TargetInstance[] }) => useSuiteReadiness('nightly', request, targets, true),
+      { initialProps: { targets: [target(used, true), target('other', true)] } },
     )
     await waitFor(() => expect(getReadiness).toHaveBeenCalledTimes(1))
 
-    rerender({ targets: [target('objective-target', true), target('other', false)] })
+    rerender({ targets: [target(used, true), target('other', false)] })
     expect(getReadiness).toHaveBeenCalledTimes(1)
-    rerender({ targets: [target('objective-target', false), target('other', false)] })
+    rerender({ targets: [target(used, false), target('other', false)] })
     await waitFor(() => expect(getReadiness).toHaveBeenCalledTimes(2))
   })
 

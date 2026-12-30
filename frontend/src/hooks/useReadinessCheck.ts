@@ -74,8 +74,10 @@ export function readinessFailure(err: unknown): ReadinessFailure {
 export function requestedTargetCapabilities(
   request: Pick<ScenarioRunSizeEstimateRequest, 'target_name' | 'adversarial_target_name'>, targets: TargetInstance[],
 ): (TargetCapabilities | null | undefined)[] {
+  // Without an adversarial target, the server uses the one registered as adversarial_chat.
+  const names = [request.target_name, request.adversarial_target_name ?? 'adversarial_chat']
   return targets
-    .filter(({ target_registry_name: name }) => name === request.target_name || name === request.adversarial_target_name)
+    .filter(({ target_registry_name: name }) => names.includes(name))
     .map(({ capabilities }) => capabilities)
 }
 
