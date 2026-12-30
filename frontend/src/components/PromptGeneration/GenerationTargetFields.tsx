@@ -34,7 +34,7 @@ export default function GenerationTargetFields({
   if (loading) return <Spinner size="tiny" label="Loading targets..." />
 
   return (
-    <div className={styles.fieldGrid}>
+    <div className={orientation === 'horizontal' ? styles.fieldColumn : styles.fieldGrid}>
       {roles.map((role) => {
         const selected = value[role.role] ?? ''
         const unregistered = selected !== '' && !targets.some((target) => target.target_registry_name === selected)

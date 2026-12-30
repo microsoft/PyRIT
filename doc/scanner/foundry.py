@@ -107,7 +107,8 @@ await output_scenario_async(scenario_result)
 # (see [Prompt Generators](../code/executor/7_promptgen.ipynb)), store them with `AssertProvider`,
 # and pass the stored dataset name. In the GUI, **Datasets > Generate datasets** turns a written
 # policy or a bundled ASSERT behavior into a stored dataset, with an optional taxonomy review, and
-# then opens this scenario with the dataset selected.
+# then opens this scenario with the dataset selected. The scan's **Generate** tab writes seed groups
+# for a policy for that scan only.
 #
 # **CLI example:**
 #

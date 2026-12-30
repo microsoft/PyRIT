@@ -105,7 +105,8 @@ await output_scenario_attacks_async(result)  # type: ignore
 # To test new objectives every time, pass the provider itself as `seed_groups`. It needs no
 # `dataset_name`: the seed groups are saved with the run, not as a dataset, so resuming the run
 # sends the same ones. `count` is how many the scan runs, and nothing reaches the objective target
-# if they can't be written.
+# if they can't be written. An `AssertProvider` with a `config` and a `generator` works the same way,
+# and writes seed groups that test a policy.
 
 # %%
 fresh_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))

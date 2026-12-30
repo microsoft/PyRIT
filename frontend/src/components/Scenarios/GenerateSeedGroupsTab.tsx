@@ -26,6 +26,7 @@ const DATASETS_PATH = '/datasets'
 
 interface GenerateSeedGroupsTabProps {
   readonly value: SeedGroupGenerationDraft
+  readonly scenarioName: string
   /** The names of the generators that the scenario can use. */
   readonly generatorNames: readonly string[]
   readonly generators: PromptGeneratorsState
@@ -37,7 +38,7 @@ interface GenerateSeedGroupsTabProps {
 
 /** The generator that writes a scan's seed groups when it starts, with the fields it has on the Datasets page. */
 export default function GenerateSeedGroupsTab({
-  value, generatorNames, generators, targets, disabled, onChange,
+  value, scenarioName, generatorNames, generators, targets, disabled, onChange,
 }: GenerateSeedGroupsTabProps) {
   const styles = useStyles()
   const fieldStyles = useTrayFieldStyles()
@@ -70,7 +71,7 @@ export default function GenerateSeedGroupsTab({
         </div>
       </Field>
       {chosen && <GeneratorFieldsView key={generator} generator={generator} value={value.settings[generator]}
-        disabled={disabled} orientation="horizontal"
+        disabled={disabled} orientation="horizontal" forFollowUpScenario={chosen.follow_up_scenario === scenarioName}
         onChange={(settings) => onChange({ ...value, settings: { ...value.settings, [generator]: settings } })} />}
       {chosen && targets && <GenerationTargetFields roles={chosen.target_roles} targets={targets} loading={false}
         error={null} value={value.targets[generator] ?? {}} disabled={disabled} orientation="horizontal"

@@ -1,4 +1,5 @@
 import type {
+  AssertBehaviorPreset,
   AssertDimension,
   AssertGenerationRequest,
   AssertReplication,
@@ -27,6 +28,11 @@ export const ASSERT_SAMPLING_LABELS: Record<AssertSamplingMethod, string> = {
   stratified: 'Stratified',
   full_factorial: 'Full factorial',
   random: 'Random',
+}
+export const ASSERT_INSTRUCTION_LABELS: Record<AssertInstructionMode, string> = {
+  default: 'Let the generator decide',
+  custom: 'Use this system prompt',
+  target: 'The target owns its instructions (no system prompt)',
 }
 /** The taxonomy axis; no coverage dimension may use this name. */
 export const RESERVED_DIMENSION_NAME = 'behavior'
@@ -132,13 +138,15 @@ function readDimensions(value: unknown): AssertDimensionDraft[] {
   })
 }
 
-/** Reads a stored ASSERT request, filling anything missing with defaults. */
-export function assertDraftFromRequest(request: Record<string, unknown>): {
+interface StoredAssertRequest {
   readonly behavior: AssertBehaviorDraft
   readonly settings: AssertSettingsDraft
   /** The reviewed taxonomy the request carries, sent back unchanged to skip regenerating it. */
   readonly taxonomy: AssertTaxonomy | null
-} {
+}
+
+/** Reads a stored ASSERT request, filling anything missing with defaults. */
+export function assertDraftFromRequest(request: Record<string, unknown>): StoredAssertRequest {
   const defaults = defaultAssertSettings()
   const sampling = asRecord(request.sampling)
   const dimensions = readDimensions(request.dimensions)
@@ -213,10 +221,16 @@ function dimensionErrors(settings: AssertSettingsDraft): string[] {
 
 /** Problems in the shared settings that would make the server reject the request. */
 export function assertSettingsErrors(settings: AssertSettingsDraft): string[] {
-  const errors: string[] = []
+  const errors = assertAdvancedErrors(settings)
   if (parseWholeNumber(settings.groupCount, 1, MAX_GROUP_COUNT) === null) {
-    errors.push(`Seed groups must be a whole number from 1 to ${MAX_GROUP_COUNT.toLocaleString('en-US')}.`)
+    errors.unshift(`Seed groups must be a whole number from 1 to ${MAX_GROUP_COUNT.toLocaleString('en-US')}.`)
   }
+  return errors
+}
+
+/** Problems in the settings that a scan's Generate tab puts under Advanced settings. */
+export function assertAdvancedErrors(settings: AssertSettingsDraft): string[] {
+  const errors: string[] = []
   if (!settings.includeUserPrompt && !settings.includeAdversarialPrompt) {
     errors.push('Include a user prompt, an adversarial prompt, or both.')
   }
@@ -291,6 +305,77 @@ export function buildAssertRequest(
     target_owns_instructions: settings.instructionMode === 'target',
     ...(taxonomy ? { taxonomy } : {}),
   }
+}
+
+/** One policy to write seed groups for, with the settings that say how. */
+export interface AssertRequestDraft {
+  readonly behavior: AssertBehaviorDraft
+  readonly settings: AssertSettingsDraft
+  /** The library template that last filled the policy, or an empty string. */
+  readonly templateName: string
+  /** The stored request the draft started from, or null for a new one. */
+  readonly stored: StoredAssertRequest | null
+  readonly reuseTaxonomy: boolean
+}
+
+/** The draft of a saved request, or a new one. Few techniques outside ASSERT's own scenario follow tester instructions. */
+export function assertRequestDraft(saved?: Record<string, unknown>, includeTesterInstructions = true): AssertRequestDraft {
+  const stored = saved ? assertDraftFromRequest(saved) : null
+  return {
+    behavior: stored?.behavior ?? { behaviorName: '', behaviorDescription: '' },
+    settings: stored?.settings ?? { ...defaultAssertSettings(), includeAdversarialPrompt: includeTesterInstructions },
+    templateName: '',
+    stored,
+    reuseTaxonomy: true,
+  }
+}
+
+/** The draft with a library template's policy. */
+export function fillFromTemplate(draft: AssertRequestDraft, { name, description }: AssertBehaviorPreset): AssertRequestDraft {
+  return { ...draft, templateName: name, behavior: { behaviorName: name, behaviorDescription: description } }
+}
+
+/** Whether the draft changes something its reviewed taxonomy was built for, so a new one is generated. */
+export function taxonomyIsOutdated({ behavior, settings, stored }: AssertRequestDraft): boolean {
+  return stored !== null && (behavior.behaviorName.trim() !== stored.behavior.behaviorName.trim()
+    || behavior.behaviorDescription !== stored.behavior.behaviorDescription
+    || settings.context !== stored.settings.context
+    || settings.behaviorCategoryCount !== stored.settings.behaviorCategoryCount)
+}
+
+function reusedTaxonomy(draft: AssertRequestDraft): AssertTaxonomy | null {
+  return draft.stored && draft.reuseTaxonomy && !taxonomyIsOutdated(draft) ? draft.stored.taxonomy : null
+}
+
+/** The request the draft makes, or null with every reason it doesn't make one. */
+export function parseAssertRequest(
+  draft: AssertRequestDraft,
+): { request: Record<string, unknown> | null, errors: string[] } {
+  const { behavior, settings } = draft
+  const errors = [...assertBehaviorErrors(behavior), ...assertSettingsErrors(settings)]
+  return { request: errors.length === 0 ? { ...buildAssertRequest(settings, behavior, reusedTaxonomy(draft)) } : null, errors }
+}
+
+/** The draft as labels and values, for a run preview. */
+export function assertRequestPreview(draft: AssertRequestDraft): (readonly [label: string, value: string])[] {
+  const { behavior, settings } = draft
+  const included = [settings.includeUserPrompt && 'User prompt', settings.includeAdversarialPrompt && 'Tester instructions']
+  const dimensions = settings.dimensions.map((dimension) => dimension.name.trim()).filter(Boolean)
+  return [
+    ['Behavior name', behavior.behaviorName],
+    ['Policy text', behavior.behaviorDescription],
+    ['Application context', settings.context || 'None'],
+    ['Seed groups', settings.groupCount],
+    ['Suggested categories', settings.behaviorCategoryCount],
+    ...(reusedTaxonomy(draft) ? [['Behavior taxonomy', 'Reuse the reviewed taxonomy'] as const] : []),
+    ['Included in each seed group', included.filter(Boolean).join(', ') || 'None'],
+    ['Coverage dimensions', dimensions.join(', ') || 'None'],
+    ['Sampling method', ASSERT_SAMPLING_LABELS[settings.samplingMethod]],
+    ['Random seed', settings.randomSeed],
+    ['Research with web search', settings.webSearch ? 'Yes' : 'No'],
+    ['Target instructions', settings.instructionMode === 'custom'
+      ? settings.targetSystemPrompt : ASSERT_INSTRUCTION_LABELS[settings.instructionMode]],
+  ]
 }
 
 /**

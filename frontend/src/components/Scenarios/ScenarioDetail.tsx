@@ -1353,7 +1353,8 @@ function ScenarioLaunchForm({
                   datasetsError={datasetMetadata.error}
                   onReloadDatasets={datasetMetadata.reload} disabled={submitting} onChange={changeExactSeedGroups}
                 >{datasetIssueTexts}</ExactSeedGroupList> : seedGroupGeneration !== null ? <GenerateSeedGroupsTab
-                  value={shownGeneration} generatorNames={scenario.seed_group_generators} generators={generators}
+                  value={shownGeneration} scenarioName={scenario.scenario_name}
+                  generatorNames={scenario.seed_group_generators} generators={generators}
                   targets={targets} disabled={submitting}
                   onChange={(value) => dispatch({ type: 'setGeneration', generation: value })}
                 /> : <ScenarioDatasetFields

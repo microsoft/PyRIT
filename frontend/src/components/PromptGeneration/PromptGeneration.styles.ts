@@ -133,6 +133,22 @@ export const usePromptGenerationStyles = makeStyles({
     gap: tokens.spacingHorizontalL,
     alignItems: 'start',
   },
+  fieldColumn: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalM,
+    minWidth: 0,
+  },
+  // An accordion between a scenario tray's fields, with its own fields lined up with those around it.
+  trayAccordionHeader: { '& > button': { paddingLeft: 0 } },
+  trayAccordionPanel: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalM,
+    marginInline: 0,
+    paddingTop: tokens.spacingVerticalS,
+  },
+  trayAccordionError: { margin: 0, color: tokens.colorPaletteRedForeground1 },
   // Starts a checkbox's hint at its label text: Fluent's medium indicator is 16px with an S margin on
   // each side, and the label adds an XS left padding.
   checkboxHint: {
@@ -413,6 +429,8 @@ export const usePromptGenerationStyles = makeStyles({
     padding: tokens.spacingVerticalM,
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusMedium,
+    // Its fields stay stacked in a scenario's tray too. The repeated class beats the tray's name column.
+    '&& .fui-Field': { gridTemplateColumns: 'minmax(0, 1fr)' },
   },
   repeatedItemHeader: {
     display: 'flex',

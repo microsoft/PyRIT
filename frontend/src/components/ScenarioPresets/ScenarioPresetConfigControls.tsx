@@ -214,6 +214,7 @@ export default function ScenarioPresetConfigControls({
             {config.generation ? (
               <GenerateSeedGroupsTab
                 value={config.generation}
+                scenarioName={scenario.scenario_name}
                 generatorNames={scenario.seed_group_generators}
                 generators={generators}
                 disabled={disabled}

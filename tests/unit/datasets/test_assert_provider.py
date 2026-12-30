@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 from unit.assert_mocks import (
+    assert_generation_response_async,
     make_assert_config,
+    make_assert_generation_target,
     make_assert_result,
 )
 from unit.mocks import MockPromptTarget
@@ -32,6 +34,7 @@ from pyrit.models import (
     SeedRecord,
     group_seeds_into_attack_groups,
 )
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -244,6 +247,52 @@ class TestAssertProvider:
             AssertProvider(dataset_name="missing", config=make_assert_config())
         with pytest.raises(ValueError, match="not both"):
             AssertProvider(dataset_name="conflicting", result=make_assert_result(), config=make_assert_config())
+        generator = AssertGenerator(target=make_assert_generation_target())
+        with pytest.raises(ValueError, match="generator or targets, not both"):
+            AssertProvider(config=make_assert_config(), generator=generator, targets={})
+
+    def test_check_says_what_is_wrong_before_it_writes(self) -> None:
+        config = make_assert_config()
+        able, unable = (
+            make_assert_generation_target(),
+            MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=TargetCapabilities())),
+        )
+        roles = (AssertGenerator.GENERATION_ROLE, AssertGenerator.RESEARCH_ROLE)
+
+        def check(config: AssertGenerationConfig, *targets: PromptTarget) -> str:
+            return " ".join(AssertProvider(config=config, targets=dict(zip(roles, targets, strict=False))).check())
+
+        assert check(config, able) == check(config, able, able) == ""
+        assert "No target is selected" in check(config)
+        assert "supports_multi_turn" in check(config, unable)
+        assert "supports_multi_turn" in check(config, able, unable)
+        assert "web" in check(make_assert_config(web_search=True), able)
+        assert AssertProvider(result=make_assert_result()).check() == []
+
+    @pytest.mark.parametrize("system_prompt", [None, "Be kind."])
+    async def test_a_scan_plans_with_the_same_prompts_that_it_gets(self, system_prompt: str | None) -> None:
+        target = make_assert_generation_target()
+        provider = AssertProvider(
+            config=make_assert_config(
+                include_adversarial_prompt=system_prompt is None,
+                target_system_prompt=system_prompt,
+                target_owns_instructions=system_prompt is None,
+            ),
+            targets={AssertGenerator.GENERATION_ROLE: target},
+        )
+        placeholder = provider.build_placeholder()
+        with patch.object(target, "_send_prompt_to_target_async", assert_generation_response_async):
+            written = await provider.generate_async()
+
+        assert len(written) == provider.count == 6
+        for group in written:
+            assert [(prompt.role, prompt.data_type) for prompt in group.prompts] == [
+                (prompt.role, prompt.data_type) for prompt in placeholder.prompts
+            ]
+            assert (group.adversarial_prompts is None) == (placeholder.adversarial_prompts is None)
+            assert AssertGroupMetadata.from_metadata(group.objective.metadata).taxonomy.behavior_categories
+            assert {seed.dataset_name for seed in group.seeds} == {None}
+        assert AssertGroupMetadata.from_metadata(placeholder.objective.metadata).config == provider._config
 
 
 async def _recorded_seeds_async(memory: MemoryInterface, *, config: AssertGenerationConfig) -> list[SeedRecord]:

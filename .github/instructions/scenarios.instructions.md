@@ -190,12 +190,13 @@ A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run w
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
 The caller passes a `SeedGroupQuery`, a list of `AttackSeedGroup`, or one `SeedGroupGenerator` that writes new seed
-groups when the run launches (such as a `TargetObjectiveProvider`) through the common `seed_groups` parameter. A
+groups when the run launches (such as a `TargetObjectiveProvider` or an `AssertProvider`) through the common `seed_groups` parameter. A
 scenario can also return a generator as its default (see `PromptfooScenario`).
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
 refused if it can't use one of its groups; a scenario that can't run a list, or
 rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
-a list with that reason.
+a list with that reason. A generator is refused too, unless the scenario draws from any dataset; then
+`REQUIREMENTS` decide which generators it can use (see `AssertPolicy`).
 
 ### The draw
 

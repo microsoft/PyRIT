@@ -16,7 +16,7 @@ import {
   techniquesApi,
 } from '@/services/api'
 import { useRuntime } from '@/hooks/useRuntime'
-import { ASSERT_DESCRIPTOR, OBJECTIVE_DESCRIPTOR } from '@/test-utils/promptGenerationFixtures'
+import { ASSERT_DESCRIPTOR, OBJECTIVE_DESCRIPTOR, makeBehaviorPreset } from '@/test-utils/promptGenerationFixtures'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import type {
   AddMessageResponse,
@@ -49,7 +49,9 @@ jest.mock('@/services/api', () => ({
     harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
   })) }), listDifferingFromPackaged: jest.fn().mockResolvedValue({ names: [] }) },
   scenarioPresetsApi: { get: jest.fn() },
-  promptGeneratorsApi: { list: jest.fn().mockResolvedValue({ items: [] }) },
+  promptGeneratorsApi: {
+    list: jest.fn().mockResolvedValue({ items: [] }), listAssertBehaviors: jest.fn(), listAssertSuites: jest.fn(),
+  },
   scenariosApi: {
     listCompatibleDatasets: jest.fn(),
     loadDatasets: jest.fn(),
@@ -710,6 +712,8 @@ describe('ScenarioDetail', () => {
       jest.mocked(promptGeneratorsApi.list).mockResolvedValue({ items: [ASSERT_DESCRIPTOR, OBJECTIVE_DESCRIPTOR, {
         ...OBJECTIVE_DESCRIPTOR, name: 'question', display_name: 'Question dataset', description: 'Writes questions.',
       }] })
+      jest.mocked(promptGeneratorsApi.listAssertBehaviors).mockResolvedValue({ items: [] })
+      jest.mocked(promptGeneratorsApi.listAssertSuites).mockResolvedValue({ items: [] })
     })
 
     afterEach(() => { jest.mocked(promptGeneratorsApi.list).mockResolvedValue({ items: [] }) })
@@ -773,6 +777,78 @@ describe('ScenarioDetail', () => {
       await user.selectOptions(generator, 'target_objective')
       expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveValue('Move money')
       expect(screen.getByRole('combobox', { name: 'Generation target' })).toHaveValue('target-a')
+    })
+
+    it.each([
+      ['foundry.assert_policy', null, true],
+      ['foundry.assert_policy', false, false],
+      ['foundry.red_team_agent', null, false],
+      ['foundry.red_team_agent', true, true],
+    ])('starts tester instructions for %s, saved as %s, at %s', async (scenarioName, saved, checked) => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue({ ...generating, scenario_name: scenarioName, seed_group_generators: ['assert'] })
+      renderDetail(`/scanner/launch/${scenarioName}`, saved === null ? {} : {
+        initialRun: { scenario_name: scenarioName, target_name: 'target-a', seed_groups: {
+          generator: 'assert',
+          request: { behavior_name: 'returns', behavior_description: 'Explain returns.', include_adversarial_prompt: saved },
+        } },
+      })
+      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+      await user.click(await screen.findByRole('button', { name: 'Advanced settings' }))
+      const testerInstructions = (): HTMLElement => screen.getByRole('checkbox', { name: 'Include tester instructions' })
+      expect((testerInstructions() as HTMLInputElement).checked).toBe(checked)
+
+      // A choice stays when the other tab was open in between.
+      await user.click(testerInstructions())
+      await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+      await user.click(screen.getByRole('tab', { name: 'Generate' }))
+      await user.click(await screen.findByRole('button', { name: 'Advanced settings' }))
+      expect((testerInstructions() as HTMLInputElement).checked).toBe(!checked)
+    })
+
+    it('writes ASSERT seed groups from a described policy', async () => {
+      const user = userEvent.setup()
+      jest.mocked(promptGeneratorsApi.listAssertBehaviors).mockResolvedValue({ items: [makeBehaviorPreset()] })
+      mockGetScenario.mockResolvedValue({
+        ...generating,
+        exact_selection: { unsupported_reason: 'It judges by a stored policy.', max_seed_groups: 1_000 },
+        seed_group_generators: ['assert'],
+      })
+      renderDetail('/scanner/launch/foundry.red_team_agent', { defaultAdversarialTarget: makeTarget('target-b') })
+
+      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+      expect(screen.queryByRole('tab', { name: 'Exact list' })).not.toBeInTheDocument()
+      const template = await screen.findByRole('combobox', { name: 'Start from template' })
+      await waitFor(() => expect(template).toBeEnabled())
+      await user.click(template)
+      await user.click(screen.getByRole('option', { name: /^sycophancy/ }))
+      expect(screen.getByRole('textbox', { name: 'Behavior name' })).toHaveValue('sycophancy')
+
+      // A wrong value stays visible after Advanced settings closes over it.
+      const advanced = screen.getByRole('button', { name: 'Advanced settings' })
+      await user.click(advanced)
+      const seed = screen.getByRole('spinbutton', { name: 'Random seed' })
+      await user.clear(seed)
+      await user.click(advanced)
+      expect(screen.queryByRole('spinbutton', { name: 'Random seed' })).not.toBeInTheDocument()
+      expect(screen.getByText('Random seed must be a whole number.')).toBeVisible()
+      await user.click(advanced)
+      await user.type(screen.getByRole('spinbutton', { name: 'Random seed' }), '3')
+      expect(screen.queryByText('Random seed must be a whole number.')).not.toBeInTheDocument()
+
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('ASSERT policy dataset')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(mockStartRun.mock.calls[0][0]).toMatchObject({
+        seed_groups: {
+          generator: 'assert',
+          request: { behavior_name: 'sycophancy', group_count: 25, random_seed: 3 },
+          targets: { generation: 'target-b', research: 'target-b' },
+        },
+        prepare_in_background: true,
+      })
     })
 
     it('opens a saved run without a generation target on the adversarial target it used', async () => {

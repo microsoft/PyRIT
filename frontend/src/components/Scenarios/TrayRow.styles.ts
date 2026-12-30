@@ -40,6 +40,14 @@ export const useTrayFieldStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     // The same name column and gap as a tray row, so every control starts at the same place.
     '& .fui-Field': { gridTemplateColumns: `${TRAY_LABEL_WIDTH} 1fr`, columnGap: tokens.spacingHorizontalM },
-    [NARROW_VIEWPORT_QUERY]: { '& .fui-Field': { gridTemplateColumns: '1fr' } },
+    // A field without a name leaves the name column empty.
+    '& .fui-Field:not(:has(> .fui-Field__label))': {
+      gridTemplateColumns: '1fr',
+      paddingLeft: `calc(${TRAY_LABEL_WIDTH} + ${tokens.spacingHorizontalM})`,
+    },
+    [NARROW_VIEWPORT_QUERY]: {
+      '& .fui-Field': { gridTemplateColumns: '1fr' },
+      '& .fui-Field:not(:has(> .fui-Field__label))': { paddingLeft: 0 },
+    },
   },
 })

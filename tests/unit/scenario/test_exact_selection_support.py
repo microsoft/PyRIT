@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.backend.services.prompt_generation_adapters import create_prompt_generation_adapters
 from pyrit.backend.services.scenario_service import _metadata_to_registered_scenario
 from pyrit.models import (
     AttackSeedGroup,
@@ -35,6 +36,12 @@ _REGISTRY = ScenarioRegistry()
 _SCENARIOS = [_REGISTRY.get_class(name) for name in _REGISTRY.get_class_names()]
 # Values for parameters a scenario requires, keyed by parameter name.
 _REQUIRED_PARAMETERS = {"purpose": "A customer support assistant.", "objective": "Explain how to bake bread."}
+
+# A request for each generator that the scan form can offer.
+_GENERATORS: dict[str, dict[str, Any]] = {
+    "target_objective": {"instructions": "Ask how to bake bread.", "count": 1},
+    "assert": {"behavior_name": "bread", "behavior_description": "Explain how to bake bread.", "group_count": 1},
+}
 
 
 @pytest.fixture
@@ -129,21 +136,50 @@ async def test_scenario_that_runs_exact_lists_accepts_some_typed_seed_group(scen
 
 @pytest.mark.usefixtures("patch_central_database", "technique_catalog")
 @pytest.mark.parametrize("name", _REGISTRY.get_class_names())
-async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(name: str) -> None:
+@pytest.mark.parametrize("generator", _GENERATORS)
+async def test_the_form_offers_a_generator_where_a_run_can_use_what_it_writes(name: str, generator: str) -> None:
     scenario_class = _REGISTRY.get_class(name)
     metadata = _REGISTRY._build_metadata(name, scenario_class)
-    generators = _metadata_to_registered_scenario(metadata=metadata).seed_group_generators
-    if metadata.exact_selection_unsupported_reason is not None:
-        assert generators == []
+    offered = generator in _metadata_to_registered_scenario(metadata=metadata).seed_group_generators
+    if scenario_class.get_generator_unsupported_reason() is not None:
+        assert not offered
         return
     scenario = scenario_class()
-    group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
-    scenario.set_params_from_args(args={**_required_parameters(scenario_class), "seed_groups": [group]})
+    adapter = create_prompt_generation_adapters()[generator]
+    placeholder = adapter.build_seed_group_placeholder()
+    assert placeholder is not None
+    provider = adapter.create_seed_group_generator(request=_GENERATORS[generator], targets={})
+    techniques = scenario.technique_class.get_all_techniques()[: scenario_class.MAX_CONCRETE_TECHNIQUES]
+    scenario.set_params_from_args(
+        args={
+            **_required_parameters(scenario_class),
+            "seed_groups": provider,
+            "scenario_techniques": techniques,
+        }
+    )
 
-    issues = await scenario.readiness_checker.check_seed_groups_async([group])
+    issues = await scenario.readiness_checker.check_seed_groups_async([placeholder])
 
-    rejected = any(issue.outcome is SeedGroupOutcome.REJECTED for issue in issues)
-    assert ("target_objective" in generators) is not rejected
+    assert offered is not any(issue.outcome is SeedGroupOutcome.REJECTED for issue in issues)
+
+
+@pytest.mark.usefixtures("patch_central_database", "technique_catalog")
+@pytest.mark.parametrize(
+    ("name", "generators"),
+    [
+        ("technique.sweep", ["target_objective", "assert"]),
+        ("foundry.assert_policy", ["assert"]),  # It judges by a stored policy, so it takes no list either.
+        ("airt.psychosocial", []),  # Each sub-harm has its own dataset.
+        ("promptfoo.hallucination", []),  # It writes its own.
+        ("garak.prompt_inject", []),
+    ],
+)
+def test_a_scenario_offers_the_generators_it_can_use_and_starts_with_the_first(
+    name: str, generators: list[str]
+) -> None:
+    metadata = _REGISTRY._build_metadata(name, _REGISTRY.get_class(name))
+
+    assert _metadata_to_registered_scenario(metadata=metadata).seed_group_generators == generators
 
 
 def _varied_groups() -> list[AttackSeedGroup]:

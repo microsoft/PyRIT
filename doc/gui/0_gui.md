@@ -186,9 +186,10 @@ still add it. **New seed group** takes an objective, and turns with text or medi
 you want them. It is saved with the run, not in Datasets. If the scan can't run a seed group
 in the list, its row says why and the scan won't launch until you fix or remove it. If a
 stored seed group changed after you added it, use its latest version or remove it. You can
-collapse a list of more than 10. **Generate** has a target write new objectives each time you
-launch, from your instructions. They are saved with the run too, so **Rerun with changes** opens
-them in **Exact list**. A scenario shows only the tabs it can use, and no tabs if it only draws from
+collapse a list of more than 10. **Generate** has a target write new seed groups each time you
+launch: objectives from your instructions, or ASSERT tests of a policy you describe. They are saved
+with the run too. **Rerun with changes** opens the objectives in **Exact list**, and shows the
+policy again on **Generate**. A scenario shows only the tabs it can use, and no tabs if it only draws from
 datasets.
 
 **Unselect all** in the Techniques section clears every selected technique,

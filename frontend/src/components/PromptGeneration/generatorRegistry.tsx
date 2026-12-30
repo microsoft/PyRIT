@@ -32,16 +32,19 @@ interface GeneratorFieldsViewProps {
   readonly disabled: boolean
   /** How each field puts its label; a scenario's tray puts them to the left. */
   readonly orientation?: 'horizontal' | 'vertical'
+  /** Whether the seed groups are for the generator's `follow_up_scenario`, which decides how a new form starts. */
+  readonly forFollowUpScenario?: boolean
   readonly onChange: (value: unknown) => void
 }
 
 /** A generator's own settings, without the page around them. */
 export function GeneratorFieldsView({
-  generator, value, disabled, orientation = 'vertical', onChange,
+  generator, value, disabled, orientation = 'vertical', forFollowUpScenario = true, onChange,
 }: GeneratorFieldsViewProps): ReactElement {
   const fields = generatorViews(generator)?.fields
   if (!fields) return <UnsupportedGenerator generator={generator} />
-  return <fields.Fields value={value ?? fields.draft()} disabled={disabled} orientation={orientation} onChange={onChange} />
+  return <fields.Fields value={value ?? fields.draft(undefined, forFollowUpScenario)} disabled={disabled}
+    orientation={orientation} onChange={onChange} />
 }
 
 /** The review step, or nothing for a generator that never pauses for one. */
