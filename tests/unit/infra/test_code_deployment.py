@@ -1453,8 +1453,11 @@ main
                     command=f"""
 validate_infra_inputs() {{ :; }}
 initialize_deployment_scope() {{ :; }}
-read_existing_topology() {{ existing_environment='{{"publicNetworkAccess":"{starting_access}"}}'; }}
-validate_infra_topology() {{ :; }}
+read_existing_topology() {{
+  existing_environment='{{"publicNetworkAccess":"{starting_access}"}}'
+  current_revision=copyrit-test--current
+}}
+validate_infra_topology() {{ immutable_image=test-image; }}
 build_infra_parameters() {{
   deployment_name=test
   template_file=test
@@ -1465,7 +1468,7 @@ build_infra_parameters() {{
 }}
 preview_deployment() {{ :; }}
 approve_private_link() {{ :; }}
-verify_readiness() {{ return 1; }}
+verify_readiness() {{ printf 'readiness:%s\\n' "$*"; return 1; }}
 az() {{
   printf 'az:%s\\n' "$*" >&2
   case "$1 $2" in
@@ -1477,6 +1480,7 @@ main
 """,
                 )
                 assert result.returncode == 1, result.stdout + result.stderr
+                assert "readiness:3600 Disabled test-image copyrit-test--current" in result.stdout
                 deployments = [line for line in result.stderr.splitlines() if line.startswith("az:deployment group")]
                 assert len(deployments) == (3 if restores_public_access else 1)
                 assert ("Public ACA origin rollback completed" in result.stdout) == restores_public_access
