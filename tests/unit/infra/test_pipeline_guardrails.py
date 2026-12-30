@@ -153,8 +153,11 @@ class TestPipelineGuardrails(unittest.TestCase):
             "PYRIT_SQL_DATABASE_NAME",
             "PYRIT_KEY_VAULT_RESOURCE_ID",
             "PYRIT_ENV_SECRET_NAME",
+            "PYRIT_STAGE_TIMEOUT_MINUTES",
         }
         assert app["PYRIT_CONTAINER_IMAGE"] == "$(immutableImage)"
+        # The app stage stops the app only while this much of the job's time is left for the migration.
+        assert app["PYRIT_STAGE_TIMEOUT_MINUTES"] == stage["jobs"][0]["timeoutInMinutes"]
         assert app["PYRIT_CONFIG_SEED_URI"] == "$(pyritConfigSeedUri)"
         assert app["PYRIT_SOURCE_BRANCH"] == "$(Build.SourceBranch)"
         image = stage["variables"][2]["${{ if eq(parameters.phase, 'app') }}"][0]

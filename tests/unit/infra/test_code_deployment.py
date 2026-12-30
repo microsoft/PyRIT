@@ -46,6 +46,7 @@ APP_INPUTS = {
     "PYRIT_SQL_DATABASE_NAME": "copyrit",
     "PYRIT_KEY_VAULT_RESOURCE_ID": f"{RESOURCE_GROUP}/providers/Microsoft.KeyVault/vaults/copyrit-kv",
     "PYRIT_ENV_SECRET_NAME": "pyrit-env",
+    "PYRIT_STAGE_TIMEOUT_MINUTES": "240",
 }
 SQL_SERVER_ID = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/copyrit-sql/providers/Microsoft.Sql/servers/copyrit"
 REHEARSAL_DATABASE_ID = f"{SQL_SERVER_ID}/databases/copyrit-migration-rehearsal"
@@ -706,6 +707,28 @@ echo done
                 delete = f"az sql db delete --ids {REHEARSAL_DATABASE_ID} --yes -o none"
                 assert deletes == ([delete, delete] if azure_failure else [])
 
+    def test_app_stops_only_while_the_stage_has_time_to_migrate_and_deploy_it(self) -> None:
+        # Ten 60-second polls and 30 minutes for the rest need 40 of the stage's 60 minutes.
+        inputs = APP_INPUTS | {
+            "PYRIT_STAGE_TIMEOUT_MINUTES": "60",
+            "PYRIT_MIGRATION_POLL_ATTEMPTS": "10",
+            "PYRIT_MIGRATION_POLL_SECONDS": "60",
+        }
+        for elapsed_seconds, enough in ((1000, True), (1300, False)):
+            with self.subTest(elapsed_seconds=elapsed_seconds):
+                result = self._run(
+                    script="deploy_app.sh",
+                    inputs=inputs,
+                    command=f"SECONDS={elapsed_seconds}\nrequire_time_to_migrate\necho stop_app",
+                )
+                assert (result.returncode == 0) == enough, result.stdout + result.stderr
+                assert ("stop_app" in result.stdout) == enough
+                if not enough:
+                    assert (
+                        "The stage has 38 minutes left, but the migration and app deployment can take 40; "
+                        "the app was not stopped or deployed"
+                    ) in result.stdout
+
     def test_schema_check_preserves_full_execution_template(self) -> None:
         for status in ("Succeeded", "Failed"):
             with self.subTest(status=status):
@@ -870,8 +893,9 @@ echo done
             inputs=APP_INPUTS,
             command=f"""
 for step in validate_app_inputs initialize_deployment_scope read_existing_topology read_app_access_mode \
-  build_app_parameters prepare_database_migration rehearse_database_migration stop_app run_database_migration \
-  reset_configuration_from_seed verify_readiness wait_for_runtime_readiness warn_if_sql_public; do
+  build_app_parameters prepare_database_migration rehearse_database_migration require_time_to_migrate stop_app \
+  run_database_migration reset_configuration_from_seed verify_readiness wait_for_runtime_readiness \
+  warn_if_sql_public; do
   eval "$step() {{ echo $step; }}"
 done
 start_unchanged_revision() {{ echo "start_unchanged_revision app_stopped=$app_stopped"; }}
@@ -900,6 +924,7 @@ main
                 [
                     "revision-check",
                     "rehearse_database_migration",
+                    "require_time_to_migrate",
                     "This image can upgrade the database; migrating with the app stopped",
                     "stop_app",
                     "run_database_migration",
@@ -1168,6 +1193,8 @@ initialize_deployment_scope
             ("PYRIT_ALLOWED_GROUP_OBJECT_IDS", " , ", "Invalid Entra"),
             ("PYRIT_SQL_SERVER_FQDN", "copyrit.example.com", "Invalid SQL"),
             ("PYRIT_ENV_SECRET_NAME", "invalid/secret", "Invalid SQL"),
+            ("PYRIT_STAGE_TIMEOUT_MINUTES", "0", "Invalid stage timeout"),
+            ("PYRIT_STAGE_TIMEOUT_MINUTES", "four hours", "Invalid stage timeout"),
             ("PYRIT_ALLOWED_CLIENT_CIDR", "$(allowed)", "Optional deployment value"),
             ("PYRIT_CONFIG_FILE_URI", "$(config)", "Optional deployment value"),
             ("PYRIT_CONFIG_SEED_URI", "$(seed)", "Optional deployment value"),

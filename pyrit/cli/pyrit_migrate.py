@@ -34,12 +34,13 @@ def _rehearsal_target(*, connection_string: str, expected_database: str, rehears
         str: The connection string for the copy.
 
     Raises:
-        ValueError: If the rehearsal database is the deployment database.
+        ValueError: If the rehearsal database name is blank or names the deployment database.
     """
     from sqlalchemy.engine import make_url
 
-    if rehearsal_database.casefold() == expected_database.casefold():
-        raise ValueError("A migration rehearsal must use a copy, not the deployment database.")
+    name = rehearsal_database.strip()
+    if not name or name.casefold() == expected_database.strip().casefold():
+        raise ValueError("A migration rehearsal must name a copy of the deployment database, not the database itself.")
     return make_url(connection_string).set(database=rehearsal_database).render_as_string(hide_password=False)
 
 
@@ -76,7 +77,7 @@ async def _migrate_async(
     _validate_database_target(
         connection_string=connection_string, expected_server=expected_server, expected_database=expected_database
     )
-    if rehearsal_database:
+    if rehearsal_database is not None:
         connection_string = _rehearsal_target(
             connection_string=connection_string,
             expected_database=expected_database,

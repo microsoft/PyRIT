@@ -11,8 +11,11 @@ validate_app_inputs() {
   fi
   require_values PYRIT_CONTAINER_IMAGE PYRIT_ENTRA_TENANT_ID PYRIT_ENTRA_CLIENT_ID \
     PYRIT_ALLOWED_GROUP_OBJECT_IDS PYRIT_ADMIN_GROUP_OBJECT_ID PYRIT_SQL_SERVER_FQDN \
-    PYRIT_SQL_DATABASE_NAME PYRIT_KEY_VAULT_RESOURCE_ID PYRIT_ENV_SECRET_NAME
+    PYRIT_SQL_DATABASE_NAME PYRIT_KEY_VAULT_RESOURCE_ID PYRIT_ENV_SECRET_NAME PYRIT_STAGE_TIMEOUT_MINUTES
   validate_optional_values PYRIT_ALLOWED_CLIENT_CIDR PYRIT_CONFIG_FILE_URI PYRIT_CONFIG_SEED_URI
+  if [[ ! "$PYRIT_STAGE_TIMEOUT_MINUTES" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    deployment_error "Invalid stage timeout: PYRIT_STAGE_TIMEOUT_MINUTES must be a whole number of minutes"
+  fi
   if [[ -n "${PYRIT_ALLOWED_CLIENT_CIDR:-}" ]]; then
     deployment_error "Front Door cannot use an ACA client CIDR restriction because ACA sees Front Door backend IPs, not client IPs; leave PYRIT_ALLOWED_CLIENT_CIDR empty"
   fi
@@ -329,6 +332,8 @@ rehearse_database_migration() {
   # A canceled deployment can leave its copy behind.
   delete_rehearsal_database "$server_id"
   echo "Copying $PYRIT_SQL_DATABASE_NAME to $rehearsal_database to rehearse the migration"
+  # On the same server and without --backup-storage-redundancy, which keeps the source's, a Hyperscale copy is made
+  # from storage snapshots rather than by copying the data.
   if ! az sql db copy --ids "$server_id/databases/$PYRIT_SQL_DATABASE_NAME" --dest-name "$rehearsal_database" -o none; then
     delete_rehearsal_database "$server_id"
     deployment_error "Could not copy $PYRIT_SQL_DATABASE_NAME to rehearse the migration; the app was not stopped or deployed"
@@ -340,7 +345,18 @@ rehearse_database_migration() {
 
 delete_rehearsal_database() {
   if ! az sql db delete --ids "$1/databases/$rehearsal_database" --yes -o none; then
-    echo "##vso[task.logissue type=warning]Could not delete the migration rehearsal database $rehearsal_database; the next rehearsal deletes it"
+    echo "##vso[task.logissue type=warning]Could not delete the migration rehearsal database $rehearsal_database. Delete it by hand: a later deployment deletes it only when it rehearses another migration"
+  fi
+}
+
+# A stage timeout after the app stops would leave it stopped, so stop it only while the time left covers the
+# migration's full polling budget and 30 minutes for the polls' Azure calls, the steps before this script, and stopping
+# and deploying the app.
+require_time_to_migrate() {
+  local needed_seconds=$((${PYRIT_MIGRATION_POLL_ATTEMPTS:-375} * ${PYRIT_MIGRATION_POLL_SECONDS:-20} + 1800))
+  local remaining_seconds=$((PYRIT_STAGE_TIMEOUT_MINUTES * 60 - SECONDS))
+  if ((remaining_seconds < needed_seconds)); then
+    deployment_error "The stage has $((remaining_seconds / 60)) minutes left, but the migration and app deployment can take $((needed_seconds / 60)); the app was not stopped or deployed"
   fi
 }
 
@@ -370,6 +386,7 @@ main() {
   else
     ensure_schema_upgradable
     rehearse_database_migration
+    require_time_to_migrate
     echo "This image can upgrade the database; migrating with the app stopped"
     app_stopped=true
     stop_app

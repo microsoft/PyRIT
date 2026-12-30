@@ -86,6 +86,9 @@ def test_main_rehearsal_upgrades_and_checks_the_copy(mocks: dict[str, MagicMock]
     [
         (CONNECTION_STRING, DATABASE),
         (CONNECTION_STRING, DATABASE.upper()),
+        # A blank name, such as an unset shell variable, must not turn the rehearsal into a live migration.
+        (CONNECTION_STRING, ""),
+        (CONNECTION_STRING, "  "),
         # A rehearsal still refuses a connection string that targets another database.
         (CONNECTION_STRING.replace(DATABASE, "airtprod"), f"{DATABASE}-migration-rehearsal"),
     ],

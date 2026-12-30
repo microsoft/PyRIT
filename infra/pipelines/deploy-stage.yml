@@ -73,6 +73,7 @@ stages:
                       PYRIT_SQL_DATABASE_NAME: $(sqlDatabaseName)
                       PYRIT_KEY_VAULT_RESOURCE_ID: $(keyVaultResourceId)
                       PYRIT_ENV_SECRET_NAME: $(envSecretName)
+                      PYRIT_STAGE_TIMEOUT_MINUTES: 240
                   inputs:
                     azureSubscription: '$(azureServiceConnection)'
                     scriptType: 'bash'
