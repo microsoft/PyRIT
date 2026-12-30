@@ -188,6 +188,32 @@ async def test_a_broken_technique_is_skipped_and_only_the_others_are_retried_asy
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
 
 
+@pytest.mark.parametrize(
+    ("policy", "stops"),
+    [
+        pytest.param(ScenarioErrorPolicy(), False, id="defaults"),
+        pytest.param(ScenarioErrorPolicy(max_error_percent=5), True, id="no_room_for_its_running_attacks"),
+    ],
+)
+async def test_errors_of_a_skipped_technique_that_was_still_running_count_toward_the_run_async(
+    policy: ScenarioErrorPolicy, stops: bool
+) -> None:
+    runner, target = _make_runner(
+        lambda prompt: "[one]" in prompt, objectives=20, max_concurrency=10, scenario_error_policy=policy
+    )
+
+    with pytest.raises((ExceptionGroup, ScenarioPartialFailureException)):
+        await runner.run_async()
+
+    message = str((await _get_stored_async(runner)).error_message)
+    assert "Skipped technique 'one': 3 of its 20 attacks had errors" in message
+    assert ("Stopped: 5 of 80 attacks had errors (max_error_percent=5)." in message) is stops
+    sent = Counter(prompt.split()[-1] for prompt in target.prompt_sent)
+    # More than the three that got it skipped, and more than 5% of the run.
+    assert 4 < sent.pop("[one]") < 20
+    assert (sent == {"[two]": 20, "[three]": 20, "[four]": 20}) is not stops
+
+
 async def test_objectives_with_a_reused_result_count_toward_the_whole_run_async() -> None:
     runner, target = _make_runner(
         _fail_first({"objective 8 [one]": 1, "objective 9 [one]": 1}),
@@ -270,7 +296,7 @@ async def test_an_attack_that_raises_as_a_whole_counts_each_unfinished_objective
     ("policy", "breaks", "sent", "reason"),
     [
         pytest.param(
-            ScenarioErrorPolicy(),
+            ScenarioErrorPolicy(max_error_percent=5),
             "objective 3",
             10 + 10 + 4,
             "Stopped: 3 of 40 attacks had errors (max_error_percent=5).",
@@ -278,7 +304,7 @@ async def test_an_attack_that_raises_as_a_whole_counts_each_unfinished_objective
         ),
         pytest.param(
             # The first technique is skipped after two errors, which still count.
-            ScenarioErrorPolicy(),
+            ScenarioErrorPolicy(max_error_percent=5),
             "",
             3,
             "Skipped technique 'one': 2 of its 10 attacks had errors (skip_technique_if_errors_over_percent=10). "

@@ -31,10 +31,10 @@ UTF8_INITIALIZER_SOURCE = (
 
 
 def test_run_scenario_error_policy_matches_the_shell() -> None:
-    settings = ["--scenario-error-policy", "max_error_percent=20", "max_starting_errors=none"]
+    settings = ["--scenario-error-policy", "max_error_percent=30", "max_starting_errors=none"]
     parsed = pyrit_scan._build_parser().parse_args(["run", "test", "--target", "target", *settings])
     request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="test")
-    assert request.scenario_error_policy == ScenarioErrorPolicy(max_error_percent=20, max_starting_errors=None)
+    assert request.scenario_error_policy == ScenarioErrorPolicy(max_error_percent=30, max_starting_errors=None)
     shell = parse_run_arguments(args_string=" ".join(["test", "--target", "target", *settings]))
     assert build_scenario_error_policy_fields(shell) == {"scenario_error_policy": request.scenario_error_policy}
 

@@ -560,7 +560,7 @@ ARG_HELP = {
     "max_concurrency": "Maximum number of concurrent attack executions (must be >= 1)",
     "scenario_error_policy": (
         "When to give up because of errors, as KEY=VALUE tokens (e.g., max_error_percent=0 to stop at the first "
-        "error). max_error_percent: stop the run if more than this percentage of its attacks have errors (default 5). "
+        "error). max_error_percent: stop the run if more than this percentage of its attacks have errors (default 20). "
         "skip_technique_if_errors_over_percent: skip the rest of a technique if more than this percentage of its "
         "attacks have errors (default 10; none never skips a technique). "
         "max_starting_errors: stop early if the run starts with this many errors and nothing has finished, which "

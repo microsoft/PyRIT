@@ -105,13 +105,13 @@
 #
 # An **error** is an attack that couldn't finish, for example because the target timed out or the technique has a bug. An attack that finishes but doesn't get through the target's defenses isn't an error.
 #
-# By default, a run puts up with a few errors, skips a technique that keeps having them, and stops early when it looks misconfigured:
+# By default, a run puts up with some errors, skips a technique that keeps having them, and stops early when it looks misconfigured:
 #
 # ```python
 # from pyrit.models import ScenarioErrorPolicy
 #
 # ScenarioErrorPolicy(
-#     max_error_percent=5,
+#     max_error_percent=20,
 #     skip_technique_if_errors_over_percent=10,
 #     max_starting_errors=5,  # or None
 # )
@@ -119,7 +119,7 @@
 #
 # | You want to | Setting | Default |
 # |---|---|---|
-# | Stop a run that has too many errors | `max_error_percent`: stop if more than this percentage of the run's attacks have errors | 5 |
+# | Stop a run that has too many errors | `max_error_percent`: stop if more than this percentage of the run's attacks have errors | 20 |
 # | Skip a broken technique, so it doesn't use up all the errors the run may have | `skip_technique_if_errors_over_percent`: skip the rest of a technique if more than this percentage of its attacks have errors. `None` never skips one | 10 |
 # | Stop a misconfigured run early, such as one with a wrong endpoint or key | `max_starting_errors`: stop if the run starts with this many errors and nothing has finished. `None` turns this check off | 5 |
 #
@@ -136,7 +136,7 @@
 # - Percentages round up, so even a small run may have one error. Use `max_error_percent=0` to stop at the first one.
 # - Every error counts toward `max_error_percent`, including those of a technique that was then skipped.
 # - One broken technique isn't enough to reach `max_starting_errors` when the run has others. Its own limit covers it.
-# - A technique that makes up more than about half of the run stops it instead of being skipped, because it reaches `max_error_percent` first. In a small run, where 5% is only an error or two, so can any broken technique.
+# - When a technique is skipped, its attacks that are already running finish, and their errors count too. In a small run with a high `max_concurrency`, they can be enough to stop the run. If you expect that, raise `max_error_percent`.
 # - Attacks that combine several techniques aren't skipped unless the scenario gives the combination a technique name. Their errors count toward the run.
 # - With `trials_per_objective`, each trial is a separate attack.
 # - An exception that isn't from an attack, such as a database error, stops the run right away, and so does canceling it.

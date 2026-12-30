@@ -315,7 +315,7 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # ## Error Policy
 #
 # `scenario_error_policy` says how a run handles attacks that couldn't finish, for example because the
-# target timed out. By default, a run stops if more than 5% of its attacks have errors, and skips the rest
+# target timed out. By default, a run stops if more than 20% of its attacks have errors, and skips the rest
 # of a technique if more than 10% of that technique's attacks do. While you develop a technique, stop at the
 # first error instead:
 #

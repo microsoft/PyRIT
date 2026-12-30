@@ -18,20 +18,20 @@ class ScenarioErrorPolicy(BaseModel):
     An error is an attack that couldn't finish, for example because the target timed out or the technique has a bug.
     An attack that finishes but doesn't get through the target's defenses isn't an error.
 
-    By default, a run puts up with a few errors, skips a technique that keeps having them, and stops early when it
+    By default, a run puts up with some errors, skips a technique that keeps having them, and stops early when it
     looks misconfigured. Attacks that had errors are retried once, unless the run stopped or their technique was
     skipped. If some still haven't finished, the run fails, and you can resume it.
 
     .. code-block:: python
 
-        ScenarioErrorPolicy()  # Put up with a few errors, and skip broken techniques.
+        ScenarioErrorPolicy()  # Put up with some errors, and skip broken techniques.
         ScenarioErrorPolicy(max_error_percent=0)  # Stop at the first error.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     max_error_percent: int = Field(
-        default=5,
+        default=20,
         ge=0,
         le=100,
         description=(
