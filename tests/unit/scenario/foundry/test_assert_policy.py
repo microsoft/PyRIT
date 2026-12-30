@@ -1063,7 +1063,7 @@ async def test_readiness_refuses_a_count_that_cannot_cover_the_policy_async(harn
     scenario.set_params_from_args(args={**args, "seed_groups": provider})
     assert (await scenario.readiness_checker.check_async()).ready
 
-    # A maximum below the generator's own count asks for this copy.
+    # A copy with a smaller count is checked too.
     scenario = harness.scenario()
     scenario.set_params_from_args(args={**args, "seed_groups": provider.with_count(3)})
     readiness = await scenario.readiness_checker.check_async()

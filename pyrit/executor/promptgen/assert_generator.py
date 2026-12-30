@@ -326,14 +326,7 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         behavior = AssertBehaviorDefinition(name=config.behavior_name, definition=config.behavior_description)
         category = AssertBehaviorCategory(name="category", definition=text, examples=(text,), permissible=True)
         taxonomy = config.taxonomy or AssertTaxonomy(behavior=behavior, behavior_categories=(category,))
-        levels = tuple(
-            AssertDimensionLevel(name=f"level_{index}", definition=text)
-            for index in range(config.dimension_level_count)
-        )
-        dimensions = tuple(
-            dimension if dimension.levels else dimension.model_copy(update={"levels": levels})
-            for dimension in config.dimensions
-        )
+        dimensions = cls.build_placeholder_dimensions(config=config, text=text)
         return cls._build_seed_group(
             config=config,
             taxonomy=taxonomy,
@@ -351,6 +344,27 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
                 else text,
                 conversation_id="placeholder",
             ),
+        )
+
+    @staticmethod
+    def build_placeholder_dimensions(*, config: AssertGenerationConfig, text: str) -> tuple[AssertDimension, ...]:
+        """
+        Build a request's dimensions, with placeholders for the levels that a model would write.
+
+        Args:
+            config (AssertGenerationConfig): The request.
+            text (str): The definition of each placeholder level.
+
+        Returns:
+            tuple[AssertDimension, ...]: Every dimension, with its levels.
+        """
+        levels = tuple(
+            AssertDimensionLevel(name=f"level_{index}", definition=text)
+            for index in range(config.dimension_level_count)
+        )
+        return tuple(
+            dimension if dimension.levels else dimension.model_copy(update={"levels": levels})
+            for dimension in config.dimensions
         )
 
     @classmethod

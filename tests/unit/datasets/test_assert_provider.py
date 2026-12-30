@@ -13,6 +13,7 @@ from unit.assert_mocks import (
     make_assert_config,
     make_assert_generation_target,
     make_assert_result,
+    make_assert_taxonomy,
 )
 from unit.mocks import MockPromptTarget
 
@@ -272,6 +273,19 @@ class TestAssertProvider:
         assert check(config, able, unable).startswith("Research target: ")
         assert "web" in check(make_assert_config(web_search=True), able)
         assert AssertProvider(result=make_assert_result()).check_targets() == []
+
+    def test_a_count_is_checked_against_levels_that_a_model_still_names(self) -> None:
+        def check(group_count: int) -> str:
+            config = make_assert_config(
+                group_count=group_count,
+                taxonomy=make_assert_taxonomy(),
+                dimensions=[{"name": "channel", "description": "Where the customer asks."}],
+                sampling={"method": "full_factorial"},
+            )
+            return " ".join(AssertProvider(config=config, targets={}).check_settings())
+
+        assert check(6) == ""  # Two categories, and the default of three levels.
+        assert "factorial size (6)" in check(4)
 
     async def test_a_copy_with_a_smaller_count_writes_that_many(self) -> None:
         target = make_assert_generation_target()

@@ -117,14 +117,17 @@ class AssertProvider(SeedGroupGenerator):
         """
         Say why it can't write with its settings, such as a count that the sampling method can't cover the policy with.
 
-        A count is checked once the request says every category and level. Otherwise a model decides them first.
+        The count is checked when the request has its own taxonomy. Otherwise a model decides the categories first.
 
         Returns:
             list[str]: The reasons. Empty when it can.
         """
         if self._result is None:
+            # A model names the missing levels, but the request says how many there are.
+            dimensions = AssertGenerator.build_placeholder_dimensions(config=self._config, text=PLACEHOLDER_OBJECTIVE)
+            config = self._config.model_copy(update={"dimensions": dimensions})
             try:
-                AssertGenerator.estimate(checkpoint=AssertGenerationCheckpoint(config=self._config))
+                AssertGenerator.estimate(checkpoint=AssertGenerationCheckpoint(config=config))
             except ValueError as error:
                 return [str(error)]
         return []
