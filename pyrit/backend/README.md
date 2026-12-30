@@ -312,7 +312,8 @@ target role that `targets` leaves out gets the run's adversarial target. The cat
 names the generators a scenario can use. A scenario with `generates_default_seed_groups` always writes its own, so
 leave `seed_groups` out, or name stored datasets in a query.
 
-Readiness and the estimate write nothing. If the target fails, nothing reaches the objective target: the run fails
+Readiness and the estimate write nothing. Readiness's `seed_group_issues` says which techniques can't run what the
+generator writes, with `index` 0 for all of it. If the target fails, nothing reaches the objective target: the run fails
 with the reason, or the launch returns 502 without `prepare_in_background`. The seed groups are saved with the run
 and aren't stored as a dataset. Resume sends the same ones, and
 `GET /api/scenarios/runs/{id}/launch-configuration` returns them as a list if each is only an objective. It returns

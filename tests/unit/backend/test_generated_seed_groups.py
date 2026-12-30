@@ -570,6 +570,25 @@ async def test_readiness_refuses_system_prompts_that_the_scan_would_skip(client:
     assert _chat("writer").generations == 0
 
 
+async def test_readiness_names_the_techniques_that_cannot_run_what_is_written(client: AsyncClient) -> None:
+    body = {
+        "target_name": "application",
+        "scoring_target_name": "adversarial_chat",
+        "adversarial_target_name": "adversarial_chat",
+        "techniques": ["flip", "role_play_trivia_game"],
+        "seed_groups": _assert_generation(),
+    }
+
+    readiness = (await client.post(f"{CATALOG}/technique.sweep/readiness", json=body)).json()
+
+    # The scan still runs flip.
+    assert readiness["issues"] == []
+    assert [(issue["index"], issue["technique"], issue["outcome"]) for issue in readiness["seed_group_issues"]] == [
+        (0, "role_play_trivia_game", "skipped")
+    ]
+    assert _chat("writer").generations == 0
+
+
 async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClient) -> None:
     writer = _chat("writer")
     writer.release = asyncio.Event()

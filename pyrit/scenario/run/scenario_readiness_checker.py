@@ -114,8 +114,11 @@ class ScenarioReadinessChecker:
             readiness.missing_datasets = await self._datasets.find_missing_async()
             if readiness.missing_datasets:
                 return readiness
-            if not isinstance(self._settings.seed_groups, (SeedGroupQuery, SeedGroupGenerator)):
-                readiness.seed_group_issues = await self.check_seed_groups_async(self._settings.seed_groups)
+            seed_groups = self._settings.seed_groups
+            if isinstance(seed_groups, SeedGroupGenerator):
+                seed_groups = [seed_groups.build_placeholder()]
+            if not isinstance(seed_groups, SeedGroupQuery):
+                readiness.seed_group_issues = await self.check_seed_groups_async(seed_groups)
             await self._seed_group_selector.select_async(for_launch=False)
         except ValueError as error:
             readiness.add_issue(

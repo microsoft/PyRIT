@@ -113,18 +113,19 @@ export function skippedTechniquesNote(problems: readonly ExactSeedGroupProblem[]
 }
 
 /**
- * What each technique won't run of an exact list, by technique name. A technique that adapts a seed group
+ * What each technique won't run of an exact list or a generator's seed groups, by technique name. A technique that adapts a seed group
  * still runs it, so only the seed groups it skips or refuses are counted.
  *
- * @param total - How many seed groups the list holds.
+ * @param total - How many seed groups the list holds, or null for a generator, whose one issue index stands for all.
  */
-export function techniqueSeedGroupNotes(issues: readonly SeedGroupIssue[], total: number): Map<string, string> {
+export function techniqueSeedGroupNotes(issues: readonly SeedGroupIssue[], total: number | null): Map<string, string> {
   const unrunnable = new Map<string, Set<number>>()
   for (const { technique, outcome, index } of issues) {
     if (technique === null || outcome === 'adapted') continue
     unrunnable.set(technique, (unrunnable.get(technique) ?? new Set<number>()).add(index))
   }
   return new Map([...unrunnable].map(([technique, indexes]) => [
-    technique, `Can't run ${indexes.size} (of ${total}) seed group${total === 1 ? '' : 's'}.`,
+    technique, total === null ? "Can't run the seed groups this generates."
+      : `Can't run ${indexes.size} (of ${total}) seed group${total === 1 ? '' : 's'}.`,
   ]))
 }

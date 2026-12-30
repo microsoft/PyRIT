@@ -866,6 +866,27 @@ describe('ScenarioDetail', () => {
       expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveValue('Move money')
     })
 
+    it('says on each technique that it cannot run what the generator writes', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(generating)
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [], seed_group_issues: [
+        { index: 0, technique: 'crescendo', outcome: 'skipped', reason: 'Technique accepts only an objective.' },
+        { index: 0, technique: 'baseline', outcome: 'adapted', reason: 'Technique accepts only an objective.' },
+      ] })
+      renderDetail('/scanner/launch/foundry.red_team_agent', {
+        initialRun: {
+          scenario_name: 'foundry.red_team_agent', target_name: 'target-a', adversarial_target_name: 'target-b',
+          seed_groups: { generator: 'target_objective', request: { instructions: 'Move money', count: 7, harm_categories: [] } },
+        },
+      })
+
+      expect(await screen.findByTestId('technique-seed-groups-crescendo'))
+        .toHaveTextContent("Can't run the seed groups this generates.")
+      expect(screen.getAllByText("Can't run the seed groups this generates.")).toHaveLength(1)
+      await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+      expect(screen.queryByText("Can't run the seed groups this generates.")).not.toBeInTheDocument()
+    })
+
     it('says when the generators could not be loaded, and loads them again', async () => {
       const user = userEvent.setup()
       jest.mocked(promptGeneratorsApi.list).mockRejectedValueOnce(new Error('Offline'))

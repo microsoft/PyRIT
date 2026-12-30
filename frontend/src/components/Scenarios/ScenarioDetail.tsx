@@ -767,11 +767,11 @@ function ScenarioLaunchForm({
   const rejection = readinessAnswered ? answeredRejection : lastRejection
   const readinessRejection = rejection === null ? null : readinessErrorMessage(rejection, 'this scan')
   const exactListProblems = useExactSeedGroupProblems(readiness, exactList)
-  // Each technique says how much of the exact list it won't run, beside the technique itself.
+  // Each technique says what it won't run of the exact list, or of what a generator writes, beside the technique itself.
   const techniqueSeedGroupProblems = useMemo(
-    () => (exactList === null ? undefined
-      : techniqueSeedGroupNotes(shownReadiness?.seed_group_issues ?? [], exactList.length)),
-    [shownReadiness, exactList],
+    () => (drawsFromDatasets ? undefined
+      : techniqueSeedGroupNotes(shownReadiness?.seed_group_issues ?? [], exactList?.length ?? null)),
+    [shownReadiness, exactList, drawsFromDatasets],
   )
   // A refusal of the exact seed groups belongs to their list, and goes with it once the scan uses datasets.
   const selectionProblems = rejection?.selectionProblems

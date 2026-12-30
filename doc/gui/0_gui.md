@@ -190,7 +190,8 @@ or remove it. If a stored seed group changed after you added it, use its latest 
 remove it. You can collapse a list of more than 10. **Generate** has a target write new seed groups each time you
 launch: objectives from your instructions, or ASSERT tests of a policy you describe. They are saved
 with the run too. **Rerun with changes** opens the objectives in **Exact list**, and shows the
-policy again on **Generate**. A scenario shows only the tabs it can use, and no tabs if it only draws from
+policy again on **Generate**. A technique that can't run what is generated says so in the Techniques
+section, before you launch. A scenario shows only the tabs it can use, and no tabs if it only draws from
 datasets.
 
 **Unselect all** in the Techniques section clears every selected technique,
