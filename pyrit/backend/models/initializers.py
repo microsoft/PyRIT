@@ -69,7 +69,11 @@ class ConfiguredInitializerSetting(BaseModel):
 
     initializer_name: str = Field(..., description="Registry name of the initializer this entry configures.")
     parameters: dict[str, Any] | None = Field(default=None, description="Parameters from the active config.")
-    order_index: int = Field(..., ge=0, description="Zero-based position in the startup sequence.")
+    background: bool | None = Field(
+        default=None,
+        description="Whether the configuration runs it in the background. Null when the configuration doesn't say.",
+    )
+    order_index: int = Field(..., ge=0, description="Zero-based position in the configuration file.")
 
 
 class InitializerSettingsResponse(BaseModel):
@@ -77,5 +81,5 @@ class InitializerSettingsResponse(BaseModel):
 
     configured: list[ConfiguredInitializerSetting] = Field(
         ...,
-        description="Read-only initializers from the active ``.pyrit_conf``, in run order.",
+        description="Read-only initializers from the active ``.pyrit_conf``, in the order it lists them.",
     )

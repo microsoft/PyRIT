@@ -111,6 +111,7 @@ describe("TargetConfig", () => {
     const updated: TargetInstance = {
       ...sampleTargets[0],
       capabilities: { ...sampleTargets[0].capabilities, supports_multi_turn: false },
+      capabilities_detected: true,
     };
     mockedTargetsApi.listTargets.mockResolvedValue({
       items: sampleTargets,
@@ -121,7 +122,7 @@ describe("TargetConfig", () => {
     if (outcome === "fails") {
       mockedTargetsApi.detectCapabilities.mockRejectedValueOnce(new Error("Provider unavailable; unchanged"));
     } else {
-      mockedTargetsApi.detectCapabilities.mockResolvedValueOnce(sampleTargets[1]);
+      mockedTargetsApi.detectCapabilities.mockResolvedValueOnce({ ...sampleTargets[1], capabilities_detected: true });
     }
     render(<TestWrapper><TargetConfig {...defaultProps} /></TestWrapper>);
 
@@ -149,6 +150,7 @@ describe("TargetConfig", () => {
     const updated: TargetInstance = {
       ...sampleTargets[0],
       capabilities: { ...sampleTargets[0].capabilities, supports_multi_turn: false },
+      capabilities_detected: true,
     };
     mockedTargetsApi.listTargets.mockResolvedValue({
       items: sampleTargets,
@@ -210,11 +212,36 @@ describe("TargetConfig", () => {
     expect(mockedTargetsApi.detectCapabilities).not.toHaveBeenCalled();
   });
 
+  it("should still allow a new target and refresh while a detection started on the page runs", async () => {
+    const user = userEvent.setup();
+    const checking: TargetInstance = { ...sampleTargets[0], capability_detection_state: "checking" };
+    const listed = { items: sampleTargets, pagination: { limit: 200, has_more: false } };
+    mockedTargetsApi.listTargets.mockReset();
+    mockedTargetsApi.listTargets.mockResolvedValueOnce(listed)
+      .mockResolvedValue({ ...listed, items: [checking, sampleTargets[1]] });
+    mockedTargetsApi.detectCapabilities.mockReset();
+    mockedTargetsApi.detectCapabilities.mockResolvedValueOnce(checking);
+    const onTargetsLoaded = jest.fn();
+    render(<TestWrapper><TargetConfig {...defaultProps} onTargetsLoaded={onTargetsLoaded} /></TestWrapper>);
+    await user.click(await screen.findByRole("button", { name: "Auto-detect capabilities" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select openai_image_dalle" }));
+    await user.click(screen.getByRole("button", { name: "Begin capability detection" }));
+    expect(await screen.findByRole("button", { name: "Detecting capabilities..." })).toBeDisabled();
+    expect(onTargetsLoaded).toHaveBeenCalledTimes(1);
+
+    await advanceAutoRefresh();
+
+    await waitFor(() => expect(onTargetsLoaded).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("button", { name: "Detecting capabilities..." })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "New Target" })).toBeEnabled();
+  });
+
   it("should retain a detection completed during an older registry fetch", async () => {
     const user = userEvent.setup();
     const updated: TargetInstance = {
       ...sampleTargets[0],
       capabilities: { ...sampleTargets[0].capabilities, supports_multi_turn: false },
+      capabilities_detected: true,
     };
     const registryResponse = { items: sampleTargets, pagination: { limit: 200, has_more: false } };
     let finishRefresh: (response: TargetListResponse) => void = () => {
@@ -246,6 +273,7 @@ describe("TargetConfig", () => {
     const updated: TargetInstance = {
       ...sampleTargets[0],
       capabilities: { ...sampleTargets[0].capabilities, supports_multi_turn: false },
+      capabilities_detected: true,
     };
     mockedTargetsApi.listTargets.mockResolvedValue({
       items: sampleTargets, pagination: { limit: 200, has_more: false },

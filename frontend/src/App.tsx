@@ -1177,7 +1177,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               && !targetDefaults.adversarialTarget && (
               <MessageBar intent="warning">
                 <MessageBarBody>
-                  The saved default adversarial target is unavailable or has changed. Select a new default in the registry.
+                  {resolveTargetReference(targetDefaults.preferences.adversarial, registry.targets)
+                    ? "The saved default adversarial target doesn't support multi-turn conversations."
+                    : 'The saved default adversarial target is unavailable or has changed.'}
+                  {' '}Select a new default in the registry.
                   <Button appearance="subtle" onClick={() => setDefaultTarget('adversarial', null)}>
                     Clear adversarial default
                   </Button>

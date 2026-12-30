@@ -22,8 +22,7 @@ from pyrit.backend.services.scenario_suite_execution_service import (
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.target_service import get_target_service
 from pyrit.backend.services.technique_service import get_technique_service
-from pyrit.registry import TargetRegistry
-from pyrit.setup.background_initializers import stop_background_initializers_async
+from pyrit.setup.background_initializers import stop_background_work_async
 
 
 def outstanding_estimates() -> int:
@@ -51,8 +50,7 @@ async def close_services_async() -> None:
     errors: list[BaseException] = []
     for operation_name, close in (
         # First, while the memory and registries they use are still open.
-        ("background initializers", stop_background_initializers_async),
-        ("capability detection", _stop_capability_detection_async),
+        ("background initializers and capability detection", stop_background_work_async),
         ("cached backend services", _close_cached_services_async),
         ("analytics service", close_analytics_service_async),
     ):
@@ -65,10 +63,6 @@ async def close_services_async() -> None:
         raise errors[0]
     if errors:
         raise BaseExceptionGroup("Backend service closure failed.", errors)
-
-
-async def _stop_capability_detection_async() -> None:
-    await TargetRegistry.get_registry_singleton().stop_capability_detection_async()
 
 
 async def _close_cached_services_async() -> None:

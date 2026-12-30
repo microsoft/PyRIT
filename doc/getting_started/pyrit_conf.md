@@ -126,7 +126,7 @@ canvas for text-to-image conversion, and the packaged benign cake image for the 
 
 `load_datasets` and `detect_target_capabilities` can take minutes, and PyRIT is usable without them, so they run in the background. They start together after the other initializers finish, wherever you list them, and PyRIT is ready without waiting for them. If one fails, the error is logged. A short-lived process may exit before they finish.
 
-To make startup wait for one, and stop if it fails, set `background: false`:
+To make startup wait for one, set `background: false`. A dataset that can't be loaded then stops startup. A target that can't be checked doesn't: that's only logged, and the target keeps the capabilities it had.
 
 ```yaml
 initializers:
@@ -136,9 +136,9 @@ initializers:
 
 If the local backend then takes too long to start, increase `server.startup_timeout`.
 
-`background: true` is an error for the other built-in initializers, because PyRIT needs what they set up. A custom initializer can opt in by setting `background = True` on its class.
+`background: true` is an error for the other built-in initializers, which don't support running in the background. A custom initializer can opt in by setting `background = True` on its class.
 
-From Python, `get_initializer_jobs()` in `pyrit.setup` shows which are still running. To wait for one, call `await get_initializer_jobs().wait_async(initializer)` with the initializer you passed to `initialize_pyrit_async`. That returns even if the initializer failed, so if your script needs the result, set `initializer.background = False` before you initialize; setup then waits and raises the error.
+From Python, `get_initializer_jobs()` in `pyrit.setup` shows which are still running. To wait for one, call `await get_initializer_jobs().wait_async(initializer)` with the initializer you passed to `initialize_pyrit_async`. That returns even if the initializer failed, so if your script needs the result, set `initializer.background = False` before you initialize. Setup then waits, and raises the error if a dataset can't be loaded.
 
 ```{important}
 The default initializers were consolidated and renamed as part of the cleanup leading up to the **v1.0.0** release. Configurations created before v1.0.0 may still reference the removed names `simple`, `airt`, `scenario_technique`, or `scenario_objective_list` — replace them with the current initializers listed above.
@@ -192,9 +192,9 @@ initializers:
       reload: true
 ```
 
-Datasets load one at a time, so memory holds one dataset at a time. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops the load with an error that names it. Each dataset is stored when it finishes loading, so the next start loads only what is still missing. A name with no registered dataset is an error before anything is fetched.
+A `load_datasets` entry loads one dataset at a time, so that only one is in memory. Entries load at the same time, so don't name a dataset in two of them. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops the load with an error that names it. Each dataset is stored when it finishes loading, so the next start loads only what is still missing. A name in `dataset_names` that isn't a registered dataset stops startup before anything is fetched.
 
-`load_datasets` runs [in the background](#background-initializers), so the error is logged and PyRIT keeps running. Set `background: false` when the datasets must be there before PyRIT is ready, for example before a script that runs a scenario.
+`load_datasets` runs [in the background](#background-initializers), so a failed load is logged and PyRIT keeps running. Set `background: false` when the datasets must be there before PyRIT is ready, for example before a script that runs a scenario.
 
 `load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
 

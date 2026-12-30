@@ -225,7 +225,7 @@ async def test_round_robin_does_not_trust_an_inner_target_whose_failure_was_clea
 
     assert first.capability_detection_error is None
     assert round_robin.configuration is declared
-    assert round_robin.capability_detection_error == "Child 1 (_ProbedTarget): bad key"
+    assert round_robin.capability_detection_error == "Inner target 1 (_ProbedTarget): bad key"
 
 
 async def test_checking_a_round_robin_clears_an_inner_targets_old_error_async(registry: TargetRegistry) -> None:
@@ -265,6 +265,72 @@ async def test_target_deleted_while_it_waits_is_sent_nothing_async(registry: Tar
         return {}
 
     assert await _detect_async(_discover(delete_second)) == [first]
+
+
+@pytest.mark.parametrize("while_checking", [True, False])
+async def test_target_with_another_name_is_still_checked_after_one_is_deleted_async(
+    registry: TargetRegistry, while_checking: bool
+) -> None:
+    other, target = _ProbedTarget(id="other"), _ProbedTarget(id="target")
+    registry.instances.register(other, name="a_other")
+    registry.instances.register(target, name="b_target")
+    registry.instances.register(target, name="c_alias")
+
+    def delete_a_name(checked: PromptTarget) -> dict[str, bool]:
+        if (checked is target) is while_checking:
+            registry.instances.unregister("b_target")
+        return {"supports_json_output": True}
+
+    assert await _detect_async(_discover(delete_a_name)) == [other, target]
+
+    assert target.capabilities.supports_json_output
+    assert target.capability_detection_error is None
+
+
+async def test_failure_that_quotes_a_key_is_shown_and_logged_without_it_async(
+    registry: TargetRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    alone, *inner_targets = [_ProbedTarget(id=name) for name in ("alone", "first", "second")]
+    round_robin = RoundRobinTarget(targets=inner_targets)
+    registry.instances.register(alone, name="alone")
+    registry.instances.register(round_robin, name="round_robin")
+    key = "key-" + "1234"
+
+    def reject(_: PromptTarget) -> dict[str, bool]:
+        raise CapabilityDiscoveryError(f"Incorrect API key {key}")
+
+    with (
+        patch.object(_ProbedTarget, "_credential_values", return_value=(key,)),
+        caplog.at_level(logging.DEBUG),
+    ):
+        await _detect_async(_discover(reject))
+
+    for target in (alone, inner_targets[0], round_robin):
+        assert "Incorrect API key" in (target.capability_detection_error or "")
+        assert key not in (target.capability_detection_error or "")
+    assert "target 'round_robin'" in caplog.text
+    assert key not in caplog.text
+
+
+async def test_inner_target_failure_with_replaced_credentials_does_not_blame_the_new_ones_async(
+    registry: TargetRegistry,
+) -> None:
+    first, second = _ProbedTarget(id="first"), _ProbedTarget(id="second")
+    round_robin = RoundRobinTarget(targets=[first, second])
+    registry.instances.register(round_robin, name="round_robin")
+
+    def replace_credentials(target: PromptTarget) -> dict[str, bool]:
+        if target is second:
+            second._reset_credential_status()
+            raise CapabilityDiscoveryError("expired key")
+        return {}
+
+    await _detect_async(_discover(replace_credentials))
+
+    assert second.capability_detection_error is None
+    assert round_robin.capability_detection_error == (
+        "The target changed during capability detection, so the result wasn't used. Detect it again."
+    )
 
 
 async def test_failure_with_replaced_credentials_does_not_blame_the_new_ones_async(registry: TargetRegistry) -> None:

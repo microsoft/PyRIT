@@ -76,7 +76,7 @@ class _CapabilityDetection:
     One target's detection, queued or running.
 
     Attributes:
-        name: The registered name of the target.
+        name: The name the target was queued under.
         queued_first: The detections that a round robin's inner targets already have ahead of this one.
         before: What the target looked like when its checks started, to tell whether it changed since.
         error: Why detection failed.
@@ -205,7 +205,8 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         order they were queued, and one that is already queued or being checked isn't queued again. If detection
         fails, the target keeps its capabilities and says why in ``capability_detection_error``.
 
-        A round robin gets what all of its inner targets support; the inner targets themselves don't change.
+        A round robin gets what all of its inner targets support; the inner targets themselves don't change. It uses
+        the results of inner targets that were queued before it, so queue it last.
 
         Args:
             name (str): The registered name of the target.
@@ -319,7 +320,7 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
 
     async def _check_target_async(self, *, target: PromptTarget, detection: _CapabilityDetection) -> TargetCapabilities:
         """
-        Send test requests to a target, or to each inner target of a round robin that still needs them.
+        Find out what a target supports, by sending it or its inner targets test requests.
 
         Returns:
             TargetCapabilities: What the target supports.
@@ -330,30 +331,28 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             ValueError: If a target can't be checked.
             TimeoutError: If the checks took too long.
         """
-        from pyrit.prompt_target import RoundRobinTarget
         from pyrit.prompt_target.common.discover_target_capabilities import DETECTION_TIMEOUT_SECONDS
 
-        if self.instances.get(detection.name) is not target:
+        if not self._is_registered(target):
             raise LookupError("The target isn't registered anymore.")
-        detection.before = self._describe_for_changes(target=target, name=detection.name)
-        async with asyncio.timeout(DETECTION_TIMEOUT_SECONDS):
-            if not isinstance(target, RoundRobinTarget):
+        detection.before = self._describe_for_changes(target)
+
+        async def check_async(checked: PromptTarget) -> TargetCapabilities:
+            if checked is target:
                 return await self._discover_async(target)
-            return target.aggregate_capabilities(
-                child_capabilities=[
-                    await self._check_inner_target_async(number=number, inner=inner, detection=detection)
-                    for number, inner in enumerate(target.inner_targets, start=1)
-                ]
-            )
+            return await self._check_inner_target_async(inner=checked, detection=detection)
+
+        async with asyncio.timeout(DETECTION_TIMEOUT_SECONDS):
+            return await target.discover_capabilities_async(check_async=check_async)
 
     async def _check_inner_target_async(
-        self, *, number: int, inner: PromptTarget, detection: _CapabilityDetection
+        self, *, inner: PromptTarget, detection: _CapabilityDetection
     ) -> TargetCapabilities:
         """
-        Find what one inner target of a round robin supports, recording a failure on the inner target.
+        Use the result an inner target got while this detection waited, or check it and record a failure on it.
 
         Returns:
-            TargetCapabilities: What it supports.
+            TargetCapabilities: What the inner target supports.
 
         Raises:
             CapabilityDiscoveryError: If its own detection failed, or a check was inconclusive.
@@ -365,12 +364,11 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             get_credential_generations,
         )
 
-        label = f"Child {number} ({type(inner).__name__})"
         own = detection.queued_first.get(inner)
         if own is not None:
             # Not the inner target's recorded error, because new credentials clear that.
             if own.error is not None:
-                raise CapabilityDiscoveryError(f"{label}: {describe_detection_failure(target=inner, error=own.error)}")
+                raise CapabilityDiscoveryError(describe_detection_failure(target=inner, error=own.error))
             return inner.capabilities
         generations = get_credential_generations(inner)
         try:
@@ -378,9 +376,6 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         except Exception as error:
             if get_credential_generations(inner) == generations:
                 inner.record_capability_detection_error(reason=describe_detection_failure(target=inner, error=error))
-            if isinstance(error, (CapabilityDiscoveryError, ValueError)):
-                error_type = CapabilityDiscoveryError if isinstance(error, CapabilityDiscoveryError) else ValueError
-                raise error_type(f"{label}: {error}") from error
             raise
         inner.record_capability_detection_error(reason=None)
         return capabilities
@@ -407,9 +402,7 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             detection.error = CapabilityDiscoveryError("Capability detection was stopped before it finished.")
             logger.info(f"Stopped detecting the capabilities of target '{detection.name}'")
             return
-        changed = detection.before is not None and detection.before != self._describe_for_changes(
-            target=target, name=detection.name
-        )
+        changed = detection.before is not None and detection.before != self._describe_for_changes(target)
         if changed:
             detection.error = FileExistsError(
                 "The target changed during capability detection, so the result wasn't used. Detect it again."
@@ -432,7 +425,16 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             f"Kept the capabilities of target '{detection.name}': {target.capability_detection_error or reason}"
         )
 
-    def _describe_for_changes(self, *, target: PromptTarget, name: str) -> tuple[object, ...]:
+    def _is_registered(self, target: PromptTarget) -> bool:
+        """
+        Check whether a target is still registered, under any name.
+
+        Returns:
+            bool: True while an entry holds this instance.
+        """
+        return any(entry.instance is target for entry in self.instances.get_all_instances())
+
+    def _describe_for_changes(self, target: PromptTarget) -> tuple[object, ...]:
         """
         Describe everything a detection result depends on.
 
@@ -443,7 +445,7 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
 
         involved = [target, *getattr(target, "inner_targets", [])]
         return (
-            self.instances.get(name),
+            self._is_registered(target),
             involved,
             [member.configuration for member in involved],
             get_credential_generations(target),

@@ -71,6 +71,19 @@ class LoadDatasets(PyRITInitializer):
             ),
         ]
 
+    async def check_configuration_async(self) -> None:
+        """
+        Check the datasets that ``dataset_names`` lists.
+
+        Tags only select registered datasets, and finding the default selection reads every scenario, which is too slow
+        to wait for, so this checks neither.
+
+        Raises:
+            ValueError: If ``tags`` is set too, or a listed dataset has no registered provider.
+        """
+        if self.params["dataset_names"]:
+            await self._select_dataset_names_async()
+
     async def initialize_async(self) -> None:
         """
         Load the selected datasets, stopping at the first one that fails to load.

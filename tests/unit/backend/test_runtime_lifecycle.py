@@ -1286,6 +1286,108 @@ async def test_apply_detects_the_new_registrys_targets_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_shutdown_stops_the_detection_that_an_apply_waits_for_async(
+    runtime: RuntimeLifecycle, startup_chat: OpenAIChatTarget
+) -> None:
+    checking = asyncio.Event()
+
+    async def reinitialize_async(**_: object) -> None:
+        reset_setup_registries()
+        await _detect_target_capabilities_async(background=False)
+        TargetRegistry.get_registry_singleton().instances.register(startup_chat, name="startup_chat")
+
+    async def discover_async(**_: object) -> TargetCapabilities:
+        checking.set()
+        await asyncio.Event().wait()
+        return startup_chat.capabilities
+
+    config = await runtime._load_async()
+    config.apply_prepared_reinitialization_async.side_effect = reinitialize_async
+    _, version = await runtime.source.read_with_version_async()
+    with patch("pyrit.prompt_target.discover_target_capabilities_async", discover_async):
+        runtime.begin_apply(version=version)
+        assert runtime.apply_task is not None
+        await wait_for_event_async(event=checking, tasks=[runtime.apply_task])
+        shutdown = asyncio.create_task(runtime.shutdown_async())
+        try:
+            await wait_for_completion_async(future=shutdown)
+        finally:
+            runtime.apply_task.cancel()
+            await settle_tasks_async(runtime.apply_task, shutdown)
+
+    assert runtime.outcome == "success"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_apply_starts_no_detection_once_shutdown_has_begun_async(
+    runtime: RuntimeLifecycle, startup_chat: OpenAIChatTarget
+) -> None:
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def reinitialize_async(**_: object) -> None:
+        reset_setup_registries()
+        await _detect_target_capabilities_async(background=False)
+        TargetRegistry.get_registry_singleton().instances.register(startup_chat, name="startup_chat")
+        entered.set()
+        await release.wait()
+
+    config = await runtime._load_async()
+    config.apply_prepared_reinitialization_async.side_effect = reinitialize_async
+    _, version = await runtime.source.read_with_version_async()
+    discover = AsyncMock(return_value=startup_chat.capabilities)
+    with patch("pyrit.prompt_target.discover_target_capabilities_async", discover):
+        runtime.begin_apply(version=version)
+        assert runtime.apply_task is not None
+        await wait_for_event_async(event=entered, tasks=[runtime.apply_task])
+        shutdown = asyncio.create_task(runtime.shutdown_async())
+        await asyncio.sleep(0)
+        assert runtime.is_stopping
+        release.set()
+        await wait_for_completion_async(future=shutdown)
+
+    discover.assert_not_awaited()
+    assert runtime.outcome == "success"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("applies", [False, True])
+async def test_targets_registered_by_an_initializer_that_runs_last_come_from_the_configuration_async(
+    runtime: RuntimeLifecycle, tmp_path: Path, applies: bool
+) -> None:
+    class RegisterLast(PyRITInitializer):
+        """Register a target after the other initializers."""
+
+        runs_last = True
+
+        async def initialize_async(self) -> None:
+            TargetRegistry.get_registry_singleton().instances.register(TextTarget(), name="registered_last")
+
+    async def initialize_async(**_: object) -> None:
+        await _execute_initializers_async(initializers=[RegisterLast()], raise_on_initializer_error=True)
+
+    if applies:
+        config = await runtime._load_async()
+        config.apply_prepared_reinitialization_async.side_effect = initialize_async
+        await apply_async(runtime)
+    else:
+        await _start_with_recipes_async(runtime, recipes=tmp_path / "recipes", initialize=initialize_async)
+
+    entry = TargetRegistry.get_registry_singleton().instances.get_entry("registered_last")
+    assert entry is not None
+    assert registry_entry_origin(entry.metadata) is RegistryEntryOrigin.CONFIGURATION
+
+
+def test_configured_initializers_say_whether_they_run_in_the_background(runtime: RuntimeLifecycle) -> None:
+    runtime._publish(ConfigurationLoader(initializers=["target", {"name": "load_datasets", "background": False}]))
+
+    configured = runtime.app.state.configured_initializers
+    assert [(item.initializer_name, item.background) for item in configured] == [
+        ("target", None),
+        ("load_datasets", False),
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_startup_marks_the_targets_its_scripts_register_but_not_saved_ones_async(
     runtime: RuntimeLifecycle, tmp_path: Path, startup_chat: OpenAIChatTarget
 ) -> None:

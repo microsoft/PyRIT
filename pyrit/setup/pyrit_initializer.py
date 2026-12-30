@@ -84,7 +84,8 @@ class PyRITInitializer(ABC):
     Set ``background = True`` on a subclass whose work PyRIT can be used without, such as warming a store. Setup
     then starts it once the other initializers finish and doesn't wait for it; if it fails, the error is logged.
     Set it to False on an instance, or in the configuration file, to wait for it instead. Calling
-    ``initialize_async`` directly always waits.
+    ``initialize_async`` directly always waits. A wrong setting that ``validate`` can't find belongs in
+    ``check_configuration_async``, so that it still stops setup.
 
     Set ``runs_last = True`` on a subclass that works on everything registered, such as every target. Setup then
     runs it after the other initializers wherever it's listed, and the backend also restores saved entries first.
@@ -228,6 +229,16 @@ class PyRITInitializer(ABC):
         validate_declared_params(
             declared=self.supported_parameters(), params=self.params, owner=f"Initializer '{type(self).__name__}'"
         )
+
+    async def check_configuration_async(self) -> None:  # noqa: B027
+        """
+        Check the settings of this initializer before setup starts it in the background.
+
+        An error in the background is only logged, but setup waits for this and stops if it raises. By default, there
+        is nothing to check. Override it for a setting that ``validate`` can't check, such as the name of something
+        that another initializer registers. It should be quick, and setup calls it only for the background, so
+        ``initialize_async`` must raise the same errors.
+        """
 
     async def initialize_with_tracking_async(self) -> None:
         """

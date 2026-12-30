@@ -106,10 +106,11 @@ export function useTargetCapabilityDetection({
       return
     }
     lifetime.pending.delete(name)
-    if (!current || !sameTarget(current, target)) {
-      setResult(lifetime, name, { state: 'Failed', requested, error: 'The target was deleted or replaced.' })
-    } else if (current.capability_detection_error) {
+    if (current?.capability_detection_error && sameTarget(current, target)) {
       setResult(lifetime, name, { state: 'Failed', requested, error: current.capability_detection_error }, current)
+    } else if (!current?.capabilities_detected || !sameTarget(current, target)) {
+      // A replacement can have the same identity, so only the server can tell that it wasn't detected.
+      setResult(lifetime, name, { state: 'Failed', requested, error: 'The target was deleted or replaced.' })
     } else {
       callback.current?.(current, target, requested)
       setResult(lifetime, name, { state: 'Saved', requested }, current)

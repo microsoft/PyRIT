@@ -58,6 +58,20 @@ describe('ConfiguredInitializers', () => {
     expect(within(row).getByText(/AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_KEY/)).toBeInTheDocument()
     expect(within(row).getByText('Order: 0')).toBeInTheDocument()
     expect(within(row).getByText(/"tags"/)).toBeInTheDocument()
+    expect(within(row).queryByText(/Runs in the background/)).not.toBeInTheDocument()
+  })
+
+  it.each([[true, 'Yes'], [false, 'No']])('says when the configuration sets background to %s', (background, shown) => {
+    render(
+      <TestWrapper>
+        <ConfiguredInitializers
+          items={[{ initializer_name: 'target', background, order_index: 0 }]}
+          registeredInitializers={registeredInitializers}
+        />
+      </TestWrapper>,
+    )
+
+    expect(screen.getByText(`Runs in the background: ${shown}`)).toBeInTheDocument()
   })
 
   it('falls back to a placeholder for a name that is no longer registered', () => {

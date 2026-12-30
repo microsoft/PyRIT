@@ -4,7 +4,7 @@
 import abc
 import itertools
 import logging
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -1570,6 +1570,24 @@ class PromptTarget(Identifiable):
         """
         self._configuration_before_detection = self.declared_configuration
         self.apply_capabilities(capabilities=capabilities)
+
+    async def discover_capabilities_async(
+        self, *, check_async: Callable[["PromptTarget"], Awaitable[TargetCapabilities]]
+    ) -> TargetCapabilities:
+        """
+        Discover what this target supports, using the given check for each target that would get its requests.
+
+        ``discover_target_capabilities_async`` and ``TargetRegistry`` call this. Composite targets override it to
+        check their inner targets and combine the results.
+
+        Args:
+            check_async (Callable[[PromptTarget], Awaitable[TargetCapabilities]]): Sends one target test requests and
+                returns what it supports.
+
+        Returns:
+            TargetCapabilities: What this target supports. It isn't applied.
+        """
+        return await check_async(self)
 
     @classmethod
     def _mask_unimplemented_capabilities(cls, *, capabilities: TargetCapabilities) -> TargetCapabilities:

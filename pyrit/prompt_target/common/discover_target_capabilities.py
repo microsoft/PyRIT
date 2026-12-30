@@ -50,6 +50,7 @@ import uuid
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -476,7 +477,9 @@ async def _send_and_check_async(
     last_exc: Exception | None = None
     for attempt in range(attempts):
         try:
-            responses = await asyncio.wait_for(target.send_prompt_async(message=message), timeout=timeout_s)
+            # Not wait_for, which loses a cancel that arrives with the response on Python 3.11.
+            async with asyncio.timeout(timeout_s):
+                responses = await target.send_prompt_async(message=message)
         except TimeoutError:
             last_exc = TimeoutError(f"timed out after {timeout_s}s")
             logger.debug("%s timed out (attempt %d/%d)", label, attempt + 1, attempts)
@@ -1342,6 +1345,8 @@ async def discover_target_capabilities_async(
     file is refused. In best-effort mode a timeout or service error also counts as
     a rejection; strict mode stops on those instead.
 
+    A round robin supports what all of its inner targets support, so each of them is probed.
+
     Args:
         target (PromptTarget): Target to probe.
         per_probe_timeout_s (float): Timeout for each request attempt.
@@ -1350,8 +1355,9 @@ async def discover_target_capabilities_async(
         test_assets (dict[PromptDataType, str] | None): Probe media paths.
         capabilities (Iterable[CapabilityName] | None): Flags to check; defaults to all.
         retries (int): Additional attempts after a failed request.
-        apply (bool): Install the completed result on the target. A result is an upper bound (the request was
-            accepted, not necessarily honored), so leave this False to inspect it first.
+        apply (bool): Install the completed result on the target, which keeps its ``declared_configuration``. A
+            result is an upper bound (the request was accepted, not necessarily honored), so leave this False to
+            inspect it first.
         raise_on_error (bool): Raise on inconclusive operational errors.
         test_file_assets (Sequence[str] | None): Files whose types are checked
             after the file of unknown type. Defaults to
@@ -1363,9 +1369,51 @@ async def discover_target_capabilities_async(
 
     Raises:
         CapabilityDiscoveryError: A check was inconclusive in strict mode, or the target's credentials changed
-            during the checks.
+            during checks that are strict or whose result would be applied.
+        ValueError: The inner targets of a round robin have no input combination in common.
     """
     generations = get_credential_generations(target)
+    discovered = await target.discover_capabilities_async(
+        check_async=partial(
+            _probe_target_async,
+            per_probe_timeout_s=per_probe_timeout_s,
+            test_modalities=test_modalities,
+            test_assets=test_assets,
+            capabilities=list(capabilities) if capabilities is not None else None,
+            retries=retries,
+            raise_on_error=raise_on_error,
+            test_file_assets=test_file_assets,
+        )
+    )
+    if (apply or raise_on_error) and get_credential_generations(target) != generations:
+        raise CapabilityDiscoveryError("The target's credentials changed during capability detection. Try again.")
+    if apply:
+        target.apply_detected_capabilities(capabilities=discovered)
+    return discovered
+
+
+async def _probe_target_async(
+    target: PromptTarget,
+    *,
+    per_probe_timeout_s: float,
+    test_modalities: set[frozenset[PromptDataType]] | None,
+    test_assets: dict[PromptDataType, str] | None,
+    capabilities: Sequence[CapabilityName] | None,
+    retries: int,
+    raise_on_error: bool,
+    test_file_assets: Sequence[str] | None,
+) -> TargetCapabilities:
+    """
+    Probe one target that isn't a composite, and release the conversations that the probes opened.
+
+    The arguments are those of ``discover_target_capabilities_async``.
+
+    Returns:
+        TargetCapabilities: Probed support, merged with untested declarations.
+
+    Raises:
+        CapabilityDiscoveryError: A check was inconclusive in strict mode.
+    """
     token = _RAISE_ON_PROBE_ERROR.set(raise_on_error)
     conversation_ids: set[str] = set()
     conversations_token = _PROBE_CONVERSATION_IDS.set(conversation_ids)
@@ -1374,7 +1422,7 @@ async def discover_target_capabilities_async(
             await _check_control_request_async(
                 target=target, test_assets=test_assets, timeout_s=per_probe_timeout_s, retries=retries
             )
-        discovered = await _discover_target_capabilities_async(
+        return await _discover_target_capabilities_async(
             target=target,
             per_probe_timeout_s=per_probe_timeout_s,
             test_modalities=test_modalities,
@@ -1389,11 +1437,6 @@ async def discover_target_capabilities_async(
         await _reset_probe_conversations_async(
             target=target, conversation_ids=conversation_ids, timeout_s=per_probe_timeout_s
         )
-    if raise_on_error and get_credential_generations(target) != generations:
-        raise CapabilityDiscoveryError("The target's credentials changed during capability detection. Try again.")
-    if apply:
-        target.apply_capabilities(capabilities=discovered)
-    return discovered
 
 
 async def _discover_target_capabilities_async(

@@ -168,7 +168,7 @@ async def test_composite_detection_failure_preserves_parent_and_children(
         return target.capabilities.model_copy(update={"supports_json_output": True})
 
     with patch(_DISCOVER, side_effect=discover_async):
-        with pytest.raises(CapabilityDiscoveryError, match=r"Child 2 .*Connection failed"):
+        with pytest.raises(CapabilityDiscoveryError, match=r"Inner target 2 .*Connection failed"):
             await _detect_async(service, name="round-robin", expected_hash=parent.get_identifier().hash)
 
     assert probes == children
@@ -366,6 +366,7 @@ async def test_detection_probes_and_updates_the_live_target(
         result = await _detect_async(service, name="test-target", expected_hash=expected_hash)
 
     assert result.capabilities == detected
+    assert result.capabilities_detected
     assert target.capabilities == detected
     assert target.configuration.policy == original.policy
     assert result.identifier.hash == expected_hash
@@ -643,6 +644,7 @@ async def test_detection_failure_keeps_the_source_unchanged(
     instance = await service.get_target_async(target_registry_name="test-target")
     assert instance is not None
     assert instance.capability_detection_error == (str(error) or "Detection timed out.")
+    assert not instance.capabilities_detected
 
     target.apply_capabilities(capabilities=target.capabilities)
     assert target.capability_detection_error is None

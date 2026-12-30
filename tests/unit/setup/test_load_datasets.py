@@ -22,6 +22,7 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedObjective
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
+from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import LoadDatasets, LoadDefaultDatasets
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -164,6 +165,35 @@ class TestLoadDatasetsSelection:
 
         provider.fetch_dataset_async.assert_not_awaited()
         assert await sqlite_instance.get_seed_dataset_names_async() == []
+
+    @pytest.mark.parametrize(
+        ("args", "error"),
+        [
+            ({"dataset_names": ["typo"]}, r"Datasets \['typo'\] have no registered provider"),
+            ({"dataset_names": ["known"], "tags": ["safety"]}, "Set only one of"),
+        ],
+    )
+    async def test_wrong_dataset_names_stop_setup_although_loading_runs_in_the_background_async(
+        self, args: dict[str, object], error: str
+    ) -> None:
+        known = _provider("known")
+
+        with _fake_registry([known]), pytest.raises(ValueError, match=error):
+            await initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=[_initializer(args)])
+
+        known.fetch_dataset_async.assert_not_awaited()
+
+    @pytest.mark.parametrize("args", [{}, {"tags": ["safety"]}, {"dataset_names": ["known"]}])
+    async def test_checking_the_configuration_does_not_wait_for_scenarios_or_providers_async(
+        self, args: dict[str, object]
+    ) -> None:
+        known = _provider("known")
+
+        with _fake_registry([known], tagged=["known"]):
+            await _initializer(args).check_configuration_async()
+            ScenarioRegistry.get_all_registered_class_metadata.assert_not_called()
+
+        known.fetch_dataset_async.assert_not_awaited()
 
     async def test_unknown_dataset_name_fails_before_fetching_async(self, sqlite_instance: MemoryInterface) -> None:
         known = _provider("known")

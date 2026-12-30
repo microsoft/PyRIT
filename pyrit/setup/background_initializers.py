@@ -17,7 +17,7 @@ from pyrit.setup.pyrit_initializer import PyRITInitializer
 logger = logging.getLogger(__name__)
 
 
-def _create_jobs() -> BackgroundJobs[PyRITInitializer, None]:
+def _create_jobs() -> BackgroundJobs[PyRITInitializer, PyRITInitializer]:
     return BackgroundJobs(name="Background initializers")
 
 
@@ -26,7 +26,7 @@ _jobs = _create_jobs()
 _held: ContextVar[list[Callable[[], Awaitable[None]]] | None] = ContextVar("held_last_initializers", default=None)
 
 
-def get_initializer_jobs() -> BackgroundJobs[PyRITInitializer, None]:
+def get_initializer_jobs() -> BackgroundJobs[PyRITInitializer, PyRITInitializer]:
     """
     Get the jobs of the background initializers, to see which still run or to wait for one.
 
@@ -34,7 +34,7 @@ def get_initializer_jobs() -> BackgroundJobs[PyRITInitializer, None]:
     Setting PyRIT up again replaces these jobs, so call this each time instead of keeping the result.
 
     Returns:
-        BackgroundJobs[PyRITInitializer, None]: The jobs of the current setup.
+        BackgroundJobs[PyRITInitializer, PyRITInitializer]: The jobs of the current setup.
     """
     return _jobs
 
@@ -85,6 +85,18 @@ async def stop_background_initializers_async() -> None:
     await jobs.shutdown_async()
 
 
+async def stop_background_work_async() -> None:
+    """Stop what a setup started and may not have waited for: background initializers and capability detection."""
+    # Imported here because this module loads before the registries do.
+    from pyrit.registry import TargetRegistry
+
+    try:
+        # First, because an initializer can be what queues the detections.
+        await stop_background_initializers_async()
+    finally:
+        await TargetRegistry.get_registry_singleton().stop_capability_detection_async()
+
+
 def start_background_initializers(initializers: Sequence[PyRITInitializer]) -> None:
     """
     Start each initializer and return.
@@ -98,7 +110,7 @@ def start_background_initializers(initializers: Sequence[PyRITInitializer]) -> N
         with _jobs.reserve(initializer):
             _jobs.start(
                 key=initializer,
-                job=None,
+                job=initializer,
                 run=initializer.initialize_async,
                 finish=partial(_log_ending_async, name=name),
             )

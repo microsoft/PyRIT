@@ -826,10 +826,10 @@ describe("App", () => {
     expect(screen.queryByTestId("target-config")).not.toBeInTheDocument();
     const first = detect.mock.calls[0][0];
     await act(async () => finishFirst({
-      ...first, capabilities: { ...first.capabilities, supports_multi_turn: false },
+      ...first, capabilities: { ...first.capabilities, supports_multi_turn: false }, capabilities_detected: true,
     }));
     expect(detect).toHaveBeenCalledTimes(2);
-    await act(async () => finishSecond(detect.mock.calls[1][0]));
+    await act(async () => finishSecond({ ...detect.mock.calls[1][0], capabilities_detected: true }));
     await user.click(screen.getByTestId("nav-config"));
     expect(await screen.findByLabelText("Adversarial target")).toHaveTextContent("none");
     const results = JSON.parse(screen.getByLabelText("Detection results").textContent!);
@@ -856,7 +856,7 @@ describe("App", () => {
       },
     });
     jest.mocked(targetsApi.listTargets).mockResolvedValueOnce({
-      items: [target], pagination: { limit: 200, has_more: false },
+      items: [{ ...target, capabilities_detected: true }], pagination: { limit: 200, has_more: false },
     });
 
     await user.click(screen.getByRole("button", { name: "Show startup detection" }));
@@ -864,6 +864,7 @@ describe("App", () => {
     await user.click(screen.getByTestId("nav-chat"));
     await waitFor(() => expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false"));
     expect(readUserPreferences("local").targets.adversarial).toEqual(saved);
+    expect(screen.getByText(/The saved default adversarial target doesn't support multi-turn/)).toBeInTheDocument();
   });
 
   it("uses what startup detected in a chat that was open before it finished", async () => {
@@ -888,7 +889,9 @@ describe("App", () => {
     expect(await screen.findByLabelText("Active target multi-turn")).toHaveTextContent("true");
 
     await act(async () => listed.resolve({
-      items: [{ ...target, capabilities: { ...target.capabilities!, supports_multi_turn: false } }],
+      items: [{
+        ...target, capabilities: { ...target.capabilities!, supports_multi_turn: false }, capabilities_detected: true,
+      }],
       pagination: { limit: 200, has_more: false },
     }));
 

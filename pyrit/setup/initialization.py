@@ -158,21 +158,15 @@ async def _execute_initializers_async(
             if not initializer.background:
                 with handle_error(initializer):
                     await run_async(initializer)
-        start_background_initializers([initializer for initializer in last if initializer.background])
+        checked: list[PyRITInitializer] = []
+        for initializer in last:
+            if initializer.background:
+                with handle_error(initializer):
+                    await initializer.check_configuration_async()
+                    checked.append(initializer)
+        start_background_initializers(checked)
 
     await run_last_async(run_remaining_async)
-
-
-async def _stop_background_work_async() -> None:
-    """Stop what a setup started and may not have waited for: background initializers and capability detection."""
-    # Imported here because this module loads before the initializers do
-    from pyrit.registry import TargetRegistry
-    from pyrit.setup.background_initializers import stop_background_initializers_async
-
-    try:
-        await stop_background_initializers_async()
-    finally:
-        await TargetRegistry.get_registry_singleton().stop_capability_detection_async()
 
 
 async def initialize_pyrit_async(
@@ -238,7 +232,10 @@ async def initialize_pyrit_async(
     )
     configure_random_seed(seed=seed)
 
-    await _stop_background_work_async()
+    # Imported here because this module loads before the initializers do
+    from pyrit.setup.background_initializers import stop_background_work_async
+
+    await stop_background_work_async()
 
     # Reset all default values before executing initialization scripts
     # This ensures a clean state for each initialization
@@ -322,7 +319,7 @@ async def initialize_pyrit_async(
     except BaseException:
         try:
             # Setup can be cancelled while it waits for work that would otherwise continue without its memory.
-            await _stop_background_work_async()
+            await stop_background_work_async()
         finally:
             if cached_memory is None:
                 try:

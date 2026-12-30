@@ -50,6 +50,13 @@ class _RecordLast(_Record):
     runs_last = True
 
 
+class _RejectSetting(_RecordInBackground):
+    """Reject its configuration."""
+
+    async def check_configuration_async(self) -> None:
+        raise ValueError("No such dataset")
+
+
 class _FailInBackground(PyRITInitializer):
     """Fail in the background with a secret in the error's URL."""
 
@@ -100,6 +107,7 @@ async def test_a_caller_can_see_what_still_runs_and_wait_for_it_async() -> None:
     quick = _RecordInBackground(ran=ran, name="quick")
     await _initialize_async(slow, quick)
     assert get_initializer_jobs().active_keys() == {slow, quick}
+    assert get_initializer_jobs().get(slow) is slow
 
     await get_initializer_jobs().wait_async(quick)
     assert get_initializer_jobs().active_keys() == {slow}
@@ -118,6 +126,25 @@ async def test_turning_background_off_makes_setup_wait_async() -> None:
     await _initialize_async(initializer)
 
     assert ran == ["waited_for"]
+
+
+@pytest.mark.parametrize("raises", [True, False])
+async def test_a_wrong_setting_stops_setup_before_any_background_initializer_starts_async(raises: bool) -> None:
+    ran: list[str] = []
+
+    with pytest.raises(ValueError, match="No such dataset") if raises else nullcontext():
+        await initialize_pyrit_async(
+            memory_db_type=IN_MEMORY,
+            initializers=[
+                _RecordInBackground(ran=ran, name="other"),
+                _RejectSetting(ran=ran, name="rejected"),
+                _Record(ran=ran, name="normal"),
+            ],
+            raise_on_initializer_error=raises,
+        )
+    await _finish_async()
+
+    assert ran == ["normal"] if raises else ["normal", "other"]
 
 
 async def test_an_initializer_that_runs_last_is_waited_for_after_the_others_async() -> None:
@@ -247,10 +274,10 @@ def test_configuration_can_make_startup_wait() -> None:
     assert [initializer.background for initializer in config.resolve_initializers()] == [True, False, False]
 
 
-def test_configuration_refuses_background_for_an_initializer_pyrit_needs() -> None:
+def test_configuration_refuses_background_for_an_initializer_that_does_not_support_it() -> None:
     config = ConfigurationLoader(initializers=[{"name": "target", "background": True}])
 
-    with pytest.raises(ValueError, match="'target' can't run in the background"):
+    with pytest.raises(ValueError, match="'target' doesn't support running in the background"):
         config.resolve_initializers()
 
 

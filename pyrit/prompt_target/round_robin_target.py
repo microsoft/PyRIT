@@ -4,7 +4,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from pyrit.models import (
@@ -24,6 +24,7 @@ from pyrit.models import (
     ToolCaptureCoverage,
     ToolDefinition,
 )
+from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS
 
@@ -293,6 +294,34 @@ class RoundRobinTarget(PromptTarget):
                 "output_modalities": frozenset.union(*(result.output_modalities for result in child_capabilities)),
             }
         )
+
+    async def discover_capabilities_async(
+        self, *, check_async: Callable[[PromptTarget], Awaitable[TargetCapabilities]]
+    ) -> TargetCapabilities:
+        """
+        Check every inner target, and combine the results without changing the inner targets.
+
+        A test request sent through the round robin would show only what one of them supports, because another inner
+        target answers when the first one rejects it.
+
+        Args:
+            check_async (Callable[[PromptTarget], Awaitable[TargetCapabilities]]): Checks one inner target.
+
+        Returns:
+            TargetCapabilities: What every inner target supports.
+
+        Raises:
+            CapabilityDiscoveryError: If a check of an inner target was inconclusive.
+            ValueError: If an inner target can't be checked, or they have no input combination in common.
+        """
+        found: list[TargetCapabilities] = []
+        for number, target in enumerate(self._targets, start=1):
+            try:
+                found.append(await check_async(target))
+            except (CapabilityDiscoveryError, ValueError) as error:
+                error_type = CapabilityDiscoveryError if isinstance(error, CapabilityDiscoveryError) else ValueError
+                raise error_type(f"Inner target {number} ({type(target).__name__}): {error}") from error
+        return self.aggregate_capabilities(child_capabilities=found)
 
     async def get_tool_definitions_async(self) -> list[ToolDefinition] | None:
         """

@@ -94,6 +94,10 @@ class TargetInstance(BaseModel):
             "target's credentials change"
         ),
     )
+    capabilities_detected: bool = Field(
+        False,
+        description="Whether the capabilities come from detection, instead of being the ones the target declares",
+    )
     capability_detection_error: str | None = Field(
         None,
         description=(

@@ -36,7 +36,7 @@ from pyrit.registry import InitializerRegistry, ScenarioPresetRegistry, Scenario
 from pyrit.registry.instance_registry import registration_origin
 from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
 from pyrit.setup import ConfigurationLoader
-from pyrit.setup.background_initializers import hold_last_initializers
+from pyrit.setup.background_initializers import hold_last_initializers, stop_background_work_async
 from pyrit.setup.environment_loading import resolve_environment_async
 from pyrit.setup.initialization import validate_reinitialization_memory
 
@@ -139,7 +139,9 @@ class RuntimeLifecycle:
 
     def _publish(self, config: ConfigurationLoader) -> None:
         self.app.state.configured_initializers = [
-            ConfiguredInitializerSetting(initializer_name=item.name, parameters=item.args, order_index=index)
+            ConfiguredInitializerSetting(
+                initializer_name=item.name, parameters=item.args, background=item.background, order_index=index
+            )
             for index, item in enumerate(config.initializer_configs)
         ]
         self.app.state.default_labels = {"operator": config.operator} if config.operator else {}
@@ -313,8 +315,10 @@ class RuntimeLifecycle:
                     await self._management_async(config)
                     self.version = current_version
                     if await self._restore_saved_entries_async(config):
-                        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
-                            await run_last_initializers_async()
+                        # A shutdown waits for this apply, so don't start checking every target for it.
+                        if not self.is_stopping:
+                            with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+                                await run_last_initializers_async()
                         self._publish(config)
             except (Exception, asyncio.CancelledError, BaseExceptionGroup) as error:
                 logger.exception(
@@ -410,11 +414,18 @@ class RuntimeLifecycle:
             service.stop_admission()
         if generation_service:
             generation_service.stop_admission()
+        errors: list[BaseException] = []
+        try:
+            # Before the apply, which can be waiting for detection to check every target.
+            await stop_background_work_async()
+        except (Exception, asyncio.CancelledError) as error:
+            error.add_note("Runtime shutdown phase: background work.")
+            errors.append(error)
         pending = self.operations | self.management_operations
         if self.apply_task is not None:
             pending.add(self.apply_task)
         results = await asyncio.gather(*pending, return_exceptions=True)
-        errors = [result for result in results if isinstance(result, BaseException)]
+        errors.extend(result for result in results if isinstance(result, BaseException))
         self.state = "stopping"
         try:
             suite_execution_service = peek_scenario_suite_execution_service()

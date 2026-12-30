@@ -84,8 +84,8 @@ its database collation.
   target at once; the checks continue without the client. Targets are checked one at a
   time, and one that is already queued isn't queued again. Read the target to follow
   `capability_detection_state` (`waiting`, `checking`, or null). When it's null again, the
-  result is applied, or `capability_detection_error` says why the target kept its
-  capabilities. Shutting down or applying configuration stops the checks and records neither. A target's checks can take up to four minutes and don't affect concurrent
+  result is applied and `capabilities_detected` is true, or `capability_detection_error`
+  says why the target kept its capabilities. Shutting down or applying configuration stops the checks and records neither. A target's checks can take up to four minutes and don't affect concurrent
   requests. Changes last only for the current backend session. An unsupported composite
   target returns 400, an unknown target 404, and a changed target 409.
   Checks send provider requests and can incur charges. Request acceptance does

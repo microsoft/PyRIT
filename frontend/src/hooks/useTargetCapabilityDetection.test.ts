@@ -15,7 +15,7 @@ const listTargets = jest.mocked(targetsApi.listTargets)
 const first = makeTarget({ target_registry_name: 'first', target_type: 'OpenAIChatTarget' })
 const second = makeTarget({ target_registry_name: 'second', target_type: 'OpenAIChatTarget' })
 const detectedFirst: TargetInstance = {
-  ...first, capabilities: { ...first.capabilities, supports_multi_turn: false },
+  ...first, capabilities: { ...first.capabilities, supports_multi_turn: false }, capabilities_detected: true,
 }
 
 const waiting = (target: TargetInstance): TargetInstance => ({ ...target, capability_detection_state: 'waiting' })
@@ -105,6 +105,21 @@ describe('useTargetCapabilityDetection', () => {
     expect(detectCapabilities).not.toHaveBeenCalled()
   })
 
+  it('should keep a detection started here running when the page then loads the target it checks', async () => {
+    const { result, onTargetDetected } = renderDetection()
+    serve(checking(first))
+    await act(async () => { void result.current.start([first]) })
+
+    await act(async () => { result.current.follow([checking(first)]) })
+    expect(result.current.results.first).toEqual({ state: 'Checking...', requested: true })
+    expect(result.current.running).toBe(true)
+
+    serve(detectedFirst)
+    await pollAsync()
+    expect(result.current.results.first).toEqual({ state: 'Saved', requested: true })
+    expect(onTargetDetected.mock.calls).toEqual([[detectedFirst, first, true]])
+  })
+
   it('should follow each loaded copy of a target once, since a list keeps its old state', async () => {
     const { result, states } = renderDetection()
     const loaded = checking(first)
@@ -166,7 +181,8 @@ describe('useTargetCapabilityDetection', () => {
 
   it.each([
     ['deleted', []],
-    ['replaced', [makeTarget({ ...first, identifier: { hash: 'another-target' } })]],
+    ['replaced', [{ ...detectedFirst, identifier: { ...first.identifier, hash: 'another-target' } }]],
+    ['replaced by one with the same identity', [first]],
   ])('should fail a detection whose target was %s', async (_, items) => {
     const { result, onTargetDetected } = renderDetection()
     serve(...items)

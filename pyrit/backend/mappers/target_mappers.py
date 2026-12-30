@@ -98,6 +98,7 @@ def target_object_to_instance(
         private=private,
         allow_credential_updates=allow_credential_updates,
         health=target_obj.health,
+        capabilities_detected=target_obj.configuration is not target_obj.declared_configuration,
         capability_detection_error=target_obj.capability_detection_error,
         capability_detection_state=capability_detection_state,
         origin=origin,

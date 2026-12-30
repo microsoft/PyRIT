@@ -31,6 +31,7 @@ from pyrit.prompt_target import (
     OpenAIChatTarget,
     OpenAIResponseTarget,
     PromptTarget,
+    RoundRobinTarget,
     TargetCapabilities,
     TargetConfiguration,
     TargetTraceConfig,
@@ -124,7 +125,79 @@ async def test_strict_discovery_does_not_apply_inconclusive_results(error: Excep
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_strict_discovery_rejects_a_result_from_replaced_credentials_async() -> None:
+async def test_cancelling_as_a_response_arrives_stops_the_checks_async() -> None:
+    target = MockPromptTarget()
+    requests = 0
+
+    async def respond_async(**_: object) -> list[Message]:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            asyncio.get_running_loop().call_soon(discovery.cancel)
+        else:
+            await asyncio.sleep(0)
+        return _ok_response()
+
+    with patch.object(target, "send_prompt_async", side_effect=respond_async):
+        discovery = asyncio.create_task(discover_target_capabilities_async(target=target))
+        with pytest.raises(asyncio.CancelledError):
+            await discovery
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("apply", [False, True])
+async def test_round_robin_discovery_checks_every_inner_target_async(apply: bool) -> None:
+    capabilities = MockPromptTarget().capabilities.model_copy(update={"supports_json_output": True})
+    inner_targets = [
+        MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities)) for _ in range(2)
+    ]
+    accepting, rejecting = inner_targets
+    round_robin = RoundRobinTarget(targets=inner_targets)
+    declared = round_robin.configuration
+    inner_configurations = [target.configuration for target in inner_targets]
+
+    async def send_async(*, message: Message) -> list[Message]:
+        if message.get_piece().prompt_metadata.get("response_format"):
+            raise ValueError("JSON isn't supported")
+        return _ok_response()
+
+    with (
+        patch.object(accepting, "send_prompt_async", AsyncMock(return_value=_ok_response())) as accept,
+        patch.object(rejecting, "send_prompt_async", AsyncMock(side_effect=send_async)) as reject,
+    ):
+        discovered = await discover_target_capabilities_async(
+            target=round_robin,
+            capabilities=[CapabilityName.JSON_OUTPUT, CapabilityName.SYSTEM_PROMPT],
+            test_modalities=set(),
+            apply=apply,
+        )
+
+    accept.assert_awaited()
+    reject.assert_awaited()
+    assert discovered.supports_system_prompt
+    # A request sent through the round robin would succeed, because the accepting target answers it.
+    assert not discovered.supports_json_output
+    assert (round_robin.capabilities == discovered) is apply
+    assert (round_robin.configuration is declared) is not apply
+    assert round_robin.declared_configuration is declared
+    assert [target.configuration for target in inner_targets] == inner_configurations
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_applied_discovery_does_not_change_which_targets_can_be_combined_async() -> None:
+    checked, unchecked = MockPromptTarget(), MockPromptTarget()
+    with patch.object(checked, "send_prompt_async", AsyncMock(side_effect=ValueError("rejected"))):
+        await discover_target_capabilities_async(
+            target=checked, capabilities=[CapabilityName.SYSTEM_PROMPT], test_modalities=set(), apply=True, retries=0
+        )
+    assert not checked.capabilities.supports_system_prompt
+
+    assert not RoundRobinTarget(targets=[checked, unchecked]).capabilities.supports_system_prompt
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("strict", [True, False])
+async def test_applying_discovery_rejects_a_result_from_replaced_credentials_async(strict: bool) -> None:
     target = MockPromptTarget()
     original = target.configuration
     # The conversations are released after the last request, which is the latest the credentials can change.
@@ -132,7 +205,7 @@ async def test_strict_discovery_rejects_a_result_from_replaced_credentials_async
         target, "reset_conversation_async", side_effect=lambda **_: target._reset_credential_status()
     ) as release:
         with pytest.raises(CapabilityDiscoveryError, match="credentials changed"):
-            await discover_target_capabilities_async(target=target, raise_on_error=True, apply=True, retries=0)
+            await discover_target_capabilities_async(target=target, raise_on_error=strict, apply=True, retries=0)
 
     release.assert_awaited()
     assert target.configuration is original
@@ -1677,7 +1750,7 @@ async def test_responses_probes_suppress_provider_io_and_preserve_state(
         original_value_data_type="function_call",
     ).to_message()
 
-    requested = asyncio.Event()
+    deadline = asyncio.timeout(TEST_WATCHDOG_SECONDS)
     cancelled = asyncio.Event()
 
     async def finish_async(**kwargs: object) -> Message:
@@ -1686,24 +1759,12 @@ async def test_responses_probes_suppress_provider_io_and_preserve_state(
         if outcome == "cancel":
             raise asyncio.CancelledError
         if outcome == "timeout":
-            requested.set()
+            deadline.reschedule(asyncio.get_running_loop().time())
             try:
                 await asyncio.Event().wait()
             finally:
                 cancelled.set()
         return response
-
-    original_wait_for = asyncio.wait_for
-
-    async def expire_once_requested_async(awaitable: Awaitable[list[Message]], *, timeout: float) -> list[Message]:
-        probe = asyncio.ensure_future(awaitable)
-        try:
-            await original_wait_for(requested.wait(), timeout=TEST_WATCHDOG_SECONDS)
-            return await original_wait_for(probe, timeout=0)
-        finally:
-            if not probe.done():
-                probe.cancel()
-            await asyncio.gather(probe, return_exceptions=True)
 
     with (
         patch.object(provider, "execution_scope_async") as scope,
@@ -1727,9 +1788,9 @@ async def test_responses_probes_suppress_provider_io_and_preserve_state(
             with pytest.raises(asyncio.CancelledError):
                 await probe_async()
         elif outcome == "timeout":
-            with patch.object(asyncio, "wait_for", side_effect=expire_once_requested_async) as deadline:
+            # The second one is for releasing the probe's conversation.
+            with patch.object(asyncio, "timeout", side_effect=[deadline, asyncio.timeout(TEST_WATCHDOG_SECONDS)]):
                 result = await probe_async()
-            deadline.assert_awaited_once()
             assert cancelled.is_set()
             assert not result.supports_json_output
         else:

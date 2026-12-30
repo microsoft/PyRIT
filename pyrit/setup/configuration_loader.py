@@ -768,9 +768,7 @@ class ConfigurationLoader(YamlLoadable):
             try:
                 instance = registry.create_and_configure(config.name, initializer_params=config.args)
                 if config.background and not instance.background:
-                    raise ValueError(
-                        f"Initializer '{config.name}' can't run in the background, because PyRIT needs what it sets up."
-                    )
+                    raise ValueError(f"Initializer '{config.name}' doesn't support running in the background.")
                 if config.background is not None:
                     instance.background = config.background
             except KeyError as exc:
