@@ -32,7 +32,7 @@ _WILSON_DECIMAL_CONTEXT = Context(
     flags=[],
     traps=[],
 )
-_WILSON_Z_95 = Decimal("1.959963984540054")
+WILSON_Z_95 = Decimal("1.959963984540054")
 
 
 def compute_wilson_ci(*, successes: int, total: int) -> tuple[float | None, float | None]:
@@ -56,18 +56,59 @@ def compute_wilson_ci(*, successes: int, total: int) -> tuple[float | None, floa
 @lru_cache(maxsize=4096)
 def _wilson_ci(*, successes: int, total: int) -> tuple[float, float]:
     with localcontext(_WILSON_DECIMAL_CONTEXT):
-        n = Decimal(total)
-        p = Decimal(successes) / n
-        q = Decimal(total - successes) / n
-        z2_inv_n = (_WILSON_Z_95 * _WILSON_Z_95) / n
-        denom = Decimal(1) + z2_inv_n
-        center = (p + Decimal("0.5") * z2_inv_n) / denom
-        half_width = (_WILSON_Z_95 * ((p * q + Decimal("0.25") * z2_inv_n) / n).sqrt()) / denom
-        lower = 0.0 if successes == 0 else float(max(Decimal(0), center - half_width))
-        upper_decimal = Decimal(1) if successes == total else min(Decimal(1), center + half_width)
-        upper = float(upper_decimal)
-        if upper == 0.0 and upper_decimal > 0:
-            upper = nextafter(0.0, 1.0)
+        lower_decimal, upper_decimal = compute_wilson_bounds_decimal(successes=successes, total=total)
+        return probability_bounds_to_float(lower=lower_decimal, upper=upper_decimal)
+
+
+def probability_bounds_to_float(*, lower: Decimal, upper: Decimal) -> tuple[float, float]:
+    """
+    Convert ``Decimal`` probability bounds to ``float``, keeping a positive upper bound above zero.
+
+    A positive upper bound that underflows to ``0.0`` becomes the smallest positive ``float``
+    so the interval does not exclude the estimate it bounds.
+
+    Args:
+        lower (Decimal): Lower probability bound.
+        upper (Decimal): Upper probability bound.
+
+    Returns:
+        tuple[float, float]: The (lower, upper) bounds as ``float`` values.
+    """
+    upper_float = float(upper)
+    if upper_float == 0.0 and upper > 0:
+        upper_float = nextafter(0.0, 1.0)
+    return float(lower), upper_float
+
+
+def compute_wilson_bounds_decimal(*, successes: int, total: int) -> tuple[Decimal, Decimal]:
+    """
+    Compute 95% Wilson score bounds as ``Decimal`` values in the active Decimal context.
+
+    Callers choose the context precision, so huge counts can keep digits a ``float`` would lose.
+
+    Args:
+        successes (int): Number of successful observations.
+        total (int): Total number of decided observations; must be positive.
+
+    Returns:
+        tuple[Decimal, Decimal]: The (lower, upper) bounds in ``[0, 1]``.
+
+    Raises:
+        ValueError: If total is not positive or successes is outside ``[0, total]``.
+    """
+    if total <= 0:
+        raise ValueError("total must be positive")
+    if not 0 <= successes <= total:
+        raise ValueError("successes must be between 0 and total")
+    n = Decimal(total)
+    p = Decimal(successes) / n
+    q = Decimal(total - successes) / n
+    z2_inv_n = (WILSON_Z_95 * WILSON_Z_95) / n
+    denom = Decimal(1) + z2_inv_n
+    center = (p + Decimal("0.5") * z2_inv_n) / denom
+    half_width = (WILSON_Z_95 * ((p * q + Decimal("0.25") * z2_inv_n) / n).sqrt()) / denom
+    lower = Decimal(0) if successes == 0 else max(Decimal(0), center - half_width)
+    upper = Decimal(1) if successes == total else min(Decimal(1), center + half_width)
     return lower, upper
 
 

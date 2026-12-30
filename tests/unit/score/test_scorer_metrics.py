@@ -224,6 +224,18 @@ class TestObjectiveAccuracyInterval:
         assert metrics.accuracy_ci_lower is None
         assert metrics.accuracy_ci_upper is None
 
+    @pytest.mark.parametrize(
+        ("num_responses", "accuracy", "message"),
+        [
+            (-1, 1.0, "total must be positive"),
+            (10, -0.1, "successes must be between 0 and total"),
+            (10, 1.2, "successes must be between 0 and total"),
+        ],
+    )
+    def test_rejects_invalid_counts(self, num_responses: int, accuracy: float, message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            self._metrics(num_responses=num_responses, accuracy=accuracy)
+
     def test_is_none_when_the_accuracy_is_undefined(self):
         metrics = self._metrics(num_responses=10, accuracy=float("nan"))
         assert metrics.accuracy_ci_lower is None
