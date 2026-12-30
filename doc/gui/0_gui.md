@@ -164,7 +164,8 @@ techniques, dataset selection, and concurrency.
 
 **Browse datasets** in the Datasets section header opens the dataset catalog in a
 new tab. **Reset datasets** returns the datasets and the per-dataset limit to the
-scenario's defaults, and appears once you change them. To open a scanner with
+scenario's defaults, and appears once you change them, except for a scenario
+that offers only the datasets it can use. To open a scanner with
 datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
@@ -173,7 +174,18 @@ launch with them and offers a link to open it without them. A scenario with data
 requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
 offer, such as a dataset that isn't stored or that stored facts rule out, and says so
 in the Datasets section. The check before launch and the launch itself read the contents of the
-rest.
+rest. A selected dataset whose stored copy differs from this PyRIT build says **Differs from
+this PyRIT build**; see [scanner dataset loading](../code/datasets/0_dataset.md#scanner-dataset-loading).
+
+The Datasets section has two tabs, and the scan uses the one that is open.
+**Random from datasets** draws seed groups from the datasets you choose. **Exact list** runs
+every seed group you put in it, up to 100. **Add from datasets** searches the stored
+datasets the scenario can use, and says when a technique can't run a seed group; you can
+still add it. **New seed group** takes an objective, and turns with text or media files if
+you want them. It is saved with the run, not in Datasets. If the scan can't run a seed group
+in the list, its row says why and the scan won't launch until you fix or remove it. If a
+stored seed group changed after you added it, use its latest version or remove it. You can
+collapse a list of more than 10. A scenario that can't run a list shows no tabs.
 
 **Unselect all** in the Techniques section clears every selected technique,
 including the baseline and any preset techniques shown without a checkbox, so
@@ -205,7 +217,8 @@ saved result on the same page. **Cancel** stops remaining scan work and keeps sa
 results; saved messages remain available in the read-only chat. Opening these
 conversations does not add attack outcomes or change success rates.
 
-**Rerun with changes** opens the scenario launch page with saved settings filled in. It does
+**Rerun with changes** opens the scenario launch page with saved settings filled in, including
+an exact list of seed groups. It does
 not start work or change the original run. Review or edit the settings before
 launching. Recorded target/scorer identities and the scenario version are checked.
 Settings that cannot be restored, including older records without a required identity,
@@ -523,7 +536,8 @@ dataset whose taxonomy was reviewed reuses that taxonomy until you change the po
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to
 **Generated**. On the launch page and in the scenario editor, a scanner that accepts
-any named dataset also has **Generate datasets** next to **Browse datasets**;
+any named dataset also has **Generate datasets** next to **Browse datasets**,
+except on the **Exact list** tab;
 Generate opens the ASSERT form for `foundry.assert_policy`, which needs at least
 one dataset, and the generator list for other scanners. Scanners with fixed or
 allow-listed datasets show only **Browse datasets**.

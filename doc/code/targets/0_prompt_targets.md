@@ -226,7 +226,11 @@ Install the optional client with `pip install "pyrit[a2a]"` (also included in
 Set `protocol_version="0.3"` (the default) or `"1.0"` for a known endpoint.
 Set `"auto"` to discover the agent card. Discovery errors are not hidden by
 a fallback to another protocol. Use `agent_card_path` for a non-standard
-relative card path.
+relative card path. Discovery uses only the card's JSON-RPC interfaces on the
+endpoint's origin (scheme, host, and port), so requests and credentials never
+go to another origin the card names. A card with no such interface is an error;
+to use a JSON-RPC interface on another origin, set `endpoint` to its URL with an
+explicit `protocol_version`.
 
 The adapter sends one text piece per turn. The agent owns its context and
 history. The target cannot edit or replay that history, send system-role

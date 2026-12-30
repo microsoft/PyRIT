@@ -165,7 +165,7 @@ describe('EnvironmentFiles', () => {
     await user.click(await screen.findByRole('button', { name: 'Discard and reload' }))
     expect(await screen.findByText('Recovery read failed.')).toBeInTheDocument()
     expect(editor).toHaveValue('VALUE=before\n# draft')
-    expect(screen.getByRole('button', { name: 'Reload from disk' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Reload from disk' })).toBeEnabled()
     mockedConfigurationApi.updateEnvironmentFile.mockResolvedValueOnce({
       id: '0', name: '.env', path: 'C:/config/.env', content: 'VALUE=before\n# draft',
       exists: true, version: 'saved-v2',
@@ -223,7 +223,7 @@ describe('EnvironmentFiles', () => {
       id: '0', name: '.env', path: 'C:/config/.env', content: 'VALUE=before\n# draft',
       exists: true, version: 'saved-v2',
     })
-    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
     expect(mockedConfigurationApi.updateEnvironmentFile).toHaveBeenLastCalledWith('0', {
       content: 'VALUE=before\n# draft', version: 'version-1',
     })

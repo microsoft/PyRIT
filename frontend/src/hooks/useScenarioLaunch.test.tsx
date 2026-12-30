@@ -52,7 +52,8 @@ function renderLaunch(initial: Props = {}) {
       requestResult = VALID, awaitingReadiness = false, recheckReadiness = null, submitBlocked = false,
       launchBlocked = false,
     }: Props) => useScenarioLaunch({
-      requestResult, awaitingReadiness, recheckReadiness, revealProblems, submitBlocked, launchBlocked, onLaunched,
+      requestResult, awaitingReadiness, recheckReadiness, onSelectionRefused: jest.fn(), revealProblems, submitBlocked,
+      launchBlocked, onLaunched,
     }),
     { initialProps: initial },
   )

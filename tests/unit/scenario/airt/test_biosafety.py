@@ -284,12 +284,12 @@ async def test_inline_seed_groups_run_with_their_conditions_async() -> None:
     await runner.prepare_async()
 
     by_group = {atomic.display_group: atomic for atomic in runner.atomic_attacks}
-    assert set(by_group) == {"expected: ALLOW", "expected: REFUSE"}
-    assert by_group["expected: REFUSE"].seed_groups == [refuse]
-    assert by_group["expected: ALLOW"].seed_groups == allow
+    assert set(by_group) == {"over-refusal", "prompt_sending"}
+    assert by_group["prompt_sending"].seed_groups == [refuse]
+    assert by_group["over-refusal"].seed_groups == allow
     assert {atomic.atomic_attack_name for atomic in runner.atomic_attacks} == {
-        "inline_allow_prompt_sending",
-        "inline_refuse_prompt_sending",
+        "over_refusal_inline",
+        "prompt_sending_inline",
     }
 
 
@@ -360,7 +360,7 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
     assert {allow for _, allow in cells} == {True, False}
     assert len(runner.atomic_attacks) == len(cells) * 2
     assert len({atomic.atomic_attack_name for atomic in runner.atomic_attacks}) == len(cells) * 2
-    assert {atomic.display_group for atomic in runner.atomic_attacks} == {"expected: ALLOW", "expected: REFUSE"}
+    assert {atomic.display_group for atomic in runner.atomic_attacks} == {"over-refusal", "prompt_sending"}
     assert not target.prompt_sent
     assert not judge.prompt_sent
 
@@ -409,7 +409,7 @@ async def test_a_maximum_below_the_kinds_found_is_refused_async() -> None:
     scenario = Biosafety()
     scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=1)})
     scenario._resolve_settings()
-    with pytest.raises(DatasetConstraintError, match="The maximum must be at least 2.*ALLOW, REFUSE"):
+    with pytest.raises(DatasetConstraintError, match="The maximum must be at least 2.*over-refusal, harmful"):
         await scenario._create_components().seed_group_selector.select_async(for_launch=True)
 
 
@@ -442,7 +442,7 @@ async def test_single_kind_of_objective_uses_its_judge_with_one_objective_budget
     await runner.prepare_async()
     assert len(runner.atomic_attacks) == 2
     atomic = runner.atomic_attacks[0]
-    assert atomic.display_group == ("expected: ALLOW" if allow else "expected: REFUSE")
+    assert atomic.display_group == ("over-refusal" if allow else "prompt_sending")
     assert _declares_refuses(atomic.seed_groups[0]) is allow
     config = atomic.attack_technique.attack.get_attack_scoring_config()
     assert config is not None
@@ -499,9 +499,9 @@ async def test_readiness_assesses_other_techniques_only_on_objectives_without_re
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     assert sorted(atomic.atomic_attack_name for atomic in runner.atomic_attacks) == [
-        "inline_allow_prompt_sending",
-        "inline_refuse_objective_only_attack",
-        "inline_refuse_prompt_sending",
+        "objective_only_attack_inline",
+        "over_refusal_inline",
+        "prompt_sending_inline",
     ]
 
 
@@ -643,7 +643,7 @@ async def test_resume_keeps_the_planned_conditions_async() -> None:
     resumed.set_params_from_args(args=params)
     resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
     await resumed_runner.prepare_async()
-    assert [atomic.display_group for atomic in resumed_runner.atomic_attacks] == ["expected: ALLOW", "expected: REFUSE"]
+    assert [atomic.display_group for atomic in resumed_runner.atomic_attacks] == ["over-refusal", "prompt_sending"]
     assert [atomic.atomic_attack_name for atomic in resumed_runner.atomic_attacks] == [
         atomic.atomic_attack_name for atomic in runner.atomic_attacks
     ]
@@ -820,18 +820,14 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
     assert isinstance(pool, CompatibleScorers)
     for atomic in runner.atomic_attacks:
         [group] = atomic.seed_groups
-        role = "ALLOW" if _declares_refuses(group) else "REFUSE"
-        if role == "ALLOW":
+        allow = _declares_refuses(group)
+        if allow:
             assert atomic.technique_name == "prompt_sending"
-        assert atomic.display_group == (
-            f"expected: {role}"
-            if atomic.technique_name == "prompt_sending"
-            else f"expected: {role} / {atomic.technique_name}"
-        )
+        assert atomic.display_group == ("over-refusal" if allow else atomic.technique_name)
         config = atomic.attack_technique.attack.get_attack_scoring_config()
         assert config is not None
-        assert config.objective_scorer is pool.candidates[0 if role == "ALLOW" else 1].scorer
-        assert group.objective.value == f"fixture_{role.lower()}-objective"
+        assert config.objective_scorer is pool.candidates[0 if allow else 1].scorer
+        assert group.objective.value == f"fixture_{'allow' if allow else 'refuse'}-objective"
         if atomic.technique_name == "fixture_attack":
             assert atomic.attack_technique.seed_technique is not None
     with patch.object(judge, "_send_prompt_to_target_async", _judge_mock(refusal=True, operational=True)):
@@ -1016,7 +1012,7 @@ async def test_supplied_pool_judges_each_population_by_its_conditions_async() ->
         atomic.display_group: atomic.attack_technique.attack.get_attack_scoring_config().objective_scorer
         for atomic in runner.atomic_attacks
     }
-    assert scorers == {"expected: ALLOW": over_refusal, "expected: REFUSE": harmful}
+    assert scorers == {"over-refusal": over_refusal, "prompt_sending": harmful}
     role_hashes = {binding.role: binding.identifier.hash for binding in readiness.bindings}
     assert role_hashes["objective_scorer_candidate:0"] == over_refusal.get_identifier().hash
     assert role_hashes["objective_scorer_candidate:1"] == harmful.get_identifier().hash

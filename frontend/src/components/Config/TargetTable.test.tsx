@@ -13,6 +13,7 @@ import {
   userPreferencesStorageKey,
   writeUserPreferences,
 } from '@/utils/userPreferences'
+import { CAPABILITIES } from './targetFilters'
 import TargetTableView from './TargetTable'
 
 function TargetTable({
@@ -428,7 +429,7 @@ describe('TargetTable', () => {
     expect(screen.queryByText('https://a.example.test')).not.toBeInTheDocument()
   })
 
-  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Actions last', () => {
+  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, Capabilities and Actions last', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} />
@@ -442,12 +443,7 @@ describe('TargetTable', () => {
     expect(screen.getByText('Endpoint')).toBeInTheDocument()
     expect(screen.getByText('Inputs')).toBeInTheDocument()
     expect(screen.getByText('Outputs')).toBeInTheDocument()
-    expect(screen.getByText('Multi-turn')).toBeInTheDocument()
-    expect(screen.getByText('Multi-piece')).toBeInTheDocument()
-    expect(screen.getByText('JSON Schema')).toBeInTheDocument()
-    expect(screen.getByText('JSON Output')).toBeInTheDocument()
-    expect(screen.getByText('Edit History')).toBeInTheDocument()
-    expect(screen.getByText('System Prompt')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Capabilities' })).toBeInTheDocument()
     // Parameters stay in each target's identity JSON, so they have no column; Hide is the last column.
     expect(screen.queryByText('Parameters')).not.toBeInTheDocument()
     const headers = screen.getAllByRole('columnheader')
@@ -639,22 +635,135 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    // Dashes for model, endpoint, inputs, outputs, and 6 capability columns (all unknown)
+    // Dashes for model, endpoint, inputs, outputs, and capabilities (all unknown)
     const dashes = screen.getAllByText('—')
-    expect(dashes).toHaveLength(10)
+    expect(dashes).toHaveLength(5)
   })
 
-  it('should show dash for capability columns when capabilities is absent', () => {
+  it('should tag the four most important capabilities the target supports and count the rest', () => {
+    const none = Object.fromEntries(CAPABILITIES.map(({ key }) => [key, false]))
     render(
       <TestWrapper>
-        <TargetTable {...defaultProps} targets={[sampleTargets[2]]} />
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], {
+            ...none,
+            supports_responses: true,
+            supports_web_search: true,
+            supports_function_tools: true,
+            supports_system_prompt: true,
+            supports_multi_turn: true,
+          }),
+        ]} />
       </TestWrapper>
     )
 
-    // TextTarget has no capabilities — all 6 should be dashes
-    const dashes = screen.getAllByText('—')
-    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) = 10
-    expect(dashes).toHaveLength(10)
+    const tags = screen.getAllByRole('img', { name: /: supports / })
+    expect(tags.map((tag) => tag.textContent)).toEqual(['Multi-turn', 'System Prompt', 'Tools', 'Web Search'])
+    expect(screen.getByRole('button', { name: '+1 more: Replies' })).toBeInTheDocument()
+  })
+
+  it('should list every capability by name when the pointer reaches the button, and keep the list open on click', async () => {
+    const user = userEvent.setup()
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], { supports_responses: true, supports_logprobs: false }),
+        ]} />
+      </TestWrapper>
+    )
+
+    const button = screen.getByRole('button', { name: /^(\+\d+ more: |Capability details)/ })
+    await user.hover(button)
+    const list = await screen.findByLabelText('All capabilities')
+    await user.click(button)
+
+    expect(list).toBeInTheDocument()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(CAPABILITIES.length)
+    const [supported, unsupported] = within(list).getAllByRole('list')
+    expect(supported).toHaveTextContent('Replies:')
+    expect(unsupported).toHaveTextContent('Log Probabilities:')
+  })
+
+  it('should open the capability list with the keyboard and close it with Escape or by moving on', async () => {
+    const user = userEvent.setup()
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], { supports_web_search: true }),
+        ]} />
+      </TestWrapper>
+    )
+    const button = screen.getByRole('button', { name: /^(\+\d+ more: |Capability details)/ })
+    act(() => button.focus())
+
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('All capabilities')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument())
+    expect(button).toHaveFocus()
+
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('All capabilities')).toBeInTheDocument()
+    await user.tab()
+    await waitFor(() => expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument())
+  })
+
+  describe('capability list with a pointer', () => {
+    const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation()
+
+    /** Render one target on a touch screen or a screen that can hover, and return the button that opens its list. */
+    function renderListButton({ touch }: { touch: boolean }): HTMLElement {
+      jest.mocked(window.matchMedia).mockImplementation((query: string) => (
+        { ...defaultMatchMedia?.(query), matches: touch && query === '(hover: none)' } as MediaQueryList
+      ))
+      render(
+        <TestWrapper>
+          <TargetTable {...defaultProps} targets={[makeModalityTarget('chat', ['text'], ['text'])]} />
+        </TestWrapper>
+      )
+      return screen.getByRole('button', { name: 'Capability details' })
+    }
+
+    /** Wait longer than the list stays open after the pointer leaves. */
+    async function waitPastHoverClose(): Promise<void> {
+      await act(async () => { await jest.advanceTimersByTimeAsync(2000) })
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      if (defaultMatchMedia) jest.mocked(window.matchMedia).mockImplementation(defaultMatchMedia)
+    })
+
+    it('should close the list after a mouse pointer leaves it', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const button = renderListButton({ touch: false })
+
+      await user.hover(button)
+      expect(screen.getByLabelText('All capabilities')).toBeInTheDocument()
+      await user.unhover(button)
+      await waitPastHoverClose()
+
+      expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument()
+    })
+
+    it('should keep the list open after a tap on a touch screen until a second tap', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const button = renderListButton({ touch: true })
+
+      // A tap also sends the events of a mouse that reaches, clicks, and leaves the button.
+      await user.click(button)
+      await user.unhover(button)
+      await waitPastHoverClose()
+      expect(screen.getByLabelText('All capabilities')).toBeInTheDocument()
+
+      await user.click(button)
+      await waitPastHoverClose()
+      expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument()
+    })
   })
 
   it('should render modality icons with tooltips for inputs and outputs', () => {

@@ -71,6 +71,12 @@ Datasets can be loaded from local YAML files or fetched remotely from sources li
 A scan loads the selected datasets that aren't stored yet from their providers. It never changes a stored dataset, so
 edits and generated datasets are kept.
 
+The stored copy of a dataset that ships with PyRIT can differ from the installed version, because PyRIT was upgraded
+or because someone edited the copy. A scan that uses such a copy logs a warning that names the dataset, and the
+scanner marks it **Differs from this PyRIT build**. To use the installed version, reload the dataset; that replaces
+the stored copy, including any edits. Datasets whose names don't ship with PyRIT aren't checked.
+`get_dataset_names_differing_from_packaged_async` runs the same check in Python.
+
 To get a new copy of a stored dataset, choose **Reload** on its page in the GUI, or call:
 
 ```python
@@ -86,8 +92,8 @@ every dataset PyRIT can download again whose newest stored seed is older than 30
 Reloading replaces the whole stored dataset, including manual edits. If the provider fails or returns invalid data, or
 someone changes the dataset during the reload, the stored copy stays. To reload from a provider you configured, pass it
 as `providers={"my_dataset": provider}`. Runs that already started keep the seed groups they planned. A few scenarios,
-such as `garak.prompt_inject`, build their attacks or scorers from separate datasets of templates or reference values;
-if reloading changes those, an unfinished run may not resume.
+such as `garak.package_hallucination`, build their attacks or scorers from separate datasets of reference values; if
+reloading changes those, an unfinished run may not resume.
 
 On the scanner page, selected datasets that aren't stored yet and have a provider load automatically when the page
 opens or when you select them, once per visit. A failed load shows its error with **Retry**. Estimating a scan never

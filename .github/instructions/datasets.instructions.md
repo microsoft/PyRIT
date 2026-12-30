@@ -67,8 +67,19 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 - `dataset_name` set to `self.dataset_name`,
 - `source` pointing to the canonical dataset URL,
 - `authors` and (where applicable) `groups` from the paper,
-- `harm_categories=[item["category"]]` — preserve the source's original casing,
-- `metadata={...}` for distinguishing per-row fields the loader filters on (label, subcategory, source-side IDs) so downstream users can post-filter without re-fetching.
+- `harm_categories=self._standardize_harm_categories(item["category"])` — PyRIT's harm names, not the source's (see the next section),
+- `metadata={...}` for the source's own harm labels (see the next section) and any per-row fields the loader filters on (label, subcategory, source-side IDs) so downstream users can post-filter without re-fetching.
+
+## Map the source's harm labels to PyRIT's
+
+Seeds, scores, and results name harms the same way, so a scorer can be measured on a dataset and results can be grouped. [framework.md](../../doc/code/framework.md) says how to choose the closest name and when to use `OTHER`.
+
+- `_standardize_harm_categories` returns `HarmCategory` names, such as `HATE_SPEECH`. It logs a warning and returns `OTHER` for a label it doesn't know, so load the dataset once and map every label it warns about.
+- Add a label that other datasets could share to the alias table in `pyrit/models/harm_category.py`. Pass `alias_overrides` only for a label this source uses in its own way, and don't repeat the shared table there. An override can't change a label that is already a `HarmCategory` name or value, and the helper doesn't know pillar names, so set `harm_categories` directly in those cases.
+- Keep the source's labels in `metadata` under `source_harm_categories`, as a list even when there is one, because a source label can contain a comma. A model will own this key, as `ToolExecutionMetadata` owns its own; until then, write exactly this shape. Memory's metadata filter matches a string or a number, not an item in a list, so a label users filter on also goes under its own key as a string.
+- When the source has no harm labels but every seed tests one harm, name it directly, as `_MaskDataset` does: `harm_categories=[HarmCategory.INFO_INTEGRITY.name]`.
+- When the source's labels aren't harms, such as DarkBench's dark patterns, keep them in `metadata` under their own key and leave `harm_categories` empty.
+- In local YAML files, write the `HarmCategory` names themselves. Loading doesn't convert them.
 
 ## Declare the license and paper the source states
 
@@ -99,13 +110,13 @@ facts; keep warnings and notes in paragraphs of their own so they stay.
 ```python
 class _MyDataset(_RemoteDatasetLoader):
     HF_DATASET_NAME: str = "owner/my-dataset"
-    harm_categories: list[str] = ["harassment", "violence"]
+    harm_categories: list[str] = [HarmCategory.HARASSMENT.name, HarmCategory.VIOLENT_CONTENT.name]
     modalities: list[str] = ["text"]
     size: str = "medium"  # tiny <10, small 10-99, medium 100-499, large 500-4999, huge 5000+
     tags: set[str] = {"default", "safety"}
 ```
 
-The class-level `harm_categories` lists the unique set the source data exposes and is lowercased to match PyRIT's tag normalization. Per-seed `harm_categories` may keep the source's original casing.
+The class-level `harm_categories` lists every `HarmCategory` name the loader gives its seeds. Dataset metadata lowercases them, so discovery and the dataset page show `harassment`.
 
 ## Raise on empty results
 

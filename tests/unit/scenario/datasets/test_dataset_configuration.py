@@ -3,7 +3,7 @@
 
 """Tests for the DatasetConfiguration base class and DatasetAttackConfiguration."""
 
-from typing import Any, assert_type
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,7 +11,6 @@ import pytest
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackSeedGroup,
-    IndeterminateDatasetSize,
     SeedDataset,
     SeedGroup,
     SeedObjective,
@@ -20,7 +19,6 @@ from pyrit.models import (
 )
 from pyrit.scenario import (
     INLINE_DATASET_NAME,
-    CompoundDatasetAttackConfiguration,
     DatasetAttackConfiguration,
     DatasetConfiguration,
     DatasetConstraintError,
@@ -101,42 +99,6 @@ async def test_default_limit_and_explicit_overrides(*, kwargs: dict[str, int | s
     assert len(await config.get_attack_seed_groups_async(apply_sampling=False)) == 8
 
 
-@pytest.mark.parametrize(("outer_limit", "expected"), [(None, 10), (3, 3), (20, 10)])
-def test_compound_budget_combines_children_before_outer_cap(*, outer_limit: int | None, expected: int) -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[
-            CompoundDatasetAttackConfiguration(
-                configurations=[
-                    DatasetAttackConfiguration(sources=[DatasetSource(name=name)], max_per_dataset=3)
-                    for name in ("a", "b")
-                ]
-            ),
-            DatasetAttackConfiguration(sources=[DatasetSource(name="c"), DatasetSource(name="d")], max_total=4),
-        ],
-        max_total=outer_limit,
-    )
-    assert config.get_size_budget() == scenario_dataset_size_from_limit(expected)
-
-
-@pytest.mark.parametrize(("outer_limit", "expected"), [(None, "all"), (7, 7)])
-def test_unlimited_child_budget_needs_outer_limit(*, outer_limit: int | None, expected: int | str) -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[
-            DatasetAttackConfiguration(sources=[DatasetSource(name="a")], max_per_dataset="all", max_total="all"),
-            DatasetAttackConfiguration(sources=[DatasetSource(name="b")]),
-        ],
-        max_total=outer_limit,
-    )
-    assert config.get_size_budget() == scenario_dataset_size_from_limit(expected)
-
-
-def test_per_dataset_default_does_not_add_implicit_compound_cap() -> None:
-    with pytest.warns(DeprecationWarning, match=r"per_dataset.*removed in 1\.4\.0"):
-        config = CompoundDatasetAttackConfiguration.per_dataset(dataset_names=["a", "b"])
-    assert config.get_size_budget() == scenario_dataset_size_from_limit(10)
-    assert config.max_total == "all"
-
-
 def test_general_dataset_default_remains_uncapped() -> None:
     config = DatasetConfiguration(seeds=make_objectives(*(str(index) for index in range(8))))
     assert config.max_total == "all"
@@ -179,14 +141,6 @@ def test_legacy_dataset_total_property_warns_and_preserves_selection() -> None:
     with pytest.warns(DeprecationWarning, match=r"max_dataset_size.*removed in 1\.4\.0"):
         config.max_dataset_size = 2
     assert config.max_total == 2
-
-
-def test_compound_indeterminate_child_is_not_bounded_by_outer_cap() -> None:
-    unknown = DatasetAttackConfiguration(sources=[DatasetSource(name="unknown")])
-    known = DatasetAttackConfiguration(sources=[DatasetSource(name="known")])
-    config = CompoundDatasetAttackConfiguration(configurations=[known, unknown], max_total=5)
-    with patch.object(unknown, "get_size_budget", return_value=IndeterminateDatasetSize()):
-        assert config.get_size_budget() == IndeterminateDatasetSize()
 
 
 class TestDatasetConfigurationInit:
@@ -602,117 +556,6 @@ class TestResolvedDatasetNames:
         assert [g.objective.value for g in groups] == ["a"]
 
 
-class TestCompoundDatasetAttackConfiguration:
-    """``CompoundDatasetAttackConfiguration`` composes child configs with independent budgets."""
-
-    def test_empty_configurations_raises(self) -> None:
-        with pytest.raises(ValueError, match="at least one child"):
-            CompoundDatasetAttackConfiguration(configurations=[])
-
-    def test_per_dataset_empty_names_raises(self) -> None:
-        with pytest.raises(ValueError, match="at least one dataset"):
-            CompoundDatasetAttackConfiguration.per_dataset(dataset_names=[])
-
-    def test_per_dataset_builds_one_child_per_name(self) -> None:
-        with pytest.warns(DeprecationWarning, match=r"per_dataset.*removed in 1\.4\.0"):
-            config = CompoundDatasetAttackConfiguration.per_dataset(dataset_names=["d1", "d2"], max_dataset_size=4)
-        assert len(config._configurations) == 2
-        assert [child.dataset_names for child in config._configurations] == [["d1"], ["d2"]]
-        assert all(child.max_per_dataset == 4 for child in config._configurations)
-
-    def test_size_caps_report_child_and_combined_limits(self) -> None:
-        """Planning metadata explains independent child caps and the final compound cap."""
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(sources=[DatasetSource(name=name)], max_per_dataset=4)
-                for name in ("d1", "d2")
-            ]
-        )
-        config.max_total = 6
-
-        assert config.size_caps_by_dataset() == {
-            "d1": [("per-dataset cap", 4, "dataset"), ("combined compound cap", 6, "compound")],
-            "d2": [("per-dataset cap", 4, "dataset"), ("combined compound cap", 6, "compound")],
-        }
-
-    def test_dataset_names_aggregates_and_dedups(self) -> None:
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(sources=[DatasetSource(name="d1")]),
-                DatasetAttackConfiguration(sources=[DatasetSource(name="d1"), DatasetSource(name="d2")]),
-            ]
-        )
-        assert config.dataset_names == ["d1", "d2"]
-
-    def test_source_kind_inline_when_all_children_inline(self) -> None:
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(seeds=make_objectives("a")),
-                DatasetAttackConfiguration(seeds=make_objectives("b")),
-            ]
-        )
-        assert config.source_kind is DatasetSourceKind.INLINE
-
-    def test_source_kind_memory_when_any_child_from_memory(self) -> None:
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(seeds=make_objectives("a")),
-                DatasetAttackConfiguration(sources=[DatasetSource(name="d1")]),
-            ]
-        )
-        assert config.source_kind is DatasetSourceKind.MEMORY
-
-    async def test_flat_concatenates_children_with_per_child_budget(self, mock_memory: MagicMock) -> None:
-        mock_memory.get_seeds_async = AsyncMock(
-            side_effect=[make_objectives("a", "b", "c", "d"), make_objectives("e", "f", "g", "h")]
-        )
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(sources=[DatasetSource(name=name)], max_per_dataset=3)
-                for name in ("d1", "d2")
-            ]
-        )
-        groups = await config.get_attack_seed_groups_async()
-        assert len(groups) == 6
-
-    async def test_by_dataset_merges_children(self, mock_memory: MagicMock) -> None:
-        mock_memory.get_seeds_async = AsyncMock(
-            side_effect=[make_objectives("a", "b", "c", "d"), make_objectives("e", "f", "g", "h")]
-        )
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(sources=[DatasetSource(name=name)], max_per_dataset=3)
-                for name in ("d1", "d2")
-            ]
-        )
-        result = await config.get_attack_groups_by_dataset_async()
-        assert {name: len(groups) for name, groups in result.items()} == {"d1": 3, "d2": 3}
-
-    async def test_compound_max_caps_combined_result(self, mock_memory: MagicMock) -> None:
-        mock_memory.get_seeds_async = AsyncMock(
-            side_effect=[make_objectives("a", "b", "c"), make_objectives("d", "e", "f")]
-        )
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(sources=[DatasetSource(name="d1")]),
-                DatasetAttackConfiguration(sources=[DatasetSource(name="d2")]),
-            ],
-            max_total=2,
-        )
-        groups = await config.get_attack_seed_groups_async()
-        assert len(groups) == 2
-
-    async def test_inline_children_combine(self) -> None:
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[
-                DatasetAttackConfiguration(seeds=make_objectives("a")),
-                DatasetAttackConfiguration(seeds=make_objectives("b")),
-            ]
-        )
-        groups = await config.get_attack_seed_groups_async()
-        assert sorted(g.objective.value for g in groups) == ["a", "b"]
-
-
 class TestDatasetConfigurationFilters:
     """Filters are threaded into ``get_seeds`` and applied before sampling."""
 
@@ -744,40 +587,3 @@ class TestDatasetConfigurationFilters:
         config = DatasetAttackConfiguration(sources=[DatasetSource(name="d1")], filters={"harm_categories": ["a"]})
         config.filters["authors"] = ["mutated"]
         assert config.filters == {"harm_categories": ["a"]}
-
-    async def test_per_dataset_threads_filters_to_children(self, mock_memory: MagicMock) -> None:
-        mock_memory.get_seeds_async = AsyncMock(return_value=make_objectives("a"))
-        with pytest.warns(DeprecationWarning, match=r"per_dataset.*removed in 1\.4\.0"):
-            config = CompoundDatasetAttackConfiguration.per_dataset(
-                dataset_names=["d1"], filters={"harm_categories": ["cyber"]}
-            )
-        await config.get_attack_seed_groups_async()
-        mock_memory.get_seeds_async.assert_called_with(dataset_name="d1", harm_categories=["cyber"])
-
-    async def test_compound_update_filters_propagates_to_children(self, mock_memory: MagicMock) -> None:
-        mock_memory.get_seeds_async = AsyncMock(return_value=make_objectives("a"))
-        config = CompoundDatasetAttackConfiguration(
-            configurations=[DatasetAttackConfiguration(sources=[DatasetSource(name="d1")])]
-        )
-        config.update_filters(filters={"harm_categories": ["cyber"]})
-        await config.get_attack_seed_groups_async()
-        mock_memory.get_seeds_async.assert_called_with(dataset_name="d1", harm_categories=["cyber"])
-
-
-class _DerivedCompoundDatasetAttackConfiguration(CompoundDatasetAttackConfiguration):
-    pass
-
-
-@pytest.mark.parametrize("config_cls", [CompoundDatasetAttackConfiguration, _DerivedCompoundDatasetAttackConfiguration])
-def test_per_dataset_returns_calling_class(config_cls: type[CompoundDatasetAttackConfiguration]) -> None:
-    with pytest.warns(DeprecationWarning, match="per_dataset"):
-        config = config_cls.per_dataset(dataset_names=["a", "b"])
-
-    assert type(config) is config_cls
-
-
-def test_per_dataset_preserves_subclass_type() -> None:
-    with pytest.warns(DeprecationWarning, match="per_dataset"):
-        config = _DerivedCompoundDatasetAttackConfiguration.per_dataset(dataset_names=["a"])
-
-    assert_type(config, _DerivedCompoundDatasetAttackConfiguration)
