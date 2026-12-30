@@ -21,7 +21,7 @@ In the steps below, `X.Y.Z` is the version you release.
 ## 1. Get ready
 
 - **Pending changes.** Ask the other maintainers what has to land first.
-- **Tests on `main`.** Look at the latest integration, end-to-end, and partner integration runs. Fix regressions before you go on, together with the partner team if one of their tests is affected.
+- **Tests on `main`.** Check that the latest integration, end-to-end, and partner integration runs are passing. Fix regressions before you go on, together with the partner team if one of their tests is affected.
 - **Removals.** Remove what was announced for removal in `X.Y.Z`, in its own PR. This lists it:
 
   ```bash
@@ -52,11 +52,10 @@ git push origin releases/vX.Y.Z
 
 ## 3. Test the release branch
 
-Run all of these on the branch's last commit before you tag it:
+Check all of these on the branch's last commit before you tag it:
 
-- **GitHub checks.** They have to pass. They include a check that nothing is left past its announced removal version.
-- **Integration and end-to-end pipelines.** A push to a release branch starts them. They don't have to pass. Link both runs in the work item and note what caused each failure, for the review in step 4. They are heavy, so push several fixes together.
-- **Partner integration pipeline.** The same push starts it. It has to pass.
+- **GitHub checks.** Check that they pass. They include a check that nothing is left past its announced removal version.
+- **Integration, end-to-end, and partner integration pipelines.** A push to a release branch starts all three. Check that each is passing, and link the runs in the work item for the review in step 4. They are heavy, so push several fixes together.
 - **The notebooks that the integration tests skip.** Run them by hand. This lists them, most with the reason:
 
   ```bash
@@ -103,7 +102,7 @@ Rename the heading of the generated list to `## Full list of changes`. Above it,
 
 Read the draft together with the public documentation and the CoPyRIT screens that changed since the previous release. Check that they are accurate, clear, and usable, and that they disclose what users need to know about security and compatibility. Fix what you find, and record in the work item that you reviewed them.
 
-A second maintainer does the same review before publishing. They also look at the integration and end-to-end runs, and decide whether a failure should hold the release. They approve in the work item only when the notes match what the release contains and no high-priority security bug or review finding is open.
+A second maintainer does the same review before publishing. They also look at the test runs. They approve in the work item only when the notes match what the release contains and no high-priority security bug or review finding is open.
 
 Never describe a vulnerability that isn't public yet in the notes or the work item. Follow the [security policy](../../SECURITY.md) instead.
 
