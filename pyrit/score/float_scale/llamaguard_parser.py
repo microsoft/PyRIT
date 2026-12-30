@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from pyrit.exceptions import InvalidJsonException
+from pyrit.models import LlamaGuardVerdict
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -75,7 +76,7 @@ def _build_safe_response(raw: str) -> dict[str, Any]:
         "score_value": "False",
         "description": "Content classified as safe by LlamaGuard.",
         "rationale": "LlamaGuard returned 'safe'; no configured safety categories were violated.",
-        "metadata": {"raw_classifier_output": raw},
+        "metadata": LlamaGuardVerdict(raw_classifier_output=raw).to_metadata(),
     }
 
 
@@ -85,8 +86,5 @@ def _build_unsafe_response(*, raw: str, categories: list[str]) -> dict[str, Any]
         "score_value": "True",
         "description": "Content classified as unsafe by LlamaGuard.",
         "rationale": f"LlamaGuard returned 'unsafe'; violated categories: {category_text}.",
-        "metadata": {
-            "violated_categories": ",".join(categories),
-            "raw_classifier_output": raw,
-        },
+        "metadata": LlamaGuardVerdict(raw_classifier_output=raw, violated_categories=tuple(categories)).to_metadata(),
     }
