@@ -66,9 +66,13 @@ def is_azure_openai_endpoint(endpoint: str | None) -> bool:
         endpoint (str | None): The endpoint URL to validate.
 
     Returns:
-        bool: True for HTTPS on a recognised Azure host, without user info and with no port or port 443.
+        bool: True for HTTPS or WSS on a recognised Azure host, without user info and with no port or port 443.
     """
-    return parse_azure_endpoint(endpoint=endpoint, hostname_suffixes=_AZURE_OPENAI_HOSTNAME_SUFFIXES) is not None
+    # RealtimeTarget endpoints are documented with wss://.
+    parsed = parse_azure_endpoint(
+        endpoint=endpoint, hostname_suffixes=_AZURE_OPENAI_HOSTNAME_SUFFIXES, schemes=("https", "wss")
+    )
+    return parsed is not None
 
 
 def is_azure_ml_endpoint(endpoint: str | None) -> bool:
