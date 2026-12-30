@@ -151,12 +151,8 @@ def _load_metrics_from_file(
         # Filter out internal fields that have init=False (e.g., _harm_definition_obj)
         metrics_dict = {k: v for k, v in metrics_dict.items() if not k.startswith("_")}
 
-        # Extract scorer identity (everything except metrics)
-        identity_dict = {k: v for k, v in entry.items() if k not in ("metrics", "eval_hash")}
-
         try:
-            # Reconstruct ComponentIdentifier from the stored dict
-            scorer_identifier = ComponentIdentifier.model_validate(identity_dict)
+            scorer_identifier = _read_scorer_identifier(entry)
 
             # Create the metrics object
             metrics = metrics_class(**metrics_dict)
@@ -172,6 +168,19 @@ def _load_metrics_from_file(
             continue
 
     return results
+
+
+def _read_scorer_identifier(entry: dict[str, Any]) -> ComponentIdentifier:
+    """
+    Read the scorer saved in a metrics entry, which is everything except its metrics and hash.
+
+    Args:
+        entry (dict[str, Any]): The metrics entry.
+
+    Returns:
+        ComponentIdentifier: The scorer's configuration identifier.
+    """
+    return ComponentIdentifier.model_validate({k: v for k, v in entry.items() if k not in ("metrics", "eval_hash")})
 
 
 def find_objective_metrics_by_eval_hash(
@@ -190,6 +199,9 @@ def find_objective_metrics_by_eval_hash(
 
     Returns:
         ObjectiveScorerMetrics if found, else None.
+
+    Raises:
+        ValueError: If an entry saved under eval_hash has a scorer that can't be read.
     """
     if file_path is None:
         file_path = SCORER_EVALS_PATH / "objective" / "objective_achieved_metrics.jsonl"
@@ -217,8 +229,9 @@ def find_harm_metrics_by_eval_hash(
         HarmScorerMetrics if found, else None.
 
     Raises:
-        ValueError: If neither harm_category nor file_path is provided, or if no bundled harm
-            evaluation exists for harm_category.
+        ValueError: If neither harm_category nor file_path is provided, if no bundled harm
+            evaluation exists for harm_category, or if an entry saved under eval_hash has a
+            scorer that can't be read.
     """
     if file_path is None:
         if harm_category is None:
@@ -247,11 +260,20 @@ def _find_metrics_by_eval_hash(
 
     Returns:
         The metrics instance if found, else None.
+
+    Raises:
+        ValueError: If an entry saved under eval_hash has a scorer that can't be read.
     """
     entries = _load_jsonl(file_path)
 
     for entry in entries:
-        if entry.get("eval_hash") == eval_hash and _scorer_eval_hash_for(entry) == eval_hash:
+        if entry.get("eval_hash") != eval_hash:
+            continue
+        try:
+            scorer_identifier = _read_scorer_identifier(entry)
+        except ValueError as e:
+            raise ValueError(f"Can't read the scorer saved with eval_hash {eval_hash} in {file_path}: {e}") from e
+        if ScorerEvaluationIdentifier(scorer_identifier).eval_hash == eval_hash:
             metrics_dict = entry.get("metrics", {})
             # Filter out internal fields that have init=False (e.g., _harm_definition_obj)
             metrics_dict = {k: v for k, v in metrics_dict.items() if not k.startswith("_")}
@@ -262,24 +284,6 @@ def _find_metrics_by_eval_hash(
                 return None
 
     return None
-
-
-def _scorer_eval_hash_for(entry: dict[str, Any]) -> str | None:
-    """
-    Compute the evaluation hash of the scorer saved in a metrics entry, by today's rules.
-
-    Args:
-        entry (dict[str, Any]): The metrics entry.
-
-    Returns:
-        str | None: The evaluation hash, or None if the entry's scorer cannot be read.
-    """
-    identity_dict = {k: v for k, v in entry.items() if k not in ("metrics", "eval_hash")}
-    try:
-        return ScorerEvaluationIdentifier(ComponentIdentifier.model_validate(identity_dict)).eval_hash
-    except Exception as e:
-        logger.warning(f"Failed to parse the scorer of a metrics entry: {e}")
-        return None
 
 
 def add_evaluation_results(

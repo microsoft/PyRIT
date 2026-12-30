@@ -305,11 +305,19 @@ def test_find_objective_metrics_skips_an_entry_saved_under_another_scorers_hash(
     assert found.accuracy == 0.71
 
 
-def test_find_objective_metrics_skips_an_entry_whose_scorer_cannot_be_read(tmp_path):
+def test_find_objective_metrics_raises_when_a_matching_entrys_scorer_cannot_be_read(tmp_path):
+    identifier = _make_identifier()
+    entry = identifier.model_dump()
+    entry["children"] = {"prompt_target": "gpt-5"}
+    entry["eval_hash"] = _eval_hash(identifier)
+    entry["metrics"] = _metrics_to_registry_dict(_make_objective_metrics())
     path = tmp_path / "objective_achieved_metrics.jsonl"
-    _write_jsonl(path, [{"eval_hash": "hash_abc", "metrics": _metrics_to_registry_dict(_make_objective_metrics())}])
+    _write_jsonl(path, [entry])
 
-    assert find_objective_metrics_by_eval_hash(eval_hash="hash_abc", file_path=path) is None
+    with pytest.raises(ValueError, match=f"{_eval_hash(identifier)} in .*objective_achieved_metrics.jsonl"):
+        find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=path)
+
+    assert find_objective_metrics_by_eval_hash(eval_hash="another_hash", file_path=path) is None
 
 
 def test_find_objective_metrics_by_eval_hash_not_found(tmp_path):
