@@ -412,6 +412,34 @@ def _prompt_generation_filters(
     return filters
 
 
+def _needs_objective(seed_types: Sequence[SeedType] | None) -> bool:
+    """Return whether the seed types ask for only the seed groups with an objective."""
+    return set(seed_types or ()) == {"objective"}
+
+
+def get_seed_group_position(
+    *, members: Sequence[SeedRecord], seed_types: Sequence[SeedType] | None = None
+) -> DecodedKeysetCursor:
+    """
+    Get the sort key of a seed group on a page of ``MemoryInterface.get_seed_group_page_async``, to continue after it.
+
+    Args:
+        members (Sequence[SeedRecord]): All stored members of the seed group, as the page returned them.
+        seed_types (Sequence[SeedType] | None): The seed types the page matched.
+
+    Returns:
+        DecodedKeysetCursor: The value to pass as ``after``.
+    """
+    dated = members
+    if _needs_objective(seed_types):
+        dated = [seed for seed in members if seed.seed_type == "objective"]
+    return DecodedKeysetCursor(
+        timestamp=min(seed.date_added for seed in dated),
+        identifier=str(members[0].prompt_group_id or members[0].id),
+        tiebreaker=min(str(seed.id) for seed in dated),
+    )
+
+
 def _raise_dataset_name_taken(dataset_name: str) -> NoReturn:
     """
     Reject a dataset name that the shared create-only name rule reports as taken.
@@ -7718,7 +7746,7 @@ class MemoryInterface(abc.ABC):
             ``dataset_name`` (empty for the seeds without one) and ``seed_key``.
         """
         logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
-        needs_objective = self._needs_objective(seed_types)
+        needs_objective = _needs_objective(seed_types)
         conditions = self._seed_group_filters(
             data_types=data_types,
             harm_categories=harm_categories,
@@ -7764,11 +7792,6 @@ class MemoryInterface(abc.ABC):
         if needs_objective:
             grouped = grouped.where(or_(*(match == yes for match in matches)))
         return grouped.group_by(*keys).having(*(func.max(match) == yes for match in matches)).subquery()
-
-    @staticmethod
-    def _needs_objective(seed_types: Sequence[SeedType] | None) -> bool:
-        """Return whether the seed types ask for only the seed groups with an objective."""
-        return set(seed_types or ()) == {"objective"}
 
     def _seed_group_filters(
         self,
@@ -13619,29 +13642,6 @@ class MemoryInterface(abc.ABC):
             seed_types=seed_types,
             value_search=value_search,
             value_pattern=value_pattern,
-        )
-
-    @staticmethod
-    def get_seed_group_position(
-        *, members: Sequence[SeedRecord], seed_types: Sequence[SeedType] | None = None
-    ) -> DecodedKeysetCursor:
-        """
-        Get the sort key of a seed group on a page of ``get_seed_group_page_async``, to continue after it.
-
-        Args:
-            members (Sequence[SeedRecord]): All stored members of the seed group, as the page returned them.
-            seed_types (Sequence[SeedType] | None): The seed types the page matched.
-
-        Returns:
-            DecodedKeysetCursor: The value to pass as ``after``.
-        """
-        dated = members
-        if MemoryInterface._needs_objective(seed_types):
-            dated = [seed for seed in members if seed.seed_type == "objective"]
-        return DecodedKeysetCursor(
-            timestamp=min(seed.date_added for seed in dated),
-            identifier=str(members[0].prompt_group_id or members[0].id),
-            tiebreaker=min(str(seed.id) for seed in dated),
         )
 
     async def get_seed_examples_async(
