@@ -205,6 +205,8 @@ Target identifiers leave out credential headers, whether set in an `HTTPTarget` 
 
 Earlier versions included some of these headers, so after upgrading, a target that uses them gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain credentials passed through `extra_body_parameters` or `LiteLLMDecisionTarget` `headers`, so rotate them. `HTTPTarget` identifiers record request headers only as part of a hash, so they never contained these values.
 
+Every `HTTPTarget` and `HTTPXAPITarget` also gets a new hash after upgrading, because their identifiers now record how they handle error statuses, so register those targets again too. Their recorded `endpoint` leaves out credentials in the URL. Endpoints stored before the upgrade may still contain them, for example `?api_key=...` on an `HTTPTarget`, so rotate those credentials.
+
 ### Composite Identifiers
 
 For atomic attacks, `AtomicAttackIdentifier.build` composes a tree of identifiers:
