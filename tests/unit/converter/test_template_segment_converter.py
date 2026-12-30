@@ -182,3 +182,23 @@ def test_template_segment_converter_identity_includes_parameter_order():
     second = TemplateSegmentConverter(prompt_template=SeedPrompt(value=template, parameters=["right", "left"]), seed=7)
 
     assert first.get_identifier().hash != second.get_identifier().hash
+
+
+def test_template_segment_converter_init_unused_parameter():
+    """A declared parameter the template never references would silently drop its segment."""
+    template = SeedPrompt(value="{{ part1 }}", parameters=["part1", "part2"])
+    with pytest.raises(ValueError, match="not referenced.*part2"):
+        TemplateSegmentConverter(prompt_template=template)
+
+
+def test_template_segment_converter_init_duplicate_parameters():
+    """Duplicate parameter names collapse in the segment dict, losing the first segment."""
+    template = SeedPrompt(value="{{ part1 }}|{{ part1 }}", parameters=["part1", "part1"])
+    with pytest.raises(ValueError, match="duplicate names.*part1"):
+        TemplateSegmentConverter(prompt_template=template)
+
+
+def test_template_segment_converter_init_conditional_parameter():
+    """A parameter referenced only in a conditional is still referenced, so it is allowed."""
+    template = SeedPrompt(value="{{ part1 }}{% if part2 %}{{ part2 }}{% endif %}", parameters=["part1", "part2"])
+    TemplateSegmentConverter(prompt_template=template)

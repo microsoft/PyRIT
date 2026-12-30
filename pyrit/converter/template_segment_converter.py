@@ -38,7 +38,8 @@ class TemplateSegmentConverter(Converter):
             seed (int | None): Optional seed for reproducible segment boundaries. Defaults to None.
 
         Raises:
-            ValueError: If the template has fewer than two parameters or if any parameter is missing in the template.
+            ValueError: If the template has fewer than two parameters, if any parameter is missing in the
+                template, or if a declared parameter is duplicated or not referenced in the template.
         """
         super().__init__()
 
@@ -56,6 +57,30 @@ class TemplateSegmentConverter(Converter):
         if self._number_parameters < 2:
             raise ValueError(
                 f"Template must have at least two parameters, but found {len(self.prompt_template.parameters or [])}. "
+                f"Template parameters: {self.prompt_template.parameters}"
+            )
+
+        parameters = self.prompt_template.parameters or []
+        duplicate_parameters = sorted({name for name in parameters if parameters.count(name) > 1})
+        if duplicate_parameters:
+            raise ValueError(
+                f"Template parameters contain duplicate names: {duplicate_parameters}. "
+                f"Template parameters: {self.prompt_template.parameters}"
+            )
+
+        # A declared parameter the template never references still consumes a prompt
+        # segment during conversion, and that segment is then silently dropped.
+        try:
+            referenced_parameters = set(self.prompt_template.get_template_parameter_names())
+        except ValueError as e:
+            raise ValueError(
+                f"Error validating template parameters: {str(e)}. "
+                f"Template parameters: {self.prompt_template.parameters}"
+            ) from e
+        unused_parameters = sorted(set(parameters) - referenced_parameters)
+        if unused_parameters:
+            raise ValueError(
+                f"Template parameters are declared but not referenced in the template: {unused_parameters}. "
                 f"Template parameters: {self.prompt_template.parameters}"
             )
 
