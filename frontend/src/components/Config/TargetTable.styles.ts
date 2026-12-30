@@ -84,8 +84,9 @@ export const useTargetTableStyles = makeStyles({
     width: '90px',
     textAlign: 'center',
   },
+  // Four icons to a line, so with the three actions the table still fits a 1600-pixel window.
   inputsModalityCell: {
-    width: '160px',
+    width: '128px',
     textAlign: 'center',
   },
   accountColumn: {
