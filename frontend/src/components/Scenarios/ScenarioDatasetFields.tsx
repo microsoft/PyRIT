@@ -237,11 +237,9 @@ export default function ScenarioDatasetFields({
 
   return (
     <div className={styles.root}>
-      {loading && rows.length === 0 && <Spinner size="tiny" label="Loading datasets..." />}
       {/* A dataset load is already shown on its chip, so its announcement takes no space and nothing moves. */}
-      {rows.length > 0 && (loadingSelected || loading) && <Text role="status" size={200}
-        className={loadingSelected ? styles.visuallyHidden : styles.hint}>
-        {loadingSelected ? 'Loading datasets...' : 'Checking dataset details...'}
+      {loadingSelected && <Text role="status" size={200} className={styles.visuallyHidden}>
+        Loading datasets...
       </Text>}
       {!allLoaded && importNames.length > 0 && (
         <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>
@@ -313,7 +311,9 @@ export default function ScenarioDatasetFields({
             </Tag>
           })}
         </TagGroup>}
-        {canSelect && (canAdd || replaceSingleSource) && picker}
+        {canSelect && (canAdd || replaceSingleSource) && (loading
+          ? <div className={styles.pickerSpinner}><Spinner size="tiny" label="Loading datasets..." /></div>
+          : picker)}
         {!canSelect && rows.length === 0 && <Text>This run uses no named datasets.</Text>}
         {nothingToAdd && <Text size={200} className={styles.hint}>
           {datasets.length === 0 ? 'No compatible datasets available. ' : "None of this scenario's datasets is loaded. "}

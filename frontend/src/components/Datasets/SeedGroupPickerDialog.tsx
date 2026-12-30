@@ -23,13 +23,16 @@ import {
 import { attachedLabel } from './seedRows'
 import { RowBadges, SeedGroupProblems } from './SelectedSeedGroupsList'
 
+/** How many rows the server reads for one page before it answers with what it has (`_MAX_SEARCH_ROWS`). */
+const ROWS_READ_PER_PAGE = 200
+
 /**
  * What a page holding no row this scan can run says.
  *
  * A search stops after a fixed number of rows, so with matches left it can only say what it read.
  */
 function nothingRunnableMessage(query: SeedBrowserQuery, page: ScenarioSeedGroupSearchResponse): string {
-  if (page.pagination.has_more) return 'No row this scan can run was among the rows read. The next page reads on.'
+  if (page.pagination.has_more) return `None of the first ${ROWS_READ_PER_PAGE} matches can run in this scan.`
   if (seedFiltersActive(query)) return "No row this scan can run matches this search and these filters."
   return "No row in these datasets is one this scan can run."
 }
@@ -40,8 +43,8 @@ function badgedAttachments(item: SeedGroupSummary): boolean {
 }
 
 const FIRST_PAGE: SeedBrowserQuery = {
-  search: '', modalities: [], seedTypes: [], harmCategories: [], limit: DEFAULT_SEED_PAGE_SIZE, cursor: null,
-  groupId: null, cursorRepeated: false, groupRepeated: false,
+  search: '', datasetNames: [], modalities: [], seedTypes: [], harmCategories: [], limit: DEFAULT_SEED_PAGE_SIZE,
+  cursor: null, groupId: null, cursorRepeated: false, groupRepeated: false,
 }
 
 interface SeedGroupPickerDialogProps {
@@ -76,6 +79,10 @@ export default function SeedGroupPickerDialog({
   const { page, loading, error, retry } = useScenarioSeedGroupSearch(
     scenarioName, searched.scan, query, includeRejected,
   )
+  // The other filters offer what the datasets being searched hold.
+  const searchedDatasets = query.datasetNames.length === 0
+    ? searched.datasets
+    : searched.datasets.filter((dataset) => query.datasetNames.includes(dataset.name))
 
   const filter = (next: SeedBrowserQuery): void => {
     setQuery({ ...next, cursor: null })
@@ -159,9 +166,10 @@ export default function SeedGroupPickerDialog({
             <SeedGroupFilters
               query={query}
               searchLabel="Search objectives and prompts"
+              datasets={searched.datasets.map((dataset) => dataset.name)}
               seedTypes={['objective']}
-              harmCategories={searched.datasets.flatMap((dataset) => dataset.harm_categories)}
-              modalities={searched.datasets.flatMap((dataset) => dataset.modalities)}
+              harmCategories={searchedDatasets.flatMap((dataset) => dataset.harm_categories)}
+              modalities={searchedDatasets.flatMap((dataset) => dataset.modalities)}
               onChange={filter}
               {...(searched.marked ? {
                 includeRejected,

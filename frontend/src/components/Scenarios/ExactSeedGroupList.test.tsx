@@ -161,8 +161,7 @@ describe('ExactSeedGroupList', () => {
     await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
 
     // The search stopped before the last match, so it can only say what it read.
-    expect(await screen.findByText('No row this scan can run was among the rows read. The next page reads on.'))
-      .toBeInTheDocument()
+    expect(await screen.findByText('None of the first 200 matches can run in this scan.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled()
 
     mockSearch.mockResolvedValue(searchPage([], {
@@ -172,6 +171,33 @@ describe('ExactSeedGroupList', () => {
 
     expect(await screen.findByText('No row in these datasets is one this scan can run.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  })
+
+  it('offers the dataset filter only over several, and then searches the chosen one from the first page', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+    // One dataset is the whole search, so there is nothing to choose between.
+    expect(screen.queryByRole('combobox', { name: 'Datasets' })).not.toBeInTheDocument()
+    unmount()
+
+    mockSearch.mockResolvedValueOnce(searchPage([summary('1')], {
+      total: 40, pagination: { limit: 20, has_more: true, next_cursor: 'second', prev_cursor: null },
+    }))
+    renderList([], { datasets: [dataset('ds_a'), dataset('ds_b')], searchableDatasetNames: ['ds_a', 'ds_b'] })
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+    expect(mockSearch.mock.calls.at(-1)?.[1].dataset_names).toEqual(['ds_a', 'ds_b'])
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(mockSearch.mock.calls.at(-1)?.[1].cursor).toBe('second'))
+
+    await user.click(screen.getByRole('combobox', { name: 'Datasets' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'ds_b' }))
+
+    await waitFor(() => expect(mockSearch.mock.calls.at(-1)?.[1].dataset_names).toEqual(['ds_b']))
+    expect(mockSearch.mock.calls.at(-1)?.[1]).not.toHaveProperty('cursor')
   })
 
   it('offers no such option while the scan settings mark no row', async () => {

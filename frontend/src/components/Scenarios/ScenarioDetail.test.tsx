@@ -3157,7 +3157,7 @@ describe('ScenarioDetail', () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByTestId('scenario-target-select')
 
-    const addDataset = screen.getByRole('combobox', { name: 'Add dataset' })
+    const addDataset = await screen.findByRole('combobox', { name: 'Add dataset' })
     await user.click(addDataset)
     await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
     await user.click(addDataset)
@@ -4612,7 +4612,7 @@ describe('ScenarioDetail', () => {
       renderDetail(`${POLICY_PATH}?dataset=ds_b`)
 
       expect(await screen.findByText('ds_b')).toBeInTheDocument()
-      expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
+      expect(await screen.findByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
     })
 
     it('should list a missing required dataset and focus the picker before any preview', async () => {

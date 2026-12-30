@@ -20,6 +20,8 @@ import {
 interface SeedGroupFiltersProps {
   readonly query: SeedBrowserQuery
   readonly searchLabel: string
+  /** The datasets the search can cover. One dataset's own page leaves this out, since it searches that one. */
+  readonly datasets?: readonly string[]
   /** The seed types, harm categories, and modalities the searched datasets hold. */
   readonly seedTypes: readonly string[]
   readonly harmCategories: readonly string[]
@@ -41,11 +43,12 @@ function toOptions(values: readonly string[]): FilterOption[] {
 
 /** The search box and filters above a table of seed groups. */
 export default function SeedGroupFilters({
-  query, searchLabel, seedTypes, harmCategories, modalities, searchInputRef, className, onChange,
+  query, searchLabel, datasets = [], seedTypes, harmCategories, modalities, searchInputRef, className, onChange,
   includeRejected, onIncludeRejectedChange,
 }: SeedGroupFiltersProps) {
   const styles = useSeedGroupBrowserStyles()
-  const modalityOptions = toOptions(modalities)
+  // A value chosen before stays on offer, so it can still be seen and removed after the datasets change.
+  const modalityOptions = toOptions([...modalities, ...query.modalities])
   const seedTypeOptions = SEED_TYPES
     .filter((seedType) => seedTypes.includes(seedType))
     .map((seedType) => ({ value: seedType, label: SEED_TYPE_LABELS[seedType], description: SEED_TYPE_DESCRIPTIONS[seedType] }))
@@ -61,6 +64,18 @@ export default function SeedGroupFilters({
         aria-label={searchLabel}
         onChange={(_event, data) => { onChange({ ...query, search: data.value }) }}
       />
+      {datasets.length > 1 || query.datasetNames.length > 0 ? (
+        <SearchableMultiCombobox
+          className={styles.filterControl}
+          ariaLabel="Datasets"
+          placeholder="All datasets"
+          summaryPrefix="Datasets"
+          options={toOptions([...datasets, ...query.datasetNames])}
+          selectedOptions={[...query.datasetNames]}
+          onSelect={(selected) => { onChange({ ...query, datasetNames: selected }) }}
+          testId="seed-group-dataset-filter"
+        />
+      ) : null}
       {seedTypeOptions.length > 1 || query.seedTypes.length > 0 ? (
         <SearchableMultiCombobox
           className={styles.filterControl}
@@ -80,7 +95,7 @@ export default function SeedGroupFilters({
         ariaLabel="Harm categories"
         placeholder="All harm categories"
         summaryPrefix="Harm categories"
-        options={toOptions(harmCategories)}
+        options={toOptions([...harmCategories, ...query.harmCategories])}
         selectedOptions={[...query.harmCategories]}
         onSelect={(selected) => { onChange({ ...query, harmCategories: selected }) }}
         testId="seed-group-harm-filter"

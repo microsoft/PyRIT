@@ -28,14 +28,18 @@ export function useScenarioSeedGroupSearch(
   const [page, setPage] = useState<ScenarioSeedGroupSearchResponse | null>(null)
   const [answer, setAnswer] = useState<{ asked: unknown; error: string | null } | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const { search, harmCategories, modalities, limit, cursor } = query
-  const asked = JSON.stringify([search, harmCategories, modalities, limit, cursor, includeRejected, attempt])
+  const { search, datasetNames, harmCategories, modalities, limit, cursor } = query
+  const asked = JSON.stringify(
+    [search, datasetNames, harmCategories, modalities, limit, cursor, includeRejected, attempt],
+  )
 
   useEffect(() => {
     const controller = new AbortController()
     const timer = setTimeout(() => {
       scenariosApi.searchSeedGroups(scenarioName, {
         ...scan,
+        // Chosen datasets narrow the search to those; with none chosen it covers the scan's datasets.
+        ...(datasetNames.length > 0 ? { dataset_names: [...datasetNames] } : {}),
         seed_types: ['objective'],
         harm_categories: [...harmCategories],
         data_types: [...modalities],

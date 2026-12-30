@@ -19,6 +19,15 @@ export const useScenarioDatasetFieldsStyles = makeStyles({
     '& span': { color: tokens.colorNeutralForegroundOnBrand },
   },
   picker: { minWidth: '12rem', maxWidth: '100%', ...mobileTouchTargetHeight },
+  // The first read waits where the box will be, and takes its height, so nothing moves when the listing arrives.
+  pickerSpinner: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    minWidth: '12rem',
+    minHeight: '32px',
+    ...mobileTouchTargetHeight,
+  },
   // Keeps a long dataset list inside the window, so it opens below the box instead of over the tabs.
   listbox: {
     maxHeight: 'min(20rem, calc(100vh - 10rem))',

@@ -452,11 +452,16 @@ describe('ScenarioDatasetFields', () => {
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
   })
 
-  it('announces a metadata read and clears it after checking', () => {
+  it('waits for the first listing where the box will be, and says nothing above it', () => {
     const view = render(<Harness loading />)
-    expect(screen.getByRole('status')).toHaveTextContent('Checking dataset details...')
+    // The one spinner stands in the box's place, so the box doesn't move when the listing arrives.
+    expect(screen.getByText('Loading datasets...')).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
+
     view.rerender(<Harness />)
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    expect(screen.queryByText('Loading datasets...')).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeEnabled()
   })
 
   it('opens the picker without reading the listing, and is out of use only before the first one', async () => {
@@ -465,7 +470,7 @@ describe('ScenarioDatasetFields', () => {
     // The form reads the listing when it opens and when the browser tab comes back, so a click waits
     // for nothing and nothing moves under the pointer.
     const view = render(<Harness loading datasets={[]} onReload={onReload} />)
-    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeDisabled()
+    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
 
     view.rerender(<Harness datasets={[STORED, OTHER]} onReload={onReload} />)
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
