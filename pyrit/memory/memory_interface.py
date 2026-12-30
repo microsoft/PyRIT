@@ -5509,7 +5509,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             conversation_id (str): The conversation ID of the entries to be updated.
-            update_fields (dict): A dictionary of field names and their new values (ex. {"labels": {"test": "value"}})
+            update_fields (dict): A dictionary of field names and their new values (ex. {"prompt_metadata": {"key": 1}})
 
         Returns:
             bool: True if the update was successful, False otherwise.
@@ -12867,7 +12867,7 @@ class MemoryInterface(abc.ABC):
 
         Args:
             conversation_id (str): The conversation ID of the entries to be updated.
-            update_fields (dict): A dictionary of field names and their new values (ex. {"labels": {"test": "value"}})
+            update_fields (dict): A dictionary of field names and their new values (ex. {"prompt_metadata": {"key": 1}})
 
         Returns:
             bool: True if the update was successful, False otherwise.
