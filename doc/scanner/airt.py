@@ -256,7 +256,9 @@ await output_scenario_async(scenario_result)
 # **Available technique selectors:** ALL, DEFAULT, and SINGLE_TURN currently select both
 # `prompt_sending` and `jailbreak_system_prompt`; either concrete technique can also be selected
 # directly. By default a small random sample of jailbreak templates runs; pass `num_jailbreaks`
-# (random count) or `jailbreak_names` (explicit) to widen or pin the selection.
+# (random count) or `jailbreak_names` (explicit) to widen or pin the selection. To run templates of
+# your own, store a dataset whose prompts are the templates, by name, each marking where the objective
+# goes with `{{ prompt }}`, and pass its name as `jailbreak_dataset`.
 
 # %%
 from pyrit.scenario.airt import Jailbreak, JailbreakTechnique

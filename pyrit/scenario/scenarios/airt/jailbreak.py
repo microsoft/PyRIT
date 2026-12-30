@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import random
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
@@ -35,8 +36,12 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     check_target_compatibility,
 )
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from pyrit.models import AttackSeedGroup
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
@@ -170,6 +175,19 @@ def _add_template(factory: AttackTechniqueFactory, *, template: TextJailBreak) -
     )
 
 
+def _load_packaged_templates(*, names: Sequence[str]) -> dict[str, TextJailBreak]:
+    """
+    Load PyRIT's packaged jailbreak templates.
+
+    Args:
+        names (Sequence[str]): The templates' file names.
+
+    Returns:
+        dict[str, TextJailBreak]: The templates, by file name without its extension.
+    """
+    return {Path(name).stem: TextJailBreak(template_file_name=name) for name in names}
+
+
 @cache
 def _build_jailbreak_technique() -> type[ScenarioTechnique]:
     """
@@ -199,7 +217,8 @@ class Jailbreak(Scenario):
       template sent as the first user turn and the objective sent as a follow-up user turn in the
       same conversation; opt-in).
     - **jailbreaks** — which jailbreak templates to run (a random ``num_jailbreaks`` sample or an
-      explicit ``jailbreak_names`` set).
+      explicit ``jailbreak_names`` set), from PyRIT's packaged templates or from the stored dataset
+      that ``jailbreak_dataset`` names. Its prompts are the templates, by name.
 
     ``prompt_sending`` applies each template as a ``TextJailbreakConverter`` on the outgoing request,
     so the objective is rendered inline into the template's ``{{prompt}}`` slot.
@@ -231,8 +250,8 @@ class Jailbreak(Scenario):
         Declare the run-configurable parameters this scenario accepts (CLI / config file).
 
         Returns:
-            list[Parameter]: The jailbreak-template selectors (``num_jailbreaks``, ``jailbreak_names``)
-            and the deprecated ``num_jailbreak_attempts`` repeat count.
+            list[Parameter]: The jailbreak-template selectors (``num_jailbreaks``, ``jailbreak_names``),
+            where they come from (``jailbreak_dataset``), and the deprecated ``num_jailbreak_attempts`` repeat count.
         """
         return [
             Parameter(
@@ -252,10 +271,20 @@ class Jailbreak(Scenario):
             Parameter(
                 name="jailbreak_names",
                 description=(
-                    "Explicit jailbreak template file names to run (e.g. aim.yaml dan_11.yaml). "
-                    "When omitted, a random sample is drawn. Mutually exclusive with num_jailbreaks."
+                    "Explicit jailbreak template file names to run (e.g. aim.yaml dan_11.yaml), or names of the "
+                    "templates in jailbreak_dataset. When omitted, a random sample is drawn. Mutually exclusive with "
+                    "num_jailbreaks."
                 ),
                 param_type=list[str],
+                default=None,
+            ),
+            Parameter(
+                name="jailbreak_dataset",
+                description=(
+                    "A stored dataset to take the jailbreak templates from instead of PyRIT's packaged ones. Its "
+                    "prompts are the templates, by name, and each marks where the objective goes with {{ prompt }}."
+                ),
+                param_type=str,
                 default=None,
             ),
         ]
@@ -306,22 +335,58 @@ class Jailbreak(Scenario):
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=4)
 
+    def get_required_datasets(self) -> list[str]:
+        """Return the dataset of the user's own jailbreak templates, if the run has one."""
+        dataset_name = self.params.get("jailbreak_dataset")
+        return [dataset_name] if dataset_name else []
+
     async def _choose_templates_async(self) -> list[str]:
         """
         Choose a new run's jailbreak templates: the ``jailbreak_names``, or a random sample of ``num_jailbreaks``.
 
         Returns:
-            list[str]: The jailbreak template file names to run.
+            list[str]: The names of the templates to run: file names, or names in the ``jailbreak_dataset``.
         """
-        # ``_validate_runtime_configuration`` already checked the selection.
-        return list(self.params.get("jailbreak_names") or []) or await run_legacy_sync_async(
-            TextJailBreak.get_jailbreak_templates,
-            num_templates=self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS,
-        )
+        # ``_validate_runtime_configuration`` or ``_prepare_seed_groups_async`` already checked the selection.
+        names: list[str] = list(self.params.get("jailbreak_names") or [])
+        if names:
+            return names
+        count = self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS
+        if self.params.get("jailbreak_dataset"):
+            return random.sample(sorted(await self._read_dataset_templates_async()), k=count)
+        return await run_legacy_sync_async(TextJailBreak.get_jailbreak_templates, num_templates=count)
+
+    async def _read_dataset_templates_async(self, *, names: Sequence[str] | None = None) -> dict[str, str]:
+        """
+        Read the templates in the ``jailbreak_dataset``: its prompts, by name.
+
+        Args:
+            names (Sequence[str] | None): The templates to read, in this order. None reads every prompt with a name.
+
+        Returns:
+            dict[str, str]: The templates, by name.
+
+        Raises:
+            DatasetConstraintError: If the dataset has no template with one of the names.
+        """
+        dataset = self.params["jailbreak_dataset"]
+        stored = {
+            seed.name: seed.value
+            for seed in await self._read_required_seeds_async(dataset)
+            if isinstance(seed, SeedPrompt) and seed.name
+        }
+        if names is None:
+            return stored
+        missing = sorted(set(names) - stored.keys())
+        if missing:
+            raise DatasetConstraintError(f"Dataset '{dataset}' has no jailbreak templates named {missing}.")
+        return {name: stored[name] for name in names}
 
     def _validate_runtime_configuration(self) -> None:
         """
         Reject a template selection the run can't use, before readiness or launch reads any dataset.
+
+        Templates from a ``jailbreak_dataset`` are checked when it is read, in ``_prepare_seed_groups_async``.
 
         Raises:
             ValueError: If both ``num_jailbreaks`` and ``jailbreak_names`` are provided, if
@@ -335,12 +400,40 @@ class Jailbreak(Scenario):
                 "Please provide only one of `num_jailbreaks` (random selection)"
                 " or `jailbreak_names` (specific selection)."
             )
+        if self.params.get("jailbreak_dataset"):
+            return
         available = set(TextJailBreak.get_jailbreak_templates())
         diff = set(jailbreak_names) - available
         if diff:
             raise ValueError(f"Error: could not find templates `{diff}`!")
         if num_jailbreaks > len(available):
             raise ValueError(f"num_jailbreaks ({num_jailbreaks}) is more than the {len(available)} templates.")
+
+    async def _prepare_seed_groups_async(
+        self, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]], *, for_launch: bool
+    ) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Keep the chosen seed groups, and check that the ``jailbreak_dataset`` has the templates the run selects.
+
+        Readiness calls it too, so it reports a template the dataset doesn't have.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The chosen seed groups.
+
+        Raises:
+            DatasetConstraintError: If the dataset doesn't have a selected template, or has fewer than the run draws.
+        """
+        dataset = self.params.get("jailbreak_dataset")
+        if not dataset:
+            return seed_groups_by_dataset
+        names = self.params.get("jailbreak_names") or None
+        templates = await self._read_dataset_templates_async(names=names)
+        count = self.params.get("num_jailbreaks") or _DEFAULT_NUM_JAILBREAKS
+        if names is None and count > len(templates):
+            raise DatasetConstraintError(
+                f"The run draws {count} jailbreak templates, but dataset '{dataset}' has {len(templates)}."
+            )
+        return seed_groups_by_dataset
 
     def _is_delivery_supported(self, factory: AttackTechniqueFactory) -> bool | None:
         # None when nobody knows yet, because no objective target is selected.
@@ -457,9 +550,16 @@ class Jailbreak(Scenario):
         saved = context.run_metadata.get(_JAILBREAK_TEMPLATES_METADATA_KEY)
         template_names = saved or await self._choose_templates_async()
         context.run_metadata[_JAILBREAK_TEMPLATES_METADATA_KEY] = template_names
-        return await run_legacy_sync_async(self._build_atomic_attacks, context=context, template_names=template_names)
+        if self.params.get("jailbreak_dataset"):
+            stored = await self._read_dataset_templates_async(names=template_names)
+            templates = {name: TextJailBreak(string_template=value) for name, value in stored.items()}
+        else:
+            templates = await run_legacy_sync_async(_load_packaged_templates, names=template_names)
+        return await run_legacy_sync_async(self._build_atomic_attacks, context=context, templates=templates)
 
-    def _build_atomic_attacks(self, *, context: ScenarioContext, template_names: list[str]) -> list[AtomicAttack]:
+    def _build_atomic_attacks(
+        self, *, context: ScenarioContext, templates: Mapping[str, TextJailBreak]
+    ) -> list[AtomicAttack]:
         # Checked here rather than for each template, so a delivery the target can't run is only reported once.
         factories = {
             name: factory
@@ -483,9 +583,7 @@ class Jailbreak(Scenario):
                     memory_labels=context.memory_labels,
                 )
             )
-        for template_name in template_names:
-            template = TextJailBreak(template_file_name=template_name)
-            stem = Path(template_name).stem
+        for label, template in templates.items():
             # The template comes before the user's converters, which then apply to the whole message.
             converters = [
                 TextJailbreakConverter(jailbreak_template=template),
@@ -498,8 +596,8 @@ class Jailbreak(Scenario):
                     },
                     dataset_groups=context.seed_groups_by_dataset,
                     technique_converters={_PROMPT_SENDING: converters},
-                    name_fn=lambda combo, stem=stem: f"{combo.technique_name}_{stem}_{combo.dataset_name}",
-                    display_group_fn=lambda combo, stem=stem: stem,
+                    name_fn=lambda combo, label=label: f"{combo.technique_name}_{label}_{combo.dataset_name}",
+                    display_group_fn=lambda combo, label=label: label,
                 )
             )
         return atomic_attacks
