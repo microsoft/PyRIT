@@ -69,8 +69,7 @@ _OBSERVATIONS = importlib.import_module("pyrit.memory.alembic.versions.2c4e6a8b0
 _UNSUPPORTED_IDENTIFIER_KEY = "__pyrit_legacy_unsupported_identifier__"
 _UNREADABLE = object()
 _OBSERVATION_SOURCE_FOREIGN_KEY = "fk_observation_entries_source_identifier_hash"
-#: Bounds each page the downgrade reads, and each statement that lists message piece ids below SQL Server's
-#: 2,100 parameters.
+#: Bounds each page the downgrade reads, and each statement that lists row ids below SQL Server's 2,100 parameters.
 _BATCH_SIZE = 500
 #: How many row ids an error names.
 _REPORTED_ROWS = 10
@@ -325,13 +324,14 @@ def _link_inline_identifiers(*, bind: Any, inline: _InlineIdentifier) -> None:
         bind=bind, rows=by_recorded_hash, name=inline.identifier_table, insert=inline.insert_graph
     )
     counts.by_recorded_hash = len(links)
+    stored_hashes: set[str] = set()
     for row_id, raw_value, value in unlinkable:
         if isinstance(value, dict):
             counts.legacy += 1
         else:
             counts.sentinel += 1
         identifier_hash = _store_unlinkable_value(
-            bind=bind, table=inline.identifier_table, raw_value=raw_value, value=value
+            bind=bind, table=inline.identifier_table, raw_value=raw_value, value=value, stored_hashes=stored_hashes
         )
         links.append((row_id, identifier_hash))
 
@@ -396,7 +396,7 @@ def _decode(raw_value: Any) -> Any:
         return _UNREADABLE
 
 
-def _store_unlinkable_value(*, bind: Any, table: str, raw_value: Any, value: Any) -> str:
+def _store_unlinkable_value(*, bind: Any, table: str, raw_value: Any, value: Any, stored_hashes: set[str]) -> str:
     """
     Store a value without a usable recorded hash in its own identifier row, keyed by the SHA-256 of its JSON.
 
@@ -407,7 +407,7 @@ def _store_unlinkable_value(*, bind: Any, table: str, raw_value: Any, value: Any
         document = value
     else:
         document = {_UNSUPPORTED_IDENTIFIER_KEY: raw_value if isinstance(raw_value, str) else json.dumps(raw_value)}
-    return _insert_identifier_row(bind=bind, table=table, document=document)
+    return _insert_identifier_row(bind=bind, table=table, document=document, stored_hashes=stored_hashes)
 
 
 def _insert_identifier_row(
@@ -416,6 +416,7 @@ def _insert_identifier_row(
     table: str,
     document: dict[str, Any],
     identifier_hash: str | None = None,
+    stored_hashes: set[str] | None = None,
 ) -> str:
     """
     Store ``document`` in an identifier row unless that hash already has one.
@@ -425,12 +426,18 @@ def _insert_identifier_row(
         table (str): The identifier table.
         document (dict[str, Any]): The identifier JSON to store.
         identifier_hash (str | None): The hash to store it under. Defaults to the SHA-256 of its JSON.
+        stored_hashes (set[str] | None): The hashes the calling pass already stored or found in ``table``, which
+            gains this one. Many rows share each value, so the pass looks each hash up once rather than once per row.
 
     Returns:
         str: The identifier row's hash.
     """
     identifier_json = json.dumps(document, sort_keys=True)
     identifier_hash = identifier_hash or hashlib.sha256(identifier_json.encode("utf-8")).hexdigest()
+    if stored_hashes is not None:
+        if identifier_hash in stored_hashes:
+            return identifier_hash
+        stored_hashes.add(identifier_hash)
     if bind.execute(sa.text(f'SELECT 1 FROM "{table}" WHERE hash = :hash'), {"hash": identifier_hash}).first():
         return identifier_hash
     class_name, class_module = _legacy_class(document)
@@ -482,7 +489,8 @@ def _copy_inline_stamps(*, bind: Any, inline: _InlineIdentifier, stamps: Sequenc
     Keep the stamps each row's inline identifier was written with, which the shared identifier row cannot hold.
 
     Each stamp is copied into a column that is still NULL. The values are decoded in Python, as the link pass
-    decodes them, so JSON the database's own JSON functions reject (such as ``NaN``) keeps its stamps too.
+    decodes them, so JSON the database's own JSON functions reject (such as ``NaN``) keeps its stamps too. Many
+    rows share each stamp, so each value is written to its rows in batches rather than one row at a time.
 
     Raises:
         RuntimeError: If a row records a stamp that is not a string that fits its column, so the column must stay.
@@ -496,7 +504,7 @@ def _copy_inline_stamps(*, bind: Any, inline: _InlineIdentifier, stamps: Sequenc
         )
     ).fetchall()
     for stamp_index, stamp in enumerate(stamps):
-        updates = []
+        row_ids_by_stamp: dict[str, list[Any]] = {}
         unfit = []
         for row in rows:
             value = _decode(row[1])
@@ -506,18 +514,25 @@ def _copy_inline_stamps(*, bind: Any, inline: _InlineIdentifier, stamps: Sequenc
             if not isinstance(stamped, str) or (stamp.max_length is not None and len(stamped) > stamp.max_length):
                 unfit.append(row[0])
                 continue
-            updates.append({"row_id": row[0], "value": stamped})
+            row_ids_by_stamp.setdefault(stamped, []).append(row[0])
         if unfit:
             limit = "" if stamp.max_length is None else f" of at most {stamp.max_length} characters"
             raise RuntimeError(
                 f"{len(unfit)} {inline.name} value(s) record a stamp ({stamp.key}) that {inline.table}.{stamp.column} "
                 f"cannot hold (not a string{limit}), so the column was not dropped. Rows: {_row_ids(unfit)}"
             )
-        if updates:
-            bind.execute(
-                sa.text(f'UPDATE "{inline.table}" SET "{stamp.column}" = :value WHERE "{inline.id_column}" = :row_id'),
-                updates,
-            )
+        table = sa.table(
+            inline.table,
+            # Conversation ids are VARCHAR(128). Bound as NVARCHAR, they make SQL Server convert the column under a
+            # SQL_ collation, so each batch would scan the table instead of seeking its key.
+            sa.column(inline.id_column, sa.String(128) if inline.keyed_by_conversation_id else None),
+            sa.column(stamp.column),
+        )
+        row_id = table.c[inline.id_column]
+        for stamp_value, row_ids in row_ids_by_stamp.items():
+            for start in range(0, len(row_ids), _BATCH_SIZE):
+                batch = row_ids[start : start + _BATCH_SIZE]
+                bind.execute(sa.update(table).where(row_id.in_(batch)).values({stamp.column: stamp_value}))
 
 
 def _restore_inline_identifiers(
@@ -742,12 +757,15 @@ def _link_converter_lists(*, bind: Any) -> None:
     """
     counts = _ConverterListCounts()
     inserter = _V1_IDENTIFIERS.IdentifierGraphInserter(bind=bind)
+    stored_hashes: set[str] = set()
     relinked_piece_ids: list[Any] = []
     new_links: list[tuple[Any, int, str]] = []
     for piece_id, raw_value, links in _converter_lists(bind=bind):
         counts.empty += _empty_converter_entries(raw_value)
         hashes = [
-            _store_converter(bind=bind, inserter=inserter, raw_value=raw, value=value, counts=counts)
+            _store_converter(
+                bind=bind, inserter=inserter, stored_hashes=stored_hashes, raw_value=raw, value=value, counts=counts
+            )
             for raw, value in _inline_converters(raw_value)
         ]
         if links == dict(enumerate(hashes)):
@@ -837,9 +855,15 @@ def _records_no_converter(value: Any) -> bool:
     return value is None or (isinstance(value, dict) and not value)
 
 
-def _store_converter(*, bind: Any, inserter: Any, raw_value: Any, value: Any, counts: _ConverterListCounts) -> str:
+def _store_converter(
+    *, bind: Any, inserter: Any, stored_hashes: set[str], raw_value: Any, value: Any, counts: _ConverterListCounts
+) -> str:
     """
     Store one inline converter in ``ConverterIdentifiers`` unless its row exists.
+
+    A converter that records its hash gets its v1.0 identifier graph once per pass. Its hash covers the hashes of the
+    targets and converters it nests, so storing it for another piece would write nothing, but would still look up
+    the edges of each nested target that holds other targets, one round trip each.
 
     Returns:
         str: The hash of the converter's identifier row.
@@ -853,10 +877,16 @@ def _store_converter(*, bind: Any, inserter: Any, raw_value: Any, value: Any, co
             counts.legacy += 1
         else:
             counts.sentinel += 1
-        return _store_unlinkable_value(bind=bind, table="ConverterIdentifiers", raw_value=raw_value, value=value)
-    identifier_hash = inserter.insert_converter(identifier)
+        return _store_unlinkable_value(
+            bind=bind, table="ConverterIdentifiers", raw_value=raw_value, value=value, stored_hashes=stored_hashes
+        )
+    if identifier["hash"] in stored_hashes:
+        identifier_hash = identifier["hash"]
+    else:
+        identifier_hash = inserter.insert_converter(identifier)
     if not isinstance(identifier_hash, str):
         raise RuntimeError(f"Converter identifier {identifier['hash']} could not be stored in ConverterIdentifiers.")
+    stored_hashes.add(identifier_hash)
     return identifier_hash
 
 
