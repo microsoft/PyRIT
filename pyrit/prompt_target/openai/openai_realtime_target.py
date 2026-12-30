@@ -20,6 +20,7 @@ from pyrit.exceptions import (
 )
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.memory import data_serializer_factory
+from pyrit.memory.storage import convert_local_image_to_data_url_async
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, TokenUsage, construct_response_from_request
 from pyrit.prompt_target.common.realtime_audio import (
     RealtimeTargetResult,
@@ -500,11 +501,9 @@ class RealtimeTarget(OpenAITarget):
         """
         Asynchronously send a message to the OpenAI realtime target.
 
-        Dispatches to the atomic send_audio / send_text path based on the
-        request's data type. A request with several pieces is sent as one user
-        item with a content part for each piece, in order. Streaming attacks
-        bypass this entry point and drive the connection through
-        ``_OpenAIRealtimeStreamingSession`` instead.
+        The request is sent as one user item with a content part for each piece,
+        in order. Streaming attacks bypass this entry point and drive the
+        connection through ``_OpenAIRealtimeStreamingSession`` instead.
 
         Args:
             normalized_conversation (list[Message]): The full conversation
@@ -537,28 +536,10 @@ class RealtimeTarget(OpenAITarget):
                 await self.reset_conversation_async(conversation_id=conversation_id)
                 raise
 
-        response_type = request.converted_value_data_type
-
-        # Order of messages sent varies based on the data format of the prompt
-        if len(message.message_pieces) > 1:
-            content = [await self._build_input_content_part_async(piece=piece) for piece in message.message_pieces]
-            output_audio_path, result = await self._send_user_content_async(
-                content=content, conversation_id=conversation_id
-            )
-
-        elif response_type == "audio_path":
-            output_audio_path, result = await self.send_audio_async(
-                filename=request.converted_value,
-                conversation_id=conversation_id,
-            )
-
-        elif response_type == "text":
-            output_audio_path, result = await self.send_text_async(
-                text=request.converted_value,
-                conversation_id=conversation_id,
-            )
-        else:
-            raise ValueError(f"Unsupported response type: {response_type}")
+        content = [await self._build_input_content_part_async(piece=piece) for piece in message.message_pieces]
+        output_audio_path, result = await self._send_user_content_async(
+            content=content, conversation_id=conversation_id
+        )
 
         return [self._build_response_message(request=request, output_audio_path=output_audio_path, result=result)]
 
@@ -1071,7 +1052,6 @@ class RealtimeTarget(OpenAITarget):
         Raises:
             RuntimeError: If no audio is received from the server.
         """
-        logger.info(f"Sending text message: {text}")
         return await self._send_user_content_async(
             content=[{"type": "input_text", "text": text}], conversation_id=conversation_id
         )
@@ -1097,9 +1077,6 @@ class RealtimeTarget(OpenAITarget):
             RuntimeError: If no audio is received from the server.
         """
         content_part = await self._build_audio_content_part_async(filename=filename)
-
-        # Use conversation.item.create with input_audio (like Azure sample)
-        logger.info(f"Sending audio message via conversation.item.create with {len(content_part['audio'])} bytes")
         return await self._send_user_content_async(content=[content_part], conversation_id=conversation_id)
 
     async def _build_audio_content_part_async(self, *, filename: str) -> dict[str, str]:
@@ -1123,17 +1100,20 @@ class RealtimeTarget(OpenAITarget):
             piece (MessagePiece): The request piece.
 
         Returns:
-            dict[str, str]: An ``input_text`` or ``input_audio`` content part.
+            dict[str, str]: An ``input_text``, ``input_audio``, or ``input_image`` content part.
 
         Raises:
-            ValueError: If the piece's data type is not text or audio_path.
+            ValueError: If the piece's data type is not text, audio_path, or image_path.
         """
         data_type = piece.converted_value_data_type
         if data_type == "text":
             return {"type": "input_text", "text": piece.converted_value}
         if data_type == "audio_path":
             return await self._build_audio_content_part_async(filename=piece.converted_value)
-        raise ValueError(f"Unsupported response type: {data_type}")
+        if data_type == "image_path":
+            image_url = await convert_local_image_to_data_url_async(piece.converted_value)
+            return {"type": "input_image", "image_url": image_url}
+        raise ValueError(f"Unsupported data type: {data_type}")
 
     async def _send_user_content_async(
         self,
@@ -1155,6 +1135,7 @@ class RealtimeTarget(OpenAITarget):
             RuntimeError: If no audio is received from the server.
         """
         connection = self._get_connection(conversation_id=conversation_id)
+        logger.info(f"Sending user message with content parts: {[part['type'] for part in content]}")
 
         # Start listening for responses
         receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
