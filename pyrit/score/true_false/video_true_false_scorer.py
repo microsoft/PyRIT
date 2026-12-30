@@ -6,8 +6,9 @@ from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, 
 from pyrit.score.scorer import Scorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import TrueFalseScoreAggregator
-from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer
+from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer, TrueFalseScorer
 from pyrit.score.video_scorer import VideoHelper
+from pyrit.score.wrapped_scorer_validation import _validate_wrapped_scorer
 
 
 class VideoTrueFalseScorer(MessageTrueFalseScorer):
@@ -29,8 +30,8 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
     def __init__(
         self,
         *,
-        image_capable_scorer: MessageTrueFalseScorer,
-        audio_scorer: MessageTrueFalseScorer | None = None,
+        image_capable_scorer: TrueFalseScorer,
+        audio_scorer: TrueFalseScorer | None = None,
         num_sampled_frames: int | None = None,
         validator: ScorerPromptValidator | None = None,
         image_objective_template: str | None = VideoHelper._DEFAULT_IMAGE_OBJECTIVE_TEMPLATE,
@@ -56,8 +57,20 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
                 describe visual content that doesn't apply to audio.
 
         Raises:
-            ValueError: If audio_scorer is provided and does not support audio_path data type.
+            ValueError: If image_capable_scorer is not a TrueFalseScorer or does not support images,
+                if audio_scorer is provided and is not a TrueFalseScorer or does not support audio_path,
+                or if num_sampled_frames is not a positive integer.
         """
+        _validate_wrapped_scorer(
+            image_capable_scorer,
+            parameter="image_capable_scorer",
+            expected_type=TrueFalseScorer,
+            data_type="image_path",
+        )
+        if audio_scorer is not None:
+            _validate_wrapped_scorer(
+                audio_scorer, parameter="audio_scorer", expected_type=TrueFalseScorer, data_type="audio_path"
+            )
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
 
         self._video_helper = VideoHelper(
@@ -67,8 +80,6 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
             audio_objective_template=audio_objective_template,
         )
 
-        if audio_scorer is not None:
-            VideoHelper._validate_audio_scorer(audio_scorer)
         self.audio_scorer = audio_scorer
 
     def _build_identifier(self) -> ComponentIdentifier:

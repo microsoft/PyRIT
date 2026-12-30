@@ -300,8 +300,9 @@ function effectiveUnderlyingModel(t: TargetInstance): string | null {
  * Check if two targets are compatible for grouping in a RoundRobinTarget.
  *
  * Must match the behavioral params that RoundRobinTarget validates on the backend:
- * same target_type + TARGET_EVAL_PARAMS (underlying_model_name, temperature, top_p),
- * with the underlying_model_name → model_name fallback from TARGET_EVAL_PARAM_FALLBACKS.
+ * same target_type + TARGET_EVAL_PARAMS (underlying_model_name, temperature, top_p,
+ * reasoning_effort, http_request_fingerprint, error_status_version), with the
+ * underlying_model_name → model_name fallback from TARGET_EVAL_PARAM_FALLBACKS.
  *
  * NOTE: model_name itself is intentionally NOT compared directly — inner targets can
  * have different deployment names as long as the underlying model is the same.
@@ -312,7 +313,10 @@ function isCompatible(a: TargetInstance, b: TargetInstance): boolean {
     getTargetType(a) === getTargetType(b) &&
     effectiveUnderlyingModel(a) === effectiveUnderlyingModel(b) &&
     (a.identifier.temperature ?? null) === (b.identifier.temperature ?? null) &&
-    (a.identifier.top_p ?? null) === (b.identifier.top_p ?? null)
+    (a.identifier.top_p ?? null) === (b.identifier.top_p ?? null) &&
+    (a.identifier.reasoning_effort ?? null) === (b.identifier.reasoning_effort ?? null) &&
+    (a.identifier.http_request_fingerprint ?? null) === (b.identifier.http_request_fingerprint ?? null) &&
+    (a.identifier.error_status_version ?? null) === (b.identifier.error_status_version ?? null)
   )
 }
 
@@ -423,22 +427,6 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const isOpenAi = targetType.startsWith('OpenAI') || targetType === 'RealtimeTarget'
   const targetTypeEntry = targetTypeByName.get(targetType)
     ?? (isGitHubCopilot ? GITHUB_COPILOT_FALLBACK_ENTRY : undefined)
-  const metadataDrivenParameters = useMemo(
-    () => targetTypeEntry?.parameters.filter(
-      (parameter) => isMetadataDrivenTargetParameter(targetType, parameter),
-    ) ?? [],
-    [targetType, targetTypeEntry],
-  )
-  const requiredMetadataParameters = metadataDrivenParameters.filter((parameter) => parameter.required)
-  const githubTokenParameter = isGitHubCopilot
-    ? metadataDrivenParameters.find((parameter) => parameter.name === 'github_token' && !parameter.required)
-    : undefined
-  const optionalMetadataParameters = metadataDrivenParameters.filter(
-    (parameter) => !parameter.required && parameter !== githubTokenParameter,
-  )
-  const requiredMetadataParameterMissing = requiredMetadataParameters.some(
-    (parameter) => !isParameterValueSet(parameterValues[parameter.name]),
-  )
   const parameterByName = useMemo(
     () => new Map(targetTypeEntry?.parameters.map((parameter) => [parameter.name, parameter]) ?? []),
     [targetTypeEntry],
@@ -484,6 +472,27 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const authMode: AuthChoice = chosenAuthMode !== null && chosenAuthModeSupported ? chosenAuthMode : defaultAuthMode
   const isIdentity = showAuthField && authMode === 'identity'
   const isNoKey = showAuthField && authMode === 'none'
+  const hideApiKeyHeader = isOpenAi && (isIdentity || isNoKey)
+  const metadataDrivenParameters = useMemo(
+    () => targetTypeEntry?.parameters.filter(
+      (parameter) => isMetadataDrivenTargetParameter(targetType, parameter)
+        && !(hideApiKeyHeader && parameter.name === 'api_key_header'),
+    ) ?? [],
+    [targetType, targetTypeEntry, hideApiKeyHeader],
+  )
+  const requiredMetadataParameters = metadataDrivenParameters.filter((parameter) => parameter.required)
+  const githubTokenParameter = isGitHubCopilot
+    ? metadataDrivenParameters.find((parameter) => parameter.name === 'github_token' && !parameter.required)
+    : undefined
+  const apiKeyHeaderParameter = isOpenAi
+    ? metadataDrivenParameters.find((parameter) => parameter.name === 'api_key_header' && !parameter.required)
+    : undefined
+  const optionalMetadataParameters = metadataDrivenParameters.filter(
+    (parameter) => !parameter.required && parameter !== githubTokenParameter && parameter !== apiKeyHeaderParameter,
+  )
+  const requiredMetadataParameterMissing = requiredMetadataParameters.some(
+    (parameter) => !isParameterValueSet(parameterValues[parameter.name]),
+  )
   // The server only sends a credential's key to that credential's endpoint, so the endpoint follows the choice.
   const serverCredential = showAuthField && authMode === 'server_credential'
     ? serverCredentials.find((credential) => credential.name === serverCredentialName) ?? serverCredentials[0]
@@ -1324,21 +1333,20 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                         onChange={(_, data) => {
                           const next = data.value as AuthChoice
                           setChosenAuthMode(next)
-                          if (next === 'none') {
+                          if (next !== 'api_key') {
                             setApiKey('')
                           }
                           if (next === 'server_credential') {
-                            setApiKey('')
                             const picked = serverCredentials.find((credential) => (
                               credential.name === serverCredentialName
                             )) ?? serverCredentials[0]
                             if (picked) setServerCredentialName(picked.name)
                           }
-                          if (next === 'identity') {
-                            setApiKey('')
-                            const conflictingNames = new Set(
-                              metadataDrivenParameters.filter((p) => p.identity_conflicting).map((p) => p.name),
-                            )
+                          if (next === 'identity' || next === 'none') {
+                            const conflictingNames = next === 'identity'
+                              ? new Set(metadataDrivenParameters.filter((p) => p.identity_conflicting).map((p) => p.name))
+                              : new Set<string>()
+                            if (isOpenAi) conflictingNames.add('api_key_header')
                             setParameterValues((current) =>
                               Object.fromEntries(Object.entries(current).filter(([key]) => !conflictingNames.has(key))),
                             )
@@ -1400,6 +1408,17 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                         }}
                       />
                     </Field>
+                  )}
+
+                  {apiKeyHeaderParameter && (
+                    <ParameterField
+                      parameter={apiKeyHeaderParameter}
+                      value={parameterValues.api_key_header ?? ''}
+                      disabled={submitting}
+                      label="API Key Header"
+                      testIdPrefix="target-param"
+                      onChange={handleParameterChange}
+                    />
                   )}
 
                   {visibilityField}

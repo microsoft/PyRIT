@@ -10,6 +10,7 @@ These tests verify the new API that uses AttackParameters and params_type.
 import asyncio
 import dataclasses
 import uuid
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +19,7 @@ from unit.async_utils import wait_for_completion_async, wait_for_event_async
 from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import (
+    AttackContext,
     AttackExecutor,
     AttackExecutorResult,
     AttackParameters,
@@ -25,6 +27,7 @@ from pyrit.executor.attack import (
     PromptSendingAttack,
     SingleTurnAttackContext,
 )
+from pyrit.executor.attack.core.attack_executor import _observe_interrupted_executions
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -591,13 +594,12 @@ class TestExecuteAttackFromSeedGroupsAsync:
         context = attack.execute_with_context_async.call_args.kwargs["context"]
         assert context.params.memory_labels == {"broadcast": "value"}
 
-    async def test_passes_adversarial_chat_and_objective_scorer(self):
-        """Test that adversarial_chat and objective_scorer are passed to from_seed_group_async."""
+    async def test_passes_adversarial_chat_but_not_the_deprecated_objective_scorer(self):
+        """Test that adversarial_chat is passed to from_seed_group_async, and objective_scorer only warns."""
         attack = create_mock_attack()
         attack.execute_with_context_async.return_value = create_attack_result("Test")
 
         mock_adversarial_chat = MagicMock()
-        mock_objective_scorer = MagicMock()
         captured_kwargs = {}
 
         original_from_seed_group_async = attack.params_type.from_seed_group_async
@@ -613,15 +615,16 @@ class TestExecuteAttackFromSeedGroupsAsync:
             executor = AttackExecutor()
             sg = create_seed_group("Test objective")
 
-            await executor.execute_attack_from_seed_groups_async(
-                attack=attack,
-                seed_groups=[sg],
-                adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
-            )
+            with pytest.warns(DeprecationWarning, match="execute_attack_from_seed_groups_async.objective_scorer=...."):
+                await executor.execute_attack_from_seed_groups_async(
+                    attack=attack,
+                    seed_groups=[sg],
+                    adversarial_chat=mock_adversarial_chat,
+                    objective_scorer=MagicMock(),
+                )
 
             assert captured_kwargs.get("adversarial_chat") is mock_adversarial_chat
-            assert captured_kwargs.get("objective_scorer") is mock_objective_scorer
+            assert "objective_scorer" not in captured_kwargs
 
     async def test_passes_objective_target_to_parameter_building(self):
         attack = create_mock_attack()
@@ -1148,3 +1151,36 @@ class TestParamsTypeIntegration:
         assert "prepended_conversation" not in fields
         assert "objective" in fields
         assert "memory_labels" in fields
+
+
+class TestInterruptedExecutionObserver:
+    """Tests for reporting cancelled executions to the interrupted-execution observer."""
+
+    async def test_cancellation_passes_started_at_to_observer_by_keyword_async(self) -> None:
+        attack = create_mock_attack()
+        executor = AttackExecutor()
+        started = asyncio.Event()
+        observed: list[tuple[AttackContext[Any], datetime]] = []
+
+        def observer(context: AttackContext[Any], *, started_at: datetime) -> None:
+            observed.append((context, started_at))
+
+        async def block_execution_async(*, context: SingleTurnAttackContext) -> None:
+            context._attack_result_id = "attack-result-1"
+            started.set()
+            await asyncio.Event().wait()
+
+        attack.execute_with_context_async.side_effect = block_execution_async
+        with _observe_interrupted_executions(observer):
+            task = asyncio.create_task(executor.execute_attack_async(attack=attack, objectives=["A"]))
+        await wait_for_event_async(event=started, tasks=[task])
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await wait_for_completion_async(future=task)
+
+        assert len(observed) == 1
+        context, started_at = observed[0]
+        assert context.attack_result_id == "attack-result-1"
+        assert context.params.objective == "A"
+        assert isinstance(started_at, datetime)

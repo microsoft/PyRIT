@@ -28,6 +28,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def attribute_length_limited(span: ReadableSpan) -> bool:
+    """
+    Report whether a span's or its events' attribute values may have been truncated.
+
+    Args:
+        span (ReadableSpan): The ended SDK span.
+
+    Returns:
+        bool: True when a string-length limit is finite or cannot be read.
+    """
+    # ReadableSpan's public mapping hides the SDK's string-length limit.
+    # Event attributes use the SDK's separate, global length limit.
+    bounded = [getattr(span, "_attributes", None), *(event.attributes for event in span.events)]
+    return any(
+        not isinstance(attributes, BoundedAttributes) or getattr(attributes, "max_value_len", -1) is not None
+        for attributes in bounded
+    )
+
+
 class InMemoryTraceExporter(SpanExporter):
     """
     Copy ended SDK spans into a local trace client without global state.
@@ -57,13 +76,7 @@ class InMemoryTraceExporter(SpanExporter):
         for span in spans:
             context = span.get_span_context()
             trace_id = f"{context.trace_id:032x}" if context is not None and context.is_valid else None
-            # ReadableSpan's public mapping hides the SDK's string-length limit.
-            # Event attributes use the SDK's separate, global length limit.
-            bounded = [getattr(span, "_attributes", None), *(event.attributes for event in span.events)]
-            if any(
-                not isinstance(attributes, BoundedAttributes) or getattr(attributes, "max_value_len", -1) is not None
-                for attributes in bounded
-            ):
+            if attribute_length_limited(span):
                 self._client.record_capture_failure(trace_id=trace_id)
                 logger.warning(
                     "SDK span or event attribute length is limited or unknown; span omitted. "

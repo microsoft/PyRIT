@@ -11,8 +11,11 @@ interface SearchableMultiComboboxProps {
   testId: string
   className?: string
   ariaLabel?: string
+  disabled?: boolean
   /** Names the filter in the closed text, e.g. "Inputs" gives "Inputs: Image (+1)". */
   summaryPrefix?: string
+  /** Offers the typed text as a new choice when no option has that label. */
+  allowNew?: boolean
 }
 
 /** The first selected choice and how many more, e.g. "alice (+2)". */
@@ -34,7 +37,9 @@ export default function SearchableMultiCombobox({
   testId,
   className,
   ariaLabel,
+  disabled = false,
   summaryPrefix,
+  allowNew = false,
 }: SearchableMultiComboboxProps) {
   const styles = useSearchableMultiComboboxStyles()
   const [open, setOpen] = useState(false)
@@ -43,6 +48,8 @@ export default function SearchableMultiCombobox({
   const shownOptions = query
     ? options.filter((option: FilterOption) => option.label.toLowerCase().includes(query))
     : options
+  const typed = search.trim()
+  const offerNew = allowNew && typed !== '' && !options.some((option: FilterOption) => option.label.toLowerCase() === typed.toLowerCase())
   // Explained options need room for a sentence under each label.
   const described = options.some((option: FilterOption) => option.description)
 
@@ -52,6 +59,7 @@ export default function SearchableMultiCombobox({
     <Combobox
       className={className}
       aria-label={ariaLabel}
+      disabled={disabled}
       placeholder={placeholder}
       multiselect
       freeform
@@ -80,6 +88,7 @@ export default function SearchableMultiCombobox({
           ) : option.label}
         </Option>
       ))}
+      {offerNew ? <Option key={`new:${typed}`} className={styles.option} value={typed} text={typed}>{`Add "${typed}"`}</Option> : null}
     </Combobox>
   )
 }

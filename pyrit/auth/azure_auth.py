@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 import re
 import time
 from typing import TYPE_CHECKING, Any, Self, cast
-from urllib.parse import urlparse
 
+import jwt
 import msal
 from azure.core.credentials import AccessToken
 from azure.identity import (
@@ -31,8 +32,11 @@ if TYPE_CHECKING:
 
 from pyrit.auth.auth_config import REFRESH_TOKEN_BEFORE_MSEC
 from pyrit.auth.authenticator import Authenticator
+from pyrit.common.azure_endpoint import parse_azure_endpoint
 
 logger = logging.getLogger(__name__)
+
+_TOKEN_PROVIDER_MAX_CACHE_SECONDS = 3600
 
 # Recognised Azure OpenAI / AI Foundry hostname suffixes. Used for strict
 # endpoint validation before an Entra ID bearer token is minted, so a token is
@@ -56,35 +60,53 @@ _AZURE_ML_HOSTNAME_SUFFIXES = (".inference.ml.azure.com",)
 
 def is_azure_openai_endpoint(endpoint: str | None) -> bool:
     """
-    Return True if ``endpoint`` resolves to a known Azure OpenAI / AI Foundry host.
-
-    Uses a strict hostname-suffix check (not a substring search) so an Entra ID
-    token is only minted for a Microsoft-operated endpoint.
+    Check whether an Azure OpenAI / AI Foundry URL is eligible for Entra ID authentication.
 
     Args:
         endpoint (str | None): The endpoint URL to validate.
 
     Returns:
-        bool: True if the endpoint's hostname ends with a recognised Azure suffix.
+        bool: True for HTTPS on a recognised Azure host, without user info and with no port or port 443.
     """
-    hostname = (urlparse(endpoint or "").hostname or "").lower()
-    return any(hostname.endswith(suffix) for suffix in _AZURE_OPENAI_HOSTNAME_SUFFIXES)
+    return parse_azure_endpoint(endpoint=endpoint, hostname_suffixes=_AZURE_OPENAI_HOSTNAME_SUFFIXES) is not None
 
 
 def is_azure_ml_endpoint(endpoint: str | None) -> bool:
     """
-    Return True if ``endpoint`` resolves to a known AML managed online host.
-
-    Uses a strict hostname-suffix check (not a substring search).
+    Check whether an Azure ML managed online URL is eligible for Entra ID authentication.
 
     Args:
         endpoint (str | None): The endpoint URL to validate.
 
     Returns:
-        bool: True if the endpoint's hostname ends with a recognised AML suffix.
+        bool: True for HTTPS on a recognised AML host, without user info and with no port or port 443.
     """
-    hostname = (urlparse(endpoint or "").hostname or "").lower()
-    return any(hostname.endswith(suffix) for suffix in _AZURE_ML_HOSTNAME_SUFFIXES)
+    return parse_azure_endpoint(endpoint=endpoint, hostname_suffixes=_AZURE_ML_HOSTNAME_SUFFIXES) is not None
+
+
+def _get_token_expiry(token: str) -> int:
+    """
+    Get the time until which an Azure SDK client may reuse a token from a token provider.
+
+    The token is decoded without signature verification because the result only controls caching.
+
+    Args:
+        token (str): The token returned by the provider.
+
+    Returns:
+        int: The token's JWT ``exp`` claim, at most one hour from now. One hour from now if the token has no
+            finite numeric ``exp`` claim or is not a JWT.
+    """
+    latest = int(time.time()) + _TOKEN_PROVIDER_MAX_CACHE_SECONDS
+    try:
+        expires_on = jwt.decode(token, options={"verify_signature": False}).get("exp")
+    except jwt.PyJWTError:
+        return latest
+    if isinstance(expires_on, bool) or not isinstance(expires_on, (int, float)):
+        return latest
+    if isinstance(expires_on, float) and not math.isfinite(expires_on):
+        return latest
+    return int(min(latest, expires_on))
 
 
 async def resolve_token_async(*, token_provider: Callable[[], str | Awaitable[str]]) -> str:
@@ -135,10 +157,8 @@ class TokenProviderCredential:
         Returns:
             AccessToken: The access token with expiration time.
         """
-        token = self._token_provider()
-        # Set expiration far in the future - the provider handles refresh
-        expires_on = int(time.time()) + 3600
-        return AccessToken(str(token), expires_on)
+        token = str(self._token_provider())
+        return AccessToken(token, _get_token_expiry(token))
 
 
 class AsyncTokenProviderCredential:
@@ -170,9 +190,8 @@ class AsyncTokenProviderCredential:
         Returns:
             AccessToken: The access token with expiration time.
         """
-        token = await resolve_token_async(token_provider=self._token_provider)
-        expires_on = int(time.time()) + 3600
-        return AccessToken(str(token), expires_on)
+        token = str(await resolve_token_async(token_provider=self._token_provider))
+        return AccessToken(token, _get_token_expiry(token))
 
     async def close(self) -> None:  # pyrit-async-suffix-exempt
         """No-op close for protocol compliance. The callable provider does not hold resources."""
@@ -406,7 +425,7 @@ def get_azure_token_provider(scope: str) -> Callable[[], str]:
     automatic token refresh.
 
     Args:
-        scope (str): The Azure token scope (e.g., 'https://cognitiveservices.azure.com/.default').
+        scope (str): The Azure token scope (e.g., ``https://cognitiveservices.azure.com/.default``).
 
     Returns:
         Callable[[], str]: A token provider function that returns bearer tokens.
@@ -430,7 +449,7 @@ def get_azure_async_token_provider(scope: str) -> Callable[[], Awaitable[str]]:
     The callable handles automatic token refresh.
 
     Args:
-        scope (str): The Azure token scope (e.g., 'https://cognitiveservices.azure.com/.default').
+        scope (str): The Azure token scope (e.g., ``https://cognitiveservices.azure.com/.default``).
 
     Returns:
         Async callable that returns bearer tokens.

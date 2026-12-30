@@ -88,7 +88,7 @@ class ScenarioResult(BaseModel):
     creation_time: datetime = Field(default_factory=lambda: datetime.now(UTC))
     #: Optional completion timestamp.
     completion_time: datetime | None = Field(default_factory=lambda: datetime.now(UTC))
-    #: Number of run attempts.
+    #: Number of execution passes started for this run, counted across retries and resumes.
     number_tries: int = 0
     #: Mapping of ``atomic_attack_name`` -> display group label. Used by the console
     #: printer to aggregate results for user-facing output.

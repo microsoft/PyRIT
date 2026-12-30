@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import {
@@ -33,6 +33,7 @@ import {
 import OutcomeBadge from '@/components/OutcomeBadge'
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useOverflow } from '@/hooks/useOverflow'
 import { NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
 import type {
   ApplyScorerStatus,
@@ -101,6 +102,11 @@ const RESULT_POPOVER_POSITIONING = {
   overflowBoundaryPadding: 16,
 } as const
 
+function humanScoreVerdict(score?: BackendScore | null): 'success' | 'failure' | undefined {
+  const verdict = scoreVerdict(score)
+  return verdict === 'undetermined' ? undefined : verdict
+}
+
 function scoreLabel(score?: BackendScore | null): string {
   if (!score) return 'Not set'
   if (!score.score_value) return 'Undetermined'
@@ -150,27 +156,28 @@ export default function ObjectiveHeader({
   }), [isNarrow])
   const [resultOpen, setResultOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [overflowing, setOverflowing] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [initialObjective, setInitialObjective] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const savePending = useRef(false)
   const [error, setError] = useState('')
-  const initialVerdict = scoreVerdict(humanScore ?? automatedScore)
-  const [humanVerdict, setHumanVerdict] = useState<'success' | 'failure'>(
-    initialVerdict === 'failure' ? 'failure' : 'success',
-  )
-  const [rationale, setRationale] = useState(
-    humanScore?.score_rationale ?? automatedScore?.score_rationale ?? '',
-  )
+  const savedHumanVerdict = humanScoreVerdict(humanScore)
+  const [humanVerdict, setHumanVerdict] = useState<'success' | 'failure' | undefined>(savedHumanVerdict)
+  const [humanVerdictEdited, setHumanVerdictEdited] = useState(false)
+  const effectiveHumanVerdict = humanVerdictEdited ? humanVerdict : savedHumanVerdict
+  const [rationale, setRationale] = useState(humanScore?.score_rationale ?? '')
   const [rationaleEdited, setRationaleEdited] = useState(false)
-  const effectiveRationale = rationaleEdited ? rationale : humanScore?.score_rationale ?? automatedScore?.score_rationale ?? ''
+  const effectiveRationale = rationaleEdited ? rationale : humanScore?.score_rationale ?? ''
   const [isUpdatingResult, setIsUpdatingResult] = useState(false)
   const [resultError, setResultError] = useState('')
   const [showAutomatedDetails, setShowAutomatedDetails] = useState(false)
   const [showScorerPicker, setShowScorerPicker] = useState(false)
-  const contentRef = useRef<HTMLElement>(null)
+  const { containerRef: contentRef, overflowing } = useOverflow({
+    axis: 'horizontal',
+    content: objective,
+    enabled: !expanded,
+  })
   const humanScoreDisabledReasonId = useId()
   const missingObjective = !objective.trim()
   const ObjectiveContent = canAdd && onAdd ? 'button' : 'span'
@@ -180,21 +187,6 @@ export default function ObjectiveHeader({
     ? registeredScorer.display_type ?? registeredScorer.identifier.class_name
     : chatScorer ? scorersLoading ? 'Loading...' : 'Unavailable' : undefined
   const scorerLabel = scorerType ? `${scorerName} - ${scorerType}` : scorerName
-
-  useLayoutEffect(() => {
-    const content = contentRef.current
-    if (!content) return
-
-    const measure = () => {
-      if (expanded) return
-      setOverflowing(content.scrollWidth > content.clientWidth)
-    }
-
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(content)
-    return () => observer.disconnect()
-  }, [objective, expanded, isEditing, ObjectiveContent])
 
   const beginEditing = (): void => {
     setDraft(objective)
@@ -223,12 +215,12 @@ export default function ObjectiveHeader({
   }
 
   const handleUpdateResult = async (): Promise<void> => {
-    if (!onUpdateHumanScore || !canUpdateOutcome) return
+    if (!onUpdateHumanScore || !canUpdateOutcome || !effectiveHumanVerdict) return
 
     setIsUpdatingResult(true)
     setResultError('')
     try {
-      await onUpdateHumanScore(humanVerdict === 'success', effectiveRationale)
+      await onUpdateHumanScore(effectiveHumanVerdict === 'success', effectiveRationale)
       setResultOpen(false)
     } catch {
       setResultError('Unable to update the attack result.')
@@ -244,6 +236,10 @@ export default function ObjectiveHeader({
     setResultError('')
     try {
       await onRemoveHumanScore()
+      setHumanVerdict(undefined)
+      setHumanVerdictEdited(true)
+      setRationale('')
+      setRationaleEdited(true)
     } catch {
       setResultError('Unable to remove the human score.')
     } finally {
@@ -285,9 +281,9 @@ export default function ObjectiveHeader({
         onOpenChange={(_event, data) => {
           setResultOpen(data.open)
           if (data.open) {
-            const currentHumanVerdict = scoreVerdict(humanScore ?? automatedScore)
-            setHumanVerdict(currentHumanVerdict === 'failure' ? 'failure' : 'success')
-            setRationale(humanScore?.score_rationale ?? automatedScore?.score_rationale ?? '')
+            setHumanVerdict(humanScoreVerdict(humanScore))
+            setHumanVerdictEdited(false)
+            setRationale(humanScore?.score_rationale ?? '')
             setRationaleEdited(false)
             setResultError('')
             setShowAutomatedDetails(applyStatus !== null)
@@ -417,8 +413,11 @@ export default function ObjectiveHeader({
             className={styles.verdictOptions}
             aria-label="Human score"
             layout="horizontal"
-            value={humanVerdict}
-            onChange={(_event, data) => setHumanVerdict(data.value as 'success' | 'failure')}
+            value={effectiveHumanVerdict ?? ''}
+            onChange={(_event, data) => {
+              setHumanVerdict(data.value as 'success' | 'failure')
+              setHumanVerdictEdited(true)
+            }}
             disabled={!canUpdateOutcome || applyingScorer}
             aria-describedby={missingObjective ? humanScoreDisabledReasonId : undefined}
           >
@@ -462,7 +461,7 @@ export default function ObjectiveHeader({
               appearance="primary"
               className={styles.resultAction}
               onClick={() => { void handleUpdateResult() }}
-              disabled={!canUpdateOutcome || isUpdatingResult || applyingScorer}
+              disabled={!canUpdateOutcome || !effectiveHumanVerdict || isUpdatingResult || applyingScorer}
               aria-describedby={missingObjective ? humanScoreDisabledReasonId : undefined}
             >
               {isUpdatingResult ? 'Saving...' : 'Add'}
@@ -534,7 +533,7 @@ export default function ObjectiveHeader({
           type={canAdd && onAdd ? 'button' : undefined}
           aria-label={canAdd && onAdd ? 'Edit objective' : undefined}
           onClick={canAdd && onAdd ? beginEditing : undefined}
-          ref={(element: HTMLButtonElement | HTMLSpanElement | null) => { contentRef.current = element }}
+          ref={contentRef}
           className={mergeClasses(styles.content, canAdd && onAdd && styles.editableContent, expanded ? styles.contentExpanded : styles.contentCollapsed)}
           data-testid="objective-header-content"
         >

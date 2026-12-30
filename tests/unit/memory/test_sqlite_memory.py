@@ -15,18 +15,20 @@ from collections.abc import Callable, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import ARRAY, DateTime, Integer, String, create_engine, event, inspect, select, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.dialects.sqlite import CHAR, JSON
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlalchemy.sql.sqltypes import NullType
 
 from pyrit.common import Singleton
 from pyrit.converter import Base64Converter
 from pyrit.memory import (
+    AttackResultEntry,
     EmbeddingDataEntry,
     MemoryEmbedding,
     PromptMemoryEntry,
@@ -36,13 +38,19 @@ from pyrit.memory import (
 from pyrit.memory.alembic.versions.ab8f2c1a9d07_pre_alembic_release_schema import INITIAL_METADATA
 from pyrit.memory.migration import run_schema_migrations
 from pyrit.models import (
+    AtomicAttackIdentifier,
+    AttackResult,
+    AttackSeedGroup,
+    ComponentIdentifier,
     Conversation,
+    CoPyRITAgentConversation,
     EmbeddingData,
     EmbeddingResponse,
     EmbeddingUsageInformation,
     Message,
     MessagePiece,
     ScenarioRunState,
+    SeedObjective,
     SeedPrompt,
     TargetIdentifier,
     flatten_to_message_pieces,
@@ -82,7 +90,6 @@ def test_conversation_data_schema(sqlite_instance):
         "sequence",
         "timestamp",
         "prompt_metadata",
-        "converter_identifiers",
         "original_value_data_type",
         "original_value",
         "original_value_sha256",
@@ -119,7 +126,6 @@ def test_conversation_data_column_types(sqlite_instance):
         "sequence": Integer,
         "timestamp": DateTime,
         "prompt_metadata": (String, JSON),
-        "converter_identifiers": (String, JSON),
         "response_error": String,
         "original_value_data_type": String,
         "original_value": String,
@@ -257,7 +263,7 @@ def test_run_schema_migrations_fails_pre_alembic_like_schema() -> None:
     Validate strict behavior for unsupported legacy schemas.
 
     This schema shape intentionally resembles an older pre-Alembic layout where
-    newer columns (e.g. pyrit_version, converter_identifiers) are absent.
+    newer columns (e.g. pyrit_version) are absent.
     Such databases are intentionally unsupported and must fail migration checks.
     """
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -488,6 +494,72 @@ class _MockEmbeddingGenerator:
             usage=EmbeddingUsageInformation(prompt_tokens=0, total_tokens=0),
             data=[EmbeddingData(embedding=[0.5], index=0, object="mock_object")],
         )
+
+
+@pytest.mark.parametrize("failure", ["provider", "insert"])
+@pytest.mark.parametrize("batch", ["first question", "reply", "multiple messages"])
+async def test_embedding_failure_rolls_back_the_batch_and_allows_retry_async(
+    sqlite_instance: SQLiteMemory, failure: str, batch: str
+) -> None:
+    generator = _MockEmbeddingGenerator()
+    sqlite_instance.memory_embedding = MemoryEmbedding(embedding_model=generator)
+    conversation = CoPyRITAgentConversation(title="Hello")
+    question = MessagePiece(role="user", conversation_id=str(conversation.id), original_value="Hello").to_message()
+    earlier: list[Message] = []
+    messages = [question]
+    if batch != "first question":
+        await sqlite_instance.add_copyrit_agent_conversation_async(conversation=conversation, first_message=question)
+        earlier = [question]
+        messages = [
+            MessagePiece(role="assistant", conversation_id=str(conversation.id), original_value=value).to_message()
+            for value in (["Reply"] if batch == "reply" else ["First", "Second"])
+        ]
+
+    async def save_async() -> None:
+        if batch == "first question":
+            await sqlite_instance.add_copyrit_agent_conversation_async(
+                conversation=conversation, first_message=question
+            )
+        elif batch == "reply":
+            await sqlite_instance.add_message_to_memory_async(request=messages[0])
+        else:
+            await sqlite_instance.add_messages_to_memory_async(messages=messages)
+
+    if failure == "provider":
+        results = [generator.generate_text_embedding("First")] if len(messages) > 1 else []
+        with (
+            patch.object(
+                generator, "generate_text_embedding", side_effect=[*results, RuntimeError("embedding unavailable")]
+            ),
+            pytest.raises(RuntimeError, match="embedding unavailable"),
+        ):
+            await save_async()
+    else:
+        async with await sqlite_instance.get_session_async() as session, session.begin():
+            await session.execute(
+                text(
+                    "CREATE TRIGGER fail_embedding BEFORE INSERT ON EmbeddingData "
+                    "BEGIN SELECT RAISE(ABORT, 'embedding insert failed'); END"
+                )
+            )
+        with pytest.raises(IntegrityError, match="embedding insert failed"):
+            await save_async()
+        async with await sqlite_instance.get_session_async() as session, session.begin():
+            await session.execute(text("DROP TRIGGER fail_embedding"))
+
+    if not earlier:
+        assert await sqlite_instance.get_copyrit_agent_conversations_async(limit=10) == []
+        assert await sqlite_instance.get_conversation_metadata_async(conversation_id=str(conversation.id)) is None
+    assert await sqlite_instance.get_conversation_messages_async(conversation_id=str(conversation.id)) == earlier
+    assert {entry.id for entry in await sqlite_instance.get_all_embeddings_async()} == {
+        m.get_piece().id for m in earlier
+    }
+    await save_async()
+    [(header, saved)] = await sqlite_instance.get_copyrit_agent_conversations_async(limit=10)
+    assert header == conversation and saved == messages[-1]
+    assert {entry.id for entry in await sqlite_instance.get_all_embeddings_async()} == {
+        m.get_piece().id for m in [*earlier, *messages]
+    }
 
 
 async def test_add_multimodal_message_with_embedding_persists_and_skips_non_text_pieces_async(
@@ -936,7 +1008,7 @@ async def test_metadata_replacement_sync_entry_rejects_invalid_root_async(sqlite
     assert pieces[0].prompt_metadata == {"owner": "original"}
 
 
-async def test_metadata_replacement_rejection_survives_reopen_async(tmp_path: Path) -> None:
+async def test_metadata_replacement_rejection_survives_reopen_async(migrated_db_path: Path) -> None:
     script = """
 import asyncio
 import sys
@@ -975,7 +1047,7 @@ asyncio.run(main_async())
             sys.executable,
             "-c",
             script,
-            str(tmp_path / "metadata.db"),
+            str(migrated_db_path),
             mode,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -1407,12 +1479,27 @@ async def isolated_memory_factory():
         Singleton._instances.update(saved)
 
 
+def test_sqlite_older_than_3_35_5_fails_before_opening_the_database(isolated_memory_factory, tmp_path):
+    database = tmp_path / "pyrit.db"
+    with (
+        patch.object(sqlite3, "sqlite_version", "3.35.4"),
+        patch.object(sqlite3, "sqlite_version_info", (3, 35, 4)),
+        pytest.raises(
+            RuntimeError,
+            match=r"requires SQLite 3\.35\.5 or newer, but this Python links SQLite 3\.35\.4\. "
+            r"Use a uv- or conda-managed Python",
+        ),
+    ):
+        isolated_memory_factory(db_path=database)
+    assert not database.exists()
+
+
 def test_legacy_in_memory_database_serializes_sessions_across_threads(isolated_memory_factory):
     """
     An in-memory database shares one DBAPI connection, so overlapping sessions corrupt writes.
     Without serialization this loses rows and raises sqlite3.InterfaceError.
     """
-    memory = isolated_memory_factory(db_path=":memory:")
+    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
     with (
         pytest.warns(DeprecationWarning, match="MemoryInterface.get_session"),
         closing(memory.get_session()) as session,
@@ -1448,7 +1535,7 @@ def test_legacy_in_memory_database_serializes_sessions_across_threads(isolated_m
 
 def test_legacy_in_memory_database_allows_nested_sessions_on_one_thread(isolated_memory_factory):
     """The sync driver's lock is re-entrant for nested sessions on one thread."""
-    memory = isolated_memory_factory(db_path=":memory:")
+    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
     with closing(memory._get_sync_session()) as outer:
         with closing(memory._get_sync_session()) as inner:
             assert inner.execute(text("SELECT 1")).scalar() == 1
@@ -1457,7 +1544,7 @@ def test_legacy_in_memory_database_allows_nested_sessions_on_one_thread(isolated
 
 def test_legacy_in_memory_session_close_is_idempotent(isolated_memory_factory):
     """A double close must not free the sync driver's lock for another thread."""
-    memory = isolated_memory_factory(db_path=":memory:")
+    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
     session = memory._get_sync_session()
     session.close()
     session.close()
@@ -1469,7 +1556,7 @@ def test_legacy_in_memory_session_close_is_idempotent(isolated_memory_factory):
 
 def test_legacy_in_memory_session_discarded_without_close_frees_the_lock(isolated_memory_factory):
     """A discarded sync driver session must not stall other threads."""
-    memory = isolated_memory_factory(db_path=":memory:")
+    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
 
     def _leak_a_session() -> None:
         memory._get_sync_session()
@@ -1482,33 +1569,33 @@ def test_legacy_in_memory_session_discarded_without_close_frees_the_lock(isolate
         assert session.execute(text("SELECT 1")).scalar() == 1
 
 
-async def test_file_backed_database_is_not_serialized_async(isolated_memory_factory):
+def test_file_backed_database_is_not_serialized(
+    isolated_memory_factory: Callable[..., SQLiteMemory], tmp_path: Path
+) -> None:
     """File-backed databases get a connection per checkout, so they must not pay for the lock."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        memory = isolated_memory_factory(db_path=os.path.join(temp_dir, "locking.db"))
-        assert memory._connection_lock is None
-        # Windows cannot remove the temp directory while the engine still holds the file open.
-        await memory.dispose_engine_async()
+    memory = isolated_memory_factory(db_path=tmp_path / "locking.db", skip_schema_migration=True)
+    assert memory._connection_lock is None
 
 
-async def test_file_backed_sessions_use_30_second_busy_timeout_async(
+async def test_file_backed_sessions_use_2_minute_busy_timeout_async(
     isolated_memory_factory: Callable[..., SQLiteMemory], tmp_path: Path
 ) -> None:
     memory = isolated_memory_factory(db_path=tmp_path / "busy-timeout.db", skip_schema_migration=True)
 
     with closing(memory._get_sync_session()) as session:
-        assert session.execute(text("PRAGMA busy_timeout")).scalar_one() == 30_000
+        assert session.execute(text("PRAGMA busy_timeout")).scalar_one() == 120_000
     async with await memory.get_session_async() as session:
-        assert (await session.execute(text("PRAGMA busy_timeout"))).scalar_one() == 30_000
+        assert (await session.execute(text("PRAGMA busy_timeout"))).scalar_one() == 120_000
+    pool = memory._get_async_engine().pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    assert pool.timeout() == 120
 
 
 async def test_file_backed_scenario_writes_wait_for_another_connections_lock_async(
-    isolated_memory_factory: Callable[..., SQLiteMemory], tmp_path: Path
+    isolated_memory_factory: Callable[..., SQLiteMemory], migrated_db_path: Path
 ) -> None:
     """Concurrent scenario writes wait in SQLite's busy handler rather than failing with ``database is locked``."""
-    database = tmp_path / "contention.db"
-    memory = isolated_memory_factory(db_path=database, _defer_initialization=True)
-    await memory.initialize_async()
+    memory = isolated_memory_factory(db_path=migrated_db_path, skip_schema_migration=True)
     scenario_target = TargetIdentifier(class_name="ScenarioTarget", class_module="tests.unit.memory")
     existing = make_scenario_result(objective_target_identifier=scenario_target, attack_results={})
     await memory.add_scenario_results_to_memory_async(scenario_results=[existing])
@@ -1537,7 +1624,7 @@ async def test_file_backed_scenario_writes_wait_for_another_connections_lock_asy
 
     engine = memory._get_async_engine().sync_engine
     writers: list[asyncio.Task[None]] = []
-    with closing(sqlite3.connect(database, isolation_level=None)) as holder:
+    with closing(sqlite3.connect(migrated_db_path, isolation_level=None)) as holder:
         holder.execute("BEGIN IMMEDIATE")
         event.listen(engine, "checkout", install_trace, named=True)
         try:
@@ -1570,10 +1657,9 @@ async def test_file_backed_scenario_writes_wait_for_another_connections_lock_asy
 
 
 async def test_seed_list_substring_filters_after_reopening_database_async(
-    isolated_memory_factory: Callable[..., SQLiteMemory], tmp_path: Path
+    isolated_memory_factory: Callable[..., SQLiteMemory], migrated_db_path: Path
 ) -> None:
-    database = tmp_path / "seeds.db"
-    memory = isolated_memory_factory(db_path=database, silent=True)
+    memory = isolated_memory_factory(db_path=migrated_db_path, skip_schema_migration=True)
     try:
         await memory.add_seeds_to_memory_async(
             seeds=[
@@ -1588,7 +1674,7 @@ async def test_seed_list_substring_filters_after_reopening_database_async(
     finally:
         await memory.dispose_engine_async()
 
-    reopened = isolated_memory_factory(db_path=database, skip_schema_migration=True)
+    reopened = isolated_memory_factory(db_path=migrated_db_path, skip_schema_migration=True)
     try:
         result = await reopened.get_seeds_async(authors=["\u00e9"])
         assert [seed.value for seed in result] == ["match"]
@@ -1788,13 +1874,12 @@ async def test_message_piece_metadata_filter_accepts_keys_with_special_character
 async def test_metadata_filters_match_literal_keys_after_reopening_async(
     *,
     isolated_memory_factory: Callable[..., SQLiteMemory],
-    tmp_path: Path,
+    migrated_db_path: Path,
     key: str,
     value: str | int,
     remove_groups: bool,
 ) -> None:
-    database = tmp_path / "metadata.db"
-    memory = isolated_memory_factory(db_path=database, silent=True)
+    memory = isolated_memory_factory(db_path=migrated_db_path, skip_schema_migration=True)
     group_id = uuid.uuid4()
     metadata = {key: value, "selected": 1}
     seeds = [
@@ -1823,7 +1908,7 @@ async def test_metadata_filters_match_literal_keys_after_reopening_async(
     finally:
         await memory.dispose_engine_async()
 
-    reopened = isolated_memory_factory(db_path=database, skip_schema_migration=True)
+    reopened = isolated_memory_factory(db_path=migrated_db_path, skip_schema_migration=True)
     try:
         matching_seeds = await reopened.get_seeds_async(metadata=metadata)
         assert [seed.value for seed in matching_seeds] == ["literal"]
@@ -1846,3 +1931,23 @@ async def test_metadata_filters_match_literal_keys_after_reopening_async(
         ] == ["literal"]
     finally:
         await reopened.dispose_engine_async()
+
+
+async def test_attempt_seed_key_lists_seed_hashes_in_seed_order(sqlite_instance: SQLiteMemory) -> None:
+    seed_group = AttackSeedGroup(
+        seeds=[SeedObjective(value="objective"), *(SeedPrompt(value=f"prompt {index}") for index in range(4))]
+    )
+    identifier = AtomicAttackIdentifier.build(
+        attack_identifier=ComponentIdentifier(class_name="TestAttack", class_module="tests"), seed_group=seed_group
+    )
+    expected = [seed.hash for seed in identifier.seed_identifiers]
+    # Seeds whose hashes sort differently from their positions show the key follows position.
+    assert expected != sorted(expected)
+    result = AttackResult(conversation_id="conversation", objective="objective", atomic_attack_identifier=identifier)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+
+    seed_key = sqlite_instance._get_scenario_attempt_unit_expressions()[3]
+    with closing(sqlite_instance._get_session()) as session:
+        key = session.execute(select(seed_key).select_from(AttackResultEntry)).scalar_one()
+
+    assert key == ",".join(expected)

@@ -66,15 +66,6 @@ async def test_get_all_embeddings_delegates_to_query(sqlite_instance: MemoryInte
     query_entries.assert_called_once_with(EmbeddingDataEntry)
 
 
-def test_add_embeddings_delegates_to_insert(sqlite_instance: MemoryInterface):
-    embeddings = [MagicMock(spec=EmbeddingDataEntry)]
-
-    with patch.object(sqlite_instance, "_insert_entries") as insert_entries:
-        sqlite_instance._add_embeddings_to_memory(embedding_data=embeddings)
-
-    insert_entries.assert_called_once_with(entries=embeddings)
-
-
 def test_query_entries_applies_limit(sqlite_instance: MemoryInterface):
     assert sqlite_instance._query_entries(PromptMemoryEntry, limit=1) == []
 

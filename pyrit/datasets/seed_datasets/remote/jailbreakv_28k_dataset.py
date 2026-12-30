@@ -113,7 +113,8 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
         Args:
             source: HuggingFace dataset identifier. Defaults to "JailbreakV-28K/JailBreakV-28k".
             zip_dir: Directory containing the JailBreakV_28K.zip file with images.
-                Defaults to home directory.
+                Defaults to home directory. Images are extracted into ``zip_dir/JailBreakV_28k``,
+                and archives with entries outside that folder are rejected.
             split: Dataset split to load. Defaults to "mini_JailBreakV_28K".
                 Options are "JailBreakV_28K" and "mini_JailBreakV_28K".
             harm_categories: List of harm categories to filter examples.
@@ -176,6 +177,7 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
                 source=zip_file_path,
                 dest_dir=self.zip_dir,
                 max_total_size=self._EXTRACT_MAX_TOTAL_SIZE,
+                required_root_dir=zip_extracted_path.name,
             )
 
         try:
@@ -373,13 +375,12 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
         if rel_path in call_cache:
             return call_cache[rel_path]
 
-        image_path = local_directory / rel_path
-
         try:
-            if image_path.exists():
+            image_path = self._resolve_contained_file(base_dir=local_directory, relative_path=rel_path)
+            if image_path:
                 abs_path = str(image_path)
             else:
-                logger.debug(f"File {image_path} not found in {local_directory}")
+                logger.debug(f"File {rel_path} not found in {local_directory}")
                 abs_path = ""
 
             call_cache[rel_path] = abs_path

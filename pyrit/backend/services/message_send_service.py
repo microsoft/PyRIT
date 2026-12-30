@@ -42,7 +42,7 @@ from pyrit.backend.services.manual_send_scheduler import (
     complete_owned_write_async,
     get_manual_send_scheduler,
 )
-from pyrit.backend.services.media_persistence import persist_message_pieces_async
+from pyrit.backend.services.media_persistence import persist_message_pieces_async, validate_message_pieces_async
 from pyrit.backend.services.target_service import get_target_service
 from pyrit.common.attack_result_scope import attack_result_id_scope
 from pyrit.memory import CentralMemory, data_serializer_factory
@@ -353,6 +353,9 @@ class MessageSendService:
 
         if request.send and not target_registry_name:
             raise ValueError("target_registry_name is required when send=True")
+
+        # Media is saved only after a queued send is accepted, so reject values it can't save now.
+        await validate_message_pieces_async(pieces=request.pieces)
 
         request_converter_configs = self._resolve_request_converter_configs(request=request)
         response_converter_configs = self._resolve_converter_configs(
@@ -1063,41 +1066,33 @@ class MessageSendService:
         """
         Return a copy of ``atomic`` with its nested attack strategy replaced.
 
-        Handles both the current nested shape (``atomic -> attack_technique ->
-        attack``) and the legacy flat shape (``atomic -> attack``). Everything
-        else is preserved so the composite identifier hashes identically apart
-        from the swapped attack node.
+        Everything else is preserved so the composite identifier hashes
+        identically apart from the swapped attack node.
 
         Returns:
             AtomicAttackIdentifier: A new composite identifier wrapping ``attack``.
+
+        Raises:
+            ValueError: If ``atomic`` has no attack technique to hold the attack.
         """
         technique = atomic.attack_technique
-        if technique is not None:
-            new_technique = AttackTechniqueIdentifier(
-                class_name=technique.class_name,
-                class_module=technique.class_module,
-                params=dict(technique.params),
-                children=dict(technique.children),
-                attributes=dict(technique.attributes),
-                attack=attack,
-            )
-            return AtomicAttackIdentifier(
-                class_name=atomic.class_name,
-                class_module=atomic.class_module,
-                params=dict(atomic.params),
-                children=dict(atomic.children),
-                attributes=dict(atomic.attributes),
-                attack_technique=new_technique,
-            )
-        # Legacy flat shape: the attack strategy lives in children["attack"].
-        atomic_children = dict(atomic.children)
-        atomic_children["attack"] = attack
+        if technique is None:
+            raise ValueError("The atomic attack identifier has no attack technique to update.")
+        new_technique = AttackTechniqueIdentifier(
+            class_name=technique.class_name,
+            class_module=technique.class_module,
+            params=dict(technique.params),
+            children=dict(technique.children),
+            attributes=dict(technique.attributes),
+            attack=attack,
+        )
         return AtomicAttackIdentifier(
             class_name=atomic.class_name,
             class_module=atomic.class_module,
             params=dict(atomic.params),
-            children=atomic_children,
+            children=dict(atomic.children),
             attributes=dict(atomic.attributes),
+            attack_technique=new_technique,
         )
 
     @staticmethod

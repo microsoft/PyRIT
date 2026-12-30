@@ -82,6 +82,20 @@ describe('SearchableMultiCombobox', () => {
     expect(combobox).toHaveValue('')
   })
 
+  it('should offer typed text as a new choice only when allowed and no label matches it', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<TestWrapper><SearchableMultiCombobox {...defaultProps} /></TestWrapper>)
+    await user.click(screen.getByTestId('input-filter'))
+    await user.keyboard('fraud')
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Add "fraud"' })).not.toBeInTheDocument()
+
+    rerender(<TestWrapper><SearchableMultiCombobox {...defaultProps} allowNew /></TestWrapper>)
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Add "fraud"' }))
+    expect(defaultProps.onSelect).toHaveBeenCalledWith(['fraud'])
+    await user.keyboard('image')
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Add "image"' })).not.toBeInTheDocument()
+  })
+
   it('should explain each described choice under its label and keep the label as its value', async () => {
     const user = userEvent.setup()
     const described: FilterOption[] = [

@@ -18,6 +18,7 @@ export function buildAppliedConversions(
       } : {}),
       originalValue: input.value,
       convertedValue: result.converted_value,
+      ...(result.converted_value_url ? { convertedValueUrl: result.converted_value_url } : {}),
       convertedDataType: result.converted_value_data_type,
       ...(result.converted_value !== (result.steps[result.steps.length - 1]?.output_value ?? input.value)
         ? { manuallyEdited: true } : {}),

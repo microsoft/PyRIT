@@ -15,3 +15,17 @@ async def test_render_async_indents_markdown_score() -> None:
         "  - **Value:** True",
         "  - **Category:** example",
     ]
+
+
+async def test_render_async_keeps_score_metadata_in_literal_code_span() -> None:
+    score = Score(
+        score_value="true",
+        score_type="true_false",
+        score_metadata={"detail": "`![probe](https://attacker.example/pixel)` <b>"},
+    )
+
+    output = await MarkdownScorePrinter().render_async([score])
+
+    assert (
+        "- **Metadata:** ``{'detail': '`![probe](https://attacker.example/pixel)` &lt;b&gt;'}``" in output.splitlines()
+    )

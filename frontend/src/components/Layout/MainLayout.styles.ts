@@ -1,5 +1,5 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
-import { mobileTouchTarget, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
+import { mobileTouchTarget, NARROW_VIEWPORT_QUERY, SHORT_VIEWPORT_QUERY } from '@/styles/touchTargets'
 
 export const useMainLayoutStyles = makeStyles({
   root: {
@@ -48,12 +48,19 @@ export const useMainLayoutStyles = makeStyles({
     [NARROW_VIEWPORT_QUERY]: {
       flexWrap: 'wrap',
     },
+    [SHORT_VIEWPORT_QUERY]: {
+      minHeight: '44px',
+    },
   },
   logo: {
     width: '40px',
     height: '40px',
     flexShrink: 0,
     cursor: 'help',
+    [SHORT_VIEWPORT_QUERY]: {
+      width: '32px',
+      height: '32px',
+    },
   },
   title: {
     fontSize: tokens.fontSizeHero700,
@@ -99,6 +106,16 @@ export const useMainLayoutStyles = makeStyles({
       display: 'none',
     },
   },
+  agentButton: {
+    flexShrink: 0,
+    whiteSpace: 'nowrap',
+    ...mobileTouchTarget,
+  },
+  // Fluent's checked look for subtle toggle buttons; the button itself stays a disclosure (aria-expanded).
+  agentButtonOpen: {
+    backgroundColor: tokens.colorSubtleBackgroundSelected,
+    color: tokens.colorNeutralForeground2Selected,
+  },
   contentArea: {
     display: 'flex',
     flex: 1,
@@ -124,6 +141,14 @@ export const useMainLayoutStyles = makeStyles({
   drawerBody: {
     padding: 0,
   },
+  workspace: {
+    position: 'relative',
+    display: 'flex',
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'hidden',
+  },
   main: {
     position: 'relative',
     isolation: 'isolate',
@@ -145,6 +170,9 @@ export const useMainLayoutStyles = makeStyles({
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalXS,
+    [SHORT_VIEWPORT_QUERY]: {
+      padding: `${tokens.spacingVerticalXXS} ${tokens.spacingHorizontalL}`,
+    },
   },
   labelsRow: {
     display: 'flex',
@@ -175,6 +203,10 @@ export const useMainLayoutStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground3,
     ':empty': {
       display: 'none',
+    },
+    [SHORT_VIEWPORT_QUERY]: {
+      minHeight: '36px',
+      padding: `0 ${tokens.spacingHorizontalL}`,
     },
   },
   decorated: {

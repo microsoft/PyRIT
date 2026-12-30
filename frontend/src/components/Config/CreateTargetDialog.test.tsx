@@ -42,6 +42,13 @@ const OPENAI_COMMON_PARAMETERS: Parameter[] = [
     description: "The API key for accessing the OpenAI service.",
   },
   {
+    name: "api_key_header",
+    type_name: "str | None",
+    required: false,
+    default: null,
+    description: "Send the key in this header instead of Authorization.",
+  },
+  {
     name: "underlying_model",
     type_name: "str",
     required: false,
@@ -2666,6 +2673,40 @@ describe("CreateTargetDialog", () => {
     expect(select.querySelector('option[value="openai_b"]')).not.toBeNull();
   });
 
+  it.each(["reasoning_effort", "http_request_fingerprint", "error_status_version"])(
+    "only offers round-robin members with the same %s",
+    async (param) => {
+      const user = userEvent.setup();
+      const member = (name: string, value: string | null) => makeTarget({
+        target_registry_name: name,
+        target_type: "OpenAIResponseTarget",
+        model_name: "gpt-5",
+        identifier: { [param]: value },
+      });
+      render(
+        <TestWrapper>
+          <CreateTargetDialog
+            {...defaultProps}
+            existingTargets={[
+              member("first", "a"),
+              member("same", "a"),
+              member("different", "b"),
+              member("unset", null),
+            ]}
+          />
+        </TestWrapper>
+      );
+
+      await selectTargetType("RoundRobinTarget");
+      const select = screen.getByText("Select a target to add...").closest("select")!;
+      await user.selectOptions(select, "first");
+
+      expect(select.querySelector('option[value="same"]')).not.toBeNull();
+      expect(select.querySelector('option[value="different"]')).toBeNull();
+      expect(select.querySelector('option[value="unset"]')).toBeNull();
+    },
+  );
+
   it("applies underlying_model_name → model_name fallback when filtering compatible targets", async () => {
     const user = userEvent.setup();
 
@@ -3574,6 +3615,37 @@ describe("CreateTargetDialog saving", () => {
     )),
   };
 
+  it.each([
+    ["identity", /Identity-based/],
+    ["none", /No key/],
+  ] as const)("should hide and clear the API key header when switching to %s", async (mode, label) => {
+    const user = userEvent.setup();
+    render(<TestWrapper><CreateTargetDialog {...defaultProps} /></TestWrapper>);
+    await fillAzureOpenAiChat(user);
+    const header = /API Key Header/i;
+    expect(screen.queryByRole("textbox", { name: header })).not.toBeInTheDocument();
+
+    const apiKey = screen.getByRole("radio", { name: "API Key" });
+    const alternative = screen.getByRole("radio", { name: label });
+    await user.click(apiKey);
+    const headerInput = screen.getByRole("textbox", { name: header });
+    expect(headerInput).toBeVisible();
+    await pasteInto(user, headerInput, "api-key");
+    await user.click(alternative);
+    expect(screen.queryByRole("textbox", { name: header })).not.toBeInTheDocument();
+    await user.click(apiKey);
+    expect(screen.getByRole("textbox", { name: header })).toHaveValue("");
+
+    await pasteInto(user, screen.getByRole("textbox", { name: header }), "x-api-key");
+    await user.click(alternative);
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
+    await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
+    expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith(expect.objectContaining({
+      auth_mode: mode,
+      params: { endpoint: AZURE_ENDPOINT, model_name: "gpt-4o" },
+    }));
+  });
+
   it("should save a target that uses a server credential by sending its name and no key", async () => {
     const user = userEvent.setup();
     mockedTargetsApi.listTargetTypes.mockResolvedValue(SERVER_CREDENTIAL_TYPES);
@@ -3596,11 +3668,21 @@ describe("CreateTargetDialog saving", () => {
     ]);
     await user.selectOptions(picker, "fabrikam");
     expect(endpointInput).toHaveValue("https://fabrikam.openai.azure.com/openai/v1");
+    const headerInput = screen.getByRole("textbox", { name: /API Key Header/i });
+    expect(headerInput).toBeVisible();
+    await pasteInto(user, headerInput, "api-key");
+    await user.click(screen.getByText("Advanced settings"));
+    expect(screen.getByRole("textbox", { name: /API Key Header/i })).toHaveValue("api-key");
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
+    const params = {
+      endpoint: "https://fabrikam.openai.azure.com/openai/v1",
+      model_name: "gpt-4o",
+      api_key_header: "api-key",
+    };
     await waitFor(() => expect(mockedTargetsApi.checkSaveability).toHaveBeenLastCalledWith(
       {
         type: "OpenAIChatTarget",
-        params: { endpoint: "https://fabrikam.openai.azure.com/openai/v1", model_name: "gpt-4o" },
+        params,
         auth_mode: "api_key",
         server_credential: "fabrikam",
       },
@@ -3612,7 +3694,7 @@ describe("CreateTargetDialog saving", () => {
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "openai_chat_gpt_4o",
       type: "OpenAIChatTarget",
-      params: { endpoint: "https://fabrikam.openai.azure.com/openai/v1", model_name: "gpt-4o" },
+      params,
       auth_mode: "api_key",
       server_credential: "fabrikam",
       private: false,

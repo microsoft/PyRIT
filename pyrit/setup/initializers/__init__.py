@@ -11,7 +11,9 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.models.parameter import Parameter
     from pyrit.setup.initializers.converters import ConverterInitializer
+    from pyrit.setup.initializers.detect_target_capabilities import DetectTargetCapabilities
     from pyrit.setup.initializers.findings import FindingsInitializer
+    from pyrit.setup.initializers.load_datasets import LoadDatasets
     from pyrit.setup.initializers.load_default_datasets import LoadDefaultDatasets
     from pyrit.setup.initializers.preload_scenario_metadata import PreloadScenarioMetadata
     from pyrit.setup.initializers.refresh_datasets import RefreshDatasets
@@ -34,12 +36,14 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "InitializerDefaultsInfo": "pyrit.setup.pyrit_initializer",
     "InitializerParameterInfo": "pyrit.setup.pyrit_initializer",
     "ConverterInitializer": "pyrit.setup.initializers.converters",
+    "DetectTargetCapabilities": "pyrit.setup.initializers.detect_target_capabilities",
     "FindingsInitializer": "pyrit.setup.initializers.findings",
     "TechniqueInitializer": "pyrit.setup.initializers.techniques",
     "ToolsInitializer": "pyrit.setup.initializers.tools",
     "ScorerInitializer": "pyrit.setup.initializers.scorers",
     "ScorerInitializerTags": "pyrit.setup.initializers.scorers",
     "TargetInitializer": "pyrit.setup.initializers.targets",
+    "LoadDatasets": "pyrit.setup.initializers.load_datasets",
     "LoadDefaultDatasets": "pyrit.setup.initializers.load_default_datasets",
     "PreloadScenarioMetadata": "pyrit.setup.initializers.preload_scenario_metadata",
     "RefreshDatasets": "pyrit.setup.initializers.refresh_datasets",

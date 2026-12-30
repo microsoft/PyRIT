@@ -31,7 +31,6 @@ from pyrit.registry import AttackRegistry, AttackTechniqueRegistry, ConverterReg
 from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY
 from pyrit.registry.registry_recipe_restore import RecipeBuilder, RecipeRejectedError, RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import MAX_FAILURE_MESSAGE_LENGTH, RecipeListing, RegistryRecipeStorage
-from pyrit.score import SubStringScorer
 from unit.mocks import MockPromptTarget
 
 _OPENAI_MODULE = "pyrit.prompt_target.openai.openai_chat_target"
@@ -505,48 +504,15 @@ class TestRestoreFailures:
         assert "sk-server-key" not in failure.message
         assert name not in TargetRegistry.get_registry_singleton().instances.get_names()
 
-    @pytest.mark.parametrize(
-        ("kind", "recipe"),
-        [
-            (
-                RegistryRecipeKind.TARGETS,
-                {
-                    "class_module": _OPENAI_MODULE,
-                    "class_name": "OpenAIChatTarget",
-                    "params": {"model_name": "x", "headers": "{}"},
-                    "source": "startup_chat",
-                },
-            ),
-            (
-                RegistryRecipeKind.SCORERS,
-                {
-                    "class_module": "pyrit.score.true_false.substring_scorer",
-                    "class_name": "SubStringScorer",
-                    "params": {"substring": "x"},
-                    "source": "startup_judge",
-                },
-            ),
-        ],
-    )
-    async def test_refuses_a_source_on_a_saved_target_or_scorer(
-        self, tmp_path: Path, kind: RegistryRecipeKind, recipe: dict[str, Any]
-    ) -> None:
-        # The sources exist, and the server has a key and an endpoint, so only the source rule can refuse these.
-        TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="startup_chat")
-        ScorerRegistry.get_registry_singleton().instances.register(SubStringScorer(substring="y"), name="startup_judge")
-        _save(tmp_path, kind, "copied", recipe)
-        server_settings = {
-            "OPENAI_CHAT_KEY": "sk-server-key",
-            "OPENAI_CHAT_ENDPOINT": "https://contoso.openai.azure.com/openai/v1",
-        }
+    async def test_refuses_a_converter_saved_as_a_copy_of_another(self, tmp_path: Path) -> None:
+        # A development version saved copies this way. Restoring one without its source would give it other settings.
+        recipe = {"class_module": "pyrit.converter.caesar_converter", "class_name": "CaesarConverter"}
+        _save(tmp_path, RegistryRecipeKind.CONVERTERS, "copied", {**recipe, "source": "startup_caesar"})
 
-        with patch.dict(os.environ, server_settings):
-            report = await _restore(tmp_path)
+        (failure,) = (await _restore(tmp_path)).failures
 
-        (failure,) = report.failures
         assert (failure.name, failure.reason) == ("copied", RestoreFailureReason.INVALID_RECIPE)
-        assert "Only a saved converter has a source" in failure.message
-        assert "copied" not in _COMPONENT_REGISTRIES[kind].get_registry_singleton().instances.get_names()
+        assert "source: Extra inputs are not permitted" in failure.message
 
     async def test_refuses_a_target_that_signs_in_with_this_servers_account(self, tmp_path: Path) -> None:
         _save(

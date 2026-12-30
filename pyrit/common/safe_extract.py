@@ -65,6 +65,7 @@ def safe_extract_zip(
     max_file_size: int = DEFAULT_MAX_FILE_SIZE,
     max_file_count: int = DEFAULT_MAX_FILE_COUNT,
     max_compression_ratio: int = DEFAULT_MAX_COMPRESSION_RATIO,
+    required_root_dir: str | None = None,
 ) -> Path:
     """
     Extract a ZIP archive after validating every member.
@@ -83,25 +84,39 @@ def safe_extract_zip(
         max_file_count: Cap on the number of members in the archive.
         max_compression_ratio: Reject members whose uncompressed/compressed
             ratio exceeds this value (zip bomb defense).
+        required_root_dir: If set, every member must extract inside
+            ``dest_dir / required_root_dir``. Use this when ``dest_dir`` holds
+            other files (such as a home directory) so the archive cannot write
+            next to them. Top-level macOS metadata (``__MACOSX/`` and
+            ``.DS_Store``) is skipped rather than rejected.
 
     Returns:
         Resolved destination directory.
 
     Raises:
         UnsafeArchiveError: If any member fails validation.
+        ValueError: If ``required_root_dir`` is outside ``dest_dir``.
     """
     if isinstance(source, (bytes, bytearray)):
         source = io.BytesIO(source)
 
     dest_real = Path(dest_dir).resolve()
+    root_real = dest_real
+    if required_root_dir is not None:
+        root_real = (dest_real / required_root_dir).resolve()
+        if root_real == dest_real or not root_real.is_relative_to(dest_real):
+            raise ValueError(f"required_root_dir {required_root_dir!r} must be a subdirectory of {dest_real}")
     dest_real.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(source) as zf:
         members = zf.infolist()
+        if root_real != dest_real:
+            members = [m for m in members if not _is_top_level_macos_metadata(m)]
         try:
             _validate_members(
                 members,
                 dest_real=dest_real,
+                root_real=root_real,
                 max_total_size=max_total_size,
                 max_file_size=max_file_size,
                 max_file_count=max_file_count,
@@ -134,6 +149,7 @@ def _validate_members(
     members: list[zipfile.ZipInfo],
     *,
     dest_real: Path,
+    root_real: Path,
     max_total_size: int,
     max_file_size: int,
     max_file_count: int,
@@ -147,6 +163,7 @@ def _validate_members(
         _reject_disallowed_entry_type(m)
         _reject_absolute_path(m)
         _reject_path_traversal(m, dest_real=dest_real)
+        _reject_outside_root(m, dest_real=dest_real, root_real=root_real)
         _reject_oversized_member(m, max_file_size=max_file_size)
         _reject_compression_bomb(m, max_ratio=max_compression_ratio)
 
@@ -188,6 +205,22 @@ def _reject_path_traversal(m: zipfile.ZipInfo, *, dest_real: Path) -> None:
         target.relative_to(dest_real)
     except ValueError as exc:
         raise UnsafeArchiveError(f"path traversal in archive: {m.filename!r} escapes {dest_real}") from exc
+
+
+def _is_top_level_macos_metadata(m: zipfile.ZipInfo) -> bool:
+    name = m.filename.replace("\\", "/")
+    return name == ".DS_Store" or name.split("/", 1)[0] == "__MACOSX"
+
+
+def _reject_outside_root(m: zipfile.ZipInfo, *, dest_real: Path, root_real: Path) -> None:
+    if root_real == dest_real:
+        return
+    # ZipFile.extract drops ".." components instead of resolving them, so a
+    # name that resolves inside the root can still be written outside it.
+    if ".." in m.filename.replace("\\", "/").split("/"):
+        raise UnsafeArchiveError(f"archive entry {m.filename!r} contains '..' and is outside required root {root_real}")
+    if not (dest_real / m.filename).resolve().is_relative_to(root_real):
+        raise UnsafeArchiveError(f"archive entry {m.filename!r} is outside required root {root_real}")
 
 
 def _reject_oversized_member(m: zipfile.ZipInfo, *, max_file_size: int) -> None:

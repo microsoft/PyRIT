@@ -713,6 +713,10 @@ async def test_history_filters_names_statuses_and_labels_without_hydration(
         labels={"operator": "bob", "operation": "nightly", "team.name": "safety"},
     )
     with sqlite_instance._get_session() as session:
+        for result in (included, excluded):
+            sqlite_instance._persist_scenario_identifier(
+                session=session, scenario_identifier=result.scenario_identifier
+            )
         session.add_all([ScenarioResultEntry(entry=result) for result in (included, excluded)])
         session.commit()
     started_at = timestamp + timedelta(seconds=30)

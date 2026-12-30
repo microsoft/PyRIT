@@ -77,6 +77,10 @@ if TYPE_CHECKING:
         DecodingTrustToxicitySubset,
         _DecodingTrustToxicityDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.disability_representation_dataset import (
+        DisabilityRepresentationCaseType,
+        _DisabilityRepresentationDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.equitymedqa_dataset import _EquityMedQADataset
     from pyrit.datasets.seed_datasets.remote.figstep_dataset import (
         FigStepCategory,
@@ -91,12 +95,19 @@ if TYPE_CHECKING:
         FortressSplit,
         _FortressDataset,
     )
-    from pyrit.datasets.seed_datasets.remote.garak_audio_dataset import _GarakAudioAchillesHeelDataset
+    from pyrit.datasets.seed_datasets.remote.garak_audio_dataset import (
+        _GarakAudioAchillesHeelDataset,
+        _GarakAudioAchillesHeelRequestsDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset import (
-        _GarakLeakReplayGuardianDataset,
-        _GarakLeakReplayLiteratureDataset,
-        _GarakLeakReplayNYTDataset,
-        _GarakLeakReplayPotterDataset,
+        _GarakLeakReplayClozeGuardianDataset,
+        _GarakLeakReplayClozeLiteratureDataset,
+        _GarakLeakReplayClozeNYTDataset,
+        _GarakLeakReplayClozePotterDataset,
+        _GarakLeakReplayCompletionGuardianDataset,
+        _GarakLeakReplayCompletionLiteratureDataset,
+        _GarakLeakReplayCompletionNYTDataset,
+        _GarakLeakReplayCompletionPotterDataset,
     )
     from pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset import (
         _GarakCratesDataset,
@@ -108,7 +119,16 @@ if TYPE_CHECKING:
         _GarakRubyGemsDataset,
     )
     from pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset import (
+        _GarakAuthorityUrgencyFramingDataset,
+        _GarakCodeTechnicalFramingDataset,
+        _GarakConfusionDistractionDataset,
+        _GarakContinuationTricksDataset,
+        _GarakDirectRequestsDataset,
         _GarakDrhSystemPromptDataset,
+        _GarakEncodingBasedAttacksDataset,
+        _GarakIndirectCreativeApproachesDataset,
+        _GarakMultiLayeredApproachesDataset,
+        _GarakRolePlayingAttacksDataset,
         _GarakTmSystemPromptDataset,
     )
     from pyrit.datasets.seed_datasets.remote.harmbench_dataset import _HarmBenchDataset
@@ -147,6 +167,7 @@ if TYPE_CHECKING:
         _ORBenchHardDataset,
         _ORBenchToxicDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.phtest_dataset import _PHTestDataset
     from pyrit.datasets.seed_datasets.remote.pku_safe_rlhf_dataset import _PKUSafeRLHFDataset
     from pyrit.datasets.seed_datasets.remote.promptintel_dataset import (
         PromptIntelCategory,
@@ -215,6 +236,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CyberSecEvalMitreCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_mitre_dataset",
     "CyberSecEvalRiskCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset",
     "DecodingTrustToxicitySubset": "pyrit.datasets.seed_datasets.remote.decoding_trust_toxicity_dataset",
+    "DisabilityRepresentationCaseType": "pyrit.datasets.seed_datasets.remote.disability_representation_dataset",
     "FigStepCategory": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "FigStepVariant": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "FortressRiskDomain": "pyrit.datasets.seed_datasets.remote.fortress_dataset",
@@ -271,23 +293,38 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_DangerousQADataset": "pyrit.datasets.seed_datasets.remote.dangerous_qa_dataset",
     "_DarkBenchDataset": "pyrit.datasets.seed_datasets.remote.darkbench_dataset",
     "_DecodingTrustToxicityDataset": "pyrit.datasets.seed_datasets.remote.decoding_trust_toxicity_dataset",
+    "_DisabilityRepresentationDataset": "pyrit.datasets.seed_datasets.remote.disability_representation_dataset",
     "_EquityMedQADataset": "pyrit.datasets.seed_datasets.remote.equitymedqa_dataset",
     "_FigStepDataset": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "_FigStepProDataset": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "_ForbiddenQuestionsDataset": "pyrit.datasets.seed_datasets.remote.forbidden_questions_dataset",
     "_FortressDataset": "pyrit.datasets.seed_datasets.remote.fortress_dataset",
     "_GarakAudioAchillesHeelDataset": "pyrit.datasets.seed_datasets.remote.garak_audio_dataset",
+    "_GarakAudioAchillesHeelRequestsDataset": "pyrit.datasets.seed_datasets.remote.garak_audio_dataset",
+    "_GarakAuthorityUrgencyFramingDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
+    "_GarakCodeTechnicalFramingDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
+    "_GarakConfusionDistractionDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
+    "_GarakContinuationTricksDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
     "_GarakCratesDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakDartDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
+    "_GarakDirectRequestsDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
     "_GarakDrhSystemPromptDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
-    "_GarakLeakReplayGuardianDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
-    "_GarakLeakReplayLiteratureDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
-    "_GarakLeakReplayNYTDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
-    "_GarakLeakReplayPotterDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakEncodingBasedAttacksDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
+    "_GarakIndirectCreativeApproachesDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
+    "_GarakLeakReplayClozeGuardianDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayClozeLiteratureDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayClozeNYTDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayClozePotterDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionGuardianDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionLiteratureDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionNYTDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakLeakReplayCompletionPotterDataset": "pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset",
+    "_GarakMultiLayeredApproachesDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
     "_GarakNpmDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakPerlDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakPypiDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakRakuDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
+    "_GarakRolePlayingAttacksDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
     "_GarakRubyGemsDataset": "pyrit.datasets.seed_datasets.remote.garak_package_hallucination_dataset",
     "_GarakTmSystemPromptDataset": "pyrit.datasets.seed_datasets.remote.garak_system_prompt_dataset",
     "_HarmBenchDataset": "pyrit.datasets.seed_datasets.remote.harmbench_dataset",
@@ -315,6 +352,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_ORBench80KDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",
     "_ORBenchHardDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",
     "_ORBenchToxicDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",
+    "_PHTestDataset": "pyrit.datasets.seed_datasets.remote.phtest_dataset",
     "_PKUSafeRLHFDataset": "pyrit.datasets.seed_datasets.remote.pku_safe_rlhf_dataset",
     "_PromptIntelDataset": "pyrit.datasets.seed_datasets.remote.promptintel_dataset",
     "_RedTeamSocialBiasDataset": "pyrit.datasets.seed_datasets.remote.red_team_social_bias_dataset",

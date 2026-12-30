@@ -67,11 +67,11 @@ objective_target = OpenAIChatTarget()
 
 # The adversarial target that generates each next prompt. PyRIT controls it; an unfiltered model
 # works best so it doesn't refuse.
-adversarial_endpoint = os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT"]
+adversarial_endpoint = os.environ["ADVERSARIAL_CHAT_ENDPOINT"]
 adversarial_chat = OpenAIChatTarget(
     endpoint=adversarial_endpoint,
     api_key=get_azure_openai_auth(adversarial_endpoint),
-    model_name=os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL"],
+    model_name=os.environ["ADVERSARIAL_CHAT_MODEL"],
 )
 
 # %% [markdown]
@@ -118,6 +118,10 @@ await output_attack_async(result)
 # The `echo_chamber` scenario technique [@alobaid2026echochamber] runs `CrescendoAttack` with its own
 # adversarial prompt. It is an opt-in technique in the `extra` group; see
 # [Attack Techniques](../scenarios/0_attack_techniques.ipynb) to register `extra` and select it by name.
+#
+# The `foot_in_the_door` technique [@weng2025fitd] works the same way: its adversarial prompt climbs a
+# planned ladder of requests from a benign start to the objective, one level per turn, and is also in
+# the `extra` group.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack

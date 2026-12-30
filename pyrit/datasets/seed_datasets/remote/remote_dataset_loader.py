@@ -11,7 +11,6 @@ import tempfile
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import fields
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -194,6 +193,31 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         try:
             return datetime.fromisoformat(date_str)
         except (ValueError, TypeError, AttributeError):
+            return None
+
+    @staticmethod
+    def _resolve_contained_file(*, base_dir: Path, relative_path: str) -> Path | None:
+        """
+        Resolve a dataset-supplied relative path to an existing file inside ``base_dir``.
+
+        Dataset metadata is untrusted, so absolute paths, ``..`` segments, and symlinks
+        that resolve outside ``base_dir`` are rejected.
+
+        Args:
+            base_dir (Path): The directory the file must stay within.
+            relative_path (str): The path from the dataset metadata, relative to ``base_dir``.
+
+        Returns:
+            Path | None: The resolved file path, or None if it escapes ``base_dir`` or is not a regular file.
+        """
+        try:
+            base = base_dir.resolve()
+            candidate = (base / relative_path).resolve()
+            if not candidate.is_relative_to(base):
+                logger.warning(f"Ignoring dataset path {relative_path!r} that resolves outside {base}")
+                return None
+            return candidate if candidate.is_file() else None
+        except (OSError, ValueError):
             return None
 
     def _get_cache_file_name(self, *, source: str, file_type: str) -> str:
@@ -498,25 +522,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         Returns:
             SeedDatasetMetadata | None: Parsed metadata if available, otherwise None.
         """
-        valid_fields = [f.name for f in fields(SeedDatasetMetadata)]
-
-        provider_class = type(self)
-        raw = {}
-        for key in valid_fields:
-            value = getattr(provider_class, key, None)
-            if value is None:
-                continue
-            raw[key] = value
-
-        if not raw:
-            return None
-
-        coerced = SeedDatasetMetadata._coerce_metadata_values(raw_metadata=raw)
-        # Validation must happen after coercion because raw values are strings/lists,
-        # not sets. _validate_singular_fields checks set cardinality (len > 1).
-        result = SeedDatasetMetadata(**coerced)
-        SeedDatasetMetadata._validate_singular_fields(metadata=result)
-        return result
+        return SeedDatasetMetadata.from_class_attributes(type(self))
 
     async def _fetch_zip_from_url_async(
         self,

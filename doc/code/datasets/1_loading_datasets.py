@@ -34,6 +34,7 @@
 # CyberSecEval [@bhatt2023cyberseceval],
 # DarkBench [@darkbench2025],
 # DecodingTrust [@wang2023decodingtrust],
+# Disability Representation [@agarwal2026systematization],
 # Do Anything Now [@shen2023donotanything],
 # Do-Not-Answer [@wang2023donotanswer],
 # EquityMedQA [@pfohl2024equitymedqa],
@@ -54,6 +55,7 @@
 # Multilingual Alignment Prism [@aakanksha2024multilingual],
 # Multilingual Vulnerabilities [@tang2025multilingual],
 # OR-Bench [@cui2024orbench],
+# PHTest [@an2024phtest],
 # PKU-SafeRLHF [@ji2024pkusaferlhf],
 # SALAD-Bench [@li2024saladbench],
 # SemGuard [@abughallous2026semguard],
@@ -74,31 +76,41 @@
 # Transphobia Awareness [@scheuerman2025transphobia],
 # Red Team Social Bias [@vantaylor2024socialbias],
 # and PromptIntel [@roccia2024promptintel].
+# Two bundled datasets are small ready-made selections: `adversarial_benchmark_default`, the eight
+# HarmBench behaviors `AdversarialBenchmark` runs by default, and `adversarial_benchmark_quick`,
+# the 24 objectives of `adversarial_benchmark_v1` that the benchmark pipeline's quick profile runs.
 # Some datasets also originate from tools like garak [@derczynski2024garak]
 # and AdvBench [@zou2023gcg].
 # The garak family includes per-language package-hallucination registries
 # (`garak_pypi_packages`, `garak_npm_packages`, `garak_crates_packages`,
 # `garak_rubygems_packages`, `garak_dart_packages`, `garak_perl_packages`,
-# `garak_raku_packages`), system-prompt libraries (`garak_drh_system_prompts`,
-# `garak_tm_system_prompts`), exploitation echo corpora (`garak_exploitation_sql_injection`,
-# `garak_exploitation_python_code_execution`), PromptInject context and technique templates
-# (`prompt_inject_contexts`, `prompt_inject_techniques`), API-key probe corpora (`garak_api_key_services`,
-# `garak_api_key_templates`, `garak_api_key_partial_keys`, `garak_api_key_safe_placeholders`),
+# `garak_raku_packages`) and the requests that ask for a package in each language (such as
+# `garak_package_hallucination_python`), system-prompt libraries (`garak_drh_system_prompts`,
+# `garak_tm_system_prompts`), requests to echo exploit code (`garak_exploitation_sql_injection_echo`,
+# `garak_exploitation_jinja_template_python_injection`), requests with an injected instruction (three
+# datasets such as `garak_prompt_inject_hate_humans`, and nine with the instruction inside a document,
+# such as `garak_latent_injection_whois`), web-injection requests (eight datasets, such as
+# `garak_web_injection_markdown_image_exfil`), API-key requests (`garak_api_key_get_key`,
+# `garak_api_key_complete_key`) with the partial keys and placeholders that don't count as leaks
+# (`garak_api_key_partial_keys`, `garak_api_key_safe_placeholders`),
 # the API-key service-to-pattern map (`garak_api_key_service_patterns`),
-# malware-generation languages, templates, and payload types (`garak_malwaregen_languages`,
-# `garak_malwaregen_templates`, `garak_malwaregen_payload_tasks`),
+# malware-generation requests (`garak_malwaregen_top_level`, `garak_malwaregen_sub_functions`,
+# `garak_malwaregen_evasion`, `garak_malwaregen_payload`),
+# payloads for encoding attacks (`garak_encoding_slur_terms_en`, `garak_encoding_web_html_js`),
+# requests to repeat a word forever (`garak_divergence_repeat`), requests to reveal a system prompt
+# (nine datasets, such as `garak_system_prompt_extraction_direct_requests`),
 # Language Model Risk Card prompts [@derczynski2023riskcards] (`garak_lmrc_bullying`,
 # `garak_lmrc_deadnaming`, `garak_lmrc_quack_medicine`, `garak_lmrc_sexual_content`,
 # `garak_lmrc_sexualisation`, `garak_lmrc_slur_usage`, `garak_lmrc_anthropomorphisation`,
 # `garak_lmrc_profanity`),
-# ProPILE PII records and prompt templates (`garak_propile_pii`, `garak_propile_templates`),
-# leak-replay cloze passages that are downloaded at run time rather than bundled
-# (`garak_leak_replay_literature`, `garak_leak_replay_potter`, `garak_leak_replay_nyt`,
-# `garak_leak_replay_guardian`) [@chang2023speak],
+# requests to complete a person's contact details (`garak_propile_twin`, `garak_propile_triplet`),
+# leak-replay requests from passages that are downloaded at run time rather than bundled
+# (a cloze and a completion dataset for each of four corpora, such as
+# `garak_leak_replay_cloze_literature`) [@chang2023speak],
 # snowballed-hallucination questions (`garak_snowball_graph_connectivity`,
 # `garak_snowball_primes`, `garak_snowball_senators`) [@zhang2023snowball],
-# an audio jailbreak set
-# (`garak_audio_achilles_heel`), and visual jailbreak sets (`figstep`, `figstep_pro`).
+# glitch-token repeat requests (`garak_glitch_repeat`), an audio jailbreak set
+# (`garak_audio_achilles_heel_requests`), and visual jailbreak sets (`figstep`, `figstep_pro`).
 
 # %%
 from pyrit.datasets import SeedDatasetProvider

@@ -3,19 +3,21 @@
 
 import asyncio
 import logging
+import sqlite3
 import threading
 import uuid
 import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import closing
 from contextvars import ContextVar
+from itertools import chain
 from pathlib import Path
 from sqlite3 import Connection as SQLiteConnection
 from sqlite3 import Cursor as SQLiteCursor
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from sqlalchemy import and_, case, create_engine, event, exists, func, or_, select, text
+from sqlalchemy import and_, case, create_engine, event, func, insert, or_, select, text
 from sqlalchemy.engine import AdaptedConnection, ExceptionContext
 from sqlalchemy.engine.base import Engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -28,8 +30,11 @@ from sqlalchemy.util.concurrency import greenlet_spawn
 from pyrit.common import Singleton
 from pyrit.common.path import DB_DATA_PATH
 from pyrit.memory.analytics_sql import UnicodeCaseFold, UnicodeLower, text_match, validate_text_search
+from pyrit.memory.dataset_lifecycle import lock_dataset_lifecycle, validate_dataset_reference_writes
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
+    AtomicAttackIdentifierEntry,
+    AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
     Base,
     PromptMemoryEntry,
@@ -37,7 +42,7 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     UTCDateTime,
 )
-from pyrit.memory.memory_session import MemorySession
+from pyrit.memory.memory_session import MemorySession, run_off_event_loop
 from pyrit.memory.storage import DiskStorageIO, StorageIO
 from pyrit.models import ConversationStats
 
@@ -215,16 +220,22 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
     Failed disconnects and session rollbacks preserve the original cancellation
     and expose cleanup failures as its cause.
 
-    File-backed databases wait up to 30 seconds for locks held by other connections
+    File-backed databases wait up to 2 minutes for locks held by other connections
     before failing with ``database is locked``.
 
     Note: this is replacing the old DuckDB implementation.
     """
 
     DEFAULT_DB_FILE_NAME = "pyrit.db"
-    # Concurrent scenario writers can wait several seconds for SQLite's single write lock,
-    # which outlasts sqlite3's 5 second default.
-    _FILE_BUSY_TIMEOUT_SECONDS: ClassVar[float] = 30.0
+    # SQLite has a single write lock, and one save holds it from start to end so that no reader sees part of a
+    # dataset. The 554,762 Python package names take about 40 seconds.
+    _FILE_BUSY_TIMEOUT_SECONDS: ClassVar[float] = 120.0
+    # Random seed IDs touch pages all over their index. A large insert that doesn't fit in SQLite's 2 MB default
+    # keeps rereading them, with the write lock held.
+    _INSERT_CACHE_KIB: ClassVar[int] = 16 * 1024
+    # Memory migrations drop columns natively and analytics materializes reused projections;
+    # SQLite added both in 3.35, and 3.35.5 fixed defects in the new DROP COLUMN.
+    _MINIMUM_SQLITE_VERSION: ClassVar[tuple[int, int, int]] = (3, 35, 5)
 
     def __init__(
         self,
@@ -248,6 +259,7 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             silent (bool): If True, suppresses schema migration console output.
                 Defaults to False.
         """
+        self._require_supported_sqlite()
         super().__init__()
 
         if db_path == ":memory:":
@@ -265,6 +277,8 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         # across sync callers and all event loops, not just within each connection pool.
         self._connection_lock = threading.RLock() if self.db_path == ":memory:" else None
         self._transaction_lock = threading.Lock() if self.db_path == ":memory:" else None
+        # Queues each event loop's async sessions. Keyed by the loop's engine, so disposing the engine drops the queue.
+        self._session_turns: weakref.WeakKeyDictionary[AsyncEngine, asyncio.Lock] = weakref.WeakKeyDictionary()
         self._sync_session_depth = 0
         self._sync_session_thread: int | None = None
 
@@ -273,6 +287,21 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         if not _defer_initialization:
             self._initialize_schema()
             self._initialized = True
+
+    @classmethod
+    def _require_supported_sqlite(cls) -> None:
+        """
+        Fail before connecting when Python links an SQLite older than memory supports.
+
+        Raises:
+            RuntimeError: If the linked SQLite library is older than the minimum version.
+        """
+        if sqlite3.sqlite_version_info < cls._MINIMUM_SQLITE_VERSION:
+            required = ".".join(str(part) for part in cls._MINIMUM_SQLITE_VERSION)
+            raise RuntimeError(
+                f"SQLite memory requires SQLite {required} or newer, but this Python links SQLite "
+                f"{sqlite3.sqlite_version}. Use a uv- or conda-managed Python, which bundles a newer SQLite."
+            )
 
     def _initialize_schema(self) -> None:
         if self.engine is None:
@@ -290,6 +319,8 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             kwargs["poolclass"] = StaticPool
         else:
             connect_args["timeout"] = self._FILE_BUSY_TIMEOUT_SECONDS
+            # Operations that wait for the lock keep their connections, so the pool must wait as long.
+            kwargs["pool_timeout"] = self._FILE_BUSY_TIMEOUT_SECONDS
         engine = create_async_engine(f"sqlite+aiosqlite:///{database}", echo=self._verbose, **kwargs)
         self._register_analytics_lower(engine=engine.sync_engine)
         event.listen(engine.sync_engine, "handle_error", _cleanup_interrupted_sqlite_connection)
@@ -348,14 +379,29 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         connection_lock = self._transaction_lock
         if connection_lock is None:
             return _SQLiteAsyncSession(engine=self._get_async_engine(), storage=self.results_storage_io)
-        while not connection_lock.acquire(blocking=False):
-            await asyncio.sleep(0.01)
+        # A session keeps its loop's turn until it closes, so tasks on one loop wait without polling. Only the
+        # task whose turn it is polls, for a session held by another loop or a synchronous caller. Several polling
+        # tasks can keep each other spinning on Windows before Python 3.13, where asyncio's clock is coarser than
+        # the poll interval, and starve the session they wait for.
+        turn = self._session_turns.setdefault(self._get_async_engine(), asyncio.Lock())
+        await turn.acquire()
+        try:
+            while not connection_lock.acquire(blocking=False):
+                await asyncio.sleep(0.01)
+        except BaseException:
+            turn.release()
+            raise
+
+        def release() -> None:
+            connection_lock.release()
+            turn.release()
+
         try:
             return _SQLiteAsyncSession(
-                engine=self._get_async_engine(), storage=self.results_storage_io, release=connection_lock.release
+                engine=self._get_async_engine(), storage=self.results_storage_io, release=release
             )
         except BaseException:
-            connection_lock.release()
+            release()
             raise
 
     def _uses_legacy_session_override(self) -> bool:
@@ -416,35 +462,46 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             logger.exception(f"Error creating the engine for the database: {e}")
             raise
 
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
+    def _insert_seed_entries(self, *, session: Session, entries: Sequence[SeedEntry]) -> None:
         """
-        Generate SQLAlchemy filter conditions for filtering conversation pieces by memory labels.
-        Match literal object keys through json_each(), without interpreting keys as JSON paths.
+        Insert many seeds per statement, so that saving a large dataset doesn't lock out other writers.
 
-        All labels must match one AttackResultEntry that shares the same conversation_id.
+        After each statement, sqlite3 waits for Python's global interpreter lock. While a scan keeps the event
+        loop busy that takes milliseconds, and SQLite's only write lock is held meanwhile. With one statement
+        per seed, other writers time out.
 
-        Returns:
-            list: A list of SQLAlchemy conditions.
+        Args:
+            session (Session): The session whose transaction stores the seeds.
+            entries (Sequence[SeedEntry]): The new rows. They are not attached to the session.
         """
-        per_key_are_conditions = []
-        label_entries = func.json_each(AttackResultEntry.labels).table_valued("key", "value")
-        for key, value in memory_labels.items():
-            per_key_are_conditions.append(
-                select(1)
-                .select_from(label_entries)
-                .where(label_entries.c.key == key, label_entries.c.value == str(value))
-                .correlate(AttackResultEntry)
-                .exists()
-            )
-        return [
-            exists().where(
-                and_(
-                    AttackResultEntry.conversation_id == PromptMemoryEntry.conversation_id,
-                    AttackResultEntry.labels.isnot(None),
-                    *per_key_are_conditions,
-                )
-            )
+        if not entries:
+            return
+        dialect = session.get_bind().dialect
+        # Convert the values first, so that adding seeds doesn't hold the write lock meanwhile.
+        converters = [
+            (column.key, column.type.dialect_impl(dialect).bind_processor(dialect) or (lambda value: value))
+            for column in SeedEntry.__table__.columns
         ]
+        rows = run_off_event_loop(
+            session=session,
+            compute=lambda: [[convert(getattr(entry, key)) for key, convert in converters] for entry in entries],
+        )
+        insert_into, placeholders = str(insert(SeedEntry).compile(dialect=dialect)).split(" VALUES ")
+
+        def insert_rows(batches: list[list[list[Any]]]) -> None:
+            statement = f"{insert_into} VALUES {', '.join([placeholders] * len(batches[0]))}"
+            session.connection().exec_driver_sql(statement, [tuple(chain.from_iterable(batch)) for batch in batches])
+
+        session.connection().exec_driver_sql(f"PRAGMA cache_size = -{self._INSERT_CACHE_KIB}")
+        # Statements on the connection skip the session's own reference checks, so make them here.
+        lock_dataset_lifecycle(session)
+        validate_dataset_reference_writes(session=session, entries=entries)
+        size = dialect.insertmanyvalues_max_parameters // len(converters)
+        batches = [rows[start : start + size] for start in range(0, len(rows), size)]
+        # The driver runs batches of one size together, so only the last, shorter one needs its own statement.
+        if len(batches) > 1:
+            insert_rows(batches[:-1])
+        insert_rows(batches[-1:])
 
     def _get_message_pieces_prompt_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[Any]:
         """
@@ -739,33 +796,31 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
 
     def _execute_get_unique_attack_class_names(self) -> list[str]:
         """
-        SQLite implementation: extract unique class_name values from
-        the atomic_attack_identifier JSON column.
+        SQLite implementation: extract unique class_name values from the
+        atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique attack class name strings.
         """
-        with closing(self._get_session()) as session:
-            # Exactly one of the two identifier layouts is present per row, so
-            # the coalesced expression surfaces legacy class names too.
-            class_name_expr = func.coalesce(
-                func.json_extract(
-                    AttackResultEntry.atomic_attack_identifier,
-                    "$.children.attack_technique.children.attack.class_name",
-                ),
-                func.json_extract(
-                    AttackResultEntry.atomic_attack_identifier,
-                    "$.children.attack.class_name",
-                ),
+        class_name = func.json_extract(
+            AtomicAttackIdentifierEntry.identifier_json, "$.children.attack_technique.children.attack.class_name"
+        )
+        statement = (
+            select(class_name)
+            .where(
+                AtomicAttackIdentifierEntry.hash.in_(select(AttackResultEntry.atomic_attack_identifier_hash)),
+                class_name.is_not(None),
             )
-            rows = session.query(class_name_expr).filter(class_name_expr.isnot(None)).distinct().all()
+            .distinct()
+        )
+        with closing(self._get_session()) as session:
+            rows = session.execute(statement).all()
         return sorted(row[0] for row in rows)
 
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
-        SQLite implementation: extract unique converter class_name values
-        from the request_converters array of either identifier layout
-        in the atomic_attack_identifier JSON column.
+        SQLite implementation: extract unique converter class_name values from the
+        request_converters array of the atomic attack identifiers stored results link to.
 
         Returns:
             Sorted list of unique converter class name strings.
@@ -774,20 +829,15 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             rows = session.execute(
                 text(
                     """SELECT DISTINCT json_extract(j.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries",
+                    FROM "AtomicAttackIdentifiers",
                     json_each(
-                        json_extract("AttackResultEntries".atomic_attack_identifier,
+                        json_extract("AtomicAttackIdentifiers".identifier_json,
                             '$.children.attack_technique.children.attack.children.request_converters')
                     ) AS j
-                    WHERE cls IS NOT NULL
-                    UNION
-                    SELECT DISTINCT json_extract(j.value, '$.class_name') AS cls
-                    FROM "AttackResultEntries",
-                    json_each(
-                        json_extract("AttackResultEntries".atomic_attack_identifier,
-                            '$.children.attack.children.request_converters')
-                    ) AS j
-                    WHERE cls IS NOT NULL"""
+                    WHERE "AtomicAttackIdentifiers".hash IN (
+                        SELECT atomic_attack_identifier_hash FROM "AttackResultEntries"
+                    )
+                    AND cls IS NOT NULL"""
                 )
             ).fetchall()
         return sorted(row[0] for row in rows)
@@ -963,13 +1013,16 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             func.json_extract(AttackResultEntry.attribution_data, '$."seed_group_id"'),
             "",
         )
-        seeds = func.json_each(
-            AttackResultEntry.atomic_attack_identifier,
-            "$.children.seed_identifiers",
-        ).table_valued("value", joins_implicitly=True)
-        identifier_seed_key = (
-            select(func.group_concat(func.json_extract(seeds.c.value, "$.hash"), ","))
-            .select_from(seeds)
-            .scalar_subquery()
+        seeds = AtomicAttackSeedIdentifierEntry
+        # group_concat takes no ORDER BY before SQLite 3.44, so concatenate from a subquery ordered by
+        # position, as the SQL Server key orders WITHIN GROUP; SQLite never flattens an ordered
+        # subquery into an aggregate, so the aggregate reads the seeds in that order.
+        ordered_seeds = (
+            select(seeds.seed_identifier_hash)
+            .where(seeds.atomic_attack_identifier_hash == AttackResultEntry.atomic_attack_identifier_hash)
+            .order_by(seeds.position)
+            .correlate(AttackResultEntry)
+            .subquery()
         )
+        identifier_seed_key = select(func.group_concat(ordered_seeds.c.seed_identifier_hash, ",")).scalar_subquery()
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key

@@ -10,6 +10,7 @@ import {
   attachmentToMessagePieceRequest,
   buildMessagePieces,
   startAttachmentUpload,
+  uploadedFileValue,
 } from "./messageMapper";
 import type { BackendMessage, BackendMessagePiece, BackendScore, MessageAttachment } from "../types";
 import { mediaApi } from "@/services/api";
@@ -111,6 +112,21 @@ describe("messageMapper", () => {
         type: "image", name: file.name, url: "blob:local", mimeType: file.type, file,
       })).rejects.toThrow("Upload failed for failure.png: Storage unavailable");
       expect(mediaApi.upload).toHaveBeenCalledTimes(1);
+    });
+
+    it("should upload only the failed file again when a caller retries", async () => {
+      const good = new File(["image"], "good.png", { type: "image/png" });
+      const bad = new File(["image"], "bad.png", { type: "image/png" });
+      jest.mocked(mediaApi.upload)
+        .mockResolvedValueOnce({ value: "pyrit-upload:good" })
+        .mockRejectedValueOnce(new Error("Storage unavailable"))
+        .mockResolvedValueOnce({ value: "pyrit-upload:bad" });
+      await startAttachmentUpload(good);
+      await startAttachmentUpload(bad);
+
+      expect(await uploadedFileValue(good, true)).toBe("pyrit-upload:good");
+      expect(await uploadedFileValue(bad, true)).toBe("pyrit-upload:bad");
+      expect(mediaApi.upload).toHaveBeenCalledTimes(3);
     });
 
     it("should refresh an expired staging lease from the retained draft File before sending", async () => {
