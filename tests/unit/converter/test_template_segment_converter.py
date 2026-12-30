@@ -202,3 +202,10 @@ def test_template_segment_converter_init_conditional_parameter():
     """A parameter referenced only in a conditional is still referenced, so it is allowed."""
     template = SeedPrompt(value="{{ part1 }}{% if part2 %}{{ part2 }}{% endif %}", parameters=["part1", "part2"])
     TemplateSegmentConverter(prompt_template=template)
+
+
+def test_template_segment_converter_init_invalid_template_syntax():
+    """Invalid template syntax is rejected."""
+    template = SeedPrompt(value="{{ part1 }} {{ part2", parameters=["part1", "part2"])
+    with pytest.raises(ValueError, match="Error validating template parameters: Invalid prompt template"):
+        TemplateSegmentConverter(prompt_template=template)
