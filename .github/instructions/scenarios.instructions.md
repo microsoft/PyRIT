@@ -86,7 +86,7 @@ result = await ScenarioRunner(scenario).run_async()
 `await runner.prepare_async()` builds and saves the run without sending anything, and
 `ScenarioRunner(scenario, scenario_result_id=...)` resumes one.
 
-`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
+`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` / `scenario_error_policy` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` (deprecated) / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
 
 `trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
 included, that many times. The runner copies each one per trial (`_trial_{n}` name suffix, the same
@@ -95,6 +95,10 @@ an objective once, succeeding if any trial does. Never loop over trials in a bui
 `TRIALS_PER_OBJECTIVE` for a different default. A scenario that keys saved state by atomic attack
 name lists the parameter in `UNSUPPORTED_PARAMETERS` (see `AdaptiveScenario`); when only an option
 does, reject trials with that option instead (see `AdversarialBenchmark` with `use_cached`).
+
+`scenario_error_policy` (a `ScenarioErrorPolicy`) is the only setting for errors, and the runner applies
+it. Never add another error or retry setting to a scenario. The runner skips a broken technique by
+`AtomicAttack.technique_name`, so give every atomic attack its technique's name.
 
 `incompatible_technique_policy` accepts `skip` (default) or `raise`; `None` uses
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix

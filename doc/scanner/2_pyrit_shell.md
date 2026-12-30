@@ -98,8 +98,8 @@ pyrit> run technique.sweep --target my_target --initializers target scorer --dat
 ### With Runtime Parameters
 
 ```bash
-# Set concurrency and retries
-pyrit> run foundry.red_team_agent --target my_target --initializers target --max-concurrency 10 --max-retries 3
+# Set concurrency, and allow more errors before the run stops
+pyrit> run foundry.red_team_agent --target my_target --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=10
 
 # Add memory labels for tracking
 pyrit> run garak.encoding --target my_target --initializers target --memory-labels '{"experiment":"test1","version":"v2"}'
@@ -126,7 +126,7 @@ and is otherwise kept as a plain name.
 --adversarial-target <name>               Adversarial target name
 --techniques, -t <t1> <t2> ...            Technique names (append ':converter.<name>' to attach converters)
 --max-concurrency <N>                     Maximum concurrent operations
---max-retries <N>                         Budget of unplanned failures before the run fails
+--scenario-error-policy KEY=VALUE ...     When to stop, or skip a technique, because of errors
 --memory-labels <JSON>                    JSON string of labels
 --operation-id <UUID>                     Saved Operation ID (see list-operations)
 --datasets <name> ...                     Datasets to draw objectives from
