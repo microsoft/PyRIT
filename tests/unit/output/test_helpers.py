@@ -44,6 +44,7 @@ from pyrit.output.finding_report.html import HtmlFindingReportPrinter
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import FindingReport, FindingReportEntry, FindingReportField
 from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter
+from pyrit.output.scorer_selection.html import HtmlScorerSelectionReportPrinter
 from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
 
 # --- get_default_sink tests ---
@@ -373,6 +374,14 @@ async def test_output_scorer_selection_report_async_writes_pretty_to_the_sink():
     await output_scorer_selection_report_async(ScorerSelectionReport(), format="pretty", sink=sink)
 
     assert sink.written == [await PrettyScorerSelectionReportPrinter().render_async(ScorerSelectionReport())]
+
+
+async def test_output_scorer_selection_report_async_writes_html_to_the_sink():
+    sink = _RecordingSink()
+
+    await output_scorer_selection_report_async(ScorerSelectionReport(), format="html", sink=sink)
+
+    assert sink.written == [await HtmlScorerSelectionReportPrinter().render_async(ScorerSelectionReport())]
 
 
 async def test_output_scorer_selection_report_async_rejects_other_formats():
