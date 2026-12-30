@@ -163,8 +163,9 @@ Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
 
 Each dataset the scan draws from is a chip with how many seed groups it holds, and
-**Add dataset** offers the scenario's datasets that are in memory. Load another one
-from Datasets first; a dataset you remove can be added again from the same picker.
+**Add dataset** offers the scenario's default datasets and any others it can use that
+are in memory. Load another one from Datasets first; a dataset you remove can be added
+again from the same picker.
 To open a scanner with
 datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
