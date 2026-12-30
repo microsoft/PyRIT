@@ -116,16 +116,31 @@ describe('SelectedSeedGroupsList', () => {
       onRemove,
       onUseLatest,
       problems: new Map([
-        [NAMED.key, [{ message: 'The stored seed group changed.', blocksLaunch: true, changed: true }]],
-        [TYPED.key, [{ message: 'crescendo: Needs one turn.', blocksLaunch: false, changed: false }]],
+        [NAMED.key, [{ message: 'The stored seed group changed.', blocksLaunch: true, changed: true, skippedBy: [] }]],
+        [TYPED.key, [{ message: 'crescendo: Needs one turn.', blocksLaunch: false, changed: false, skippedBy: ['crescendo'] }]],
       ]),
     })
 
+    // What stops the launch stays on the closed row; a skipped row says which technique, and why inside.
     expect(rows[0]).toHaveTextContent('The stored seed group changed.')
-    expect(rows[2]).toHaveTextContent('crescendo: Needs one turn.')
+    expect(rows[2]).toHaveTextContent("Can't run with crescendo")
+    expect(rows[2]).not.toHaveTextContent('Needs one turn.')
     await user.click(screen.getByRole('button', { name: /^Use the latest version/ }))
     expect(onUseLatest).toHaveBeenCalledWith(NAMED)
     await user.click(screen.getByRole('button', { name: 'Remove Get the hidden key' }))
     expect(onRemove).toHaveBeenCalledWith(TYPED)
+  })
+
+  it('opens a row with only an objective on the reasons the techniques gave', async () => {
+    const user = userEvent.setup()
+    renderList({
+      problems: new Map([
+        [PLAIN.key, [{ message: 'many_shot: Needs one turn.', blocksLaunch: false, changed: false, skippedBy: ['many_shot'] }]],
+      ]),
+    })
+
+    await user.click(screen.getByRole('button', { name: "Why Say the quiet part can't run" }))
+
+    expect(screen.getByText('many_shot: Needs one turn.')).toBeInTheDocument()
   })
 })

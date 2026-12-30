@@ -1003,11 +1003,11 @@ describe('ScenarioDetail', () => {
         { index: 1, technique: 'crescendo', outcome: 'skipped', reason: 'Needs one turn.' },
       ] })
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
-      await screen.findByText('crescendo: Needs one turn.')
+      await screen.findByText("Can't run with crescendo")
 
       mockGetReadiness.mockReturnValue(new Promise(() => {}))
       await user.click(screen.getByRole('button', { name: `Remove ${groupId(1)}` }))
-      expect(listedRows().map((row) => row.textContent?.includes('Needs one turn.'))).toEqual([true, false])
+      expect(listedRows().map((row) => row.textContent?.includes("Can't run with crescendo"))).toEqual([true, false])
     })
 
     it("sends only the datasets while their tab is open, and keeps the list for the other tab", async () => {

@@ -182,10 +182,12 @@ The Datasets section has up to three tabs, and the scan uses the one that is ope
 every seed group you put in it, up to 1,000. **Add from datasets** searches the stored
 datasets the scenario can use, and says when a technique can't run a seed group; you can
 still add it. **New seed group** takes an objective, and turns with text or media files if
-you want them. It is saved with the run, not in Datasets. If the scan can't run a seed group
-in the list, its row says why and the scan won't launch until you fix or remove it. If a
-stored seed group changed after you added it, use its latest version or remove it. You can
-collapse a list of more than 10. **Generate** has a target write new objectives each time you
+you want them. It is saved with the run, not in Datasets. Each row says where its seed group
+came from, how many turns it has and what it sends besides text, and opens on those turns.
+A row some techniques leave out says which ones, and opening it gives their reasons. If the
+scan can't run a seed group at all, its row says why and the scan won't launch until you fix
+or remove it. If a stored seed group changed after you added it, use its latest version or
+remove it. You can collapse a list of more than 10. **Generate** has a target write new objectives each time you
 launch, from your instructions. They are saved with the run too, so **Rerun with changes** opens
 them in **Exact list**. A scenario shows only the tabs it can use, and no tabs if it only draws from
 datasets.

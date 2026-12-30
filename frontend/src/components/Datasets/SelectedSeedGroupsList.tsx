@@ -3,7 +3,7 @@ import { useId, useRef, useState } from 'react'
 import {
   Badge, Button, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Tooltip, mergeClasses,
 } from '@fluentui/react-components'
-import { ChevronDownRegular, ChevronRightRegular, DismissRegular } from '@fluentui/react-icons'
+import { ChevronDownRegular, ChevronRightRegular, DismissRegular, WarningRegular } from '@fluentui/react-icons'
 
 import { MODALITY_LABELS } from '@/components/Config/targetFilters'
 import { useRuntime } from '@/hooks/useRuntime'
@@ -11,7 +11,9 @@ import { useSeedGroupDetail } from '@/hooks/useSeedGroups'
 import type { SeedGroupInput, SeedGroupInputTurn } from '@/types'
 
 import { AttachedPrompts } from './AttachedPrompts'
-import { exactSeedGroupName, type ExactSeedGroup, type ExactSeedGroupProblem } from './exactSeedGroups'
+import {
+  exactSeedGroupName, skippedTechniquesNote, type ExactSeedGroup, type ExactSeedGroupProblem,
+} from './exactSeedGroups'
 import SeedMedia from './SeedMedia'
 import { roleLabel } from './seedRows'
 import { useSeedTableStyles } from './SeedTable.styles'
@@ -41,11 +43,31 @@ interface SeedGroupProblemsProps {
   problems: readonly ExactSeedGroupProblem[]
 }
 
-/** Why a seed group can't run as it is, in red when the scan can't start with it. */
+/**
+ * What a row says about its seed group: what stops the scan in red, what a technique sends instead, and
+ * one amber line for the techniques that leave it out. Their reasons are longer than a row, so they
+ * wait in the row's own panel.
+ */
 export function SeedGroupProblems({ problems }: SeedGroupProblemsProps) {
   const styles = useSelectedSeedGroupsListStyles()
-  return problems.map(({ message, blocksLaunch }) => (
-    <Text key={message} block size={200} className={blocksLaunch ? styles.blockingProblem : styles.problem}>{message}</Text>
+  const skipped = skippedTechniquesNote(problems)
+  return (
+    <>
+      {problems.filter((problem) => problem.skippedBy.length === 0).map(({ message, blocksLaunch }) => (
+        <Text key={message} block size={200} className={blocksLaunch ? styles.blockingProblem : styles.problem}>{message}</Text>
+      ))}
+      {skipped !== null && (
+        <Text size={200} className={styles.skipped}><WarningRegular aria-hidden />{skipped}</Text>
+      )}
+    </>
+  )
+}
+
+/** Why each technique leaves the seed group out, in the words the scenario used. */
+function SkipReasons({ problems }: SeedGroupProblemsProps) {
+  const styles = useSelectedSeedGroupsListStyles()
+  return problems.filter((problem) => problem.skippedBy.length > 0).map(({ message }) => (
+    <Text key={message} block size={200} className={styles.problem}>{message}</Text>
   ))
 }
 
@@ -139,22 +161,24 @@ function SeedGroupRow({
   const { entry, stored } = seedGroup
   const typed = typedEntry(seedGroup)
   const name = exactSeedGroupName(seedGroup)
-  // A row with nothing but its objective has nothing to open.
+  // A row with nothing but its objective has nothing to open, unless a technique's reason waits there.
   const hasTurns = typed
     ? (typed.turns?.length ?? 0) > 0
     : (stored?.attached_prompts ?? 0) > 0 || (stored?.preview_media.length ?? 0) > 0
+  const skipped = problems.some((problem) => problem.skippedBy.length > 0)
+  const expandLabel = hasTurns ? `Turns for ${name}` : `Why ${name} can't run`
   // A stored row reads its seeds the first time it opens, as the Datasets page does.
   const detail = useSeedGroupDetail(
-    stored?.dataset_name ?? '', open && !typed && stored ? stored.group_id : null, false, runtime.generation,
+    stored?.dataset_name ?? '', open && hasTurns && !typed && stored ? stored.group_id : null, false, runtime.generation,
   )
   const firstTurn = typed?.turns?.find((turn) => turn.text)
   return (
     <>
-      <TableRow>
+      <TableRow className={problems.length > 0 ? styles.problemRow : undefined}>
         <TableCell className={mergeClasses(styles.cell, seedStyles.expanderColumn)}>
-          {hasTurns && <Button appearance="subtle" className={styles.button}
+          {(hasTurns || skipped) && <Button appearance="subtle" className={styles.button}
             icon={open ? <ChevronDownRegular /> : <ChevronRightRegular />}
-            aria-label={`Turns for ${name}`} aria-expanded={open} {...(open ? { 'aria-controls': panelId } : {})}
+            aria-label={expandLabel} aria-expanded={open} {...(open ? { 'aria-controls': panelId } : {})}
             onClick={() => { setOpen(!open) }} />}
         </TableCell>
         <TableCell className={styles.cell}>
@@ -183,7 +207,8 @@ function SeedGroupRow({
       </TableRow>
       {open && <TableRow id={panelId} className={seedStyles.attachedRow}>
         <TableCell colSpan={columns}>
-          {typed
+          <SkipReasons problems={problems} />
+          {!hasTurns ? null : typed
             ? <TypedTurns turns={typed.turns ?? []} previews={seedGroup.previews} />
             // The row shows the objective; every other seed, media included, is listed by turn.
             : stored && <AttachedPrompts item={{ ...stored, preview_media: [] }} detail={detail} search="" compact={false} />}

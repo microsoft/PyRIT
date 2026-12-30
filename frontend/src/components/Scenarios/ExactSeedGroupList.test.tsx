@@ -102,7 +102,7 @@ describe('ExactSeedGroupList', () => {
     renderList()
     await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
 
-    expect(await screen.findByRole('row', { name: /Objective 2/ })).toHaveTextContent('crescendo: Needs one turn.')
+    expect(await screen.findByRole('row', { name: /Objective 2/ })).toHaveTextContent("Can't run with crescendo")
     await user.click(screen.getByRole('checkbox', { name: 'Objective 1' }))
     await user.click(screen.getByRole('checkbox', { name: 'Objective 2' }))
     expect(list.map(({ entry }) => entry)).toEqual([
@@ -313,7 +313,7 @@ describe('ExactSeedGroupList', () => {
       { dataset_names: ['ds_a'], seed_types: ['objective'], limit: 20, data_types: [], harm_categories: [] },
       expect.any(AbortSignal),
     )
-    expect(screen.queryByText('crescendo: Needs one turn.')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Can't run with/)).not.toBeInTheDocument()
   })
 
   it.each([
@@ -427,7 +427,7 @@ describe('ExactSeedGroupList', () => {
   it('opens a collapsed list each time another row keeps the scan from launching', async () => {
     const user = userEvent.setup()
     const rows = Array.from({ length: 11 }, (_, index) => storedSeedGroup(summary(`${index + 1}`)))
-    const problem: ExactSeedGroupProblem = { message: 'Needs one turn.', blocksLaunch: true, changed: false }
+    const problem: ExactSeedGroupProblem = { message: 'Needs one turn.', blocksLaunch: true, changed: false, skippedBy: [] }
     const form = (blocked: readonly ExactSeedGroup[]) => (
       <FluentProvider theme={webLightTheme}>
         <Harness initial={rows} problems={new Map(rows.map((row) => [row.key, [{ ...problem, blocksLaunch: blocked.includes(row) }]]))} />
@@ -465,7 +465,7 @@ describe('ExactSeedGroupList', () => {
     const user = userEvent.setup()
     mockDetail.mockResolvedValue({ ...summary('1', { fingerprint: 'new', preview: 'Objective 1, edited' }), members: [] })
     const changed = storedSeedGroup(summary('1'))
-    const problem: ExactSeedGroupProblem = { message: 'The stored seed group changed.', blocksLaunch: true, changed: true }
+    const problem: ExactSeedGroupProblem = { message: 'The stored seed group changed.', blocksLaunch: true, changed: true, skippedBy: [] }
     renderList([changed, storedSeedGroup(summary('2'))], { problems: new Map([[changed.key, [problem]]]) })
 
     await user.click(screen.getByRole('button', { name: 'Use the latest version of Objective 1' }))

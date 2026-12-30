@@ -33,5 +33,13 @@ export const useSelectedSeedGroupsListStyles = makeStyles({
   actionsCell: { width: '3em' },
   problem: { color: tokens.colorNeutralForeground3 },
   blockingProblem: { color: tokens.colorPaletteRedForeground1 },
+  skipped: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalXXS,
+    color: tokens.colorPaletteDarkOrangeForeground1,
+  },
+  // A row something won't run stands out from the rest of the list.
+  problemRow: { backgroundColor: tokens.colorPaletteYellowBackground1 },
   button: { ...mobileTouchTarget },
 })

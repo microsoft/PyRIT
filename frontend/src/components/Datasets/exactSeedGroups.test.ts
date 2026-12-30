@@ -1,4 +1,7 @@
-import { exactSeedGroup, releaseSeedGroupPreviews, rowIssueProblems, techniqueSeedGroupNotes } from './exactSeedGroups'
+import {
+  exactSeedGroup, releaseSeedGroupPreviews, rowIssueProblems, skippedTechniquesNote, techniqueSeedGroupNotes,
+  type ExactSeedGroupProblem,
+} from './exactSeedGroups'
 
 describe('rowIssueProblems', () => {
   it('says each reason once after its techniques, with what blocks the scan first', () => {
@@ -10,10 +13,35 @@ describe('rowIssueProblems', () => {
       { index: 0, technique: 'role_play', outcome: 'skipped', reason: objectiveOnly },
       { index: 0, technique: null, outcome: 'rejected', reason: 'No selected technique can use it.' },
     ], 0)).toEqual([
-      { message: 'No selected technique can use it.', blocksLaunch: true, changed: false },
-      { message: `many_shot, role_play: ${objectiveOnly}`, blocksLaunch: false, changed: false },
-      { message: 'crescendo: Sends only the objective.', blocksLaunch: false, changed: false },
+      { message: 'No selected technique can use it.', blocksLaunch: true, changed: false, skippedBy: [] },
+      { message: `many_shot, role_play: ${objectiveOnly}`, blocksLaunch: false, changed: false, skippedBy: ['many_shot', 'role_play'] },
+      { message: 'crescendo: Sends only the objective.', blocksLaunch: false, changed: false, skippedBy: [] },
     ])
+  })
+})
+
+describe('skippedTechniquesNote', () => {
+  const skip = (...techniques: string[]): ExactSeedGroupProblem[] =>
+    techniques.map((technique) => ({
+      message: `${technique}: Technique accepts only an objective.`, blocksLaunch: false, changed: false,
+      skippedBy: [technique],
+    }))
+
+  it('names up to three techniques, then counts the rest', () => {
+    expect(skippedTechniquesNote(skip('many_shot'))).toBe("Can't run with many_shot")
+    expect(skippedTechniquesNote(skip('many_shot', 'flip'))).toBe("Can't run with many_shot and flip")
+    expect(skippedTechniquesNote(skip('many_shot', 'flip', 'code_attack')))
+      .toBe("Can't run with many_shot, flip and code_attack")
+    expect(skippedTechniquesNote(skip('code_attack', 'flip', 'many_shot', 'a', 'b', 'c', 'd', 'e')))
+      .toBe("Can't run with code_attack, flip, many_shot and 5 more")
+  })
+
+  it('says nothing for a seed group every technique runs, adapted or not', () => {
+    expect(skippedTechniquesNote([])).toBeNull()
+    expect(skippedTechniquesNote([
+      { message: 'crescendo: Sends only the objective.', blocksLaunch: false, changed: false, skippedBy: [] },
+      { message: 'No selected technique can use it.', blocksLaunch: true, changed: false, skippedBy: [] },
+    ])).toBeNull()
   })
 })
 

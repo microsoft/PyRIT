@@ -21,6 +21,8 @@ export interface ExactSeedGroupProblem {
   readonly blocksLaunch: boolean
   /** The stored seed group changed, so its latest version can be used instead. */
   readonly changed: boolean
+  /** The techniques that leave the seed group out; empty when one adapts it or the scan can't start. */
+  readonly skippedBy: readonly string[]
 }
 
 /** What a technique does with a seed group it adapts: SeedGroupOutcome.ADAPTED. */
@@ -65,26 +67,46 @@ export function exactSeedGroupName({ entry, stored }: ExactSeedGroup): string {
  * @param index - The row's position in the list or page the issues are about.
  */
 export function rowIssueProblems(issues: readonly SeedGroupIssue[], index: number): ExactSeedGroupProblem[] {
-  const groups = new Map<string, { blocksLaunch: boolean, text: string, techniques: string[] }>()
+  const groups = new Map<string, { blocksLaunch: boolean, adapted: boolean, text: string, techniques: string[] }>()
   for (const { index: issueIndex, technique, outcome, reason } of issues) {
     if (issueIndex !== index) continue
     const blocksLaunch = outcome === 'rejected'
-    const text = outcome === 'adapted' ? ADAPTED : reason
+    const adapted = outcome === 'adapted'
+    const text = adapted ? ADAPTED : reason
     const key = JSON.stringify([blocksLaunch, text])
-    const group = groups.get(key) ?? { blocksLaunch, text, techniques: [] }
+    const group = groups.get(key) ?? { blocksLaunch, adapted, text, techniques: [] }
     if (technique !== null) group.techniques.push(technique)
     groups.set(key, group)
   }
-  const problems = [...groups.values()].map(({ blocksLaunch, text, techniques }) => ({
+  const problems = [...groups.values()].map(({ blocksLaunch, adapted, text, techniques }) => ({
     message: techniques.length > 0 ? `${techniques.join(', ')}: ${text}` : text,
     blocksLaunch,
     changed: false,
+    skippedBy: blocksLaunch || adapted ? [] : techniques,
   }))
   return [...problems.filter((problem) => problem.blocksLaunch), ...problems.filter((problem) => !problem.blocksLaunch)]
 }
 
 export function selectionProblem({ code, detail }: SeedGroupSelectionProblem): ExactSeedGroupProblem {
-  return { message: detail, blocksLaunch: true, changed: code === 'stale' }
+  return { message: detail, blocksLaunch: true, changed: code === 'stale', skippedBy: [] }
+}
+
+/** How many names a row lists before it counts the rest. */
+const NAMED_TECHNIQUES = 3
+
+/**
+ * The one line a row shows for the techniques that leave it out, or null when every technique runs it.
+ *
+ * The full reasons are longer than a row, so they wait in the row's own panel.
+ */
+export function skippedTechniquesNote(problems: readonly ExactSeedGroupProblem[]): string | null {
+  const names = [...new Set(problems.flatMap((problem) => problem.skippedBy))]
+  if (names.length === 0) return null
+  if (names.length <= NAMED_TECHNIQUES) {
+    const head = names.slice(0, -1).join(', ')
+    return `Can't run with ${head === '' ? names[0] : `${head} and ${names[names.length - 1]}`}`
+  }
+  return `Can't run with ${names.slice(0, NAMED_TECHNIQUES).join(', ')} and ${names.length - NAMED_TECHNIQUES} more`
 }
 
 /**

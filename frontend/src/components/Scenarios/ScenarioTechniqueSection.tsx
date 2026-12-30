@@ -1,7 +1,7 @@
 import { type Ref, useId, useState } from 'react'
 
 import { Badge, Button, Checkbox, Radio, Tag, TagGroup, Text, ToggleButton, mergeClasses } from '@fluentui/react-components'
-import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
+import { ChevronDownRegular, ChevronRightRegular, WarningRegular } from '@fluentui/react-icons'
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
@@ -219,8 +219,9 @@ export default function ScenarioTechniqueSection({
                 </div>
               )}
               {seedGroupNotes?.get(technique.name) && (
-                <Text size={200} className={styles.errorText} data-testid={`technique-seed-groups-${technique.name}`}>
-                  {seedGroupNotes.get(technique.name)}
+                <Text size={200} className={mergeClasses(styles.inlineStatus, styles.warningText)}
+                  data-testid={`technique-seed-groups-${technique.name}`}>
+                  <WarningRegular aria-hidden />{seedGroupNotes.get(technique.name)}
                 </Text>
               )}
               {technique.disabled && (
