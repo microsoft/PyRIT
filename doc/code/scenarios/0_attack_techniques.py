@@ -174,7 +174,6 @@ atomic_attack = AtomicAttack(
     attack_technique=technique,
     seed_groups=[seed_group],
     adversarial_chat=adversarial_chat,
-    objective_scorer=objective_scorer,
 )
 
 results = await atomic_attack.run_async()  # type: ignore

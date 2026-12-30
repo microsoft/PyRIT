@@ -19,6 +19,7 @@ const TOUR_SCENARIO: RegisteredScenario = {
     { name: "prompt_sending", description: null, tags: [] },
   ],
   default_datasets: [],
+  exact_selection: { unsupported_reason: "This scenario builds its own prompts.", max_seed_groups: 100 },
   baseline_policy: "disabled",
   include_baseline_by_default: false,
   supported_parameters: [],

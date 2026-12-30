@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""The parameters every scenario takes, and the objective target they name."""
+"""The parameters a scenario takes unless it leaves one out, and the objective target they name."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
     """
-    Declare the parameters every scenario takes.
+    Declare the parameters that every scenario takes, except those in its ``UNSUPPORTED_PARAMETERS``.
 
     Opaque ones are live objects that are passed on as they are. The others are converted to their type.
 
@@ -103,6 +103,16 @@ def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
             ),
             param_type=int,
             default=default_trials,
+        ),
+        Parameter(
+            name="stop_on_success",
+            description=(
+                "Stop attacking an objective once an attempt succeeds. Each objective tries the baseline first, if "
+                "there is one, then each technique in order. Results are grouped by dataset. Don't compare the "
+                "techniques' success rates, because later techniques only get the objectives that earlier ones failed."
+            ),
+            param_type=bool,
+            default=False,
         ),
     ]
 

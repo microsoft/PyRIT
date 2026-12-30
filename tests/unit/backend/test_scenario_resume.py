@@ -1085,8 +1085,9 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        # The identity leaves out a single trial, which the restore reads as one.
+        # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
+        "stop_on_success": False,
     }
     assert request.labels == _LABELS
     assert response.scenario_result_id == run_id
@@ -1355,6 +1356,24 @@ async def test_rerun_rejects_changed_target_instead_of_using_current_defaults_as
             await service.get_launch_configuration_async(str(stored.id))
 
 
+async def test_a_run_saved_with_a_removed_technique_opens_and_says_what_to_select_instead_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    saved = {**stored.metadata[_LAUNCH_REQUEST_METADATA_KEY], "techniques": ["old"]}
+    await service._memory.update_scenario_metadata_fields_async(
+        scenario_result_id=str(stored.id), fields={_LAUNCH_REQUEST_METADATA_KEY: saved}
+    )
+    monkeypatch.setattr(_OfflineTechnique, "__removed_techniques__", {"old": "Select the dataset 'new' instead."})
+
+    assert await service.get_run_async(scenario_result_id=str(stored.id)) is not None
+    with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
+        await service.get_launch_configuration_async(str(stored.id))
+    with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
+        await service.resume_run_async(scenario_result_id=str(stored.id))
+
+
 @pytest.fixture
 def selected_adversarial_factory(
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
@@ -1608,6 +1627,28 @@ async def test_resume_missing_scenario_registration_is_explicit_async(
             await service.resume_run_async(scenario_result_id=str(stored.id))
 
 
+@pytest.mark.parametrize(("technique", "advice"), [("old", " .*Select the dataset 'new' instead"), ("direct", "$")])
+async def test_rerun_after_a_version_change_also_names_a_removed_technique_async(
+    *,
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+    monkeypatch: pytest.MonkeyPatch,
+    technique: str,
+    advice: str,
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    monkeypatch.setattr(_OfflineResumeScenario, "VERSION", _OfflineResumeScenario.VERSION + 1)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["techniques"] = [technique]
+    monkeypatch.setattr(_OfflineTechnique, "__removed_techniques__", {"old": "Select the dataset 'new' instead."})
+
+    with patch.object(service._memory, "get_scenario_result_header_async", new_callable=AsyncMock, return_value=stored):
+        with pytest.raises(
+            ScenarioRunConflictError,
+            match=f"^The scenario version changed. Start a new configuration explicitly.{advice}",
+        ):
+            await service.get_launch_configuration_async(str(stored.id))
+
+
 @pytest.mark.parametrize("missing", [name for name in _LAUNCH_REQUEST_FIELDS if name not in _OPTIONAL_LAUNCH_FIELDS])
 async def test_resume_incomplete_saved_configuration_never_uses_defaults_async(
     *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], missing: str
@@ -1719,6 +1760,93 @@ async def test_saved_seed_groups_round_trip_async(
     assert configuration is not None and configuration.seed_groups == seed_groups
     validated = RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
     assert validated.seed_groups == seed_groups
+
+
+@pytest.mark.parametrize("stop_on_success", [False, True])
+async def test_the_launch_configuration_returns_the_parameters_that_the_run_started_with_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], stop_on_success: bool
+) -> None:
+    service, _ = resume_environment
+    launched = {
+        "marker": "launched",
+        "incompatible_technique_policy": "skip",
+        "stop_on_success": stop_on_success,
+        "trials_per_objective": 1,
+    }
+    run = await service.start_run_async(
+        request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, scenario_params=launched)
+    )
+    await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+    finished = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    configuration = await service.get_launch_configuration_async(run.scenario_result_id)
+
+    assert finished is not None and finished.status is ScenarioRunState.COMPLETED, finished
+    assert configuration is not None and configuration.scenario_params == launched
+
+
+class _UnsortedTechnique(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    SECOND_BY_NAME = ("second", set[str]())
+    FIRST_BY_NAME = ("first", set[str]())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
+class _TwoTechniqueScenario(_OfflineResumeScenario):
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _UnsortedTechnique
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return [
+            AtomicAttack(
+                atomic_attack_name=technique.value,
+                attack_technique=AttackTechnique(
+                    attack=PromptSendingAttack(
+                        objective_target=context.objective_target,
+                        attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                        # Tells the techniques apart.
+                        max_attempts_on_failure=len(technique.value),
+                    )
+                ),
+                seed_groups=list(context.seed_groups),
+            )
+            for technique in context.scenario_techniques
+        ]
+
+
+@pytest.mark.parametrize("stop_on_success", [False, True])
+async def test_a_run_of_the_default_techniques_resumes_in_the_order_it_started_with_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], stop_on_success: bool
+) -> None:
+    service, target = resume_environment
+    ScenarioRegistry.get_registry_singleton().register_class(_TwoTechniqueScenario, name="offline.two_techniques")
+    original_send = target._send_prompt_to_target_async
+
+    async def fail_second_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        if normalized_conversation[-1].get_value() == _SECOND_OBJECTIVE:
+            raise RuntimeError("Synthetic target failure")
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_second_async):
+        run = await service.start_run_async(
+            request=RunScenarioRequest(
+                scenario_name="offline.two_techniques",
+                target_name=_TARGET_NAME,
+                scenario_params={"stop_on_success": stop_on_success},
+            )
+        )
+        await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+    failed = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    assert failed is not None and failed.status is ScenarioRunState.FAILED, failed
+
+    await service.resume_run_async(scenario_result_id=run.scenario_result_id)
+    await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+
+    resumed = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    assert resumed is not None and resumed.status is ScenarioRunState.COMPLETED, resumed
 
 
 # The launch record v1.2.1 stored for a run with dataset settings, with this fixture's names. Main added one key.
@@ -1992,6 +2120,23 @@ async def test_resume_invalid_saved_configuration_is_rejected_before_initializat
         prepare.assert_not_called()
 
 
+@pytest.mark.parametrize("launch", ["resume", "rerun"])
+async def test_a_saved_parameter_that_the_scenario_dropped_is_named_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], launch: str
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY] = {**_SAVED_REQUEST_V1_2_1, "datasets": None}
+    identifier = stored.scenario_identifier
+    stored.scenario_identifier = identifier.model_copy(update={"params": {**identifier.params, "goal_texts": ["Hi"]}})
+    start = service.resume_run_async if launch == "resume" else service.get_launch_configuration_async
+    with (
+        patch.object(service._memory, "get_scenario_result_header_async", return_value=stored),
+        pytest.raises(ValueError, match="goal_texts"),
+    ):
+        await start(scenario_result_id=str(stored.id))
+
+
 @pytest.mark.parametrize("missing", ["techniques", "datasets"])
 async def test_resume_missing_canonical_selection_never_uses_current_defaults_async(
     *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], missing: str
@@ -2042,8 +2187,9 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        # The identity leaves out a single trial, which the restore reads as one.
+        # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
+        "stop_on_success": False,
     }
     assert request.labels == _LABELS
     assert request.initializers is None

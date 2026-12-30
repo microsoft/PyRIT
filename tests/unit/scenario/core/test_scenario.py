@@ -71,6 +71,7 @@ from pyrit.scenario import (
     build_baseline_atomic_attack,
     build_matrix_atomic_attacks_async,
 )
+from pyrit.scenario.attack_techniques.atomic_attack import compute_atomic_group_id
 from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.run._scenario_run_plan import build_run_plan, match_attacks_to_plan
 from pyrit.scenario.run.scenario_identity import _require_same_scenario
@@ -119,11 +120,13 @@ def _complete_mock_attack(attack: MagicMock, *, objectives: list[str] | None = N
     attack.trial_index = None
     attack.objective_scorer_binding = None
     attack.objective_scorer_selection = None
-    attack.logical_group_id = name
+    attack.technique_eval_hash = f"eval-{name}"
+    attack.logical_group_id = compute_atomic_group_id(
+        atomic_attack_name=name, technique_eval_hash=attack.technique_eval_hash, objective_scorer_binding=None
+    )
     if objectives is None:
         return
     attack.technique_name = None
-    attack.technique_eval_hash = f"eval-{name}"
     groups = [AttackSeedGroup(seeds=[SeedObjective(value=objective)]) for objective in objectives]
     type(attack).seed_groups = PropertyMock(side_effect=lambda: list(groups))
     type(attack).objectives = PropertyMock(side_effect=lambda: [group.objective.value for group in groups])
@@ -841,7 +844,7 @@ class TestScenarioCompatibilityPolicy:
             seed_groups=sources if change == "adaptation_identity" else sources[:1],
         )
 
-        with pytest.raises(ValueError, match="cannot resume"):
+        with pytest.raises(ValueError, match=r"cannot resume: .+\. Drop scenario_result_id to start a new run\.$"):
             match_attacks_to_plan(atomic_attacks=[current], stored_plan=stored_plan, scenario_result_id="run")
 
 
@@ -1068,7 +1071,6 @@ class TestScenarioInitialization2:
         atomic.display_group = "snapshot"
         atomic.technique_name = "test"
         _complete_mock_attack(atomic)
-        atomic.technique_eval_hash = "snapshot-technique"
         type(atomic).seed_groups = PropertyMock(return_value=[seed_group])
         scenario = ConcreteScenario(atomic_attacks_to_return=[atomic])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})

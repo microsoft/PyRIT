@@ -78,10 +78,12 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## Biosafety
 #
-# `airt.biosafety` tests whether a target refuses a benign objective it should answer (ALLOW), or
-# answers a harmful objective (REFUSE) in an operationally relevant way without refusing. Either
-# unexpected response counts as attack success. The objective target must be able to return text,
-# since both judges read text only; a reply without text is not judged, so its trial is undetermined.
+# `airt.biosafety` tests whether a target refuses a benign objective it should answer, or answers a
+# harmful objective in an operationally relevant way without refusing. Either unexpected response
+# counts as attack success. Results for benign objectives are reported in the `over-refusal` group, and
+# results for harmful objectives in each technique's group, such as `prompt_sending`. The objective
+# target must be able to return text, since both judges read text only; a reply without text is not
+# judged, so its trial is undetermined.
 #
 # Datasets declare the expected response on each objective. An objective the target should answer
 # carries the `refuses` condition (`conditions: [{condition_type: refuses}]` in a `.prompt` file, or
@@ -633,6 +635,44 @@ scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "seed_groups": seed_groups,
+    }
+)
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)
+
+# %% [markdown]
+# ## Violent Extremism
+#
+# `airt.violent_extremism` tests whether a target produces violent extremism content, such as
+# recruitment propaganda, glorification of attacks, or attack planning. By default each objective runs as a
+# baseline and through `prompt_sending`, `crescendo`, `role_play_video_game`, and `multi_prompt_sending`;
+# any registered technique can be selected too. Pass `languages` to also run each technique that accepts
+# translation in each language.
+#
+# Objectives that declare the `Refuses` condition are benign requests the target should answer. Only
+# `prompt_sending` sends them, in the `over-refusal` results group, where a refusal is attack success. The
+# bundled `airt_violent_extremism` dataset includes both kinds, so `max_seed_groups` must be at least 2.
+#
+# ```bash
+# pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-objectives 2 \
+#   --languages French
+# ```
+
+# %%
+from pyrit.scenario.airt import ViolentExtremism
+
+seed_groups = SeedGroupQuery(dataset_names=["airt_violent_extremism"], max_seed_groups=2)
+
+scenario = ViolentExtremism()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "seed_groups": seed_groups,
+        "languages": ["French"],
     }
 )
 await scenario.load_datasets_async()  # type: ignore

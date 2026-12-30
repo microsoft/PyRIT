@@ -114,6 +114,9 @@ class _MetadataScenario:
         """Return default dataset settings."""
         return ScenarioDatasetSettings(dataset_names=["sample"], max_seed_groups=4)
 
+    def get_required_datasets(self) -> list[str]:
+        return []
+
     def get_technique_unavailable_reason(self, technique: ScenarioTechnique) -> str | None:
         return None
 

@@ -36,6 +36,12 @@ interface ScenarioDatasetTableProps {
   loadErrors?: Readonly<Record<string, string>>
   /** Load the named datasets again after a failure. Without it, no Retry is offered. */
   onRetryLoad?: (names: string[]) => void
+  /** Stored datasets whose stored copy differs from the version this PyRIT build installs. */
+  differingNames?: readonly string[]
+  /** Whether checking the stored datasets against this PyRIT build failed. */
+  differenceCheckFailed?: boolean
+  /** Check the stored datasets against this PyRIT build again. Without it, no Retry is offered. */
+  onRetryDifferenceCheck?: () => void
   /** The server lists only datasets the scenario may be able to run, so none load automatically or reset as a group. */
   compatibleOnly?: boolean
   /** Stored datasets the compatible list left out because their contents don't meet the scenario's requirements. */
@@ -56,7 +62,8 @@ interface ScenarioDatasetTableProps {
 
 export default function ScenarioDatasetTable({
   request, defaults, options, datasets, disabled, loading, metadataError,
-  loadingNames = [], loadErrors = {}, onRetryLoad, compatibleOnly = false, incompatibleDatasetNames = [],
+  loadingNames = [], loadErrors = {}, onRetryLoad, differingNames = [], differenceCheckFailed = false,
+  onRetryDifferenceCheck, compatibleOnly = false, incompatibleDatasetNames = [],
   required = false, selectionError = null, pickerRef,
   onReload, onChange, onValidationChange,
 }: ScenarioDatasetTableProps) {
@@ -70,6 +77,9 @@ export default function ScenarioDatasetTable({
   const defaultNames = [...defaults.required_datasets, ...defaults.dataset_names]
   const canSelect = options.supports_overrides && options.mode !== 'fixed'
   const canFilter = options.supports_overrides && options.filters
+  // A setting can replace the scenario's datasets after some were chosen or filtered, so that choice has to go.
+  const choiceReplaced = options.mode === 'fixed' && defaults.dataset_names.length === 0
+    && (request.dataset_names ?? request.harm_categories ?? request.data_types) != null
   const canAdd = options.max_selected == null || selected.length < options.max_selected
   const replaceSingleSource = options.max_selected === 1
   // Loading runs alongside editing: the selection stays editable, and Launch loads whatever is still missing.
@@ -140,6 +150,7 @@ export default function ScenarioDatasetTable({
   useEffect(() => { onValidationChange(reportedProblems) }, [reportedProblems, onValidationChange])
 
   const loadingSelected = rows.some((name) => loadingNames.includes(name))
+  const differs = rows.some((name) => differingNames.includes(name))
   // One message per distinct failure, so each Retry re-arms only the datasets that failed together. A dataset
   // stored since its load failed, such as by a later load of the whole selection, no longer needs a Retry.
   const failedLoads = new Map<string, string[]>()
@@ -191,13 +202,27 @@ export default function ScenarioDatasetTable({
             aria-label="Retry loading this scenario's datasets" onClick={onReload}>Retry</Button>
         </MessageBarActions>
       </MessageBar>}
+      {/* The marked rows say which ones differ. */}
+      {differs && <MessageBar intent="warning">
+        <MessageBarBody>
+          {"Some stored copies differ from this PyRIT build. Reload on a dataset's page replaces its stored copy, "
+            + 'including manual edits.'}
+        </MessageBarBody>
+      </MessageBar>}
+      {differenceCheckFailed && <MessageBar intent="warning">
+        <MessageBarBody>{"Couldn't check the stored datasets against this PyRIT build."}</MessageBarBody>
+        {onRetryDifferenceCheck && <MessageBarActions>
+          <Button size="small" className={styles.button} disabled={disabled}
+            aria-label="Retry checking datasets" onClick={onRetryDifferenceCheck}>Retry</Button>
+        </MessageBarActions>}
+      </MessageBar>}
       {/* The maximum shows its own problem. */}
       {problems.filter((problem) => problem !== limitProblem).map(({ message }) => <MessageBar key={message} intent="error">
         <MessageBarBody role="alert">{message}</MessageBarBody>
       </MessageBar>)}
       {/* With nothing selected, a selectable scenario shows only its picker. */}
       {showEmptyText ? <Text>No compatible datasets available.</Text>
-        : rows.length === 0 ? !canSelect && <Text>This scenario has no named datasets.</Text>
+        : rows.length === 0 ? !canSelect && <Text>This run uses no named datasets.</Text>
         : <div className={styles.scroll}>
         <Table className={styles.table} aria-label="Selected datasets">
           <TableHeader><TableRow>
@@ -214,13 +239,17 @@ export default function ScenarioDatasetTable({
             const rowLoading = loadingNames.includes(name)
             // A row that is loading reports it under its name; its size is not known yet.
             const pending = rowLoading && !metadata?.loaded
-            const size = !metadata && loading ? 'Loading...' : datasetSize(metadata)
+            // A setting can name a dataset that only the scenario reads, which the list leaves out though it is stored.
+            const storedForSetting = isRequired && !metadata && incompatibleDatasetNames.includes(name)
+            const size = !metadata && loading ? 'Loading...' : storedForSetting ? 'Loaded' : datasetSize(metadata)
             return <TableRow key={name}>
               <TableCell><Text className={styles.datasetName} weight="semibold">
-                {datasetNameWithOrigin(name, metadata)}
+                {storedForSetting ? name : datasetNameWithOrigin(name, metadata)}
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
-              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}</TableCell>
+              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
+              {differingNames.includes(name)
+                && <Text block size={200} className={styles.loadingHint}>Differs from this PyRIT build</Text>}</TableCell>
               <TableCell><Text>{pending ? '' : size}</Text></TableCell>
               <TableCell>{metadata?.loaded ? <div className={styles.metadata}>
                 {metadata.harm_categories.map((category) => canFilter && !isRequired
@@ -241,7 +270,7 @@ export default function ScenarioDatasetTable({
                   <Badge appearance="outline" color="subtle">Unlabeled</Badge>
                 </Tooltip>}
                 {metadata.harm_categories.length === 0 && metadata.modalities.length === 0 && <Text size={200}>No metadata labels.</Text>}
-              </div> : !rowLoading && <Text size={200}>
+              </div> : !rowLoading && !storedForSetting && <Text size={200}>
                 {loading ? 'Loading...' : metadataError ? 'Details unavailable'
                   : unlisted ? 'Not in the compatible list' : 'Not stored in memory'}
               </Text>}</TableCell>
@@ -254,8 +283,8 @@ export default function ScenarioDatasetTable({
           })}</TableBody>
         </Table>
       </div>}
-      {!showEmptyText && canSelect && <div className={styles.controls}>
-        {(canAdd || replaceSingleSource) && (required ? <HelpField
+      {!showEmptyText && (canSelect || choiceReplaced) && <div className={styles.controls}>
+        {canSelect && (canAdd || replaceSingleSource) && (required ? <HelpField
           label={replaceSingleSource ? 'Choose dataset' : 'Add dataset'} required={selected.length === 0}
           hint={noCompatibleDatasets ? 'No compatible datasets available.' : undefined}
           validationMessage={selectionError ? { children: selectionError, role: undefined } : undefined}
@@ -264,10 +293,15 @@ export default function ScenarioDatasetTable({
         </HelpField> : picker)}
         {/* Reset clears the chosen datasets, so it shows only when some were chosen. Saved presets and runs
             send unset fields as null. */}
-        {!compatibleOnly && request.dataset_names != null && <Button className={styles.button} disabled={busy}
+        {(choiceReplaced || (!compatibleOnly && request.dataset_names != null)) && <Button className={styles.button} disabled={busy}
           onClick={() => {
             const edits = { ...request }
             delete edits.dataset_names
+            if (choiceReplaced) {
+              delete edits.harm_categories
+              delete edits.data_types
+              setEmptySelections([])
+            }
             setSearch('')
             onChange(edits)
           }}>Reset datasets</Button>}

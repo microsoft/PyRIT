@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections import Counter
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import print_deprecation_message
@@ -44,15 +45,39 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     prepare_seed_group,
     validate_request_converters,
 )
+from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+    from pyrit.executor.attack import SequentialChildAttack
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
     from pyrit.score import ScorerSelection, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_simulated_conversation_chat(
+    adversarial_chat: PromptTarget | None, *, seed_groups: Iterable[AttackSeedGroup]
+) -> PromptTarget | None:
+    """
+    Get the chat that writes the seed groups' simulated conversations.
+
+    Args:
+        adversarial_chat (PromptTarget | None): The technique's chat, which is used if there is one.
+        seed_groups (Iterable[AttackSeedGroup]): The prepared seed groups.
+
+    Returns:
+        PromptTarget | None: The technique's chat, or the default one when it has none and a seed group has a
+            simulated conversation.
+
+    Raises:
+        ValueError: If the default chat is needed, and it is missing or can't hold a conversation.
+    """
+    if adversarial_chat is None and any(group.has_simulated_conversation for group in seed_groups):
+        return get_default_adversarial_target()
+    return adversarial_chat
 
 
 def simulated_conversation_chat_eval_hash(
@@ -187,8 +212,7 @@ class AtomicAttack:
                 ``AttackSeedGroup`` (which guarantees exactly one objective).
             adversarial_chat: Optional chat target for generating
                 adversarial prompts or simulated conversations.
-            objective_scorer: Optional scorer for evaluating simulated
-                conversations.
+            objective_scorer: Deprecated and unused. The attack's own scoring configuration judges it.
             memory_labels: Additional labels to apply to prompts.
             group_kind: What this group runs, recorded in the scenario's run plan.
                 ``build_baseline_atomic_attack`` passes ``BASELINE`` and Adaptive
@@ -206,6 +230,12 @@ class AtomicAttack:
             ValueError: If seed_groups list is empty.
             TypeError: If any entry of ``seed_groups`` is not a ``AttackSeedGroup``.
         """
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item="AtomicAttack(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         self.atomic_attack_name = atomic_attack_name
         self.display_group = display_group or atomic_attack_name
         self._technique_name = technique_name
@@ -248,12 +278,11 @@ class AtomicAttack:
             )
             for group in seed_groups
         }
-        self._adversarial_chat = adversarial_chat
+        execution_groups = [prepared.seed_group for prepared in self._prepared_seed_groups.values()]
+        self._adversarial_chat = resolve_simulated_conversation_chat(adversarial_chat, seed_groups=execution_groups)
         self._simulated_conversation_adversarial_chat_eval_hash = simulated_conversation_chat_eval_hash(
-            adversarial_chat=adversarial_chat,
-            seed_groups=(prepared.seed_group for prepared in self._prepared_seed_groups.values()),
+            adversarial_chat=self._adversarial_chat, seed_groups=execution_groups
         )
-        self._objective_scorer = objective_scorer
         self._objective_scorer_selection = objective_scorer_selection
         self._objective_scorer_binding = (
             objective_scorer_selection.to_run_plan_binding() if objective_scorer_selection is not None else None
@@ -350,11 +379,6 @@ class AtomicAttack:
         return self._technique_name
 
     @property
-    def objective_scorer(self) -> TrueFalseScorer | None:
-        """The scorer that judges this attack's objectives, when one was supplied."""
-        return self._objective_scorer
-
-    @property
     def adversarial_chat(self) -> PromptTarget | None:
         """The chat target this attack uses to generate simulated conversations, when supplied."""
         return self._adversarial_chat
@@ -386,6 +410,25 @@ class AtomicAttack:
         trial.atomic_attack_name = f"{self.atomic_attack_name}_trial_{trial_index}"
         trial._trial_index = trial_index
         return trial
+
+    def to_sequential_child(self, *, seed_group: AttackSeedGroup) -> SequentialChildAttack:
+        """
+        Package this attack on one of its seed groups as an attempt of a ``SequentialAttack``.
+
+        Args:
+            seed_group (AttackSeedGroup): The seed group.
+
+        Returns:
+            SequentialChildAttack: The attempt, which sends and records what this attack would.
+        """
+        is_baseline = self._group_kind is ScenarioRunPlanGroupKind.BASELINE
+        child = self._attack_technique.to_sequential_child(
+            seed_group=seed_group,
+            adversarial_chat=self._adversarial_chat,
+            memory_labels=self._memory_labels,
+            technique_name="baseline" if is_baseline else self._technique_name or self.atomic_attack_name,
+        )
+        return replace(child, execute_params=self._attack_execute_params)
 
     @property
     def objective_scorer_binding(self) -> ScenarioRunPlanScorerBinding | None:
@@ -489,7 +532,7 @@ class AtomicAttack:
         Get every target this atomic attack sends to.
 
         These are its attack's targets for each remaining seed group and, when a remaining seed group has a
-        simulated conversation, the adversarial chat and scorer that generate it (see
+        simulated conversation, the adversarial chat that generates it (see
         ``AttackExecutor.get_seed_group_targets``).
 
         Returns:
@@ -499,7 +542,6 @@ class AtomicAttack:
             attack=self._attack_technique.attack,
             seed_groups=[self._prepared_seed_groups[group.logical_id].seed_group for group in self._seed_groups],
             adversarial_chat=self._adversarial_chat,
-            objective_scorer=self._objective_scorer,
             overrides=self._attack_execute_params,
         )
 
@@ -668,7 +710,6 @@ class AtomicAttack:
                 attack=technique.attack,
                 seed_groups=execution_seed_groups,
                 adversarial_chat=self._adversarial_chat,
-                objective_scorer=self._objective_scorer,
                 memory_labels=memory_labels,
                 return_partial_on_failure=return_partial_on_failure,
                 attributions=attributions,

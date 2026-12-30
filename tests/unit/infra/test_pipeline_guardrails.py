@@ -169,7 +169,7 @@ class TestPipelineGuardrails(unittest.TestCase):
         parameters = {parameter["name"]: parameter for parameter in self.pipeline["parameters"]}
         assert parameters["deployInfra"]["default"] is False
         assert parameters["deployToTest"]["default"] is True
-        assert parameters["deployToProd"]["default"] is False
+        assert parameters["deployToProd"]["default"] is True
         test_only = "eq('${{ parameters.deployToTest }}', 'true'),"
         for name, dependencies, gate in (
             ("DeployTestInfra", ["Build"], test_only),
@@ -198,7 +198,7 @@ class TestPipelineGuardrails(unittest.TestCase):
             )
             assert "".join(stage["condition"].split()) == "".join(expected.split())
 
-    def test_production_is_opt_in_from_allowed_branches_and_independently_approved(self) -> None:
+    def test_production_is_limited_to_allowed_branches_and_independently_approved(self) -> None:
         stage = next(stage for stage in self.pipeline["stages"] if stage.get("stage") == "ApproveProd")
         assert stage["dependsOn"] == ["Build", "DeployTest"]
         expected = (

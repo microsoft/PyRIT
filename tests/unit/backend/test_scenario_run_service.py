@@ -1568,6 +1568,7 @@ class TestScenarioRunServiceStartRun:
 
         mock_technique_class = MagicMock(side_effect=ValueError("not a valid technique"))
         mock_technique_class.__iter__ = MagicMock(return_value=iter([MagicMock(value="valid_strat")]))
+        mock_technique_class.__removed_techniques__ = {}
 
         mock_instance = MagicMock(technique_class=mock_technique_class)
         mock_scenario_class = MagicMock(return_value=mock_instance)

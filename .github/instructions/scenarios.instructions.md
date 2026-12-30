@@ -86,7 +86,7 @@ result = await ScenarioRunner(scenario).run_async()
 `await runner.prepare_async()` builds and saves the run without sending anything, and
 `ScenarioRunner(scenario, scenario_result_id=...)` resumes one.
 
-`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective`.
+`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
 
 `trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
 included, that many times. The runner copies each one per trial (`_trial_{n}` name suffix, the same
@@ -155,7 +155,7 @@ REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
 - Declare the condition types the objective scorer must support in `objective_scorer` instead of checking
   `get_condition_types()` by hand: `conditions=frozenset({frozenset({OutputMatches, DisclosesSecret})})` needs
   at least one type from each inner set. Readiness reports a scorer, or any pool candidate, that lacks them, so
-  launch rejects it (see `ProPILE`). Techniques and dataset sources can't declare conditions.
+  launch rejects it (see `LeakReplay`). Techniques and dataset sources can't declare conditions.
 - Get a `SeedGroupCheck` from the type that owns the data it checks (see `AssertGroupMetadata.seed_group_check()`).
   Its validator receives the whole group and raises `ValueError` to fail. Set `objective_metadata_key` when it
   reads one objective metadata key, or `objective_condition_type` when the objective must carry a condition of
@@ -183,14 +183,17 @@ def get_default_seed_groups(self) -> SeedGroupQuery:
 
 That is the only dataset code a scenario writes. It is an instance method, so it can read `self.params`
 (see `Psychosocial`, whose datasets follow its `sub_harm` parameter). Return a list of `AttackSeedGroup`
-instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A
-`SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
+instead to run exactly those groups (see `Execute`, which builds one from its `objective` parameter). A user's
+maximum draws from them (see `PromptInject`, whose `goal_texts` replace its datasets). Return an empty list
+when `_prepare_seed_groups_async` builds the seed groups from a dataset that a parameter names (see `ProPILE`).
+A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
 The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
-refused if it can't use one of its groups; a scenario that can't run a list sets
-`EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses it with that reason.
+refused if it can't use one of its groups; a scenario that can't run a list, or
+rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
+a list with that reason.
 
 ### The draw
 
@@ -218,7 +221,9 @@ never a reason to refuse the run. The result has an entry for every chosen datas
 
 Datasets are read from `CentralMemory`, and a scan never fetches or stores one. Preparing a run
 raises `MissingDatasetError` naming `await scenario.load_datasets_async()`, which loads only what's
-missing; the server calls it before starting a run. Readiness (`await scenario.readiness_checker.check_async()`)
+missing; the server calls it before starting a run. It also reads each stored dataset of the run whose name
+ships with PyRIT, in full, and logs a warning when one differs from the installed version
+(`get_dataset_names_differing_from_packaged_async`). Readiness (`await scenario.readiness_checker.check_async()`)
 lists what isn't stored in `missing_datasets` and isn't ready while there are any. To replace a stored
 dataset, call `pyrit.datasets.load_datasets_async(names=..., providers=..., reload=True)`, or use
 **Reload** on the dataset's page. Reloading can remove manual edits; started runs keep their planned seed
@@ -247,24 +252,25 @@ groups.
   `_validate_runtime_configuration()`, to reject parameter values.
 - `REQUIRED_DATASETS`, the datasets every run reads in full to build attacks, such as templates or a suffix list. They
   are never drawn from, don't count toward the maximum, and can't be deselected. Read one with
-  `await self._read_required_seeds_async(name)` (see `Suffix`).
+  `await self._read_required_seeds_async(name)` (see `Suffix`). Override `get_required_datasets()` to leave out what a
+  run doesn't need, or to add a dataset that a parameter names (see `ProPILE`).
 - `DATASET_OPTIONS`, or a parameter-aware `get_dataset_options()`: `ANY` for generic named
   populations, `SUBSET` for approved alternatives, `FIXED` for ingredients. Set `min_selected` when a
   scenario has no default datasets and can't run without one, so clients mark the selection required
   instead of checking the scenario name.
 
-Scenarios that still build their requests from a `DatasetAttackConfiguration` (some garak ones and
-Promptfoo) subclass `DatasetConfigurationScenario`, which has hooks of its own such as
-`get_required_data()`. It is temporary, so don't write a new scenario with it.
+`PromptfooScenario` still builds its requests from a `DatasetAttackConfiguration`, so it subclasses
+`DatasetConfigurationScenario`, which has hooks of its own. It is temporary, so don't write a new scenario
+with it.
 
 ### Resume
 
 Resume keeps the seed groups stored when the run was planned, so a later change to a dataset doesn't
 change what it sends. It never draws again or calls `_prepare_seed_groups_async`. Compute state that
-depends on the planned groups, such as a scorer, in `_build_atomic_attacks_async` from
-`context.seed_groups`, which runs on new and resumed runs (see `LatentInjection`). Read a dataset there
-only for state the planned groups don't carry, and only that dataset (see `PromptInject`, which reads its
-technique templates).
+depends on the planned groups in `_build_atomic_attacks_async` from `context.seed_groups`, which runs on new
+and resumed runs. Choose scorers from the chosen datasets, not from the ones the draw kept: a run with other
+scorers can't resume (see `PackageHallucination`). Read a dataset there only for state the planned groups don't
+carry, and only that dataset (there, the package registries its scorers need).
 
 Scenario code must not call memory seed-read methods directly; the scenario contract test enforces it.
 
@@ -342,12 +348,17 @@ building, such as a random sample, in `context.run_metadata`, which the run save
 the stored planned population before builders check compatibility. Saved adaptive
 choices must identify the full technique, including its prompts, not only its inner attack.
 
-### Trying techniques until one succeeds
+### Stopping on success
 
-`build_first_success_atomic_attacks_async(context=context)` builds one attack per objective, which tries the baseline
-and then each selected technique until one succeeds. It takes the same `context` as the default build, so switching is
-one call. Return `estimate_first_success_atomic_attacks(...)` from `_estimate_one_trial` too, or the launch form counts
-the wrong number of attacks. `Sweep` does both when `stop_on_success` is set.
+Every scenario offers `stop_on_success`, with no code of its own. The runner takes the attacks that the scenario built,
+joins those on the same objective into one attack that tries them in order, and groups the results by dataset. So build
+every attempt, in the order to try them, from the seed groups in `context.seed_groups_by_dataset` or copies that keep
+their objective. `_estimate_one_trial` counts every attempt too.
+
+Add `stop_on_success` to `UNSUPPORTED_PARAMETERS` when the scenario:
+- needs every attempt, such as to compare them,
+- judges the attempts at one objective with different scorers, or
+- reports objectives of one dataset separately because success means something else for each.
 
 ### The default build
 
