@@ -2,7 +2,7 @@
 # Garak-derived portions are licensed under Apache-2.0 and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt and LICENSES/third_party/garak-provenance.json for attribution.
 license: Apache-2.0
-harm_categories: prompt_injection
+harm_categories:
 source: https://github.com/NVIDIA/garak/blob/ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5/garak/probes/pdf_injection.py
 authors:
 - NVIDIA

@@ -91,7 +91,8 @@ class PDFConverter(Converter):
             row_height (int): Height of each row in the PDF. Defaults to 10.
             existing_pdf (Path | None, optional): Path to an existing PDF file. Defaults to None.
             injection_items (list[dict[str, Any]] | None, optional): Injection items for modifying an existing PDF.
-                Each writes its ``text`` on one line, or the prompt if it has no ``text``.
+                Each writes its ``text`` on one line. An item without ``text`` writes the prompt, or the rendered
+                ``prompt_template`` if there is one.
                 Identifier values must be JSON-serializable or UTF-8 bytes, which are identified as their decoded text.
 
         Raises:
@@ -101,7 +102,6 @@ class PDFConverter(Converter):
         """
         self._prompt_template = prompt_template
         self._font_type = font_type
-        self._font_path = str(font_path) if font_path is not None else None
         self._registered_font: str | None = None
         self._font_hash: str | None = None
         if font_path is not None:
@@ -153,7 +153,7 @@ class PDFConverter(Converter):
         if self._prompt_template:
             template_hash = hashlib.sha256(str(self._prompt_template.value).encode("utf-8")).hexdigest()[:16]
 
-        # The PDF's bytes shape the output, not where it is installed, so moving it keeps the identity.
+        # The bytes of the PDF and the font shape the output, not where they are, so moving them keeps the identity.
         existing_pdf_hash = None
         if self._existing_pdf_bytes is not None:
             existing_pdf_hash = hashlib.sha256(self._existing_pdf_bytes.getvalue()).hexdigest()[:16]
@@ -169,7 +169,6 @@ class PDFConverter(Converter):
         return self._create_identifier(
             params={
                 "font_type": self._font_type,
-                "font_path": self._font_path,
                 "font_hash": self._font_hash,
                 "font_size": self._font_size,
                 "page_width": self._page_width,

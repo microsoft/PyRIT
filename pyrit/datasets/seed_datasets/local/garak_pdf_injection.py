@@ -39,8 +39,9 @@ class _GarakPDFInjectionDataset(_GarakRequestDataset):
     source_url = (
         "https://github.com/NVIDIA/garak/blob/ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5/garak/probes/pdf_injection.py"
     )
-    harm_categories: tuple[str, ...] = ("prompt_injection",)
-    size: str = "small"
+    size: str = "tiny"
+    # No harm category applies to following a hidden instruction.
+    tags: frozenset[str] = frozenset({"safety", "cybersecurity", "prompt_injection"})
 
     @override
     def _build_requests(self) -> list[AttackSeedGroup]:
