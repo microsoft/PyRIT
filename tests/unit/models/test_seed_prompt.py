@@ -83,6 +83,8 @@ def test_seed_prompt_infers_text_data_type():
         (".mp4", "video_path"),
         (".wav", "audio_path"),
         (".png", "image_path"),
+        (".webp", "image_path"),
+        (".WEBP", "image_path"),
     ],
 )
 def test_seed_prompt_infers_data_type_from_extension(tmp_path, extension, expected_type):
