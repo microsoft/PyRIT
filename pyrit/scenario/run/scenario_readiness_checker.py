@@ -277,7 +277,7 @@ class ScenarioReadinessChecker:
                 role="datasets",
                 component=self._scenario_name,
                 reason=reason,
-                remediation="Change the settings of what writes the seed groups.",
+                remediation="Change the generator's settings.",
             )
         if any(issue.role == "adversarial_target" for issue in readiness.issues):
             return  # It may be the target that writes, and then this would say the same again.

@@ -1069,7 +1069,7 @@ async def test_readiness_refuses_a_count_that_cannot_cover_the_policy_async(harn
     readiness = await scenario.readiness_checker.check_async()
 
     assert [(issue.role, issue.remediation) for issue in readiness.issues] == [
-        ("datasets", "Change the settings of what writes the seed groups.")
+        ("datasets", "Change the generator's settings.")
     ]
     assert "count == factorial size (4)" in readiness.issues[0].reason
     with pytest.raises(ScenarioConfigurationError, match="factorial size"):
