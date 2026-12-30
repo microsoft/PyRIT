@@ -1,6 +1,6 @@
 # Runs end-to-end scenario tests using pyrit_scan CLI
 
-# A push to a release branch also runs these tests, because a release needs them to pass.
+# A push to a release branch also runs these tests, so a reviewer can look at the results.
 trigger:
   batch: true
   branches:

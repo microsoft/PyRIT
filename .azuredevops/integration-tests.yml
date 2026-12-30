@@ -1,7 +1,7 @@
 
 # Builds the pyrit environment and runs integration tests
 
-# A push to a release branch also runs these tests, because a release needs them to pass.
+# A push to a release branch also runs these tests, so a reviewer can look at the results.
 trigger:
   batch: true
   branches:
