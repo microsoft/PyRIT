@@ -172,19 +172,19 @@ class PromptGenerationAdapter(ABC):
         Build a seed group like those it writes for a scan, to find the scenarios that can use it.
 
         Returns:
-            AttackSeedGroup | None: The seed group, or None when it writes only datasets.
+            AttackSeedGroup | None: The seed group, or None when that doesn't depend on one.
         """
         return None
 
     def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
         """
-        Say why no run of a scenario can use the seed groups it writes.
+        Say why a scenario can't use this generator.
 
         Args:
             requirements (SeedGroupRequirements): What the scenario needs from every seed group.
 
         Returns:
-            str | None: The reason, or None when a run can.
+            str | None: The reason, or None when it can.
         """
         placeholder = self.build_seed_group_placeholder()
         if placeholder is None:

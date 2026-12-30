@@ -24,7 +24,7 @@ interface ScenarioTechniqueSectionProps {
   selectionError: string | null
   /** What a listed Launch scan found about the selected techniques, beyond the selection error; the list announces it. */
   issues?: readonly string[]
-  /** What a technique won't run of the exact list, by technique name. */
+  /** What a technique won't run of an exact list, or does with a generator's seed groups, by technique name. */
   seedGroupNotes?: ReadonlyMap<string, string> | undefined
   /** The section Go to techniques scrolls to. */
   sectionRef?: Ref<HTMLElement>

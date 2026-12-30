@@ -328,10 +328,7 @@ def _seed_group_generation_issues(*, preset: ScenarioPreset) -> list[PresetIssue
         return [
             PresetIssue(
                 field="seed_groups.generator",
-                message=(
-                    f"Scenario '{preset.scenario_name}' can't run the seed groups that generator "
-                    f"'{generation.generator}' writes."
-                ),
+                message=f"Scenario '{preset.scenario_name}' can't use the generator '{generation.generator}'.",
             )
         ]
     try:

@@ -166,7 +166,8 @@ class Scenario(ABC):
     REQUIRED_DATASETS: ClassVar[Sequence[str]] = ()
 
     #: Why the scenario can't run seed groups the user picked, or has a generator write, in one short sentence. None
-    #: when it can, and then it must accept some seed group the user types.
+    #: when it can, and then it must accept some seed group the user types. Override
+    #: ``get_generator_unsupported_reason`` to take a generator anyway.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = None
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled

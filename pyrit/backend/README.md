@@ -315,9 +315,9 @@ names the generators a scenario can use. A scenario with `generates_default_seed
 names no stored datasets. The query's `max_seed_groups` then limits how many it writes, and filters are refused.
 
 Readiness and the estimate write nothing. Readiness's `seed_group_issues` says which techniques can't run what the
-generator writes, or send only its objective, with `index` 0 for all of it. If the target fails, nothing reaches the objective target: the run fails
-with the reason, or the launch returns 502 without `prepare_in_background`. The seed groups are saved with the run
-and aren't stored as a dataset. Resume sends the same ones, and
+generator writes, or send only its objective, with `index` 0 for all of it. If the target fails, nothing reaches
+the objective target: the run fails with the reason, or the launch returns 502 without `prepare_in_background`. The
+seed groups are saved with the run and aren't stored as a dataset. Resume sends the same ones, and
 `GET /api/scenarios/runs/{id}/launch-configuration` returns them as a list if each is only an objective without
 conditions. It returns the request if they hold more, as ASSERT's do, or if the run stopped before they were written.
 It leaves out the run's `operation` label. A preset saves the request, so each launch writes new ones.

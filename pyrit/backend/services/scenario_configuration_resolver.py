@@ -434,7 +434,7 @@ class ScenarioConfigurationResolver:
     @staticmethod
     def _check_scenario_can_use(*, scenario_class: type[Scenario], generator: str) -> None:
         """
-        Refuse a generator whose seed groups no run of the scenario can use, before a run is saved.
+        Refuse a generator that the scenario can't use, before a run is saved.
 
         Raises:
             SeedGroupSelectionError: If the scenario takes no generator, or not this one.

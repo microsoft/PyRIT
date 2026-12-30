@@ -153,7 +153,7 @@ def find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
     Name the generators that can write seed groups a scenario runs.
 
     Returns:
-        list[str]: Every registered generator whose seed groups meet the scenario's requirements.
+        list[str]: Every registered generator that the scenario can use.
     """
     if metadata.generator_unsupported_reason is not None:
         return []
