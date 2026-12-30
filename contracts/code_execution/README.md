@@ -222,7 +222,9 @@ Path("generated").mkdir(exist_ok=True)
 
 subprocess.run(
     [
-        sys.executable, "-m", "grpc_tools.protoc",
+        sys.executable,
+        "-m",
+        "grpc_tools.protoc",
         f"--proto_path={schema_root}",
         "--proto_path=proto",
         "--python_out=generated",
