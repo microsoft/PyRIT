@@ -1,7 +1,12 @@
 # Builds the pyrit environment and runs partner integration tests. Partner integration tests are to ensure that we
 # are not breaking any contract between PyRIT and its partners.
 
-trigger: none
+# A push to a release branch also runs these tests, because a release needs them to pass.
+trigger:
+  batch: true
+  branches:
+    include:
+      - releases/v*
 
 schedules:
 - cron: "0 6 * * *"  # 6 AM UTC = 10 PM PST (UTC-8)

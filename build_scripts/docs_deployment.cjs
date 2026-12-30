@@ -75,7 +75,7 @@ module.exports = async function docsDeployment({ github, context, core, mode, ru
       .addRaw("\nThe action has a hard ten-minute timeout and requests cancellation on timeout. " +
         "A cancellation request is not proof of a terminal deployment state. " +
         "Do not retry an active, empty, or unknown status. See the Pages recovery instructions " +
-        "in doc/contributing/10_release_process.md.\n")
+        "in doc/contributing/13_documentation_site.md.\n")
       .write();
     core.warning(`Pages status for deployment ${deployment.deploymentId}: ` +
       `${JSON.stringify(deployment.status)}. No deployment was retried.`);
