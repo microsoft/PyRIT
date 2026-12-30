@@ -1,6 +1,6 @@
-# 13. Documentation Site
+# 2. Documentation Site
 
-This page is for maintainers. It explains how the [documentation site](https://microsoft.github.io/PyRIT/) gets its versions, how it is built and published, and how to recover a failed deployment.
+This page explains how the [documentation site](https://microsoft.github.io/PyRIT/) gets its versions, how it is built and published, and how to recover a failed deployment.
 
 ## Add a release
 
