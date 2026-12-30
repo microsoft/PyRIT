@@ -88,16 +88,19 @@ MAX_PROBE_RETRY_BACKOFF_SECONDS: float = 1.0
 # Longest error message a failed check reports, so a provider's full response body
 # does not flood the result.
 _MAX_ERROR_DETAIL_LENGTH: int = 500
-# Characters that continue a token around a redacted value: one next to a value means the value is part of a longer
-# token, such as a number, so it's left alone. A period after a value ends a sentence, so it doesn't count there.
-_TOKEN_BEFORE: str = r"[\w\-.+/]"
-_TOKEN_AFTER: str = r"[\w\-+/=]"
+# A value this long doesn't appear by chance, so it's redacted wherever it stands. A shorter one can be part of
+# unrelated text, such as a number, so it's redacted only as a whole token.
+_MIN_DISTINCTIVE_LENGTH: int = 8
+# Characters that continue a token around a short value. A period after a value ends a sentence, so it doesn't count
+# there, and form encoding writes a space as a plus sign, so that never counts.
+_TOKEN_BEFORE: str = r"[\w\-./]"
+_TOKEN_AFTER: str = r"[\w\-/=]"
 # A JSON or percent escape, such as the ``\u0027`` that can stand for a quote, ends in a letter or digit that isn't part
 # of the token after it.
 _AFTER_ESCAPE: str = r"(?<=\\[bfnrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=%[0-9a-fA-F]{2})"
 # One character written as a JSON or Python escape, percent-encoded, or as an HTML reference.
 _ENCODED_CHARACTER: re.Pattern[str] = re.compile(
-    r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\[bfnrt\"'\\/]"
+    r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\[bfnrt]|\\(?:_|[^\w\s])"
     r"|%[c-fC-F][0-9a-fA-F](?:%[89abAB][0-9a-fA-F])+|%[0-9a-fA-F]{2}"
     r"|&#?\w{1,32};"
 )
@@ -207,8 +210,8 @@ def _decode_once(text: str, *, offsets: Sequence[int]) -> tuple[str, list[int]]:
             character = html.unescape(encoded)
         elif encoded.startswith("%"):
             character = unquote(encoded)
-        elif encoded == r"\/":
-            character = "/"
+        elif not encoded[1].isalnum():
+            character = encoded[1]
         else:
             character = encoded.encode("ascii").decode("unicode_escape")
         if len(character) == 1:
@@ -225,7 +228,7 @@ def _redact_secret_values(text: str, *, secrets: Sequence[str]) -> str:
     Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
     quoted value may be encoded (a key ending in a newline appears as ``key\\n``), so each value is also
     matched without surrounding whitespace and in the decoded text. The rest of the text stays as it was.
-    A value is replaced only where it stands as a whole token, so a short header value such as ``1``
+    A short value is replaced only where it stands as a whole token, so a header value such as ``1``
     leaves a number such as ``128000`` alone.
 
     Args:
@@ -240,7 +243,9 @@ def _redact_secret_values(text: str, *, secrets: Sequence[str]) -> str:
     decoded, offsets = text, list(range(len(text) + 1))
     for _ in range(_MAX_ENCODING_LEVELS + 1):
         for value in filter(str.strip, values):
-            pattern = rf"(?:(?<!{_TOKEN_BEFORE})|{_AFTER_ESCAPE}){re.escape(value)}(?!{_TOKEN_AFTER})"
+            pattern = re.escape(value).replace(r"\ ", "[ +]")
+            if len(value) < _MIN_DISTINCTIVE_LENGTH:
+                pattern = rf"(?:(?<!{_TOKEN_BEFORE})|{_AFTER_ESCAPE}){pattern}(?!{_TOKEN_AFTER})"
             spans += [(offsets[match.start()], offsets[match.end()]) for match in re.finditer(pattern, decoded)]
         previous = decoded
         decoded, offsets = _decode_once(decoded, offsets=offsets)
