@@ -190,8 +190,13 @@ class _BaseImageTextConverter(Converter):
             # max_chars is an estimate, so use fewer characters per line while wide glyphs overflow.
             width = max_chars
             parts = textwrap.wrap(line, width=width)
-            while width > 1 and any(draw.textbbox((0, 0), part, font=font)[2] > max_width for part in parts):
-                width -= 1
+            while width > 1:
+                part_widths = (draw.textbbox((0, 0), part, font=font)[2] for part in parts)
+                too_wide = next((part_width for part_width in part_widths if part_width > max_width), None)
+                if too_wide is None:
+                    break
+                # Scale by the measured overflow so long text needs only a few passes.
+                width = max(1, min(width - 1, int(width * max_width / too_wide)))
                 parts = textwrap.wrap(line, width=width)
             wrapped_lines.extend(parts or [""])
         return wrapped_lines
