@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import delete
 
 from pyrit.memory import AzureSQLMemory, SeedEntry
+from pyrit.memory.memory_interface import get_seed_group_position
 from pyrit.models import SeedObjective, SeedPrompt
 
 
@@ -159,9 +160,7 @@ async def test_seed_group_page_across_datasets_on_azure_sql(azuresql_instance: A
         )
         assert (list(goals), list(more), end) == ([(beta, shared)], [(alpha, shared)], None)
         assert goal_total == more_total == 2
-        assert goal_after == azuresql_instance.get_seed_group_position(
-            members=goals[(beta, shared)], seed_types=["objective"]
-        )
+        assert goal_after == get_seed_group_position(members=goals[(beta, shared)], seed_types=["objective"])
     finally:
         async with await azuresql_instance.get_session_async() as session:
             await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))

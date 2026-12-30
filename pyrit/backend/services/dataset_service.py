@@ -43,9 +43,10 @@ from pyrit.datasets import (
     load_datasets_async,
 )
 from pyrit.exceptions.dataset_exception import DatasetAPIException
-from pyrit.memory import CentralMemory, MemoryInterface
+from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 from pyrit.memory.dataset_mutation import DatasetVersionConflictError, editable_seed
+from pyrit.memory.memory_interface import get_seed_group_position
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
     PromptDataType,
@@ -382,7 +383,7 @@ class DatasetService:
             str: A cursor for the same datasets and filters.
         """
         return self._encode_seed_group_cursor(
-            after=MemoryInterface.get_seed_group_position(members=members, seed_types=seed_types),
+            after=get_seed_group_position(members=members, seed_types=seed_types),
             fingerprint=self._fingerprint_seed_group_filters(
                 dataset_names=dataset_names,
                 search=search,
@@ -550,7 +551,7 @@ class DatasetService:
         }
         keys = {
             identifier: (
-                MemoryInterface.get_seed_group_position(members=members, seed_types=seed_types).timestamp,
+                get_seed_group_position(members=members, seed_types=seed_types).timestamp,
                 str(identifier),
             )
             for identifier, members in matched.items()
