@@ -134,7 +134,7 @@ async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(n
     metadata = _REGISTRY._build_metadata(name, scenario_class)
     generators = _metadata_to_registered_scenario(metadata=metadata).seed_group_generators
     if metadata.exact_selection_unsupported_reason is not None:
-        assert generators == []
+        assert "target_objective" not in generators
         return
     scenario = scenario_class()
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
@@ -144,6 +144,23 @@ async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(n
 
     rejected = any(issue.outcome is SeedGroupOutcome.REJECTED for issue in issues)
     assert ("target_objective" in generators) is not rejected
+
+
+@pytest.mark.usefixtures("patch_central_database", "technique_catalog")
+@pytest.mark.parametrize(
+    ("name", "generators"),
+    [
+        ("technique.sweep", ["target_objective"]),
+        ("foundry.assert_policy", ["assert"]),  # Only it judges by each seed group's policy.
+        ("airt.psychosocial", []),  # Each sub-harm has its own dataset.
+        ("promptfoo.hallucination", []),  # It writes its own.
+        ("garak.prompt_inject", []),
+    ],
+)
+def test_a_scenario_offers_the_generators_it_can_use(name: str, generators: list[str]) -> None:
+    metadata = _REGISTRY._build_metadata(name, _REGISTRY.get_class(name))
+
+    assert _metadata_to_registered_scenario(metadata=metadata).seed_group_generators == generators
 
 
 def _varied_groups() -> list[AttackSeedGroup]:

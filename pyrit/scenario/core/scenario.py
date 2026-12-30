@@ -166,7 +166,8 @@ class Scenario(ABC):
     REQUIRED_DATASETS: ClassVar[Sequence[str]] = ()
 
     #: Why the scenario can't run seed groups the user picked, or has a generator write, in one short sentence. None
-    #: when it can, and then it must accept some seed group the user types.
+    #: when it can, and then it must accept some seed group the user types. Override
+    #: ``get_generator_unsupported_reason`` to take a generator anyway.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = None
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
@@ -622,7 +623,10 @@ class Scenario(ABC):
                     "SeedGroupQuery(dataset_names=['airt_hate'], harm_categories=['hate'], max_seed_groups=20)"
                     + (", or a list of AttackSeedGroup." if reason is None else f". {reason}")
                 )
-        if isinstance(args.get("seed_groups"), (list, tuple, SeedGroupGenerator)) and reason is not None:
+        seed_groups = args.get("seed_groups")
+        if isinstance(seed_groups, SeedGroupGenerator):
+            reason = self.get_generator_unsupported_reason()
+        if isinstance(seed_groups, (list, tuple, SeedGroupGenerator)) and reason is not None:
             raise SeedGroupSelectionError(code="unsupported", detail=reason)
         declared = self.supported_parameters()
         if any(parameter.name == "version" for parameter in declared):
@@ -725,6 +729,16 @@ class Scenario(ABC):
         if cls.EXACT_SELECTION_UNSUPPORTED_REASON is None and not takes_seed_groups:
             return f"{cls.__name__} doesn't take seed groups."
         return cls.EXACT_SELECTION_UNSUPPORTED_REASON
+
+    @classmethod
+    def get_generator_unsupported_reason(cls) -> str | None:
+        """
+        Say why the scenario can't have a generator write its seed groups. By default, for the same reason as a list.
+
+        Returns:
+            str | None: The reason, or None when it can.
+        """
+        return cls.get_exact_selection_unsupported_reason()
 
     @property
     def uses_default_adversarial_target(self) -> bool:

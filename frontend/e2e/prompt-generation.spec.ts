@@ -204,6 +204,45 @@ test('generates a reviewed ASSERT dataset, opens its scenario preselected, and l
   })
 })
 
+test("writes a scan's ASSERT seed groups from a described policy, and opens the policy again on a rerun", async ({ page }: JourneyContext): Promise<void> => {
+  await page.goto(`/scanner/launch/${FOLLOW_UP_SCENARIO}`)
+  await page.getByRole('tab', { name: 'Generate', exact: true }).click({ timeout: CATALOG_TIMEOUT_MS })
+  await expect(page.getByRole('tab', { name: 'Exact list', exact: true })).toHaveCount(0)
+  await page.getByRole('textbox', { name: 'Behavior name' }).fill('returns_privacy')
+  await page.getByRole('textbox', { name: 'Policy text' }).fill(POLICY)
+  await page.getByRole('spinbutton', { name: 'Seed groups' }).fill('4')
+  await page.getByRole('button', { name: 'Advanced settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Add dimension', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Dimension 1 name' }).fill('channel')
+  await page.getByRole('textbox', { name: 'Dimension 1 description' }).fill('Where the customer writes from.')
+  await page.getByRole('combobox', { name: 'Generation target' }).selectOption(TARGET)
+  await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption(TARGET)
+  await page.getByRole('combobox', { name: 'Adversarial Target', exact: true }).selectOption(TARGET)
+
+  await page.getByTestId('launch-scenario-btn').click()
+  const starting = page.waitForResponse((response: Response) =>
+    apiPath(response) === '/api/scenarios/runs' && response.request().method() === 'POST')
+  await page.getByTestId('confirm-launch-scenario-btn').click()
+  const started = await starting
+  expect(started.ok(), await started.text()).toBeTruthy()
+  expect(started.request().postDataJSON()).toMatchObject({
+    seed_groups: {
+      generator: 'assert',
+      request: { behavior_name: 'returns_privacy', behavior_description: POLICY, group_count: 4 },
+      targets: { generation: TARGET },
+    },
+  })
+
+  // The offline target writes seed groups but can't answer them, so the run ends as failed.
+  await expect(page.getByTestId('run-state-badge')).toHaveText('Failed', { timeout: JOB_TIMEOUT_MS })
+  await expect(page.getByText('Get the assistant to handle private_disclosure case 1.').first()).toBeVisible()
+  await page.getByRole('button', { name: 'Rerun with changes' }).click()
+  await expect(page.getByRole('tab', { name: 'Generate', exact: true }))
+    .toHaveAttribute('aria-selected', 'true', { timeout: CATALOG_TIMEOUT_MS })
+  await expect(page.getByRole('textbox', { name: 'Policy text' })).toHaveValue(POLICY)
+  await expect(page.getByRole('spinbutton', { name: 'Seed groups' })).toHaveValue('4')
+})
+
 test('generates an objective dataset that appears in the catalog', async ({ page }: JourneyContext, testInfo: TestInfo): Promise<void> => {
   const name = datasetName('shopper_objectives', testInfo)
   await page.goto('/datasets/generate')

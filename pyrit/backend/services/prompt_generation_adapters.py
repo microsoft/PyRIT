@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from pyrit.datasets import SeedGroupGenerator
-    from pyrit.models import AttackSeedGroup, SeedDataset, SeedRecord
+    from pyrit.models import AttackSeedGroup, SeedDataset, SeedGroupRequirements, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
     class CheckpointCallback(Protocol):
@@ -171,9 +171,24 @@ class PromptGenerationAdapter(ABC):
         Build a seed group like those it writes for a scan, to find the scenarios that can use it.
 
         Returns:
-            AttackSeedGroup | None: The seed group, or None when it writes only datasets.
+            AttackSeedGroup | None: The seed group, or None when that doesn't depend on one.
         """
         return None
+
+    def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
+        """
+        Say why a scenario can't use this generator.
+
+        Args:
+            requirements (SeedGroupRequirements): What the scenario needs from every seed group.
+
+        Returns:
+            str | None: The reason, or None when it can.
+        """
+        placeholder = self.build_seed_group_placeholder()
+        if placeholder is None:
+            return f"The {self.descriptor.display_name} generator writes only datasets."
+        return next(iter(requirements.check(seed_group=placeholder)), None)
 
     def create_seed_group_generator(
         self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
@@ -183,7 +198,7 @@ class PromptGenerationAdapter(ABC):
 
         Args:
             request (Mapping[str, Any]): The generator's own settings.
-            targets (Mapping[str, PromptTarget]): The target for each role. The generator's ``check`` says when it
+            targets (Mapping[str, PromptTarget]): The target for each role. ``check_targets`` says when the generator
                 needs one that is left out.
 
         Raises:
@@ -373,6 +388,26 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
         """
         config = AssertProvider.read_recorded_request(seeds)
         return config.model_dump(mode="json") if config is not None else None
+
+    def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
+        """
+        Say why a scenario can't use ASSERT's seed groups, as the provider does for a scan from Python.
+
+        Returns:
+            str | None: The reason, or None when it can.
+        """
+        return AssertProvider.find_unsupported_reason(requirements)
+
+    def create_seed_group_generator(
+        self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
+    ) -> SeedGroupGenerator:
+        """
+        Build the provider that writes a scan's ASSERT seed groups.
+
+        Returns:
+            SeedGroupGenerator: The provider.
+        """
+        return AssertProvider(config=AssertGenerationConfig.model_validate(dict(request)), targets=targets)
 
     def _create_generator(self, targets: Mapping[str, PromptTarget]) -> AssertGenerator:
         return AssertGenerator(

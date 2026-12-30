@@ -383,9 +383,7 @@ class TestAdvisoryIssues:
         assert saved.issues == [
             PresetIssue(
                 field="seed_groups.generator",
-                message=(
-                    f"Scenario '{SCENARIO_NAME}' can't run the seed groups that generator 'target_objective' writes."
-                ),
+                message=f"Scenario '{SCENARIO_NAME}' can't use the generator 'target_objective'.",
             )
         ]
 

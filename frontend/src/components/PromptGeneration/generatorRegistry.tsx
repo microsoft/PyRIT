@@ -41,7 +41,8 @@ export function GeneratorFieldsView({
 }: GeneratorFieldsViewProps): ReactElement {
   const fields = generatorViews(generator)?.fields
   if (!fields) return <UnsupportedGenerator generator={generator} />
-  return <fields.Fields value={value ?? fields.draft()} disabled={disabled} orientation={orientation} onChange={onChange} />
+  return <fields.Fields value={value ?? fields.draft()} disabled={disabled} orientation={orientation}
+    onChange={onChange} />
 }
 
 /** The review step, or nothing for a generator that never pauses for one. */

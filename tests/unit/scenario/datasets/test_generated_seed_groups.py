@@ -7,10 +7,12 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from unit.assert_mocks import make_assert_config, make_assert_generation_target
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets import SeedGroupGenerator, TargetObjectiveProvider
+from pyrit.datasets import AssertProvider, SeedGroupGenerator, TargetObjectiveProvider
 from pyrit.executor.attack import PromptSendingAttack
+from pyrit.executor.promptgen import AssertGenerator
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SEED_GROUP_DRAW_METADATA_KEY,
@@ -109,7 +111,10 @@ class _Generator(SeedGroupGenerator):
     def with_count(self, count: int) -> SeedGroupGenerator:
         raise NotImplementedError
 
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
+        return []
+
+    def check_targets(self) -> list[str]:
         return [self._problem] if self._problem else []
 
     def build_placeholder(self) -> AttackSeedGroup:
@@ -212,6 +217,22 @@ async def test_nothing_is_written_that_the_scenario_cannot_use() -> None:
         await ScenarioRunner(scenario).prepare_async()
 
     assert generator.calls == 0
+
+
+async def test_a_scan_that_does_not_judge_by_the_policy_refuses_assert() -> None:
+    writer = make_assert_generation_target()
+    provider = AssertProvider(config=make_assert_config(), targets={AssertGenerator.GENERATION_ROLE: writer})
+    scenario = _configure(provider, target=MockPromptTarget())
+
+    readiness = await scenario.readiness_checker.check_async()
+
+    reason = "only a scan that judges by the policy can use it. Use foundry.assert_policy."
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert reason in issue.reason
+    with pytest.raises(ScenarioConfigurationError, match=reason):
+        await ScenarioRunner(scenario).prepare_async()
+    assert writer.prompt_sent == []
 
 
 async def test_a_resumed_run_sends_the_seed_groups_it_wrote_without_its_generator() -> None:

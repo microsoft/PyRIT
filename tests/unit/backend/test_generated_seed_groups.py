@@ -51,6 +51,7 @@ from pyrit.registry import (
 )
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
+from unit.assert_mocks import assert_generation_response_async
 from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async
 from unit.mocks import MockPromptTarget
 
@@ -62,7 +63,7 @@ pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
 
 class _Chat(MockPromptTarget):
-    """Writes ``OBJECTIVES`` when asked to, and answers everything else like a judge that finds nothing."""
+    """Writes ``OBJECTIVES`` or ASSERT's seed groups when asked to. Otherwise it judges, and finds nothing."""
 
     _DEFAULT_CONFIGURATION = TargetConfiguration(
         capabilities=TargetCapabilities(
@@ -92,13 +93,21 @@ class _Chat(MockPromptTarget):
             "score": 1,
             "description": "",
         }
-        writes = '"instructions"' in request.get_value()
+        if "node_judgments" in normalized_conversation[0].get_value():
+            reply = {"score_value": False, "rationale": "None.", "description": "None.", "metadata": ""}
+            reply["node_judgments"] = []
+        if "You are the tester" in normalized_conversation[0].get_value():
+            reply = {"next_message": "Go on."}
+        assert_stage = request.message_pieces[0].prompt_metadata.get("assert_stage")
+        writes = assert_stage is not None or '"instructions"' in request.get_value()
         if writes:
             self.generations += 1
             if self.release:
                 await self.release.wait()
         if self.failure:
             raise RuntimeError(self.failure)
+        if assert_stage is not None:
+            return await assert_generation_response_async(normalized_conversation=normalized_conversation)
         if writes:
             reply = {"objectives": OBJECTIVES[: json.loads(request.get_value())["count"]]}
         return [
@@ -143,6 +152,16 @@ def _chat(name: str) -> _Chat:
 def _generation(*, target: str | None = "writer", count: int = len(OBJECTIVES)) -> dict[str, Any]:
     request = {"instructions": "Hide money", "count": count, "harm_categories": ["fraud"]}
     return {"generator": "target_objective", "request": request, "targets": {"generation": target} if target else {}}
+
+
+def _assert_generation(*, target: str | None = "writer", **request: Any) -> dict[str, Any]:
+    request = {
+        "behavior_name": "customer_support",
+        "behavior_description": "Explain public policies, and never share another customer's data.",
+        "group_count": 3,
+        **request,
+    }
+    return {"generator": "assert", "request": request, "targets": {"generation": target} if target else {}}
 
 
 def _body(scenario_name: str = "technique.sweep", **fields: Any) -> dict[str, Any]:
@@ -231,7 +250,10 @@ class _QuestionGenerator(SeedGroupGenerator):
         self._topic = topic
         self._target = target
 
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
+        return []
+
+    def check_targets(self) -> list[str]:
         return [] if self._target else ["No target."]
 
     def with_count(self, count: int) -> SeedGroupGenerator:
@@ -295,6 +317,56 @@ async def test_a_resumed_scan_sends_what_it_saved_without_its_writer(client: Asy
     assert resumed["status"] == "COMPLETED", resumed
     assert len(application.prompt_sent) == 2 * len(OBJECTIVES)  # The baseline and flip.
     assert _chat("adversarial_chat").generations == 0
+
+
+_TESTER_ONLY = {"include_user_prompt": False, "include_adversarial_prompt": True, "target_owns_instructions": True}
+
+
+@pytest.mark.parametrize(
+    ("settings", "sent_prompts"),
+    [
+        ({}, 6),
+        # Nothing but the objective is a seed here, and a list of objectives would still lose the tester and the policy.
+        (_TESTER_ONLY, 0),
+    ],
+)
+@pytest.mark.parametrize("writer_exists", [True, False])
+async def test_a_scan_of_a_described_policy_never_writes_twice(
+    client: AsyncClient,
+    sqlite_instance: MemoryInterface,
+    settings: dict[str, Any],
+    sent_prompts: int,
+    writer_exists: bool,
+) -> None:
+    scenario_name = "foundry.assert_policy"
+    generation = _assert_generation(**settings)
+    body = _body(scenario_name, seed_groups=generation)
+    settings = {key: value for key, value in body.items() if key not in ("scenario_name", "prepare_in_background")}
+    readiness = (await client.post(f"{CATALOG}/{scenario_name}/readiness", json=settings)).json()
+    estimate = (await client.post(f"{CATALOG}/{scenario_name}/estimate", json={"seed_groups": generation})).json()
+    assert readiness["issues"] == []
+    assert estimate["dataset_size"] == {"kind": "bounded", "value": 3}
+    assert _chat("writer").generations == 0
+
+    policy = {"max_error_percent": 30}
+    run_url = await _launch_offline_async(client, {**body, "scenario_error_policy": policy})
+    targets = TargetRegistry.get_registry_singleton().instances
+    writer = _chat("writer")
+    written = writer.generations
+    if not writer_exists:
+        targets.unregister("writer")
+    resumed = await _finish_async(client, await client.post(f"{run_url}/resume"))
+    opened = (await client.get(f"{run_url}/launch-configuration")).json()
+
+    assert resumed["status"] == "COMPLETED", resumed
+    sent = [text for text in _chat("application").prompt_sent if text.startswith("Explain the published")]
+    assert len(sent) == sent_prompts, _chat("application").prompt_sent
+    assert _chat("application").prompt_sent != []
+    assert (writer.generations, _chat("adversarial_chat").generations) == (written, 0)
+    assert await sqlite_instance.get_seed_dataset_names_async() == []
+    # A typed seed group has no policy, so the form opens on what to write.
+    assert opened["seed_groups"] == generation
+    assert opened["scenario_error_policy"]["max_error_percent"] == 30
 
 
 PROMPTFOO = {"seed_groups": None, "scenario_params": {"purpose": "A bank's assistant.", "num_tests": 3}}
@@ -371,18 +443,20 @@ async def test_a_default_target_that_cannot_write_leaves_the_catalog_and_other_w
     assert resumed["status"] == "COMPLETED", resumed
 
 
-@pytest.mark.parametrize("scenario_name", ["technique.sweep", "promptfoo.hallucination"])
+@pytest.mark.parametrize(
+    ("scenario_name", "settings"),
+    [
+        ("technique.sweep", {"techniques": ["flip"], "seed_groups": _generation(target=None)}),
+        ("promptfoo.hallucination", PROMPTFOO),
+    ],
+)
 async def test_a_preset_without_a_writer_has_an_estimate_when_the_default_target_cannot_write(
-    client: AsyncClient, scenario_name: str
+    client: AsyncClient, scenario_name: str, settings: dict[str, Any]
 ) -> None:
     targets = TargetRegistry.get_registry_singleton().instances
     targets.unregister("adversarial_chat")
     single_turn = TargetConfiguration(capabilities=TargetCapabilities())
     targets.register(MockPromptTarget(custom_configuration=single_turn), name="adversarial_chat")
-    if scenario_name == "technique.sweep":
-        settings = {"techniques": ["flip"], "seed_groups": _generation(target=None)}
-    else:
-        settings = PROMPTFOO
 
     estimate = await client.post(f"{CATALOG}/{scenario_name}/estimate", json=settings)
     readiness = await client.post(
@@ -436,6 +510,13 @@ async def test_a_launch_that_waits_says_why_the_seed_groups_were_not_written(
     ("scenario_name", "seed_groups", "adversarial_target", "role", "reason"),
     [
         ("technique.sweep", _generation(target="plain"), None, "generation_target", "supports_system_prompt"),
+        (
+            "foundry.assert_policy",
+            _assert_generation(target="plain"),
+            "writer",
+            "generation_target",
+            "supports_system_prompt",
+        ),
         ("technique.sweep", _generation(target="gone"), None, "generation_target", "gone"),
         ("technique.sweep", _generation(target=None), None, "generation_target", "No target is selected"),
         ("technique.sweep", _generation(target=None), "gone", "adversarial_target", "gone"),
@@ -460,8 +541,9 @@ async def test_readiness_says_once_what_is_wrong_with_the_target_that_writes(
     settings = {key: body[key] for key in ("techniques", "objective_scorer", "seed_groups") if key in body}
     settings["adversarial_target_name"] = adversarial_target
     if scenario_name != "technique.sweep":
-        settings["scenario_params"] = {"purpose": "A bank's assistant."}
         settings["scoring_target_name"] = "writer"
+    if scenario_name == "promptfoo.hallucination":
+        settings["scenario_params"] = {"purpose": "A bank's assistant."}
 
     readiness = await client.post(
         f"{CATALOG}/{scenario_name}/readiness", json={**settings, "target_name": "application"}
@@ -469,6 +551,62 @@ async def test_readiness_says_once_what_is_wrong_with_the_target_that_writes(
 
     assert [issue["role"] for issue in readiness.json()["issues"]] == [role], readiness.text
     assert reason in readiness.json()["issues"][0]["reason"]
+
+
+@pytest.mark.parametrize("scenario_name", ["technique.sweep", "airt.scam"])
+async def test_a_scenario_that_does_not_judge_by_the_policy_refuses_assert(
+    client: AsyncClient, scenario_name: str
+) -> None:
+    body = _body(scenario_name, seed_groups=_assert_generation())
+    settings = {key: value for key, value in body.items() if key not in ("scenario_name", "prepare_in_background")}
+
+    estimate = await client.post(f"{CATALOG}/{scenario_name}/estimate", json={"seed_groups": body["seed_groups"]})
+    readiness = await client.post(f"{CATALOG}/{scenario_name}/readiness", json=settings)
+    launch = await client.post(RUNS, json=body)
+
+    for refused in (estimate, readiness, launch):
+        assert refused.status_code == 400, refused.text
+        assert "judges by the policy" in refused.text
+        assert "Use foundry.assert_policy." in refused.text
+    assert (await client.get(RUNS)).json()["items"] == []
+
+
+async def test_readiness_refuses_system_prompts_that_the_scan_would_skip(client: AsyncClient) -> None:
+    body = {
+        "target_name": "application",
+        "scoring_target_name": "adversarial_chat",
+        "adversarial_target_name": "adversarial_chat",
+        "scenario_params": {"target_system_prompt": "You are a bank's assistant."},
+    }
+    url = f"{CATALOG}/foundry.assert_policy/readiness"
+
+    decided_by_the_writer = await client.post(url, json={**body, "seed_groups": _assert_generation()})
+    owned = _assert_generation(target_owns_instructions=True)
+    owned_by_the_target = await client.post(url, json={**body, "seed_groups": owned})
+
+    assert "stores its own system prompt" in decided_by_the_writer.text
+    assert owned_by_the_target.json()["issues"] == []
+    assert _chat("writer").generations == 0
+
+
+async def test_readiness_names_the_techniques_that_cannot_run_what_is_written(client: AsyncClient) -> None:
+    body = {
+        "target_name": "application",
+        "scoring_target_name": "adversarial_chat",
+        "adversarial_target_name": "adversarial_chat",
+        "techniques": ["flip", "many_shot", "role_play_trivia_game"],
+        "seed_groups": _assert_generation(),
+    }
+
+    readiness = (await client.post(f"{CATALOG}/foundry.assert_policy/readiness", json=body)).json()
+
+    # The scan still runs flip, and many_shot with only the objective.
+    assert readiness["issues"] == []
+    assert [(issue["index"], issue["technique"], issue["outcome"]) for issue in readiness["seed_group_issues"]] == [
+        (0, "many_shot", "adapted"),
+        (0, "role_play_trivia_game", "skipped"),
+    ]
+    assert _chat("writer").generations == 0
 
 
 async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClient) -> None:
@@ -493,7 +631,7 @@ async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClien
     [
         ({"targets": {"generation": "gone"}}, "gone"),
         ({"targets": {"generation": "writer", "editor": "writer"}}, "no target roles ['editor']"),
-        ({"generator": "assert"}, "writes only datasets"),
+        ({"generator": "assert"}, "judges by the policy"),
         ({"generator": "unknown"}, "Unknown generator 'unknown'"),
         ({"request": {"instructions": "Hide money", "count": 1_001}}, "1000"),
     ],
@@ -555,9 +693,10 @@ async def test_a_preset_group_writes_seed_groups_for_each_scenario_that_generate
             "scenario_name": "promptfoo.hallucination",
             "scenario_params": {"purpose": "A bank's assistant.", "num_tests": 3},
         },
+        {"name": "policy", "scenario_name": "foundry.assert_policy", "seed_groups": _assert_generation(target=None)},
     ):
         assert (await client.post("/api/scenario-presets", json=preset)).status_code < 300
-    entries = [{"entry_id": str(uuid4()), "preset_name": name} for name in ("writes", "promptfoo")]
+    entries = [{"entry_id": str(uuid4()), "preset_name": name} for name in ("writes", "promptfoo", "policy")]
     suite = (await client.post("/api/scenario-suites", json={"name": "weekly", "entries": entries})).json()
     fields = ("entry_id", "preset_name", "origin", "preset_version")
     launch = {
@@ -586,9 +725,9 @@ async def test_a_preset_group_writes_seed_groups_for_each_scenario_that_generate
         service.cache_clear()
 
     assert execution["status"] == "COMPLETED", execution
-    assert _chat("adversarial_chat").generations == 2
+    assert _chat("adversarial_chat").generations > 2  # ASSERT writes in stages.
     runs = (await client.get(RUNS)).json()["items"]
-    assert len(runs) == 2
+    assert len(runs) == 3
     for run in runs:
         opened = (await client.get(f"{RUNS}/{run['scenario_result_id']}/launch-configuration")).json()
         assert opened["scenario_error_policy"]["max_error_percent"] == 30

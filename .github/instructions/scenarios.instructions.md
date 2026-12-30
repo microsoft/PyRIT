@@ -201,7 +201,10 @@ many it writes.
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
 refused if it can't use one of its groups; a scenario that can't run a list, or
 rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
-a list with that reason.
+a list or a generator with that reason. A scenario that needs something only a generator writes takes one anyway by
+overriding `get_generator_unsupported_reason()` (see `AssertPolicy`).
+A generator whose seed groups only some scenarios can judge refuses the others in `find_unsupported_reason()` (see
+`AssertProvider`).
 
 ### The draw
 

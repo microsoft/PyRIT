@@ -136,7 +136,8 @@ def test_check_says_why_it_cannot_write(kwargs: dict[str, object], message: str)
         "target": _GeneratorTarget(objectives=[]),
         **kwargs,
     }
-    errors = PromptfooPluginProvider(**arguments).check()  # type: ignore[arg-type]
+    provider = PromptfooPluginProvider(**arguments)  # type: ignore[arg-type]
+    errors = [*provider.check_settings(), *provider.check_targets()]
 
     assert len(errors) == (1 if kwargs else 0)
     assert message in " ".join(errors)

@@ -6,9 +6,9 @@ from __future__ import annotations
 from abc import abstractmethod
 
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
-from pyrit.models import AttackSeedGroup, SeedDataset
+from pyrit.models import AttackSeedGroup, SeedDataset, SeedGroupRequirements
 
-#: What ``check`` says of a generator that was given no target.
+#: What ``check_targets`` says of a generator that was given no target.
 NO_TARGET = "No target is selected to write the seed groups."
 
 #: The objective of a placeholder.
@@ -51,6 +51,19 @@ class SeedGroupGenerator(SeedDatasetProvider):
             raise ValueError("Set dataset_name to store what this generator writes as a dataset.")
         return self._dataset_name
 
+    @classmethod
+    def find_unsupported_reason(cls, requirements: SeedGroupRequirements) -> str | None:
+        """
+        Say why a scenario can't use this generator, even if its techniques can send what it writes.
+
+        Args:
+            requirements (SeedGroupRequirements): What the scenario needs from every seed group.
+
+        Returns:
+            str | None: The reason, or None when it can. By default, any scenario can.
+        """
+        return None
+
     @property
     @abstractmethod
     def count(self) -> int:
@@ -69,9 +82,18 @@ class SeedGroupGenerator(SeedDatasetProvider):
         """
 
     @abstractmethod
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
         """
-        Say why it can't write, from its settings and its target.
+        Say why it can't write with its settings, whatever target it has.
+
+        Returns:
+            list[str]: The reasons. Empty when it can.
+        """
+
+    @abstractmethod
+    def check_targets(self) -> list[str]:
+        """
+        Say why it can't write with its targets.
 
         Returns:
             list[str]: The reasons. Empty when it can.

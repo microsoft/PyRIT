@@ -114,8 +114,11 @@ class ScenarioReadinessChecker:
             readiness.missing_datasets = await self._datasets.find_missing_async()
             if readiness.missing_datasets:
                 return readiness
-            if not isinstance(self._settings.seed_groups, (SeedGroupQuery, SeedGroupGenerator)):
-                readiness.seed_group_issues = await self.check_seed_groups_async(self._settings.seed_groups)
+            seed_groups = self._settings.seed_groups
+            if isinstance(seed_groups, SeedGroupGenerator):
+                seed_groups = [seed_groups.build_placeholder()]
+            if not isinstance(seed_groups, SeedGroupQuery):
+                readiness.seed_group_issues = await self.check_seed_groups_async(seed_groups)
             await self._seed_group_selector.select_async(for_launch=False)
         except ValueError as error:
             readiness.add_issue(
@@ -258,11 +261,27 @@ class ScenarioReadinessChecker:
                 )
 
     def _check_generator(self, readiness: ScenarioReadiness) -> None:
-        if not isinstance(self._settings.seed_groups, SeedGroupGenerator):
+        generator = self._settings.seed_groups
+        if not isinstance(generator, SeedGroupGenerator):
             return
+        if unsupported_reason := generator.find_unsupported_reason(self._requirements.seed_group):
+            readiness.add_issue(
+                role="datasets",
+                component=self._scenario_name,
+                reason=unsupported_reason,
+                remediation="Select other seed groups, or another scenario.",
+            )
+            return
+        for reason in generator.check_settings():
+            readiness.add_issue(
+                role="datasets",
+                component=self._scenario_name,
+                reason=reason,
+                remediation="Change the generator's settings.",
+            )
         if any(issue.role == "adversarial_target" for issue in readiness.issues):
             return  # It may be the target that writes, and then this would say the same again.
-        for reason in self._settings.seed_groups.check():
+        for reason in generator.check_targets():
             readiness.add_issue(
                 role="generation_target",
                 component=self._scenario_name,

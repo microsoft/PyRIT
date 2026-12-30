@@ -7,7 +7,7 @@ import { createMemoryRouter, RouterProvider, Link, useLocation, useNavigate } fr
 
 import { promptGeneratorsApi, scenarioPresetsApi, scenariosApi } from '@/services/api'
 import { deferred } from '@/test-utils/deferred'
-import { OBJECTIVE_DESCRIPTOR } from '@/test-utils/promptGenerationFixtures'
+import { ASSERT_DESCRIPTOR, OBJECTIVE_DESCRIPTOR } from '@/test-utils/promptGenerationFixtures'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type {
@@ -33,7 +33,7 @@ jest.mock('@/services/api', () => ({
       })),
     }),
   },
-  promptGeneratorsApi: { list: jest.fn() },
+  promptGeneratorsApi: { list: jest.fn(), listAssertBehaviors: jest.fn(), listAssertSuites: jest.fn() },
   scenarioPresetsApi: {
     get: jest.fn(),
     update: jest.fn(),
@@ -677,6 +677,30 @@ describe('ScenarioPresetEditor edit mode', () => {
     const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
     expect(saved.seed_groups).toEqual({
       generator: 'target_objective', request: { instructions: 'Move money', count: 20, harm_categories: [] },
+    })
+  })
+
+  it('saves an ASSERT policy to write seed groups for, without its targets', async () => {
+    const user = userEvent.setup()
+    mockListGenerators.mockResolvedValue({ items: [OBJECTIVE_DESCRIPTOR, ASSERT_DESCRIPTOR] })
+    jest.mocked(promptGeneratorsApi.listAssertBehaviors).mockResolvedValue({ items: [] })
+    jest.mocked(promptGeneratorsApi.listAssertSuites).mockResolvedValue({ items: [] })
+    mockGetScenario.mockResolvedValue(makeScenario({ seed_group_generators: ['assert'] }))
+    renderEdit()
+
+    await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Behavior name' }), 'returns')
+    await user.type(screen.getByRole('textbox', { name: 'Policy text' }), 'Explain return policies.')
+    expect(screen.queryByRole('combobox', { name: 'Generation target' })).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+    const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
+    expect(saved.seed_groups).toEqual({
+      generator: 'assert',
+      request: expect.objectContaining({
+        behavior_name: 'returns', behavior_description: 'Explain return policies.', include_adversarial_prompt: true,
+      }),
     })
   })
 

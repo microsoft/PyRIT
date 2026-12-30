@@ -155,7 +155,7 @@ class PromptfooPluginProvider(SeedGroupGenerator):
             purpose (str): What the application under test does.
             count (int): The number of tests to generate.
             target (PromptTarget | None): The target that writes the tests. None while there is none, and then
-                ``check`` says so.
+                ``check_targets`` says so.
             dataset_name (str | None): Destination name, assigned to every seed of ``fetch_dataset_async``. A scan
                 doesn't need one.
             timeout_seconds (float): Generation deadline, including retry waits. Defaults to 120.
@@ -201,18 +201,25 @@ class PromptfooPluginProvider(SeedGroupGenerator):
             timeout_seconds=self._timeout_seconds,
         )
 
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
         """
-        Say why it can't write, from its settings and its target.
+        Say why it can't write with its settings.
 
         Returns:
             list[str]: The reasons. Empty when it can.
         """
         if not self._purpose.strip():
             return ["purpose must describe the application under test."]
-        if self._generator is None:
-            return [NO_TARGET]
-        return self._generator.check(instructions=self._purpose, count=self._count)
+        return TargetObjectiveGenerator.check_request(instructions=self._purpose, count=self._count)
+
+    def check_targets(self) -> list[str]:
+        """
+        Say why it can't write with its target.
+
+        Returns:
+            list[str]: The reasons. Empty when it can.
+        """
+        return self._generator.check_target() if self._generator is not None else [NO_TARGET]
 
     def build_placeholder(self) -> AttackSeedGroup:
         """
@@ -231,11 +238,11 @@ class PromptfooPluginProvider(SeedGroupGenerator):
             list[AttackSeedGroup]: One seed group for each test.
 
         Raises:
-            ValueError: If it can't write, for the reasons ``check`` gives.
+            ValueError: If it can't write, for the reasons ``check_settings`` and ``check_targets`` give.
         """
-        if errors := self.check():
+        if errors := [*self.check_settings(), *self.check_targets()]:
             raise ValueError(" ".join(errors))
-        assert self._generator is not None  # ``check`` reports it.
+        assert self._generator is not None  # ``check_targets`` reports it.
         result = await self._generator.execute_async(instructions=self._purpose, count=self._count)
         evidence = {"generation_conversation_id": result.conversation_id}
         return [self._build_seed_group(value, metadata=evidence) for value in result.objectives]

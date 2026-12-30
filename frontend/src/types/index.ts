@@ -2448,7 +2448,10 @@ export interface ScenarioReadiness {
   issues: ScenarioConfigurationIssue[]
   /** Datasets that aren't stored and can be loaded; the selection's contents are checked only once they are. */
   missing_datasets?: string[]
-  /** What the run does with the seed groups of an exact list that it won't run as given. */
+  /**
+   * What the run does with the seed groups of an exact list that it won't run as given. For a generator, index 0
+   * stands for all the seed groups it writes.
+   */
   seed_group_issues?: SeedGroupIssue[]
   /** What a draw of the query keeps and skips now; launch draws again. */
   seed_group_draw?: SeedGroupDrawReport | null
