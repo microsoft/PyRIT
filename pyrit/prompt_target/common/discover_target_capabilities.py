@@ -238,13 +238,16 @@ def _redact_secret_values(text: str, *, secrets: Sequence[str]) -> str:
     Returns:
         str: The text without the values.
     """
-    values = {form for secret in secrets for form in (secret, secret.strip())}
+    # The given value's length decides how it's matched, since decoding can shorten it.
+    values = {form: len(form) >= _MIN_DISTINCTIVE_LENGTH for secret in secrets for form in (secret, secret.strip())}
     spans: list[tuple[int, int]] = []
     decoded, offsets = text, list(range(len(text) + 1))
     for _ in range(_MAX_ENCODING_LEVELS + 1):
-        for value in filter(str.strip, values):
+        for value, is_distinctive in values.items():
+            if not value.strip():
+                continue
             pattern = re.escape(value).replace(r"\ ", "[ +]")
-            if len(value) < _MIN_DISTINCTIVE_LENGTH:
+            if not is_distinctive:
                 pattern = rf"(?:(?<!{_TOKEN_BEFORE})|{_AFTER_ESCAPE}){pattern}(?!{_TOKEN_AFTER})"
             spans += [(offsets[match.start()], offsets[match.end()]) for match in re.finditer(pattern, decoded)]
         previous = decoded
@@ -252,7 +255,9 @@ def _redact_secret_values(text: str, *, secrets: Sequence[str]) -> str:
         if decoded == previous:
             break
         # A value that looks encoded itself is decoded along with the text around it.
-        values |= {_decode_once(value, offsets=range(len(value) + 1))[0] for value in values}
+        for value, is_distinctive in list(values.items()):
+            decoded_value, _ = _decode_once(value, offsets=range(len(value) + 1))
+            values[decoded_value] = is_distinctive or values.get(decoded_value, False)
 
     pieces: list[str] = []
     end = 0

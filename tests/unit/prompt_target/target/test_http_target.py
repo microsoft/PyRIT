@@ -804,6 +804,7 @@ async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patc
         ("/v1/chat", "X-API-Key: sk secret 1\n", "e=Bad+key+sk+secret+1", "e=Bad+key+[REDACTED]"),
         ("https://sk-secret:x-oauth-basic@example.com/v1/chat", "", "Bad token sk-secret", "Bad token [REDACTED]"),
         ("/v1/chat", "Authorization: Basic dXNlcjpzay1zZWNyZXQ=\n", "Bad login sk-secret", "Bad login [REDACTED]"),
+        ("/v1/chat", "X-API-Key: secret%ac\n", "Bad id-secret%AC", "Bad id-[REDACTED]"),
     ],
 )
 async def test_send_prompt_async_error_masks_only_its_own_credentials_async(
@@ -821,6 +822,51 @@ async def test_send_prompt_async_error_masks_only_its_own_credentials_async(
     assert str(error.value).endswith(f": {expected} {provider_text}")
     assert target.health is not None
     assert "secret" not in target.health.reason
+
+
+_MULTIPART_BODY = (
+    '--b\r\nContent-Disposition: form-data; name="api_key"\r\n\r\nsk-secret\r\n'
+    '--b\r\nContent-Disposition: form-data; name="q"\r\n\r\n{PROMPT}\r\n--b--\r\n'
+)
+
+
+@pytest.mark.parametrize("status", [401, 422, 429])
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        ("application/json", '{"config": [{"api_key": "sk-secret"}], "max_tokens": 1024, "q": "{PROMPT}"}'),
+        ("application/json", '{"headers": {"Authorization": "Bearer sk-secret"}, "q": "{PROMPT}"}'),
+        ("application/x-www-form-urlencoded", "client_secret=sk-secret&max_tokens=1024&q={PROMPT}"),
+        ("text/plain", "password=sk-secret&q={PROMPT}"),
+        ("multipart/form-data; boundary=b", _MULTIPART_BODY),
+    ],
+)
+async def test_send_prompt_async_error_masks_body_credentials_async(
+    patch_central_database, caplog: pytest.LogCaptureFixture, content_type: str, body: str, status: int
+):
+    echo = b"Bad key sk-secret; 1024 tokens; q=prompt"
+    target = HTTPTarget(
+        http_request=f"POST /v1/chat HTTP/1.1\nHost: example.com\nContent-Type: {content_type}\n\n{body}",
+        transport=_status_transport(status, status, body=echo),
+    )
+
+    with pytest.raises((httpx.HTTPStatusError, RateLimitException)) as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert "Bad key [REDACTED]; 1024 tokens; q=prompt" in str(error.value)
+    assert "sk-secret" not in caplog.text
+    assert target.health is None or "sk-secret" not in target.health.reason
+
+
+async def test_send_prompt_async_blocked_when_a_masked_value_is_the_filter_marker_async(patch_central_database):
+    target = HTTPTarget(
+        http_request="POST /v1/chat HTTP/1.1\nHost: example.com\nCookie: theme=content_filter\n\n{PROMPT}",
+        transport=_status_transport(400, body=b'{"error": {"code": "content_filter"}}'),
+    )
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert response[0].get_piece().response_error == "blocked"
 
 
 async def test_send_prompt_async_error_masks_credentials_sent_before_a_redirect_async(patch_central_database):

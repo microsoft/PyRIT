@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from pyrit.exceptions import RateLimitException
 from pyrit.models import Message, MessagePiece, RequestTraceContext, TargetHealthProblem
 from pyrit.prompt_target import HTTPXAPITarget
 
@@ -670,6 +671,30 @@ async def test_send_prompt_async_raises_for_error_status_async(
 
     assert "sk-secret" not in str(error.value)
     assert (target.health.problem if target.health else None) is health_problem
+
+
+@pytest.mark.parametrize("status", [401, 422, 429])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"json_data": {"auth": {"api_key": "sk-secret"}, "max_tokens": 1024}},
+        {"form_data": {"client_secret": "sk-secret", "max_tokens": "1024"}},
+    ],
+)
+async def test_send_prompt_async_error_masks_body_credentials_async(patch_central_database, caplog, body, status: int):
+    echo = b"Bad key sk-secret; 1024 tokens"
+    target = HTTPXAPITarget(
+        http_url="https://example.com/v1",
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, content=echo)),
+        **body,
+    )
+
+    with pytest.raises((httpx.HTTPStatusError, RateLimitException)) as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert "Bad key [REDACTED]; 1024 tokens" in str(error.value)
+    assert "sk-secret" not in caplog.text
+    assert target.health is None or "sk-secret" not in target.health.reason
 
 
 async def test_send_prompt_async_retries_rate_limit_async(patch_central_database):

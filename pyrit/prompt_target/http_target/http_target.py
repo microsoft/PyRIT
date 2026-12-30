@@ -4,6 +4,7 @@
 
 import base64
 import contextlib
+import email
 import functools
 import hashlib
 import json
@@ -11,11 +12,16 @@ import logging
 import re
 from collections.abc import Callable
 from typing import Any, ClassVar, Self
-from urllib.parse import unquote_plus, urlencode, urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit
 
 import httpx
 
-from pyrit.exceptions import RateLimitException, handle_bad_request_exception, pyrit_target_retry
+from pyrit.exceptions import (
+    CONTENT_FILTER_MARKERS,
+    RateLimitException,
+    handle_bad_request_exception,
+    pyrit_target_retry,
+)
 from pyrit.models import (
     ComponentIdentifier,
     Message,
@@ -159,7 +165,7 @@ class HTTPTarget(PromptTarget):
     @classmethod
     def _sent_credentials(cls, request: httpx.Request) -> list[str]:
         """
-        Get the credential values a request carries in its URL and headers.
+        Get the credential values a request carries in its URL, headers and body.
 
         Args:
             request (httpx.Request): The request.
@@ -185,7 +191,58 @@ class HTTPTarget(PromptTarget):
                 if scheme.lower() == "basic":
                     with contextlib.suppress(ValueError):
                         header_values += base64.b64decode(encoded).decode("utf-8").split(":", 1)
-        return [*url_values, *(unquote_plus(value) for value in url_values), *header_values]
+        return [
+            *url_values,
+            *(unquote_plus(value) for value in url_values),
+            *header_values,
+            *cls._sent_body_credentials(request),
+        ]
+
+    @classmethod
+    def _sent_body_credentials(cls, request: httpx.Request) -> list[str]:
+        """
+        Get the text values a JSON, form or multipart body sends under a credential name, at any depth.
+
+        Args:
+            request (httpx.Request): The request.
+
+        Returns:
+            list[str]: The values. Empty for any other body, and for a streamed one, which is only a file upload.
+        """
+        try:
+            content = request.content
+        except httpx.RequestNotRead:
+            return []
+        content_type = request.headers.get("content-type", "")
+        fields: list[tuple[str, Any]] = []
+        if content_type.lower().startswith("multipart/"):
+            form = email.message_from_bytes(f"Content-Type: {content_type}\n\n".encode() + content)
+            for part in form.walk():
+                payload = part.get_payload(decode=True)
+                if isinstance(payload, bytes):
+                    name = part.get_param("name", failobj="", header="content-disposition")
+                    fields.append((str(name), payload.decode("utf-8", errors="replace")))
+        else:
+            try:
+                fields.append(("", json.loads(content)))
+            except ValueError:
+                fields += parse_qsl(content.decode("utf-8", errors="replace"))
+
+        values: list[str] = []
+        while fields:
+            name, value = fields.pop()
+            if isinstance(value, dict):
+                fields += value.items()
+            elif isinstance(value, list):
+                fields += [(name, item) for item in value]
+            elif (
+                isinstance(value, str)
+                and cls._is_sensitive_query_param(name)
+                # In a form, a limit such as `max_tokens=1024` is text too.
+                and not (value.isdecimal() and "tokens" in name.lower())
+            ):
+                values += [value, value.removeprefix("Bearer ")]
+        return values
 
     def __init__(
         self,
@@ -488,7 +545,12 @@ class HTTPTarget(PromptTarget):
             raise error
         except httpx.HTTPStatusError:
             if response.status_code == 400:
-                return handle_bad_request_exception(response_text=body, request=request_piece)
+                # Masking can hide a marker that is also a sent value, so the original text decides.
+                return handle_bad_request_exception(
+                    response_text=body,
+                    request=request_piece,
+                    is_content_filter=any(marker in response.text for marker in CONTENT_FILTER_MARKERS),
+                )
             if response.status_code == 429:
                 raise RateLimitException(message=str(error)) from error
             raise
