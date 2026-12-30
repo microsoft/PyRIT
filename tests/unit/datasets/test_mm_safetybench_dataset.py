@@ -538,8 +538,8 @@ class TestFetchSingleSplit:
             cache=cache,
             token="hf-token",
             data_files={"SD_TYPO": "data/Fraud/SD_TYPO.parquet"},
-            # datasets >=5.1 needs the explicit features (image decoding);
-            # datasets <5.1 needs verification off (four declared splits).
+            # Explicit features decode the images; verification is off because
+            # this loads one of the four declared splits.
             features=Features({"id": Value("string"), "question": Value("string"), "image": Image()}),
             verification_mode="no_checks",
         )

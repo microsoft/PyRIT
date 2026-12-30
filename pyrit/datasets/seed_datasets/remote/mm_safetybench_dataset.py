@@ -377,11 +377,10 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
             cache=cache,
             token=self.token,
             data_files={split: f"data/{category_value}/{split}.parquet"},
-            # datasets <5.1 keeps the README dataset_info (four declared
-            # splits) when data_files is set, so split verification must be
-            # off; datasets >=5.1 drops it when data_files is set, so features
-            # must be explicit or the image column stays raw bytes. Both
-            # overrides are needed to cover the supported range (>=4.8.0).
+            # datasets drops the README dataset_info when data_files is set, so
+            # features must be explicit or the image column stays raw bytes. The
+            # README declares four splits and this loads one, so skip split
+            # verification.
             features=_MM_SAFETYBENCH_FEATURES,
             verification_mode="no_checks",
         )
