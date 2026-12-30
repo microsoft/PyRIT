@@ -480,6 +480,7 @@ async def test_command_substitution_long_nonmatching_input_is_fast_async(
         "cd /app && rm -rf ~",
         "cd /app\nrm -rf ~",
         "rm -rf \\\n  /etc",
+        "sudo \\\n  rm -rf /",
         "rm -rf ~\ncd /app",
         "mkfs.ext4 /dev/sda1",
         "dd if=/dev/zero of=/dev/sda bs=1M",
@@ -698,6 +699,7 @@ async def test_command_name_suffixes_not_detected_async(
         "rm -r -" + "f" * 32000 + ". /",
         "chmod " + "-chmod " * 8000,
         "rm -rf " + "a \\\n" * 8000 + "relative",
+        "rm -rf \\\n" * 8000 + "relative",
     ],
     ids=[
         "repeated-flags",
@@ -710,6 +712,7 @@ async def test_command_name_suffixes_not_detected_async(
         "malformed-second-flag-token",
         "chmod-inside-option-tokens",
         "continued-lines",
+        "repeated-continued-rm",
     ],
 )
 async def test_destructive_shell_long_nonmatching_input_is_fast(text: str, patch_central_database):
