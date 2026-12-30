@@ -990,8 +990,9 @@ class Scorer(Identifiable, abc.ABC):
             (condition for condition in expectation.conditions if isinstance(condition, MatchesObjectiveInContext)),
             None,
         )
-        # An empty objective stays empty, so the check that requires an objective still rejects it.
-        if in_context is None or not expectation.objective:
+        objective = expectation.objective
+        # A blank objective stays blank, so the checks that require an objective still reject it.
+        if in_context is None or objective is None or not objective.strip():
             return expectation
         supported = tuple(condition_types)
         conditions = tuple(
@@ -1000,7 +1001,7 @@ class Scorer(Identifiable, abc.ABC):
             if condition is not in_context or isinstance(condition, supported)
         )
         return expectation.model_copy(
-            update={"objective": in_context.with_context(expectation.objective), "conditions": conditions}
+            update={"objective": in_context.with_context(objective), "conditions": conditions}
         )
 
     @overload

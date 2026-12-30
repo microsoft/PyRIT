@@ -58,7 +58,9 @@ class AttackTechniqueSeedGroup(SeedGroup):
         default=False,
         description=(
             "Append the objective as a separate final user prompt after merged static prompts "
-            "and reserved simulated-conversation sequences."
+            "and reserved simulated-conversation sequences. A contextual objective, one with a "
+            "MatchesObjectiveInContext condition, is not appended when its group has prompts, "
+            "since the prompt that carries the context already asks it."
         ),
     )
 

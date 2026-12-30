@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 from pyrit.executor.attack import RedTeamingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    MatchesObjectiveInContext,
     Message,
     SeedGroupOutcome,
     SeedGroupRequirements,
@@ -201,7 +200,7 @@ def _prepare_seed_group(
         IncompatibleTechniqueError: If input requirements or composition cannot be met.
     """
     # An objective that refers to context in the group's prompts means nothing without them.
-    contextual = any(isinstance(condition, MatchesObjectiveInContext) for condition in seed_group.objective.conditions)
+    contextual = seed_group.has_contextual_objective
     if contextual and not seed_group.prompts:
         raise IncompatibleTechniqueError(
             "The objective refers to context in the dataset prompts, but its group has none."

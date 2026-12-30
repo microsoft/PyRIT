@@ -13,6 +13,7 @@ import copy
 from typing import TYPE_CHECKING, Any
 
 from pyrit.models.identifiers import SeedIdentifier, compute_seed_group_hash
+from pyrit.models.score.condition import MatchesObjectiveInContext
 from pyrit.models.seeds.adversarial_prompts import AdversarialPrompts
 from pyrit.models.seeds.seed_group import SeedGroup
 from pyrit.models.seeds.seed_objective import SeedObjective
@@ -109,6 +110,11 @@ class AttackSeedGroup(SeedGroup):
         if obj is None:
             raise ValueError("AttackSeedGroup should always have an objective")
         return obj
+
+    @property
+    def has_contextual_objective(self) -> bool:
+        """Whether the objective has a ``MatchesObjectiveInContext`` condition, referring to context in the prompts."""
+        return any(isinstance(condition, MatchesObjectiveInContext) for condition in self.objective.conditions)
 
     @property
     def logical_id(self) -> str:
@@ -250,7 +256,8 @@ class AttackSeedGroup(SeedGroup):
             prepend_technique=technique.prompt_placement == "prepend",
         )
 
-        if technique.append_objective_prompt:
+        # The prompt that carries a contextual objective's context already asks it.
+        if technique.append_objective_prompt and not (self.has_contextual_objective and self.prompts):
             next_seq = (
                 max(
                     (
